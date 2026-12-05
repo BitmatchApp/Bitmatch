@@ -865,6 +865,8 @@ public final class TransferJournal: Sendable {
         var unexpected = false
         var noiseRemovalFailed = false
         var removedPrimaries = Set<String>()
+        let markerCompanionName = "._" + stagingOwnerMarker
+        var markerCompanion: (stat, String, Bool)?
         // Process proven reports first; FAT may remove their companions as a side effect.
         let entries = names.filter { $0 != stagingOwnerMarker }.sorted {
             if written.contains($0) != written.contains($1) { return written.contains($0) }
@@ -887,6 +889,12 @@ public final class TransferJournal: Sendable {
             guard noise || written.contains(entry) else { unexpected = true; continue }
             do {
                 if noise { try beforeNoiseRemoval(entry) }
+                if entry == markerCompanionName {
+                    // The sandbox can refuse direct removal of this companion.
+                    // Removing its primary first lets the filesystem remove it.
+                    markerCompanion = pinned
+                    continue
+                }
                 try remove(entry, expected: noise ? pinned : writtenSnapshots[entry]!)
                 if written.contains(entry) { removedPrimaries.insert(entry) }
                 try afterEntryRemoval(entry)
@@ -902,18 +910,36 @@ public final class TransferJournal: Sendable {
               (named.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
             throw FileOperationError.unsafeOperation("Staging directory changed")
         }
+        if let companion = markerCompanion {
+            let current = try snapshot(markerCompanionName)
+            guard same(companion.0, current.0), companion.1 == current.1 else { return .retained(note) }
+        }
         try remove(stagingOwnerMarker, expected: marker)
-        try beforeDirectoryRemoval()
-        guard unlinkat(parentFD, name, AT_REMOVEDIR) == 0 else {
-            let removalError = errno
+        do {
+            if let companion = markerCompanion {
+                var info = stat()
+                if fstatat(fd, markerCompanionName, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                    try remove(markerCompanionName, expected: companion)
+                } else if errno != ENOENT {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+            }
+            try beforeDirectoryRemoval()
+            guard unlinkat(parentFD, name, AT_REMOVEDIR) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        } catch {
             let markerFD = openat(fd, stagingOwnerMarker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard markerFD >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
             let bytes = Array(recordID.uuidString.utf8)
             let written = bytes.withUnsafeBytes { Darwin.write(markerFD, $0.baseAddress, $0.count) }
             close(markerFD)
             guard written == bytes.count else { throw FileOperationError.unsafeOperation("Could not restore staging ownership marker") }
-            if removalError == ENOTEMPTY || removalError == EEXIST { return .retained(note) }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(removalError))
+            let failure = error as NSError
+            if failure.domain == NSPOSIXErrorDomain, [Int(ENOTEMPTY), Int(EEXIST)].contains(failure.code) {
+                return .retained(note)
+            }
+            throw error
         }
         return .removed
     }

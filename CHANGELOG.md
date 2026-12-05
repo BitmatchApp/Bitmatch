@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.16] - 2026-12-05
+
+- Fixed a failure saving or withdrawing transfer reports on exFAT and FAT backups that do not support exclusive rename (GitHub issue #97).
+
 ## [0.2.15] - 2026-11-27
 
 - Backups on an SMB share (a NAS, or a Mac sharing a folder) work. Every file on such a share used to fail with "This destination filesystem cannot safely publish files" because SMB cannot hard link; an SMB share now publishes the FAT way, writing each file under its final name beneath a visible status marker, and its ASC MHL history tolerates a proven Finder `.DS_Store` in the history directory and is claimed the same way with a `0001_BitMatch_DIRECT_` manifest that Check requires the status record for. Measured against a macOS SMB share with the mounted-filesystem matrix; other network filesystems are unmeasured and keep the link path as before, failing closed if the link is refused. Two things to know: a share is only as durable as its server's own flush, and a verified read-back proves the server returned the bytes, not that they reached its disks. BitMatch 0.2.14 and earlier do not know the `DIRECT` manifest name: their Check refuses such a history, or, if its status record is missing, reads it as an ordinary one.

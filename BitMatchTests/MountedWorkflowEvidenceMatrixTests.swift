@@ -133,7 +133,7 @@ final class MountedWorkflowEvidenceMatrixTests: XCTestCase {
                 XCTAssertEqual(scan.cards.count, 1, key)
                 let master = try await SharedReportGenerationService().generateMasterReport(transfers: scan.cards, configuration: .default())
                 XCTAssertEqual(master.reportData.summary.totalTransfers, 1, key)
-                XCTAssertEqual(master.reportData.summary.totalFiles, original.count, key)
+                XCTAssertEqual(master.reportData.summary.totalFiles, selectedCount, key)
                 let masterText = try pdfText(master.pdfData)
                 XCTAssertTrue(masterText.contains("MASTER TRANSFER REPORT"), key)
                 XCTAssertFalse(masterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, key)

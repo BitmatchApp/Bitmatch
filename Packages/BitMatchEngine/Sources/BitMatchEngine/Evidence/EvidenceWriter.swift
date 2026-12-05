@@ -127,6 +127,28 @@ final class PinnedReportFile {
         } catch { throw ActionFailed(path: url.path, action: "withdrawn", underlying: error) }
     }
 
+    /// Publish to an exclusive file claim when a FAT volume refuses exclusive
+    /// rename. Keep the staged original as recovery proof until publication settles.
+    func publish(to destination: URL) throws {
+        do {
+            try rename(to: destination)
+        } catch let error as ActionFailed {
+            guard permitsExclusiveCopy(after: error) else { throw error }
+            try copyExclusively(to: destination)
+        }
+    }
+
+    private func permitsExclusiveCopy(after error: ActionFailed) -> Bool {
+        let underlying = error.underlying as NSError
+        guard underlying.domain == NSPOSIXErrorDomain, underlying.code == Int(ENOTSUP) else { return false }
+        var filesystem = statfs()
+        guard statfs(url.path, &filesystem) == 0 else { return false }
+        let type = withUnsafeBytes(of: filesystem.f_fstypename) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return DirectPublicationFilesystems.fatFamily.contains(type)
+    }
+
     /// Move a pinned report to a unique hidden name without replacing an occupant.
     /// Return the actual name so recovery never has to guess which suffix won.
     func withdraw(recordID: UUID) throws -> URL {
@@ -139,11 +161,97 @@ final class PinnedReportFile {
                 return destination
             } catch let error as ActionFailed {
                 let underlying = error.underlying as NSError
+                if permitsExclusiveCopy(after: error) {
+                    do {
+                        try copyExclusively(to: destination)
+                        let hidden = try PinnedReportFile(url: destination)
+                        guard hidden.size == size, hidden.sha256 == sha256 else {
+                            throw IdentityChanged(path: destination.path)
+                        }
+                        try remove(beforeAction: { try hidden.requireUnchanged() })
+                        return destination
+                    } catch let collision as NSError where collision.domain == NSPOSIXErrorDomain && collision.code == Int(EEXIST) {
+                        continue
+                    } catch {
+                        throw ActionFailed(path: url.path, action: "withdrawn", underlying: error)
+                    }
+                }
                 guard underlying.domain == NSPOSIXErrorDomain, underlying.code == Int(EEXIST) else { throw error }
             }
         }
         throw ActionFailed(path: url.path, action: "withdrawn", underlying:
             FileOperationError.unsafeOperation("No free hidden report name was found"))
+    }
+
+    /// Write only through the descriptor created by O_EXCL. A competing
+    /// destination, including a symlink, is never opened for writing.
+    private func copyExclusively(to destination: URL) throws {
+        try requireUnchanged()
+        let source = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard source >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(source) }
+        var sourceInfo = stat()
+        guard fstat(source, &sourceInfo) == 0, Self.same(identity, sourceInfo) else {
+            throw IdentityChanged(path: url.path)
+        }
+        let target = open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard target >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(target) }
+        var writtenHash = SHA256()
+        do {
+            try writeCopy(from: source, to: target, at: destination, writtenHash: &writtenHash)
+        } catch {
+            // Clean up only the still-named file we opened exclusively. If it
+            // changed, keep the staged proof and let recovery report it.
+            do {
+                var owned = stat()
+                guard fstat(target, &owned) == 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                let partial = try PinnedReportFile(url: destination)
+                let expected = writtenHash.finalize().map { String(format: "%02x", $0) }.joined()
+                guard Self.same(owned, partial.identity), partial.sha256 == expected else {
+                    throw IdentityChanged(path: destination.path)
+                }
+                try partial.remove()
+            } catch {
+                throw ReportExportError.unsettledReports(error.localizedDescription, [destination.path])
+            }
+            throw error
+        }
+    }
+
+    private func writeCopy(from source: Int32, to target: Int32, at destination: URL, writtenHash: inout SHA256) throws {
+        var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        while true {
+            let count = Darwin.read(source, &buffer, buffer.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            if count == 0 { break }
+            var offset = 0
+            while offset < count {
+                let written = buffer.withUnsafeBytes { bytes in
+                    Darwin.write(target, bytes.baseAddress!.advanced(by: offset), count - offset)
+                }
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                guard written > 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)) }
+                writtenHash.update(data: Data(buffer[offset..<(offset + written)]))
+                offset += written
+            }
+        }
+        guard fsync(target) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        try requireUnchanged()
+        let copy = try PinnedReportFile(url: destination)
+        var owned = stat()
+        guard fstat(target, &owned) == 0, Self.same(owned, copy.identity),
+              copy.size == size, copy.sha256 == sha256 else {
+            throw IdentityChanged(path: destination.path)
+        }
     }
 
     func replace(with source: URL, beforeAction: () throws -> Void = {}) throws {
@@ -829,7 +937,7 @@ public enum EvidenceWriter: Sendable {
                     catch let error as PinnedReportFile.ActionFailed { throw error }
                     catch { throw ReportReplacementOwnershipError(path: url.path) }
                 } else {
-                    do { try source.rename(to: url) }
+                    do { try source.publish(to: url) }
                     catch let error as PinnedReportFile.ActionFailed {
                         let underlying = error.underlying as NSError
                         var occupant = stat()
@@ -837,6 +945,10 @@ public enum EvidenceWriter: Sendable {
                             throw ReportPublicationCollision(path: url.path)
                         }
                         throw error
+                    }
+                    catch let unsettled as ReportExportError { throw unsettled }
+                    catch let collision as NSError where collision.domain == NSPOSIXErrorDomain && collision.code == Int(EEXIST) {
+                        throw ReportPublicationCollision(path: url.path)
                     }
                     catch let identityChanged as PinnedReportFile.IdentityChanged { stagedSourceChanged = true; throw identityChanged }
                 }
@@ -903,7 +1015,7 @@ public enum EvidenceWriter: Sendable {
                         }
                         // Never overwrite a file that arrived after withdrawal.
                         do {
-                            try saved.rename(to: url)
+                            try saved.publish(to: url)
                         } catch {
                             if let current = try? reportFact(url, publicURL: url).sha256,
                                current == previousFacts[url.path]?.sha256 {
@@ -922,6 +1034,10 @@ public enum EvidenceWriter: Sendable {
                     cleanupErrors.append("\(url.path): \(error.localizedDescription)")
                     pendingPaths.append(url.path)
                 }
+            }
+            if let unsettled = originalError as? ReportExportError, !unsettled.pendingWithdrawalPaths.isEmpty {
+                pendingPaths += unsettled.pendingWithdrawalPaths
+                cleanupErrors.append("publication cleanup is pending")
             }
             if stagedSourceChanged {
                 cleanupErrors.append("staged report changed and was left in place at \(stagingDirectory.path)")
