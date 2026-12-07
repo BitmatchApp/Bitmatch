@@ -21,7 +21,7 @@ require_execution() {
     python3 - "$1" "$2" <<'PY'
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text()
-rows = re.findall(r'Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures', text)
+rows = re.findall(r'Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?', text)
 if not rows:
     raise SystemExit("No XCTest execution summary: " + sys.argv[1])
 count, skipped, failures = rows[-1]
@@ -40,11 +40,11 @@ for item in 'apfs:APFS:apfs' 'apfsx:Case-sensitive APFS:apfs' 'hfs:JHFS+:hfs' 'e
     ACTIVE="$PAIR/$name"
     touch "$ACTIVE/.bitmatch-recovery-owned"
     mkdir "$ACTIVE/readonly-target"
-    BITMATCH_RECOVERY_MOUNT="$ACTIVE" BITMATCH_RECOVERY_TYPE="$expected" \
+    BITMATCH_RECOVERY_MOUNT="$ACTIVE" BITMATCH_RECOVERY_TYPE="$expected" BITMATCH_RECOVERY_KEEP_PARTIAL=1 \
         swift test --skip-build --package-path "$ROOT/Packages/BitMatchEngine" --scratch-path "$BUILD_DIR" --jobs 4 \
         --filter MountedDriveRecoveryMatrixTests --skip 'testReadOnlyMountedDestination|testDetachedDestination' \
         > "$LOG_DIR/$name-recovery.log" 2>&1 || failed=1
-    require_execution "$LOG_DIR/$name-recovery.log" 10 || failed=1
+    require_execution "$LOG_DIR/$name-recovery.log" 11 || failed=1
     BITMATCH_RECOVERY_MOUNT="$ACTIVE" BITMATCH_RECOVERY_TYPE="$expected" BITMATCH_RECOVERY_DETACH=1 \
         swift test --skip-build --package-path "$ROOT/Packages/BitMatchEngine" --scratch-path "$BUILD_DIR" --jobs 4 \
         --filter MountedDriveRecoveryMatrixTests/testDetachedDestinationAfterPreflightFailsWithoutWritingMountpoint \
@@ -55,6 +55,16 @@ for item in 'apfs:APFS:apfs' 'apfsx:Case-sensitive APFS:apfs' 'hfs:JHFS+:hfs' 'e
         hdiutil detach -quiet "$ACTIVE"
     fi
     hdiutil attach -quiet -readonly -nobrowse -mountpoint "$ACTIVE" "$PAIR/$name.sparseimage" >> "$LOG_DIR/$name-image.log" 2>&1
+    # A clip that filled a FAT volume must have the same length after a
+    # remount as the engine saw before it: the driver can show a size it
+    # never stored (measured with a failed pwrite on exFAT).
+    if [[ -f "$ACTIVE/kept-partial.size" ]]; then
+        seen=$(cat "$ACTIVE/kept-partial.size"); stored=$(stat -f %z "$ACTIVE/kept-partial.bin")
+        echo "RECOVERY_REMOUNT $name partial seen=$seen stored=$stored" | tee -a "$LOG_DIR/$name-image.log"
+        [[ "$seen" == "$stored" ]] || failed=1
+    elif [[ "$expected" == exfat || "$expected" == msdos ]]; then
+        echo "RECOVERY_REMOUNT $name kept no partial clip" >&2; failed=1
+    fi
     BITMATCH_RECOVERY_MOUNT="$ACTIVE" BITMATCH_RECOVERY_TYPE="$expected" BITMATCH_RECOVERY_READ_ONLY=1 \
         swift test --skip-build --package-path "$ROOT/Packages/BitMatchEngine" --scratch-path "$BUILD_DIR" --jobs 4 \
         --filter MountedDriveRecoveryMatrixTests/testReadOnlyMountedDestinationCannotProduceVerifiedCopy \
