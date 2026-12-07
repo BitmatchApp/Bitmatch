@@ -426,7 +426,13 @@ struct TransferQueueSection: View {
     /// A paused card is settled for the user even while its journal record is
     /// still `.running`: it can be reviewed, skipped or removed.
     private func isLive(_ row: QueueSessionRow) -> Bool {
-        row.isRunning && coordinator.queuePresentation.pausedCardID != row.id
+        row.isRunning && !isPaused(row)
+    }
+
+    /// A displayed row is already in the queue presentation. Reading the
+    /// paused record ID here avoids rebuilding every row for each row's actions.
+    private func isPaused(_ row: QueueSessionRow) -> Bool {
+        coordinator.queuePausedRecordID == row.id
     }
 
     private func primary(for row: QueueSessionRow) -> RowPrimary? {
@@ -508,7 +514,7 @@ struct TransferQueueSection: View {
 
     @ViewBuilder
     private func rowMenuItems(_ row: QueueSessionRow) -> some View {
-        if coordinator.queuePresentation.pausedCardID == row.id {
+        if isPaused(row) {
             Button("Skip and continue") { coordinator.skipPausedCardAndContinue(row.id) }
         }
         if row.isEditable {
@@ -534,7 +540,7 @@ struct TransferQueueSection: View {
         if let kind = primary(for: row) {
             Button(primaryName(kind)) { runPrimary(kind, for: row) }
         }
-        if coordinator.queuePresentation.pausedCardID == row.id {
+        if isPaused(row) {
             Button("Skip and continue") { coordinator.skipPausedCardAndContinue(row.id) }
         }
         if !isLive(row) && !row.isEditable {
@@ -989,7 +995,7 @@ struct TransferQueueSection: View {
     }
 
     private func removeFromList(_ row: QueueSessionRow) {
-        if coordinator.queuePresentation.pausedCardID == row.id { removePausedCard(row.id) }
+        if isPaused(row) { removePausedCard(row.id) }
         else if row.isFinished { removeFinished(row.id) }
         else if row.isEditable { remove(row.id) }
     }

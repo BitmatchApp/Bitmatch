@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.17] - 2026-12-06
+
+- Improved transfer queue responsiveness while a copy is in progress, especially when the queue contains many cards. Row controls no longer repeatedly rebuild the full queue to check which card is paused. This addresses a performance problem found while investigating GitHub issue #98.
+
 ## [0.2.16] - 2026-12-05
 
 - Fixed a failure saving or withdrawing transfer reports on exFAT and FAT backups that do not support exclusive rename (GitHub issue #97).

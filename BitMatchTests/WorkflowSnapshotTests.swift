@@ -92,6 +92,99 @@ final class WorkflowSnapshotTests: XCTestCase {
         running.endRunning()
     }
 
+    /// Opt-in live layout probe for issue #98. Uses the normal Mac workbench
+    /// and queue, with synthetic progress and scratch journal records.
+    func testProbeActiveQueueLayout() async throws {
+        guard ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_LAYOUT_PROBE"] == "1" else {
+            throw XCTSkip("Set BITMATCH_ISSUE98_LAYOUT_PROBE=1 to measure live queue layout")
+        }
+        let previousFrame = UserDefaults.standard.object(forKey: "BitMatch.windowFrame")
+        defer { UserDefaults.standard.set(previousFrame, forKey: "BitMatch.windowFrame") }
+        let clock = ContinuousClock()
+        for rowCount in [1, 8, 9, 29] {
+            let fixture = try SnapshotFixture()
+            defer { fixture.restoreGlobalPreferences() }
+            try fixture.seedActiveQueue(rowCount: rowCount)
+            defer { fixture.endRunning() }
+            for width in [580.0, 820.0, 1_100.0] {
+                let frame = CGRect(x: 0, y: 0, width: width, height: 680)
+                let window = NSWindow(contentRect: frame, styleMask: [.titled, .resizable],
+                    backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                let host = NSHostingView(rootView: ContentView(environment: fixture.environment))
+                window.contentView = host
+                defer { window.orderOut(nil); window.close() }
+                window.orderFront(nil)
+                try await Task.sleep(for: .milliseconds(250))
+                var intervals: [Double] = []
+                var layoutIntervals: [Double] = []
+                for tick in 0..<30 {
+                    let started = clock.now
+                    fixture.sharedCoordinator.progress = OperationProgress(
+                        overallProgress: Double(tick + 1) / 32,
+                        currentFile: tick.isMultiple(of: 2)
+                            ? "DCIM/clip.mov"
+                            : "AUX/REEL_2026_12_06_SEQUENCE_012/CLIP_042_CAMERA_A.MXF",
+                        filesProcessed: tick, totalFiles: 32,
+                        currentStage: .copying, speed: Double(60_000_000 + tick * 100_000))
+                    window.layoutIfNeeded()
+                    host.layoutSubtreeIfNeeded()
+                    let layout = started.duration(to: clock.now).components
+                    layoutIntervals.append(Double(layout.seconds) * 1_000 + Double(layout.attoseconds) / 1e15)
+                    try await Task.sleep(for: .milliseconds(40))
+                    let elapsed = started.duration(to: clock.now).components
+                    intervals.append(Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15)
+                }
+                let ordered = intervals.sorted()
+                let longestTick = try XCTUnwrap(ordered.last)
+                let longestLayout = try XCTUnwrap(layoutIntervals.max())
+                print("ISSUE98 rows=\(rowCount) width=\(Int(host.bounds.width)) samples=\(ordered.count) median_ms=\(ordered[ordered.count / 2]) max_ms=\(longestTick) max_sync_layout_ms=\(longestLayout)")
+            }
+        }
+    }
+
+    /// Exercise the width breakpoints while the live row changes phase.
+    func testProbeActiveQueueResizeAndPhaseChange() async throws {
+        guard ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_LAYOUT_PROBE"] == "1" else {
+            throw XCTSkip("Set BITMATCH_ISSUE98_LAYOUT_PROBE=1 to measure live queue layout")
+        }
+        let previousFrame = UserDefaults.standard.object(forKey: "BitMatch.windowFrame")
+        defer { UserDefaults.standard.set(previousFrame, forKey: "BitMatch.windowFrame") }
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedActiveQueue(rowCount: 29)
+        defer { fixture.endRunning() }
+        fixture.sharedCoordinator.sourceURL = nil
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 820, height: 680),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ContentView(environment: fixture.environment))
+        window.contentView = host
+        defer { window.orderOut(nil); window.close() }
+        window.orderFront(nil)
+        try await Task.sleep(for: .milliseconds(250))
+        let clock = ContinuousClock()
+        var longest = Duration.zero
+        let widths: [CGFloat] = [580, 820, 1_100]
+        let stages: [ProgressStage] = [.copying, .verifying, .generating]
+        for (index, stage) in stages.enumerated() {
+            for tick in 0..<10 {
+                let start = clock.now
+                window.setContentSize(CGSize(width: widths[tick % widths.count], height: 680))
+                fixture.sharedCoordinator.progress = OperationProgress(
+                    overallProgress: Double(index * 10 + tick + 1) / 32,
+                    currentFile: "ROLL_029/Camera_A_2026_12_06_Clip_\(tick).mxf",
+                    filesProcessed: index * 10 + tick, totalFiles: 32,
+                    currentStage: stage, speed: 80_000_000)
+                window.layoutIfNeeded()
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(40))
+                longest = max(longest, start.duration(to: clock.now))
+            }
+        }
+        print("ISSUE98 resize_and_phase rows=29 samples=30 max_interval=\(longest)")
+    }
+
     func testCaptureHistorySearchStates() throws {
         try requireCaptureConfiguration()
         for width in [580.0, 1_100.0] {
@@ -567,6 +660,32 @@ private final class SnapshotFixture {
             perDestinationTotals: [1, 1],
             perDestinationCompleted: [0, 0]
         )
+    }
+
+    func seedActiveQueue(rowCount: Int) throws {
+        seedSetup()
+        for index in 1..<rowCount {
+            let card = root.appendingPathComponent("Roll \(index) – Camera A")
+            try FileManager.default.createDirectory(at: card, withIntermediateDirectories: false)
+            try Data("clip".utf8).write(to: card.appendingPathComponent("clip.mov"))
+            let id = try sharedCoordinator.enqueue(source: card, destinations: [backup, secondBackup],
+                verificationMode: .standard)
+            if index.isMultiple(of: 2) {
+                try journal.markRunning(id: id)
+                try journal.recordPlan(id: id, fileCounts: [1, 1], selectedSourceBytes: 4)
+                let results = [backup, secondBackup].map { destination in
+                    ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText,
+                        size: 4, checksum: "synthetic-digest", destination: destination.lastPathComponent,
+                        destinationPath: destination.appendingPathComponent(card.lastPathComponent)
+                            .appendingPathComponent("clip.mov").path)
+                }
+                try journal.finish(id: id, results: results, summary: "Copied and verified", hadIssues: false)
+            }
+        }
+        try seedRunning()
+        let rows = sharedCoordinator.queuePresentation.rows
+        XCTAssertEqual(rows.count, rowCount)
+        XCTAssertEqual(rows.filter(\.isRunning).count, 1)
     }
 
     func endRunning() {
