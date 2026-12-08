@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><img src="https://img.shields.io/github/v/release/BitmatchApp/Bitmatch?label=download&color=2ea44f" alt="Download the latest release"></a>
   <img src="https://img.shields.io/badge/macOS-15.5%2B-blue" alt="macOS 15.5 or newer">
-  <a href="https://testflight.apple.com/join/eYvCADyn"><img src="https://img.shields.io/badge/iPadOS%20%26%20iOS-TestFlight%20beta-blue" alt="iPad and iPhone: TestFlight beta"></a>
+  <a href="https://testflight.apple.com/join/eYvCADyn"><img src="https://img.shields.io/badge/iPadOS%20%26%20iOS-TestFlight%20alpha-blue" alt="iPad and iPhone: TestFlight alpha"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
@@ -41,7 +41,7 @@ brew install --cask bitmatchapp/tap/bitmatch
 ```
 Supports Apple Silicon and Intel Macs.
 
-Requires **macOS 15.5 or newer**. For iPad and iPhone, join the [TestFlight beta](https://testflight.apple.com/join/eYvCADyn); it requires **iPadOS/iOS 18.5 or newer**. This is an early build: test with dummy footage or cards you have already backed up before using it on a shoot.
+Requires **macOS 15.5 or newer**. For iPad and iPhone, join the [TestFlight alpha](https://testflight.apple.com/join/eYvCADyn); it requires **iPadOS/iOS 18.5 or newer**. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot.
 
 ## How It Works
 
