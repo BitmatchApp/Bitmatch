@@ -65,6 +65,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
                 ? hardLinkSupport(directoryFD: destinationFD) : nil
             let direct = publishesDirectly(
                 fileSystem: fileSystem, hardLinkSupport: hardLinks, forced: forceDirectFinalPublication)
+            SharedLogger.destinationFileSystem(fileSystem, publishesDirectly: direct)
             if direct, !forceDirectFinalPublication {
                 SharedLogger.destinationPublishesDirectly(fileSystem, path: destination.path)
             }
