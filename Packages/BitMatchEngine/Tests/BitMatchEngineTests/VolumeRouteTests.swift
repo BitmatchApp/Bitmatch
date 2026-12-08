@@ -37,6 +37,19 @@ import Testing
         #expect(VolumeRoute.route(path: ["/", "elsewhere"], volumeRoot: root, volumeName: "WheeData") == nil)
     }
 
+    @Test func aRecordedNameIsUsedWhenTheVolumeCannotBeRead() {
+        // No such volume exists here, so only the recorded name can answer.
+        let gone = URL(fileURLWithPath: "/private/var/nowhere/\(UUID().uuidString)", isDirectory: true)
+        defer { VolumeRoute.forget(gone) }
+        #expect(VolumeRoute.cardName(for: gone) == gone.lastPathComponent)
+        VolumeRoute.adopt("A001", for: gone)
+        #expect(VolumeRoute.cardName(for: gone) == "A001")
+        // A folder with a real name is never renamed by a record.
+        let named = URL(fileURLWithPath: "/private/var/nowhere/A002", isDirectory: true)
+        VolumeRoute.adopt("A001", for: named)
+        #expect(VolumeRoute.cardName(for: named) == "A002")
+    }
+
     @Test func aRealFolderOnThisMacKeepsItsOwnName() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("A001-\(UUID().uuidString.prefix(6))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

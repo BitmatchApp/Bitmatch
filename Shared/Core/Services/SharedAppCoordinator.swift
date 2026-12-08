@@ -2111,8 +2111,11 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     var hasUnresolvedQueueRecords: Bool {
+        // A problem the person has opened is no longer holding the queue:
+        // the bar says "Review, skip, or remove", and review must count.
         guard let pausedID = queuePausedRecordID,
-              !skippedQueueAttentionIDs.contains(pausedID) else { return false }
+              !skippedQueueAttentionIDs.contains(pausedID),
+              !reviewedQueueAttentionIDs.contains(pausedID) else { return false }
         return transferJournal.records.contains {
             $0.id == pausedID && Self.isQueueProblem($0, in: transferJournal.records)
         }

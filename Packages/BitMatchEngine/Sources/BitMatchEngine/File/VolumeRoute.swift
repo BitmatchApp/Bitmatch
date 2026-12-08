@@ -55,6 +55,22 @@ public enum VolumeRoute {
         return name
     }
 
+    /// Restores a name a transfer record carries. A recorded name wins over
+    /// whatever the cache held: the record is what a retry must agree with.
+    public static func adopt(_ name: String, for url: URL) {
+        guard isIdentifier(url.lastPathComponent), !name.isEmpty else { return }
+        remember(name, for: url.standardizedFileURL.path)
+    }
+
+    static func forget(_ url: URL) {
+        let key = url.standardizedFileURL.path
+        names.withLock { cache in
+            if cache == nil { cache = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:] }
+            guard cache?.removeValue(forKey: key) != nil else { return }
+            UserDefaults.standard.set(cache, forKey: defaultsKey)
+        }
+    }
+
     static func cardName(lastComponent: String, volumeName: String?, atVolumeRoot: Bool) -> String {
         guard atVolumeRoot, isIdentifier(lastComponent),
               let raw = volumeName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty

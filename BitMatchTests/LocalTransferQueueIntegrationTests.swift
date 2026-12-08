@@ -2202,6 +2202,12 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertFalse(relaunched.queueRunCommandEnabled)
         XCTAssertEqual(relaunched.queuePresentation.rows.map(\.id), [failedID])
 
+        // Opening the problem counts as dealing with it: the card stays in
+        // the list as failed, but it no longer holds Start.
+        relaunched.markQueueTransferReviewed(failedID)
+        XCTAssertFalse(relaunched.hasUnresolvedQueueRecords)
+        XCTAssertEqual(relaunched.queuePausedRecordID, failedID)
+
         relaunched.skipPausedCardAndContinue(failedID)
         XCTAssertNil(relaunched.queuePausedRecordID)
         XCTAssertFalse(relaunched.hasUnresolvedQueueRecords)

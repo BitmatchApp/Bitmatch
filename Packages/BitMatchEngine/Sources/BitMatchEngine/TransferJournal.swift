@@ -25,6 +25,10 @@ public struct LocalTransferResource: Codable, Sendable {
     /// `resourceID` does not. Recorded only on macOS for local, non-cloud
     /// folders with a birth time; nil otherwise and in older records.
     public let fileID: UInt64?
+    /// The card's name where the folder name is only an identifier (a card
+    /// chosen at its root on iOS); nil when the folder name is the name. The
+    /// record is where this name lives: `VolumeRoute` only caches it.
+    public let displayName: String?
 
     public init(url: URL) throws {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -34,6 +38,8 @@ public struct LocalTransferResource: Codable, Sendable {
         let values = try current.resourceValues(forKeys: Self.identityKeys)
         guard values.isDirectory == true else { throw LocalTransferJournalError.unavailable(url.lastPathComponent) }
         self.url = url
+        let name = VolumeRoute.cardName(for: url)
+        displayName = name == url.lastPathComponent ? nil : name
         volumeID = Self.volumeIdentity(values)
         resourceID = values.fileResourceIdentifier.map { String(describing: $0) }
         creationDate = values.creationDate
@@ -304,7 +310,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     /// Roots used to associate saved rows with this attempt’s backups.
     public var resultDestinationURLs: [URL] { runDestinationURLs ?? destinations.map(\.url) }
 
-    public var title: String { VolumeRoute.cardName(for: source.url) }
+    public var title: String { source.displayName ?? VolumeRoute.cardName(for: source.url) }
     public var canRetry: Bool { state.canRetry && projectID == nil }
 
     public init(id: UUID, createdAt: Date, source: LocalTransferResource, destinations: [LocalTransferResource],
@@ -529,6 +535,11 @@ public final class TransferJournal: Sendable {
                 let decoder = JSONDecoder()
                 decoder.userInfo[JournalDecodingMigrations.userInfoKey] = migrations
                 var recovered = try decoder.decode([LocalTransferRecord].self, from: Data(contentsOf: fileURL))
+                // A retry files under the name its first attempt recorded,
+                // whatever has happened to the name cache since.
+                for record in recovered {
+                    if let name = record.source.displayName { VolumeRoute.adopt(name, for: record.source.url) }
+                }
                 let markerNames = try FileManager.default.contentsOfDirectory(atPath: fileURL.deletingLastPathComponent().path)
                 let markerIDs = Set(markerNames.compactMap { name -> UUID? in
                     guard name.hasPrefix(markerPrefix) else { return nil }
