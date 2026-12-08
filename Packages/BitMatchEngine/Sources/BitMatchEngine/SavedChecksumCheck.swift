@@ -860,7 +860,9 @@ public struct SavedChecksumCheck: Sendable {
             // unsupported evidence, never skipped: a record hidden inside an
             // element the parser does not understand must not leave the rest
             // of the manifest looking intact.
-            if stack.count == 2, !["creatorinfo", "processinfo", "hashes"].contains(name) {
+            // A root `metadata` element is the schema's slot for a writer's own
+            // notes. It holds no file records, so it is read past.
+            if stack.count == 2, !["creatorinfo", "processinfo", "hashes", "metadata"].contains(name) {
                 unsupportedStructure = true; return
             }
             if stack.count == 3, stack[1] == "hashes", name != "hash", name != "directoryhash" {

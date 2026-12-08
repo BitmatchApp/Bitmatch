@@ -409,6 +409,18 @@ struct EvidenceCompatibilityTests {
         await #expect(throws: (any Error).self) { _ = try await checker.discover(under: root) }
     }
 
+    /// A root metadata element is schema-valid and other writers emit it. It
+    /// is read past; a digest inside it is never file evidence.
+    @Test func rootMetadataIsReadPastWithoutBecomingEvidence() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("A", path: "a.txt", root: root)
+        let extra = "<metadata><v:seal xmlns:v=\"urn:example:vendor\" host=\"x\"><v:md5>" + md5("B") + "</v:md5></v:seal></metadata>"
+        try write(xml().replacingOccurrences(of: "</hashlist>", with: extra + "</hashlist>"), path: "ascmhl/0001_a_2026-10-01_000000Z.mhl", root: root)
+        let discovery = try await checker.discover(under: root)
+        #expect(discovery.expectedFiles.keys.sorted() == ["a.txt"])
+    }
+
     /// Plant: infer verified from result counts when the format does not establish it.
     @Test(arguments: ["current", "legacy-no-method", "future-fields", "quick", "unsafe", "unknown-method", "unknown-algorithm", "truncated"])
     func reportFormatCorpus(name: String) throws {
