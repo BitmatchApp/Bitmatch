@@ -238,7 +238,11 @@ struct SetupLocationsView: View {
     }
 
     private var sourcePickerButton: some View {
-        Button { isSourcePickerPresented = true } label: {
+        // With nothing connected to list, the popover would only hold the
+        // folder button: a second tap for nothing. Open the picker directly.
+        Button {
+            if connectedSources.isEmpty { actions.pickSource() } else { isSourcePickerPresented = true }
+        } label: {
             HStack(spacing: 9) {
                 if !dynamicTypeSize.isAccessibilitySize {
                     Image(systemName: sourceIconName)
@@ -504,7 +508,13 @@ struct SetupLocationsView: View {
     }
 
     private var addDestinationButton: some View {
-        Button { isDestinationPickerPresented = true } label: {
+        Button {
+            if connectedDestinations.contains(where: { $0.kind != .card }) {
+                isDestinationPickerPresented = true
+            } else {
+                actions.pickBackups()
+            }
+        } label: {
             Label("Add a backup…", systemImage: "plus")
                 .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)

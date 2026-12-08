@@ -304,7 +304,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     /// Roots used to associate saved rows with this attempt’s backups.
     public var resultDestinationURLs: [URL] { runDestinationURLs ?? destinations.map(\.url) }
 
-    public var title: String { source.url.lastPathComponent }
+    public var title: String { VolumeRoute.cardName(for: source.url) }
     public var canRetry: Bool { state.canRetry && projectID == nil }
 
     public init(id: UUID, createdAt: Date, source: LocalTransferResource, destinations: [LocalTransferResource],

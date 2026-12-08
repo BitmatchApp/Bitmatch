@@ -1,0 +1,47 @@
+import Foundation
+import Testing
+@testable import BitMatchEngine
+
+@Suite struct VolumeRouteTests {
+    private let identifier = "4ABA3EE4-B74A-39CC-8136-12057503F4F4"
+
+    @Test func anIdentifierNamedVolumeRootTakesTheVolumeName() {
+        #expect(VolumeRoute.cardName(lastComponent: identifier, volumeName: "A001", atVolumeRoot: true) == "A001")
+    }
+
+    @Test func aNamedFolderKeepsItsOwnName() {
+        #expect(VolumeRoute.cardName(lastComponent: "A001 1", volumeName: "A001", atVolumeRoot: true) == "A001 1")
+        #expect(VolumeRoute.cardName(lastComponent: "DCIM", volumeName: "A001", atVolumeRoot: false) == "DCIM")
+    }
+
+    @Test func anIdentifierNamedFolderBelowTheRootKeepsItsName() {
+        #expect(VolumeRoute.cardName(lastComponent: identifier, volumeName: "A001", atVolumeRoot: false) == identifier)
+    }
+
+    @Test func aMissingOrUnusableVolumeNameFallsBackToTheFolderName() {
+        #expect(VolumeRoute.cardName(lastComponent: identifier, volumeName: nil, atVolumeRoot: true) == identifier)
+        #expect(VolumeRoute.cardName(lastComponent: identifier, volumeName: "  ", atVolumeRoot: true) == identifier)
+    }
+
+    @Test func aVolumeNameCannotEscapeTheBackupFolder() {
+        let name = VolumeRoute.cardName(lastComponent: identifier, volumeName: "../A/B", atVolumeRoot: true)
+        #expect(!name.contains("/"))
+        #expect(name != "..")
+    }
+
+    @Test func theRouteListsEveryFolderBelowTheVolumeRoot() {
+        let root = ["/", "private", "var", "LiveFiles", identifier]
+        let route = VolumeRoute.route(path: root + ["Tests", "Tests"], volumeRoot: root, volumeName: "WheeData")
+        #expect(route == VolumeRoute.Route(volumeName: "WheeData", folders: ["Tests", "Tests"]))
+        #expect(VolumeRoute.route(path: root, volumeRoot: root, volumeName: "WheeData")?.folders == [])
+        #expect(VolumeRoute.route(path: ["/", "elsewhere"], volumeRoot: root, volumeName: "WheeData") == nil)
+    }
+
+    @Test func aRealFolderOnThisMacKeepsItsOwnName() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("A001-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(VolumeRoute.cardName(for: folder) == folder.lastPathComponent)
+        #expect(VolumeRoute.route(for: folder)?.folders.last == folder.lastPathComponent)
+    }
+}

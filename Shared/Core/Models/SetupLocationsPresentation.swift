@@ -150,7 +150,7 @@ struct SetupLocationsPresentation: Equatable {
     ) -> Self {
         let source = sourceURL.map { url in
             Source(
-                title: url.lastPathComponent,
+                title: VolumeRoute.cardName(for: url),
                 path: url.path,
                 detail: connectedSourceDetail
                     ?? sourceDetail(fileCount: sourceFileCount, bytes: omitsSourceSize ? nil : sourceBytes,
@@ -254,9 +254,19 @@ struct SetupLocationsPresentation: Equatable {
             guard route.count > 1 else { return nil }
             return route.joined(separator: " › ")
         }
+        // Off /Volumes (an iOS drive) the path says nothing readable about
+        // the drive, so ask the volume for every folder below its root: two
+        // nested folders with one name must not read as one.
+        if let route = VolumeRoute.route(for: url) {
+            return folderPath(driveName: driveName, folders: route.folders)
+        }
         let folder = url.lastPathComponent
         guard !folder.isEmpty, folder != driveName else { return nil }
         return "\(driveName) › \(folder)"
+    }
+
+    static func folderPath(driveName: String, folders: [String]) -> String? {
+        folders.isEmpty ? nil : ([driveName] + folders).joined(separator: " › ")
     }
 }
 

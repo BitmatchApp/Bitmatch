@@ -1,6 +1,7 @@
 // App/ContentView.swift - the Mac window
 import SwiftUI
 import AppKit
+import BitMatchEngine
 
 /// What the window-fit shell remembers between height changes.
 private struct WindowFitTracker {
@@ -372,7 +373,7 @@ struct MacMainView: View {
 
     private func composerSummary(for source: URL) -> String {
         let destinations = coordinator.destinationURLs.map(\.lastPathComponent).joined(separator: " + ")
-        return "\(source.lastPathComponent) → \(destinations) · \(coordinator.verificationMode.rawValue)"
+        return "\(VolumeRoute.cardName(for: source)) → \(destinations) · \(coordinator.verificationMode.rawValue)"
     }
 
     private func composerSourceChanged(from old: URL?, to new: URL?) {

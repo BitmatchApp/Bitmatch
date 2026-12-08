@@ -290,7 +290,7 @@ final class PhotographerJobViewModel: ObservableObject {
         try prepareCard(
             photographerName: photographerName,
             cameraName: cameraName,
-            sourceDisplayName: sourceURL.lastPathComponent,
+            sourceDisplayName: VolumeRoute.cardName(for: sourceURL),
             analysis: analysis
         )
         preparedSourcePath = standardizedPath(sourceURL)

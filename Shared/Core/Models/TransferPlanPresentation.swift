@@ -93,7 +93,7 @@ struct TransferPlanPresentation: Equatable {
         )
 
         return Self(
-            sourceTitle: sourceURL?.lastPathComponent ?? "Choose card",
+            sourceTitle: sourceURL.map(VolumeRoute.cardName(for:)) ?? "Choose card",
             sourceDetail: sourceDetail(for: sourceInfo, isAnalyzing: isAnalyzing),
             destinationTitles: destinationURLs.map(\.lastPathComponent),
             destinationDetail: destinationDetail(for: destinationURLs.count),

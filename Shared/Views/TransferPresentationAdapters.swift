@@ -12,7 +12,7 @@ extension TransferProgressPresentation {
             progress: coordinator.progress,
             ioProgress: coordinator.liveProgress.ioProgress,
             minimumRateUptime: coordinator.liveProgress.rateFloorUptime,
-            sourceName: coordinator.presentedSourceURL?.lastPathComponent,
+            sourceName: coordinator.presentedSourceURL.map(VolumeRoute.cardName(for:)),
             destinations: coordinator.presentedDestinationURLs,
             destinationNames: coordinator.presentedDestinationNames,
             speed: smoothing.formattedAverageDataRate,
@@ -88,7 +88,7 @@ extension TransferOutcomePresentation {
             verificationMode: record?.verificationMode,
             canRetry: isFinished && record?.canRetry == true,
             canExport: isFinished,
-            sourceName: record?.title ?? coordinator.sourceURL?.lastPathComponent ?? "",
+            sourceName: record?.title ?? coordinator.sourceURL.map(VolumeRoute.cardName(for:)) ?? "",
             completionReason: journalWriteFailed
                 ? "Could not save transfer results. Keep the source and review History."
                 : priorSourceFault && thisBackupVerified

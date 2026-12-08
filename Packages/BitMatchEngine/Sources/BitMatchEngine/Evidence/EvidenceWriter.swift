@@ -1354,7 +1354,7 @@ public enum EvidenceWriter: Sendable {
         }
         let sourceInfo = EnhancedJSONReport<Project>.SourceInfo(
             path: sourceURL?.path ?? "—",
-            name: sourceURL?.lastPathComponent ?? "—",
+            name: sourceURL.map(VolumeRoute.cardName(for:)) ?? "—",
             totalSize: sourceBytes,
             fileCount: sourceRows.count,
             cameraDetected: nil, // Could be detected if needed
