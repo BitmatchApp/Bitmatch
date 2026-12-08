@@ -145,9 +145,11 @@ struct CoordinatorSetupScreen<Locations: View, Problems: View, ProjectSetup: Vie
             problems: { problems },
             projectSetup: { projectSetup },
             labelContent: {
-                labelContent
-                Divider()
+                // Transfer details first: it is opened far more often than
+                // the camera label, and must not sit at the foot of the page.
                 TransferDetailsSection(prefs: $coordinator.reportSettings)
+                Divider()
+                labelContent
 #if os(macOS)
                 DriveConnectionDetailsSection(destinations: coordinator.destinationURLs)
 #endif
