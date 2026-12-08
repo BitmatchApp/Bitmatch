@@ -17,8 +17,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><b>Download for Mac</b></a> ·
-  <a href="https://testflight.apple.com/join/eYvCADyn"><b>iPhone and iPad (TestFlight alpha)</b></a> ·
+  <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><img src="https://img.shields.io/badge/Download_for_Mac-1D2226?style=for-the-badge&logo=apple&logoColor=white" height="44" alt="Download for Mac"></a>
+  &nbsp;
+  <a href="https://testflight.apple.com/join/eYvCADyn"><img src="https://img.shields.io/badge/iPhone_and_iPad-TestFlight_alpha-2f9fc4?style=for-the-badge&logo=apple&logoColor=white" height="44" alt="Get BitMatch for iPhone and iPad: TestFlight alpha"></a>
+</p>
+
+<p align="center">
   <a href="https://bitmatchapp.github.io">Website</a> ·
   <a href="CHANGELOG.md">What's new</a> ·
   <a href="docs/GUIDE.md">Guide</a> ·
