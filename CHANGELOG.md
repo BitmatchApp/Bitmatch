@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-08
+
 - iPhone and iPad: Setup puts Verification, with a line saying what the chosen level does, and Transfer details in one panel above the card. The task menu is a plain title and the One-time / Project switch no longer carries a second "Mode" label.
 
 - After a card fails, opening it to review now lets you start the next transfer. Start used to stay off until the card was skipped, removed or retried, although the message said review was enough. Nothing starts by itself, and the card stays listed as failed.
@@ -26,7 +28,7 @@ All notable changes to this project will be documented in this file.
 
 - The welcome note appears once more on the Mac, with news of the iPhone and iPad TestFlight alpha.
 
-- BitMatch for iPhone and iPad is available as a TestFlight alpha from 2026-12-08: [https://testflight.apple.com/join/eYvCADyn](https://testflight.apple.com/join/eYvCADyn). It needs iOS or iPadOS 18.5 or newer. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot. The TestFlight build is 0.2.17 (28), which already includes background copying on iOS 26.
+- BitMatch for iPhone and iPad is available as a TestFlight alpha from 2026-12-08: [https://testflight.apple.com/join/eYvCADyn](https://testflight.apple.com/join/eYvCADyn). It needs iOS or iPadOS 18.5 or newer. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot. The current TestFlight build is 0.2.18 (31); it replaces build 28, which could not copy to exFAT or FAT drives.
 
 ## [0.2.18] - 2026-12-07
 
