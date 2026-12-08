@@ -2207,6 +2207,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         relaunched.markQueueTransferReviewed(failedID)
         XCTAssertFalse(relaunched.hasUnresolvedQueueRecords)
         XCTAssertEqual(relaunched.queuePausedRecordID, failedID)
+        XCTAssertFalse(relaunched.queueIsRunning, "review must not start anything by itself")
 
         relaunched.skipPausedCardAndContinue(failedID)
         XCTAssertNil(relaunched.queuePausedRecordID)

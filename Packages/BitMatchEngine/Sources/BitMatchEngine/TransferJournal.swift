@@ -103,6 +103,10 @@ public struct LocalTransferResource: Codable, Sendable {
         let resolved = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
         #endif
         guard !stale else { throw LocalTransferJournalError.unavailable(url.lastPathComponent) }
+        // Every run of a record resolves its source first, so this is where
+        // the record's own name takes precedence for the path about to be
+        // used: the backup folder is then the one its first attempt used.
+        if let displayName { VolumeRoute.adopt(displayName, for: resolved) }
         return resolved
     }
 

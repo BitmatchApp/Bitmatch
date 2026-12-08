@@ -50,6 +50,35 @@ import Testing
         #expect(VolumeRoute.cardName(for: named) == "A002")
     }
 
+    /// A record carrying a card name files its retry under that name even
+    /// when the name cache has been lost since the first attempt.
+    @Test func aRecordsNameDecidesTheRetryFolderAfterTheCacheIsLost() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        var json = try #require(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(LocalTransferResource(url: folder))) as? [String: Any])
+        #expect(json["displayName"] == nil)
+        json["displayName"] = "A001"
+        let recorded = try JSONDecoder().decode(
+            LocalTransferResource.self, from: JSONSerialization.data(withJSONObject: json))
+
+        let access = try recorded.beginReadAccess()
+        defer { access.release(); VolumeRoute.forget(access.url) }
+        #expect(SafetyValidator.destinationRootComponents(
+            source: access.url, settings: CameraLabelSettings()) == ["A001"])
+
+        // Lose the cache; resolving the record for its next run restores it.
+        VolumeRoute.forget(access.url)
+        #expect(VolumeRoute.cardName(for: access.url) == folder.lastPathComponent)
+        let again = try recorded.beginReadAccess()
+        defer { again.release() }
+        #expect(SafetyValidator.destinationRootComponents(
+            source: again.url, settings: CameraLabelSettings()) == ["A001"])
+    }
+
     @Test func aRealFolderOnThisMacKeepsItsOwnName() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("A001-\(UUID().uuidString.prefix(6))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
