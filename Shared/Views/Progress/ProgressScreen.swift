@@ -291,11 +291,11 @@ struct ProgressScreen: View {
                 Text("Destinations")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
-                // Not lazy: a transfer has a handful of backups, and this list
-                // sits inside the queue's own stacks within the page's scroll
-                // view. A lazy stack there re-decided which rows were on screen
-                // as its own height changed, and after a scroll that could keep
-                // the main thread in layout for minutes (GitHub issue #98).
+                // Not lazy: a transfer has a handful of destinations. As a
+                // LazyVStack inside the expanded queue row, SwiftUI could get
+                // stuck updating which of these rows were live while the page
+                // scrolled and progress published, holding the main thread in
+                // layout for minutes (GitHub issue #98).
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(presentation.destinations) { row in
                         DestinationProgressRowView(

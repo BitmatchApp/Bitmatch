@@ -158,12 +158,15 @@ final class WorkflowSnapshotTests: XCTestCase {
         let requested = ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_WIDTHS"]?
             .split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
         let widths: [CGFloat] = requested ?? [580, 640, 700, 760, 820, 900, 952, 1_100]
+        // Nine or more rows move the queue into its own scroll view and lazy
+        // stack inside the page's scroll view.
+        let rowCount = ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_ROWS"].flatMap { Int($0) } ?? 7
         let clock = ContinuousClock()
         for width in widths {
             let size = CGSize(width: width, height: 420)
             let fixture = try SnapshotFixture()
             defer { fixture.restoreGlobalPreferences() }
-            try fixture.seedActiveQueue(rowCount: 7)
+            try fixture.seedActiveQueue(rowCount: rowCount)
             defer { fixture.endRunning() }
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: true)
@@ -175,8 +178,8 @@ final class WorkflowSnapshotTests: XCTestCase {
             watchdog.beat("width=\(Int(width)) opening")
             window.orderFront(nil)
             try await Task.sleep(for: .milliseconds(400))
-            let scroll = Self.descendants(of: host).compactMap { $0 as? NSScrollView }
-                .max { $0.frame.height < $1.frame.height }
+            let scrollViews = Self.descendants(of: host).compactMap { $0 as? NSScrollView }
+            let scroll = scrollViews.max { $0.frame.height < $1.frame.height }
             let documentHeight = scroll?.documentView?.frame.height ?? 0
             let visibleHeight = scroll?.contentView.bounds.height ?? 0
             XCTAssertGreaterThan(documentHeight, visibleHeight, "The page must scroll for this probe")
@@ -191,6 +194,14 @@ final class WorkflowSnapshotTests: XCTestCase {
                     let y = span * (tick / 40 % 2 == 0 ? phase : 1 - phase)
                     scroll.contentView.scroll(to: CGPoint(x: 0, y: y))
                     scroll.reflectScrolledClipView(scroll.contentView)
+                }
+                // The queue's own scroll view, when it has one, moves at a
+                // different rate so the two offsets do not stay in step.
+                for inner in scrollViews where inner !== scroll {
+                    let span = max(0, (inner.documentView?.frame.height ?? 0) - inner.contentView.bounds.height)
+                    let phase = Double(tick % 28) / 27
+                    inner.contentView.scroll(to: CGPoint(x: 0, y: span * (tick / 28 % 2 == 0 ? 1 - phase : phase)))
+                    inner.reflectScrolledClipView(inner.contentView)
                 }
                 fixture.sharedCoordinator.progress = OperationProgress(
                     overallProgress: Double(tick + 1) / 130,
@@ -211,7 +222,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                 longest = max(longest, ms)
                 total += ms
             }
-            print("ISSUE98_SCROLL result rows=7 size=\(Int(width))x420 document=\(Int(documentHeight)) ticks=120 max_ms=\(Int(longest)) total_ms=\(Int(total))")
+            print("ISSUE98_SCROLL result rows=\(rowCount) scrollViews=\(scrollViews.count) size=\(Int(width))x420 document=\(Int(documentHeight)) ticks=120 max_ms=\(Int(longest)) total_ms=\(Int(total))")
             XCTAssertLessThan(longest, 2_000, "A progress tick while scrolling took \(Int(longest)) ms at width \(Int(width))")
         }
     }
