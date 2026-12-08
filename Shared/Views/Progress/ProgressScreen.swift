@@ -291,7 +291,12 @@ struct ProgressScreen: View {
                 Text("Destinations")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // Not lazy: a transfer has a handful of backups, and this list
+                // sits inside the queue's own stacks within the page's scroll
+                // view. A lazy stack there re-decided which rows were on screen
+                // as its own height changed, and after a scroll that could keep
+                // the main thread in layout for minutes (GitHub issue #98).
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(presentation.destinations) { row in
                         DestinationProgressRowView(
                             row: row,
