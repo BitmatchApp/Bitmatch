@@ -455,7 +455,10 @@ struct SetupLocationsView: View {
             .help(backup.path)
             .layoutPriority(1)
             Spacer(minLength: 4)
+            // Once a folder is chosen the same control changes it; "Choose
+            // subfolder" there reads as a request for a deeper one.
             chooseSubfolderButton(
+                title: backup.folderPath == nil ? "Choose subfolder" : "Change folder",
                 help: "Choose a folder on \(backup.title)",
                 enabled: presentation.canEditBackups
             ) {
@@ -470,6 +473,7 @@ struct SetupLocationsView: View {
     }
 
     private func chooseSubfolderButton(
+        title: String = "Choose subfolder",
         help: String,
         enabled: Bool,
         symbolOnly: Bool = false,
@@ -483,7 +487,7 @@ struct SetupLocationsView: View {
                         .frame(width: 24, height: 24)
                 } else {
                     ViewThatFits(in: .horizontal) {
-                        Label("Choose subfolder", systemImage: "folder.badge.plus")
+                        Label(title, systemImage: "folder.badge.plus")
                             .fixedSize()
                         Image(systemName: "folder.badge.plus")
                             .frame(width: 24, height: 24)
@@ -495,7 +499,7 @@ struct SetupLocationsView: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .foregroundStyle(.secondary)
-        .accessibilityLabel("Choose subfolder")
+        .accessibilityLabel(title)
         .help(help)
     }
 
