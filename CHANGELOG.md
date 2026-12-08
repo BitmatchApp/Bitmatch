@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- iPhone and iPad: Setup puts Verification, with a line saying what the chosen level does, and Transfer details in one panel above the card. The task menu is a plain title and the One-time / Project switch no longer carries a second "Mode" label.
+
+- After a card fails, opening it to review now lets you start the next transfer. Start used to stay off until the card was skipped, removed or retried, although the message said review was enough. Nothing starts by itself, and the card stays listed as failed.
+
 - iPhone and iPad: copying to an exFAT or FAT drive works. iOS reports those drives under a name BitMatch did not recognise, so the first TestFlight build (28) refused every file. Found on a real iPad on 2026-12-08.
 
 - iPhone and iPad: a card chosen from Files is named for the card ("A001") on screen, in History and in the backup folder. It used to appear, and be filed, under a long identifier.

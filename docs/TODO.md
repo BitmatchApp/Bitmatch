@@ -131,11 +131,11 @@ Without clear user need, do not add proxy generation/transcoding, dailies/color 
 
 ## iPad device session, December 8
 
-- [ ] Store the card's resolved name and backup folder in each transfer record, instead of keeping the first-read name in preferences (`VolumeRoute`).
+- [x] Store the card's resolved name in each transfer record (`LocalTransferResource.displayName`); `VolumeRoute` only caches it.
 - [ ] Two different cards with the same name are filed in one folder, on the Mac and now on iOS. Decide how to tell them apart.
-- [ ] After a failed card, Start stays disabled until the card is skipped, removed or retried; "Review" alone does not release it although the message says it does. Make Review release it or change the wording.
+- [x] Reviewing a failed card releases Start.
 - [ ] The system background-copy banner shows while BitMatch is in front. Check whether the request can wait until the app leaves the foreground.
-- [ ] Setup on iPad: one "Mode" control, not two; consider a single Verification and Transfer details row above the card.
-- [ ] `testCaptureViewportTransferActions` expects old button wording; update it.
+- [x] Setup on iPad: one "Mode" label; Verification and Transfer details in a panel above the card.
+- [x] `testCaptureViewportTransferActions` updated. At 375 pt a card title still breaks mid-word ("CameraC-ard").
 - [ ] Device tests still owed: pull the drive mid-copy, leave the app mid-copy, reopen an interrupted transfer, copy to an APFS drive.
 
