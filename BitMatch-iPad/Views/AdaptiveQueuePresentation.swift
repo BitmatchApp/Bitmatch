@@ -163,7 +163,21 @@ private struct QueueAccessoryButton: View {
             .padding(.horizontal, 13)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+            .background {
+                // The row is the progress bar: it fills from the leading edge
+                // as the queue's bytes are copied and checked.
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        tint.opacity(0.1)
+                        if let fraction = presentation.progressFraction {
+                            tint.opacity(0.22)
+                                .frame(width: proxy.size.width * min(1, max(0, fraction)))
+                                .animation(reduceMotion ? nil : .linear(duration: 0.3), value: fraction)
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: 14)
                     .stroke(tint.opacity(0.24), lineWidth: 1)
