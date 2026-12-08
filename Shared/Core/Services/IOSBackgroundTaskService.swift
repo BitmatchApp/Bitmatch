@@ -2,6 +2,15 @@
 import Foundation
 import BitMatchEngine
 
+/// How a transfer ended, as far as the system's background banner is told.
+enum BackgroundCopyEnd: Sendable {
+    case verified
+    /// The copy completed in a mode that does not verify (Quick).
+    case copiedNotVerified
+    /// Failed, cancelled, interrupted, or ended early for any reason.
+    case notFinished
+}
+
 #if os(iOS)
 import UIKit
 import UserNotifications
@@ -46,6 +55,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     private var continuedTaskIdentifier: String?
     private var continuedTaskBox: Any?
     private var continuedTaskLinger: Task<Void, Never>?
+    private var lastOperationEnd: BackgroundCopyEnd = .notFinished
     private var lastContinuedFiles = -1
     private static let continuedTaskTitle = "Copy & Verify"
     private static let continuedProgressUnits: Int64 = 1000
@@ -94,8 +104,11 @@ final class IOSBackgroundTaskService: ObservableObject {
         #endif
     }
 
-    /// Call when operation completes or is cancelled
-    func endOperation() {
+    /// Call when operation completes or is cancelled. `verified` is true only
+    /// when the transfer ended with a verified result; the system's
+    /// background banner must not show a finished copy otherwise.
+    func endOperation(_ end: BackgroundCopyEnd = .notFinished) {
+        lastOperationEnd = end
         endBackgroundTask()
         if isKeepAwakeEnabled() {
             maybeDimScreen(false)
@@ -296,6 +309,16 @@ final class IOSBackgroundTaskService: ObservableObject {
         #endif
     }
 
+    /// What the system banner says when the task ends. Anything but a
+    /// verified copy is reported as not finished.
+    nonisolated static func continuedCompletion(_ end: BackgroundCopyEnd) -> (subtitle: String, success: Bool) {
+        switch end {
+        case .verified: ("Verified. Open BitMatch for the result.", true)
+        case .copiedNotVerified: ("Copied, not verified. Open BitMatch for the result.", true)
+        case .notFinished: ("Not finished. Open BitMatch to see what happened.", false)
+        }
+    }
+
     /// Holds the task briefly so the next card in a queue can take it over.
     private func endContinuedProcessingSoon() {
         #if canImport(BackgroundTasks)
@@ -317,9 +340,11 @@ final class IOSBackgroundTaskService: ObservableObject {
         continuedTaskLinger = nil
         guard let identifier = continuedTaskIdentifier else { return }
         if #available(iOS 26.0, *), let task = continuedTaskBox as? BGContinuedProcessingTask {
-            task.updateTitle(Self.continuedTaskTitle, subtitle: "Finished. Open BitMatch for the result.")
-            task.progress.completedUnitCount = Self.continuedProgressUnits
-            task.setTaskCompleted(success: true)
+            let completion = Self.continuedCompletion(lastOperationEnd)
+            task.updateTitle(Self.continuedTaskTitle, subtitle: completion.subtitle)
+            // A full bar reads as done, so only a verified copy fills it.
+            if completion.success { task.progress.completedUnitCount = Self.continuedProgressUnits }
+            task.setTaskCompleted(success: completion.success)
         } else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
         }
@@ -445,7 +470,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     var secondsRemainingProvider: (@MainActor () -> TimeInterval?)?
 
     func beginOperation(estimatedFiles: Int) {}
-    func endOperation() {}
+    func endOperation(_ end: BackgroundCopyEnd = .notFinished) {}
     func updateProgress(_ progress: OperationProgress) {}
 }
 #endif

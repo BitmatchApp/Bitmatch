@@ -284,7 +284,9 @@ final class CopyVerifyExecutor {
 
         // Start iOS background task
         backgroundTaskService.beginOperation(estimatedFiles: config.estimatedFiles)
-        defer { backgroundTaskService.endOperation() }
+        // Stays false on every early exit, error and cancellation.
+        backgroundEnd = .notFinished
+        defer { backgroundTaskService.endOperation(backgroundEnd) }
 
         // Keep the Mac from idle-sleeping until this operation ends.
         let keepAwake = TransferKeepAwake(preventer: sleepPreventer, reason: "Copying and verifying destinations")
@@ -421,6 +423,10 @@ final class CopyVerifyExecutor {
     }
 
     // MARK: - Progress Handling
+
+    /// How the current run ended, for the system's background banner. Set
+    /// only where the verdict is known.
+    private var backgroundEnd = BackgroundCopyEnd.notFinished
 
     private func handleProgress(_ progressUpdate: OperationProgress, callbacks: CopyVerifyCallbacks) {
         // A phase boundary or delayed child callback may not rewind the bar.
@@ -605,6 +611,7 @@ final class CopyVerifyExecutor {
             skippedFinderMetadataPaths: operation.skippedFinderMetadataPaths
         )
         let succeeded = verdict.success
+        backgroundEnd = succeeded ? .verified : (verdict.copiedNotVerified ? .copiedNotVerified : .notFinished)
         let completionMessage = verdict.message
         let completionInfo = OperationCompletionInfo(
             success: succeeded,

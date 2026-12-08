@@ -47,5 +47,11 @@ struct BackgroundCopyRequestTests {
         #expect(IOSBackgroundTaskService.continuedSubtitle(done: 0, total: 1) == "0 of 1 file")
         #expect(IOSBackgroundTaskService.continuedSubtitle(done: 9, total: 4) == "4 of 4 files")
         #expect(IOSBackgroundTaskService.continuedSubtitle(done: 0, total: 0) == "Copying")
+        // Only a verified copy may end as finished.
+        #expect(IOSBackgroundTaskService.continuedCompletion(.verified).success)
+        #expect(IOSBackgroundTaskService.continuedCompletion(.copiedNotVerified).subtitle.hasPrefix("Copied, not verified"))
+        let unfinished = IOSBackgroundTaskService.continuedCompletion(.notFinished)
+        #expect(!unfinished.success)
+        #expect(unfinished.subtitle.hasPrefix("Not finished"))
     }
 }
