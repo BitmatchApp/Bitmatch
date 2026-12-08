@@ -80,10 +80,12 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     @inline(__always)
     private func isDimScreenEnabled() -> Bool {
+        // Off unless chosen: a screen that goes dark when a copy starts
+        // reads as something having gone wrong.
         if let obj = UserDefaults.standard.object(forKey: "DimScreenWhileAwake") {
-            return (obj as? Bool) ?? true
+            return (obj as? Bool) ?? false
         }
-        return true
+        return false
     }
 
     // MARK: - Public API

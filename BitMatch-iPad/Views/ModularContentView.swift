@@ -426,7 +426,7 @@ struct SettingsSheetView: View {
                         set: { UserDefaults.standard.set($0, forKey: "PreventAutoLockDuringTransfer") }
                     ))
                     Toggle("Dim Screen While Awake", isOn: Binding(
-                        get: { (UserDefaults.standard.object(forKey: "DimScreenWhileAwake") as? Bool) ?? true },
+                        get: { (UserDefaults.standard.object(forKey: "DimScreenWhileAwake") as? Bool) ?? false },
                         set: { UserDefaults.standard.set($0, forKey: "DimScreenWhileAwake") }
                     ))
                 }

@@ -146,7 +146,7 @@ final class PinnedReportFile {
         let type = withUnsafeBytes(of: filesystem.f_fstypename) {
             String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
         }
-        return DirectPublicationFilesystems.fatFamily.contains(type)
+        return DirectPublicationFilesystems.exclusiveRenameMayBeRefused.contains(type.lowercased())
     }
 
     /// Move a pinned report to a unique hidden name without replacing an occupant.

@@ -13,7 +13,16 @@ enum DirectPublicationFilesystems {
     static let fatFamily: Set<String> = ["exfat", "msdos", "msdosfs", "fat", "fat32"]
     /// Measured 2026-11-26 against the macOS SMB server: `linkat` returns
     /// ENOTSUP and RENAME_EXCL is unsupported (docs/TRANSFER_MATRIX.md).
-    static let measuredWithoutHardLinks: Set<String> = ["smbfs"]
+    ///
+    /// `lifs` is what iOS and iPadOS report for an external exFAT or FAT
+    /// drive: the real filesystem runs in a user-space driver behind it.
+    /// Measured 2026-12-08 on iPadOS 26 with an exFAT drive: `linkat`
+    /// returns ENOTSUP.
+    static let measuredWithoutHardLinks: Set<String> = ["smbfs", "lifs"]
+    /// Volumes where a refused exclusive rename may fall back to an
+    /// exclusive copy: the FAT family, and the user-space mount iOS puts in
+    /// front of it.
+    static let exclusiveRenameMayBeRefused: Set<String> = fatFamily.union(["lifs"])
 }
 import CryptoKit
 #if canImport(Darwin)
@@ -65,7 +74,8 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
                 ? hardLinkSupport(directoryFD: destinationFD) : nil
             let direct = publishesDirectly(
                 fileSystem: fileSystem, hardLinkSupport: hardLinks, forced: forceDirectFinalPublication)
-            SharedLogger.destinationFileSystem(fileSystem, publishesDirectly: direct)
+            SharedLogger.destinationFileSystem(fileSystem, publishesDirectly: direct,
+                                               hardLinks: hardLinks.map { $0 ? "yes" : "no" } ?? "unknown")
             if direct, !forceDirectFinalPublication {
                 SharedLogger.destinationPublishesDirectly(fileSystem, path: destination.path)
             }

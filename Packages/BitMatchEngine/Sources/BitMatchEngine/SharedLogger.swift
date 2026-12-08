@@ -32,8 +32,8 @@ public enum SharedLogger: Sendable {
       /// Which filesystem a destination reported and how it will publish.
       /// Logged for every destination so a device that reports an unmeasured
       /// name can be diagnosed from a release log. The path stays private.
-      public static func destinationFileSystem(_ fileSystemType: String, publishesDirectly: Bool) {
-          logger(for: .transfer).notice("event=destinationFileSystem filesystem=\(fileSystemType, privacy: .public) direct=\(publishesDirectly, privacy: .public)")
+      public static func destinationFileSystem(_ fileSystemType: String, publishesDirectly: Bool, hardLinks: String) {
+          logger(for: .transfer).notice("event=destinationFileSystem filesystem=\(fileSystemType, privacy: .public) direct=\(publishesDirectly, privacy: .public) hardLinks=\(hardLinks, privacy: .public)")
       }
 
       public static func debug(_ message: String, category: Category = .general) {
