@@ -47,6 +47,40 @@ Diagnostic failure-stage/code persistence and dropped-event disclosure are imple
 - [x] **Finer reused-file progress.** Transfer and queue progress include extra source-hashing/comparison passes on reused files. Mixed fresh/reused-destination tests cover monotone accounting and reserve 100% for an authoritative outcome. Implementation is complete; the native physical fault walkthrough remains open. Estimates stay separate from verification evidence ([record](validation/reused-file-progress-2026-10-21.md)).
 - [ ] **Assurance wording.** The [assurance audit](VERIFICATION_ASSURANCE_AUDIT.md) maps source/destination reads, digests, evidence and wording. Keep source reread, local backup verification, SFTP upload and remote readback as separate facts: an SFTP upload-only result is “Uploaded · Unverified,” and remote readback cannot establish source assurance. Unsupported server setups fail closed. Apply the same distinction to future cloud evidence. On every platform, clearly distinguish selected plan, recorded scope, Quick's unverified result, exclusions, and safe-to-erase limits. Keep genuinely unknown legacy scope explicit; reject contradictory scope/counts and unsupported or contradictory supplied digests. Preserve supported legacy records with missing algorithm fields. A second read can catch differing bytes but cannot prove original camera bytes or detect every stable fault. Keep narrow-device wording and transient-source, repeatably wrong-source and destination-fault regressions current. October 21 Wonder audit on main fixed the code-provable mismatches: safety gates count only proven-distinct storage (unresolved identity no longer satisfies required copy counts), swapped-not-restored marking reports the real marked path, final evidence requires verified status, completed-with-no-rows resolves to issues, and the marking note reaches CSV/JSON reports ([record](validation/assurance-audit-fixes-2026-10-21.md)). Narrow-device signed-app wording checks remain open.
 
+## Reliability review, December 8
+
+From a read-only review of `main` on 2026-12-08. No path was found that calls a card safe to erase with an incomplete backup. Nothing here was run; items marked *unproven* need a run or a device first.
+
+Defects:
+
+- [ ] **iPhone/iPad: real-device offload to an external drive.** *Unproven.* Publication mode is chosen by the filesystem name the system reports; only measured names write directly. Run one offload to an exFAT drive and one to an APFS drive on a physical device and record the reported name. If it is unmeasured, every file fails closed.
+- [ ] **iPhone/iPad: honest background status.** The system's background-copy banner always ends with a full bar and "Finished", including after a failed, interrupted or paused transfer. Carry the outcome through, and pause the engine when the system task expires or is stopped.
+- [ ] **Check → Another folder must not report a match over entries it did not compare.** It lists regular files only and does not require any file to have been compared, so two empty folders, or a link or pipe present on one side, show "Folders match". Use the full source walk, treat unsupported entries as a difference or a named "not compared" result, and give zero compared files its own outcome.
+- [ ] **ASC MHL on exFAT/FAT/SMB backups: record ignore patterns.** *Unproven.* The transfer status file sits in the card folder and is not listed in the inventory, and no `<ignore>` element is written, so an independent verifier should report it as a new file. Write the default patterns plus the status-file pattern, and prove it with the reference verifier on a direct-publication backup.
+- [ ] **Check: accept a root `<metadata>` element.** It is schema-valid and other writers emit it; Check currently reports the whole history unsupported.
+
+Tests to add:
+
+- [ ] Failed-readback marking and the one-shot re-copy on mounted exFAT/FAT32 (and opt-in SMB), where the inode can change across a rename.
+- [ ] Retry and reconnect to an SMB share after it remounts.
+- [ ] One file reused on an existing backup while a newly added backup fails mid-file.
+- [ ] Always-on schema validation of generated ASC MHL and its chain file, plus parse tests for inventories from other writers.
+- [ ] FAT32 source across a time-zone change between attempts.
+- [ ] Cache-bypass proof on mounted exFAT and SMB; align the flush fallback error list with the journal's.
+- [ ] Sub-second modification time: decide the rule and pin it.
+- [ ] Guide wording: symlinks are reported as failed rows, not "skipped".
+
+Recovery and design:
+
+- [ ] **Finish an interrupted exFAT/FAT/SMB transfer in place.** A cancelled or failed clip stays truncated under its real name and a retry into the same folder cannot succeed. Record each in-flight file's identity; on retry, set a still-matching partial aside with the identity-checked rename and recopy.
+- [ ] **Same-named card into an existing folder in a later session.** Warn or choose a distinct folder when the output folder already has content with no journal lineage to this source.
+- [ ] **Unreadable journal.** One bad record blocks every new transfer. Keep a last-known-good copy, decode per record, and offer an explicit set-aside.
+- [ ] **Mid-file stall.** Add a deadline for a silent source or destination, and let Cancel take effect while a read or write is blocked.
+- [ ] **Check: read xxh128, xxh3, sha1 and c4 file hashes**, so a history extended with another tool's defaults stays checkable.
+- [ ] Sweep leftover temporary files recorded by an interrupted attempt.
+- [ ] iPhone/iPad: resume after the drive is replugged; detect two folders on one drive.
+- [ ] Open source and read-back files without blocking on a non-regular file.
+
 ## Evidence and History
 
 Independent classic-MHL coverage now includes the padded-path fixture plus MD5-only, SHA-1-only, size-only and XXH64 inventories from a separately authored writer. The [padded-fixture validator](validation/low-cpu-reliability-2026-10-21.md) pins bytes and provenance; the [single-algorithm record](validation/classic-mhl-single-algorithm-2026-10-21.md) records actual upstream verifier/XSD checks, negative controls and BitMatch reader results. Supported digests pass; unsupported shapes fail closed. Writer-backed empty-file and BOM coverage, further independent ASC output and other encoding cases remain open.
