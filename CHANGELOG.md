@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- iPhone and iPad: copying to an exFAT or FAT drive works. iOS reports those drives under a name BitMatch did not recognise, so the first TestFlight build (28) refused every file. Found on a real iPad on 2026-12-08.
+
+- iPhone and iPad: a card chosen from Files is named for the card ("A001") on screen, in History and in the backup folder. It used to appear, and be filed, under a long identifier.
+
+- iPhone and iPad: "Choose a card" and "Add a backup" open the folder picker in one tap, and the picker no longer fails to appear. A backup folder shows every level of its path, and its button reads "Change folder" once a folder is chosen.
+
+- iPhone and iPad: the open Advanced section scrolls clear of the Start button, camera label buttons no longer break mid-word, and the transfer row at the bottom fills as the copy progresses. Screen dimming during a copy is now off unless you turn it on in Settings.
+
+- Transfer details sits above the camera label in Advanced.
+
 - Check against another folder no longer reports "Folders match" for two folders with no files to compare, and lists links and special files as not compared instead of leaving them out. Card transfers were not affected.
 
 - Check reads an ASC MHL history that carries a top-level `<metadata>` block, which other tools write. It used to report the whole history as unsupported.
