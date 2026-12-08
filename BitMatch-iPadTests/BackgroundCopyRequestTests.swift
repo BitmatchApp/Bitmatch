@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import BitMatch_iPad
+import BitMatchEngine
 
 /// The request for extended background time depends on Info.plist entries
 /// that no compiler checks; a mismatch only shows as a refusal at run time.
@@ -29,6 +30,17 @@ struct BackgroundCopyRequestTests {
         if case .refused = state { return }
         #endif
         #expect(state == .submitted || state == .running, "state: \(state)")
+        // On a device the system starts the task shortly after accepting it.
+        for _ in 0..<100 where service.continuedProcessingState == .submitted {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(service.continuedProcessingState == .running, "state: \(service.continuedProcessingState)")
+        for files in [1, 2] {
+            service.updateProgress(OperationProgress(overallProgress: Double(files) / 3, currentFile: "clip.mov",
+                                                     filesProcessed: files, totalFiles: 3,
+                                                     currentStage: .copying, speed: nil))
+        }
+        #expect(service.continuedProcessingState == .running)
     }
 
     @Test func subtitleCountsFiles() {
