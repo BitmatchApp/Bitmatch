@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Check against another folder no longer reports "Folders match" for two folders with no files to compare, and lists links and special files as not compared instead of leaving them out. Card transfers were not affected.
+
+- Check reads an ASC MHL history that carries a top-level `<metadata>` block, which other tools write. It used to report the whole history as unsupported.
+
+- On iPhone and iPad, the system's background-copy banner now ends as verified, copied but not verified, or not finished. It used to end with a full bar and "Finished" whatever happened.
+
+- The welcome note appears once more on the Mac, with news of the iPhone and iPad TestFlight alpha.
+
 - BitMatch for iPhone and iPad is available as a TestFlight alpha from 2026-12-08: [https://testflight.apple.com/join/eYvCADyn](https://testflight.apple.com/join/eYvCADyn). It needs iOS or iPadOS 18.5 or newer. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot. The TestFlight build is 0.2.17 (28), which already includes background copying on iOS 26.
 
 ## [0.2.18] - 2026-12-07
