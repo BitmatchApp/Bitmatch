@@ -5,6 +5,7 @@ import BitMatchEngine
 struct TransferDetailsSection: View {
     @Binding var prefs: ReportPrefs
     @State var isExpanded = false
+    @Environment(\.setupAdvancedInitiallyExpanded) private var opensExpanded
 
     var body: some View {
         DisclosureGroup("Transfer details", isExpanded: $isExpanded) {
@@ -34,5 +35,6 @@ struct TransferDetailsSection: View {
                 }
             }.textFieldStyle(.roundedBorder).padding(.top, 8)
         }
+        .onAppear { if opensExpanded { isExpanded = true } }
     }
 }

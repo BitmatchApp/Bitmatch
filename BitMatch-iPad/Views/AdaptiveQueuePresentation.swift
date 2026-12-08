@@ -45,12 +45,26 @@ final class CompactQueuePresentationState: ObservableObject {
     }
 }
 
+/// The height of the compact shell's pinned bottom bar. A `safeAreaInset`
+/// applied around a `NavigationStack` does not reach the scroll view inside
+/// it, so the content pads itself by this much (see `PhoneContentView`).
+private struct CompactBottomBarHeightKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+extension EnvironmentValues {
+    var compactBottomBarHeight: CGFloat {
+        get { self[CompactBottomBarHeightKey.self] }
+        set { self[CompactBottomBarHeightKey.self] = newValue }
+    }
+}
+
 struct CompactQueuePresentation<Content: View>: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @ObservedObject var state: CompactQueuePresentationState
     @ObservedObject private var progress: LiveProgressFeed
     @ObservedObject private var background: IOSBackgroundTaskService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var bottomBarHeight: CGFloat = 0
     private let content: Content
     private let showsTransferActions: Bool
 
@@ -70,6 +84,7 @@ struct CompactQueuePresentation<Content: View>: View {
 
     var body: some View {
         content
+            .environment(\.compactBottomBarHeight, bottomBarHeight)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     if accessory.isVisible {
@@ -90,6 +105,11 @@ struct CompactQueuePresentation<Content: View>: View {
                         MobileTransferActionBar(coordinator: coordinator,
                             showsRunningContext: !accessory.isVisible)
                     }
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { newHeight in
+                    bottomBarHeight = newHeight
                 }
             }
             .animation(

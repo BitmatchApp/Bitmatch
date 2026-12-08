@@ -506,6 +506,71 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
+    /// Advanced expanded in the whole shell, then scrolled as far as the page
+    /// goes: every control in it must end above the pinned action bar.
+    func testCaptureExpandedAdvancedAboveActionBar() async throws {
+        try requireCaptureConfiguration()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }, "A foreground scene is required")
+        for (name, size) in [("ipad-portrait", CGSize(width: 820, height: 1_180)),
+                             ("ipad-landscape", CGSize(width: 1_180, height: 820)),
+                             ("iphone", CGSize(width: 393, height: 852))] {
+            let fixture = try SnapshotFixture()
+            defer { fixture.restoreGlobalPreferences() }
+            fixture.seedSetup()
+            let actions = WorkflowActionCaptureBounds()
+            let host = UIHostingController(rootView: ContentView(coordinator: fixture.coordinator)
+                .environment(\.setupAdvancedInitiallyExpanded, true)
+                .environment(\.workflowActionBoundsObserver, { role, frame in actions.update(role, frame) }))
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: size)
+            window.rootViewController = host
+            window.overrideUserInterfaceStyle = .dark
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            func layout() async throws {
+                for _ in 0..<8 {
+                    window.layoutIfNeeded()
+                    host.view.layoutIfNeeded()
+                    try await Task.sleep(for: .milliseconds(75))
+                }
+            }
+            func write(_ suffix: String) throws {
+                let image = UIGraphicsImageRenderer(size: size).image { _ in
+                    window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+                }
+                guard let directory = outputDirectoryURL() else { return }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try XCTUnwrap(image.pngData()).write(
+                    to: directory.appendingPathComponent("advanced-\(name)-\(suffix).png"), options: .atomic)
+            }
+            try await layout()
+            try await Task.sleep(for: .milliseconds(600))
+            try await layout()
+            try write("top")
+            let views = Self.issue98Descendants(of: host.view)
+            let scrolls = views.compactMap { $0 as? UIScrollView }.filter { !($0 is UITextView) }
+            for scroll in scrolls {
+                print("ADVANCED_SCROLL \(name) frame=\(scroll.convert(scroll.bounds, to: nil)) content=\(scroll.contentSize) inset=\(scroll.adjustedContentInset) offset=\(scroll.contentOffset)")
+            }
+            let scroll = try XCTUnwrap(scrolls.max { $0.contentSize.height < $1.contentSize.height })
+            let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+            scroll.setContentOffset(CGPoint(x: 0, y: max(end, -scroll.adjustedContentInset.top)), animated: false)
+            try await layout()
+            try write("bottom")
+            let bar = try XCTUnwrap(actions.frames[.primary], "No pinned action in \(name)")
+            // Text fields are the only UIKit-backed controls in Advanced: the
+            // custom label, then Operator and Notes in Transfer details.
+            let fields = Self.issue98Descendants(of: host.view).filter { $0 is UITextField || $0 is UITextView }
+                .map { $0.convert($0.bounds, to: nil) }
+            print("ADVANCED_FRAME \(name) fields=\(fields) bar=\(bar)")
+            XCTAssertEqual(fields.count, 3, "Advanced and Transfer details must both be open in \(name)")
+            // The bar pads its button by 12 pt; the caption under Notes needs ~24.
+            let lowest = fields.map(\.maxY).max() ?? .infinity
+            XCTAssertLessThanOrEqual(lowest + 24, bar.minY - 12, "Transfer details ends under the action bar in \(name)")
+        }
+    }
+
     /// Extra-large system text and an occluded bottom safe area exercise the
     /// same shell. The inset models a keyboard; this is not a typing walkthrough.
     func testCaptureLargeTextAndKeyboardSafeArea() async throws {

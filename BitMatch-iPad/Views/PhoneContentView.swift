@@ -6,6 +6,7 @@ struct PhoneContentView: View {
     @State private var showSettings = false
     @Binding var showingTransfers: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.compactBottomBarHeight) private var bottomBarHeight
 
     var body: some View {
         NavigationStack {
@@ -53,6 +54,10 @@ struct PhoneContentView: View {
                 .transition(.opacity)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: contentTransitionID)
             }
+            // The pinned bar is inset around this navigation stack, which
+            // does not pass that inset on: without this the page could not
+            // scroll its last controls (Advanced) out from under the bar.
+            .safeAreaPadding(.bottom, bottomBarHeight)
             .navigationTitle("BitMatch")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
