@@ -17,6 +17,10 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
 TEAM_ID=${DEVELOPMENT_TEAM:-AUJW7AGG26}
+# The API key in use cannot cloud-sign, so the export signs with the local
+# Apple Distribution certificate and this App Store profile (created in the
+# developer portal for the app's bundle ID; it expires with the certificate).
+STORE_PROFILE=${BITMATCH_IOS_STORE_PROFILE:-"BitMatch iOS App Store 2026-12"}
 BUILD_DIR=${BUILD_DIR:-"/private/tmp/bitmatch-ios-release-$(id -u)"}
 ARCHIVE_PATH="$BUILD_DIR/BitMatch-iOS.xcarchive"
 EXPORT_DIR="$BUILD_DIR/export"
@@ -63,7 +67,11 @@ cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
     <key>method</key><string>app-store-connect</string>
     <key>destination</key><string>${DESTINATION}</string>
     <key>teamID</key><string>${TEAM_ID}</string>
-    <key>signingStyle</key><string>automatic</string>
+    <key>signingStyle</key><string>manual</string>
+    <key>signingCertificate</key><string>Apple Distribution</string>
+    <key>provisioningProfiles</key><dict>
+        <key>${BUNDLE_ID}</key><string>${STORE_PROFILE}</string>
+    </dict>
     <key>manageAppVersionAndBuildNumber</key><false/>
 </dict></plist>
 PLIST
