@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- BitMatch for iPhone and iPad is available as a TestFlight alpha from 2026-12-08: [https://testflight.apple.com/join/eYvCADyn](https://testflight.apple.com/join/eYvCADyn). It needs iOS or iPadOS 18.5 or newer. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot. The build is 0.2.17 (28), so it does not yet include the 0.2.18 changes.
+- BitMatch for iPhone and iPad is available as a TestFlight alpha from 2026-12-08: [https://testflight.apple.com/join/eYvCADyn](https://testflight.apple.com/join/eYvCADyn). It needs iOS or iPadOS 18.5 or newer. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot. The TestFlight build is 0.2.17 (28), which already includes background copying on iOS 26.
 
 ## [0.2.18] - 2026-12-07
 
