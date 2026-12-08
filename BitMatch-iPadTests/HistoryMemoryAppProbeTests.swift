@@ -20,12 +20,17 @@ final class HistoryMemoryAppProbeTests: XCTestCase {
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
         let historyURL = root.appendingPathComponent("history.json")
-        let store = TransferJournal(fileURL: historyURL, recoverReportsOnInit: false)
-        let id = try store.enqueue(sourceURL: source, destinationURLs: [backup], verificationMode: .standard,
-                                     cameraSettings: .init(), reportSettings: .init())
-        try store.markRunning(id: id)
-        try store.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable",
-                              pendingWithdrawalPaths: [backup.appendingPathComponent("Reports/report.json").path])
+        // The history file admits one open journal at a time, so the store
+        // that writes the fixture must be gone before the journal opens it.
+        let id: UUID
+        do {
+            let store = TransferJournal(fileURL: historyURL, recoverReportsOnInit: false)
+            id = try store.enqueue(sourceURL: source, destinationURLs: [backup], verificationMode: .standard,
+                                         cameraSettings: .init(), reportSettings: .init())
+            try store.markRunning(id: id)
+            try store.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable",
+                                  pendingWithdrawalPaths: [backup.appendingPathComponent("Reports/report.json").path])
+        }
         // Manual handling is reserved for older records without volume identity.
         var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: historyURL)) as? [[String: Any]])
         var destinations = try XCTUnwrap(saved[0]["destinations"] as? [[String: Any]])

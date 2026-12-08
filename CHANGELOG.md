@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- On iPhone and iPad with iOS 26 or later, a copy asks the system to keep running after you leave the app, and the system shows its progress with a stop button. One request covers the cards of a queue. The system can still refuse or end it; then, and on earlier iOS versions, only the short grace period applies, as before. Checked on an iPad that the system accepts and starts the request; how long a real copy is kept alive in the background is not yet measured. The earlier background task never worked and is removed.
+
+- The iPhone and iPad app can be built for TestFlight (`Scripts/release_ios_testflight.sh`), declares its privacy manifest and shows as BitMatch on the Home Screen.
+
+- The mounted recovery suite fills a real exFAT and FAT32 volume with the clip itself and proves no retry reports the partial copy saved, including after a remount.
+
 ## [0.2.17] - 2026-12-06
 
 - Improved transfer queue responsiveness while a copy is in progress, especially when the queue contains many cards. Row controls no longer repeatedly rebuild the full queue to check which card is paused. This addresses a performance problem found while investigating GitHub issue #98.
