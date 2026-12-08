@@ -347,6 +347,91 @@ final class MountedDriveRecoveryMatrixTests: XCTestCase, @unchecked Sendable {
         try assertSourceIntact()
     }
 
+    /// The clip itself runs the volume out of space part-way through, the
+    /// case where the exFAT driver then refuses further growth of that file
+    /// and can show a larger size than it stored. The engine stops writing a
+    /// file at its first failed write, so the partial copy must keep its true
+    /// length, and no retry in the same mount may report it saved.
+    func testClipThatFillsTheVolumeIsNeverReportedSavedOnRetry() async throws {
+        let filler = backup.appendingPathComponent("filler.bin")
+        let filled = Mutex(false)
+        let headroom: Int64 = 6 * 1024 * 1024
+        let fatVolume = fat
+        let hooks = DestinationWriter.FanOutHooks(beforeWrite: { [backup] _, _, _ in
+            let first = filled.withLock { value -> Bool in if value { return false }; value = true; return true }
+            guard first else { return }
+            let fd = Darwin.open(filler.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            defer { _ = Darwin.close(fd) }
+            let chunk = Data(repeating: 0x3d, count: 1024 * 1024)
+            while true {
+                var facts = statfs()
+                guard statfs(backup!.path, &facts) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+                let free = Int64(facts.f_bavail) * Int64(facts.f_bsize)
+                guard free > headroom else { break }
+                let count = chunk.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, min($0.count, Int(free - headroom))) }
+                // APFS can refuse a write its free-space figure allowed; the
+                // clip then still meets a full volume. On FAT the clip itself
+                // must be the file that fills it.
+                if count < 0, errno == ENOSPC, !fatVolume { break }
+                guard count > 0 else {
+                    throw NSError(domain: "MountedRecoveryFixture", code: 3,
+                                  userInfo: [NSLocalizedDescriptionKey: "Filler must stop short of a full volume (errno \(errno))"])
+                }
+            }
+            guard fcntl(fd, F_FULLFSYNC) != -1 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        })
+        let clip = copied.appendingPathComponent("clip.bin")
+        func assertNotSaved(_ operation: FileOperation, _ label: String) {
+            XCTAssertFalse(operation.results.isEmpty, label)
+            XCTAssertFalse(operation.results.contains { $0.success }, label)
+            XCTAssertFalse(operation.results.contains { $0.verificationResult?.isValid == true }, label)
+        }
+
+        let first = try await run(hooks: hooks)
+        XCTAssertTrue(filled.withLock { $0 })
+        assertNotSaved(first, "first attempt")
+        XCTAssertEqual((first.results.first?.error as NSError?)?.code, Int(ENOSPC))
+        try assertNoStaging()
+        guard fat else {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: clip.path))
+            try FileManager.default.removeItem(at: filler)
+            let retry = try await run()
+            XCTAssertTrue(retry.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+            try assertSourceIntact()
+            return
+        }
+        try assertIncomplete()
+        let partial = try Data(contentsOf: clip)
+        XCTAssertGreaterThan(partial.count, 0)
+        XCTAssertLessThan(partial.count, payload.count)
+        XCTAssertEqual(partial, Data(payload.prefix(partial.count)))
+        print("RECOVERY_CASE clip_filled_volume partial_bytes=\(partial.count) of=\(payload.count) path=\(clip.path)")
+
+        for mode in [VerificationMode.standard, .thorough, .paranoid, .quick] {
+            assertNotSaved(try await run(mode), "retry while full, \(mode)")
+            XCTAssertEqual(try Data(contentsOf: clip), partial)
+        }
+        // Free our filler only; the partial copy is evidence and stays.
+        try FileManager.default.removeItem(at: filler)
+        for mode in [VerificationMode.standard, .paranoid] {
+            assertNotSaved(try await run(mode), "retry after space was freed, \(mode)")
+            XCTAssertEqual(try Data(contentsOf: clip), partial)
+        }
+        try assertIncomplete()
+        if ProcessInfo.processInfo.environment["BITMATCH_RECOVERY_KEEP_PARTIAL"] == "1" {
+            // The harness remounts and compares the stored length. A rename
+            // keeps the same file; a copy would store a new one.
+            try FileManager.default.moveItem(at: clip, to: mount.appendingPathComponent("kept-partial.bin"))
+            try Data("\(partial.count)".utf8).write(to: mount.appendingPathComponent("kept-partial.size"))
+        }
+        let fresh = backup.appendingPathComponent("fresh")
+        try FileManager.default.createDirectory(at: fresh, withIntermediateDirectories: true)
+        let recovered = try await run(destination: fresh)
+        XCTAssertTrue(recovered.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        try assertSourceIntact()
+    }
+
     /// Run separately after the harness reattaches this image read-only.
     func testReadOnlyMountedDestinationCannotProduceVerifiedCopy() async throws {
         guard ProcessInfo.processInfo.environment["BITMATCH_RECOVERY_READ_ONLY"] == "1" else {
