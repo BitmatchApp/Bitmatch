@@ -43,6 +43,11 @@ struct FanOutTests {
         #expect(!decide("smbfs", true, false))
         #expect(!decide("apfs", false, false))
         #expect(!decide("apfs", nil, false))
+        // iOS reports an external FAT or exFAT drive as "lifs". It is
+        // measured like SMB: direct only on an explicit "cannot hard link".
+        #expect(decide("lifs", false, false))
+        #expect(!decide("lifs", nil, false))
+        #expect(!decide("lifs", true, false))
     }
 
     @Test

@@ -38,18 +38,21 @@ public enum VolumeRoute {
     /// The name to show, and to file a backup under, for a chosen card or
     /// folder. This is the folder's own name except at a volume root whose
     /// folder name is only an identifier, where it is the volume's name.
+    ///
+    /// The first name read for such a volume is kept for good. A retry must
+    /// file under the folder the first attempt used whether or not the card
+    /// is connected or has been renamed since, and progress updates must not
+    /// query removable media each time they draw.
     public static func cardName(for url: URL) -> String {
         let last = url.lastPathComponent
         guard isIdentifier(last) else { return last }
         let key = url.standardizedFileURL.path
-        if let live = route(for: url) {
-            guard live.folders.isEmpty else { return last }
-            let name = cardName(lastComponent: last, volumeName: live.volumeName, atVolumeRoot: true)
-            remember(name, for: key)
-            return name
-        }
-        // The card is gone; keep calling it what it was called while connected.
-        return remembered(for: key) ?? last
+        if let kept = remembered(for: key) { return kept }
+        let live = route(for: url)
+        let name = cardName(lastComponent: last, volumeName: live?.volumeName,
+                            atVolumeRoot: live?.folders.isEmpty == true)
+        if name != last { remember(name, for: key) }
+        return name
     }
 
     static func cardName(lastComponent: String, volumeName: String?, atVolumeRoot: Bool) -> String {
