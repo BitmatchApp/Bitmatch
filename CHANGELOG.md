@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- BitMatch for iPhone and iPad is available as a TestFlight alpha from 2026-12-08: [https://testflight.apple.com/join/eYvCADyn](https://testflight.apple.com/join/eYvCADyn). It needs iOS or iPadOS 18.5 or newer. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot. The build is 0.2.17 (28), so it does not yet include the 0.2.18 changes.
+
 ## [0.2.18] - 2026-12-07
 
 - Fixed the Mac window freezing, sometimes for minutes, while a transfer was running with its row expanded and the page was scrolled. Copying stalled until the window recovered or the app was quit. The list of backups in the expanded progress panel was built lazily inside the scrolling page, and after a scroll SwiftUI could keep recalculating which of its rows were visible without finishing. The list is now laid out directly. This addresses GitHub issue #98.

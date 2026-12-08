@@ -5,7 +5,7 @@
 <h1 align="center">BitMatch</h1>
 
 <p align="center">
-  <b>Free, open-source camera card offloading for Mac.</b><br>
+  <b>Free, open-source camera card offloading for Mac, now in alpha on iPhone and iPad.</b><br>
   Copy to several drives, verify the files you chose, and know when it’s safe to erase the card.
 </p>
 
@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><b>Download for Mac</b></a> ·
+  <a href="https://testflight.apple.com/join/eYvCADyn"><b>iPhone and iPad (TestFlight alpha)</b></a> ·
   <a href="https://bitmatchapp.github.io">Website</a> ·
   <a href="CHANGELOG.md">What's new</a> ·
   <a href="docs/GUIDE.md">Guide</a> ·
@@ -41,7 +42,13 @@ brew install --cask bitmatchapp/tap/bitmatch
 ```
 Supports Apple Silicon and Intel Macs.
 
-Requires **macOS 15.5 or newer**. For iPad and iPhone, join the [TestFlight alpha](https://testflight.apple.com/join/eYvCADyn); it requires **iPadOS/iOS 18.5 or newer**. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot.
+Requires **macOS 15.5 or newer**.
+
+### iPhone and iPad (alpha)
+
+BitMatch for iPhone and iPad is on TestFlight: **[join the alpha](https://testflight.apple.com/join/eYvCADyn)**. Install Apple's free TestFlight app, then open that link on the device. It requires **iOS or iPadOS 18.5 or newer**.
+
+This is an alpha build with far less testing than the Mac app. Test with dummy footage or cards you have already backed up before using it on a shoot, and [tell me what breaks](https://github.com/BitmatchApp/Bitmatch/discussions/99).
 
 ## How It Works
 
