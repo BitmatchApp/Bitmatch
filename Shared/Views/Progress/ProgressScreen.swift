@@ -291,7 +291,12 @@ struct ProgressScreen: View {
                 Text("Destinations")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
-                LazyVStack(alignment: .leading, spacing: 0) {
+                // Not lazy: a transfer has a handful of destinations. As a
+                // LazyVStack inside the expanded queue row, SwiftUI could get
+                // stuck updating which of these rows were live while the page
+                // scrolled and progress published, holding the main thread in
+                // layout for minutes (GitHub issue #98).
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(presentation.destinations) { row in
                         DestinationProgressRowView(
                             row: row,
