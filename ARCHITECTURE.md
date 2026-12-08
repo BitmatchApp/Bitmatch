@@ -63,7 +63,7 @@ Every flow is one shared screen in `Shared/Views/`. Each screen draws a pure pre
 
 ### iPhone and iPad
 
-- **Entry point.** `BitMatch-iPad/BitMatch_iPadApp.swift` registers the `com.bitmatch.app.transferprocessing` background-task handler and shows `ContentView`.
+- **Entry point.** `BitMatch-iPad/BitMatch_iPadApp.swift` shows `ContentView`; `IOSBackgroundTaskService` asks for extended background time per transfer (iOS 26 and later).
 - **Coordinator.** `BitMatch-iPad/ContentView.swift` owns a `SharedAppCoordinator()` directly. Its iOS convenience initializer passes in `IOSPlatformManager.shared`.
 - **Layout.** The layout is chosen by window width, not device idiom:
   - `.compact`: `BitMatch-iPad/Views/PhoneContentView.swift`
