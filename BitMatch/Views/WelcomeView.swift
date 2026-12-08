@@ -5,9 +5,10 @@ import SwiftUI
 /// The welcome panel's content: icon, a short personal note, and two buttons.
 struct WelcomeView: View {
     let starOnGitHub: () -> Void
+    let getIOSAlpha: () -> Void
     let close: () -> Void
 
-    static let size = CGSize(width: 440, height: 520)
+    static let size = CGSize(width: 440, height: 640)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -22,6 +23,17 @@ struct WelcomeView: View {
             .padding(.top, 8)
 
             Text("BitMatch is a passion project. I'm a working film professional and I wanted reliable, verified card backups to be free for everyone.")
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("New: BitMatch for iPhone and iPad")
+                    .font(.headline)
+                Text("It's on TestFlight as an alpha. It has had far less testing than the Mac app, so try it with footage you've already backed up before you take it on a shoot.")
+                    .foregroundStyle(.secondary)
+                Button("Get the iPhone and iPad alpha", action: getIOSAlpha)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
 
             Group {
                 Text("It's a one-person project, and I can't test every camera, card, reader and drive out there. Before trusting it with real footage, please try it on non-essential files first, and keep your cards until you've confirmed your backups.")

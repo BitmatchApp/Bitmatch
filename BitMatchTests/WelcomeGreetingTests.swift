@@ -28,8 +28,9 @@ struct WelcomeGreetingTests {
         let greeting = WelcomeGreeting(defaults: box.defaults)
         greeting.markShown()
         #expect(greeting.hasBeenShown)
-        #expect(box.defaults.bool(forKey: "BitMatchWelcomeShown"))
-        #expect(WelcomeGreeting.shownKey == "BitMatchWelcomeShown")
+        #expect(box.defaults.bool(forKey: WelcomeGreeting.shownKey))
+        // Edition 2 re-shows the panel once to people who closed edition 1.
+        #expect(WelcomeGreeting.shownKey == "BitMatchWelcomeShown.2")
     }
 
     @Test func launchPresentsWhenUnseenAndIdle() throws {
@@ -58,12 +59,12 @@ struct WelcomeGreetingTests {
         greeting.presentAtLaunchIfNeeded(transferIsRunning: false) { presented += 1 }
         #expect(presented == 0)
         #expect(greeting.hasBeenShown == false)
-        #expect(box.defaults.object(forKey: "BitMatchWelcomeShown") == nil)
+        #expect(box.defaults.object(forKey: WelcomeGreeting.shownKey) == nil)
     }
 
     @Test func launchSkipsWhenAlreadyShown() throws {
         let box = try DefaultsBox()
-        box.defaults.set(true, forKey: "BitMatchWelcomeShown")
+        box.defaults.set(true, forKey: WelcomeGreeting.shownKey)
         let greeting = WelcomeGreeting(defaults: box.defaults)
         var presented = 0
         greeting.presentAtLaunchIfNeeded(transferIsRunning: false) { presented += 1 }

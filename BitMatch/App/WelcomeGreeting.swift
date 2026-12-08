@@ -7,9 +7,14 @@ import Foundation
 /// The flag lives in UserDefaults so it survives Sparkle updates: a person
 /// sees the greeting once per Mac user account, whether they installed fresh
 /// or arrived by update. It is written only when the panel closes.
+///
+/// The key carries an edition number. Raising it shows the panel once more
+/// to everyone, for news worth one interruption (edition 2: the iPhone and
+/// iPad TestFlight alpha).
 @MainActor
 final class WelcomeGreeting: ObservableObject {
-    static let shownKey = "BitMatchWelcomeShown"
+    static let shownKey = "BitMatchWelcomeShown.2"
+    static let testFlightURL = URL(string: "https://testflight.apple.com/join/eYvCADyn")!
     static let repositoryURL = URL(string: "https://github.com/BitmatchApp/Bitmatch")!
     /// Pause after the main window appears, so the greeting follows it rather
     /// than competing with it.

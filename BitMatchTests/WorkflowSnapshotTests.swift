@@ -273,6 +273,13 @@ final class WorkflowSnapshotTests: XCTestCase {
         print("ISSUE98 resize_and_phase rows=29 samples=30 max_interval=\(longest)")
     }
 
+    func testCaptureWelcomePanel() throws {
+        try requireCaptureConfiguration()
+        try capture(WelcomeView(starOnGitHub: {}, getIOSAlpha: {}, close: {}),
+                    size: WelcomeView.size, name: "mac-welcome",
+                    expectedText: ["Welcome to BitMatch", "iPhone and iPad", "Close"])
+    }
+
     func testCaptureHistorySearchStates() throws {
         try requireCaptureConfiguration()
         for width in [580.0, 1_100.0] {

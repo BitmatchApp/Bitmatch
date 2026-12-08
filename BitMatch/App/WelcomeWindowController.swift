@@ -53,6 +53,10 @@ final class WelcomeWindowController: NSObject, ObservableObject, NSWindowDelegat
         openURL(WelcomeGreeting.repositoryURL)
     }
 
+    func openTestFlight() {
+        openURL(WelcomeGreeting.testFlightURL)
+    }
+
     @objc private func applicationWillTerminate(_ notification: Notification) {
         // The panel exists until it closes, even while Cmd-H hides the app,
         // so "open" means "has a panel", not "is visible".
@@ -84,6 +88,7 @@ final class WelcomeWindowController: NSObject, ObservableObject, NSWindowDelegat
         panel.delegate = self
         panel.contentView = NSHostingView(rootView: WelcomeView(
             starOnGitHub: { [weak self] in self?.openRepository() },
+            getIOSAlpha: { [weak self] in self?.openTestFlight() },
             close: { [weak self] in self?.panel?.close() }
         ))
         panel.center()
