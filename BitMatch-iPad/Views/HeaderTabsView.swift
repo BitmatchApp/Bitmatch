@@ -62,12 +62,10 @@ struct AdaptiveModeNavigation: View {
     var body: some View {
         switch presentation {
         case .compact:
+            // The task is the screen's title, and the title is the menu. A
+            // "MODE" caption here read as the same thing as Setup's
+            // One-time / Project choice below it.
             HStack(spacing: 8) {
-                Text("MODE")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(.secondary)
-                Spacer()
                 Menu {
                     ForEach(AppMode.allCases, id: \.self) { mode in
                         Button {
@@ -77,18 +75,24 @@ struct AdaptiveModeNavigation: View {
                         }
                     }
                 } label: {
-                    Label(coordinator.currentMode.shortTitle, systemImage: coordinator.currentMode.systemImage)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(minHeight: 44)
-                        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.09)))
+                    HStack(spacing: 6) {
+                        Text(coordinator.currentMode.shortTitle)
+                            .font(.title2.weight(.bold))
+                        Image(systemName: "chevron.down")
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 // Decision C-2: no mode switch while anything runs.
                 .disabled(coordinator.isModeSwitchLocked)
-                .accessibilityLabel("Mode")
+                .accessibilityLabel("Task")
                 .accessibilityValue(coordinator.currentMode.shortTitle)
+                .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 10)

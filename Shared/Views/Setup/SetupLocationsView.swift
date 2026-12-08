@@ -113,7 +113,7 @@ struct SetupLocationsView: View {
             HStack(alignment: .top, spacing: 0) {
                 sourceBox.frame(minWidth: 180, maxWidth: .infinity)
                 verificationConnector(vertical: false)
-                    .frame(minWidth: 150, maxWidth: 190)
+                    .frame(minWidth: Self.connectorMinWidth, maxWidth: Self.connectorMaxWidth)
                     .padding(.top, 44)
                 destinationsBox.frame(minWidth: 180, maxWidth: .infinity)
             }
@@ -332,6 +332,9 @@ struct SetupLocationsView: View {
     /// How the copy gets from the card to the drives: not a third box but
     /// the connection between them, a small menu on the line with one plain
     /// line of explanation under it.
+    ///
+    /// iOS chooses the level in a row above the boxes (`SetupScreen`), so
+    /// there the connector is only the arrow.
     private func verificationConnector(vertical: Bool) -> some View {
         VStack(spacing: 6) {
             if vertical {
@@ -339,12 +342,16 @@ struct SetupLocationsView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
+#if os(macOS)
                 verificationMenu
+#endif
             } else {
                 HStack(spacing: 0) {
                     connectorLine
+#if os(macOS)
                     verificationMenu.fixedSize()
                     connectorLine
+#endif
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.tertiary)
@@ -353,9 +360,19 @@ struct SetupLocationsView: View {
                 }
             }
         }
+#if os(macOS)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Verification: \(verificationMode.rawValue). \(shortVerificationDetail)")
+#endif
     }
+
+#if os(macOS)
+    private static let connectorMinWidth: CGFloat = 150
+    private static let connectorMaxWidth: CGFloat = 190
+#else
+    private static let connectorMinWidth: CGFloat = 32
+    private static let connectorMaxWidth: CGFloat = 56
+#endif
 
     private var connectorLine: some View {
         Rectangle()
@@ -365,6 +382,7 @@ struct SetupLocationsView: View {
             .accessibilityHidden(true)
     }
 
+#if os(macOS)
     private var verificationMenu: some View {
         Menu {
             // The mode's explanation lives in the menu now, not as a caption
@@ -397,6 +415,7 @@ struct SetupLocationsView: View {
     private var shortVerificationDetail: String {
         verificationMode.shortDescription
     }
+#endif
 
     private var destinationsAccessibilityLabel: String {
         let values = presentation.backups.map { [$0.title, $0.capacity].compactMap { $0 }.joined(separator: ", ") }

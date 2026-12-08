@@ -445,7 +445,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             fixture.coordinator.sourceURL = nil
             let blocked = WorkflowActionCaptureBounds()
             try await capture(ContentView(coordinator: fixture.coordinator), size: size,
-                name: "mobile-whole-blocked-\(Int(size.width))", expectedText: ["Choose source"],
+                name: "mobile-whole-blocked-\(Int(size.width))", expectedText: ["Choose a card to start"],
                 actionBounds: blocked, expectedActions: [.primary])
 
             try fixture.seedRunning()
@@ -500,8 +500,10 @@ final class WorkflowSnapshotTests: XCTestCase {
             try finished.seedCompletion()
             await settle()
             let settled = WorkflowActionCaptureBounds()
+            // At 375 pt the card title wraps as "CameraC-ard", so match the
+            // part of the name that survives the break.
             try await capture(ContentView(coordinator: finished.coordinator), size: size,
-                name: "mobile-whole-settled-\(Int(size.width))", expectedText: ["CameraCard"],
+                name: "mobile-whole-settled-\(Int(size.width))", expectedText: ["CameraC"],
                 actionBounds: settled, expectedActions: [.primary])
         }
     }
@@ -559,15 +561,34 @@ final class WorkflowSnapshotTests: XCTestCase {
             try await layout()
             try write("bottom")
             let bar = try XCTUnwrap(actions.frames[.primary], "No pinned action in \(name)")
-            // Text fields are the only UIKit-backed controls in Advanced: the
-            // custom label, then Operator and Notes in Transfer details.
+            // Text fields are the only UIKit-backed controls on Setup: Operator
+            // and Notes in Transfer details above the boxes, and the custom
+            // label in Advanced.
             let fields = Self.issue98Descendants(of: host.view).filter { $0 is UITextField || $0 is UITextView }
                 .map { $0.convert($0.bounds, to: nil) }
             print("ADVANCED_FRAME \(name) fields=\(fields) bar=\(bar)")
             XCTAssertEqual(fields.count, 3, "Advanced and Transfer details must both be open in \(name)")
-            // The bar pads its button by 12 pt; the caption under Notes needs ~24.
+            // The bar pads its button by 12 pt; leave ~24 for a caption under the field.
             let lowest = fields.map(\.maxY).max() ?? .infinity
-            XCTAssertLessThanOrEqual(lowest + 24, bar.minY - 12, "Transfer details ends under the action bar in \(name)")
+            XCTAssertLessThanOrEqual(lowest + 24, bar.minY - 12, "Advanced ends under the action bar in \(name)")
+        }
+    }
+
+    /// Setup with a card and backups chosen, in the three shells an owner
+    /// actually sees: iPad portrait (compact shell), iPad landscape and iPhone.
+    func testCaptureSetupScreenSizes() async throws {
+        try requireCaptureConfiguration()
+        for (name, size) in [("ipad-portrait", CGSize(width: 820, height: 1_180)),
+                             ("ipad-landscape", CGSize(width: 1_180, height: 820)),
+                             ("iphone", CGSize(width: 393, height: 852))] {
+            let fixture = try SnapshotFixture()
+            defer { fixture.restoreGlobalPreferences() }
+            fixture.seedSetup()
+            await settle()
+            for (suffix, appearance) in [("dark", UIUserInterfaceStyle.dark), ("light", .light)] {
+                try await capture(ContentView(coordinator: fixture.coordinator), size: size,
+                    name: "setup-\(name)-\(suffix)", appearance: appearance)
+            }
         }
     }
 

@@ -138,17 +138,21 @@ struct CoordinatorSetupScreen<Locations: View, Problems: View, ProjectSetup: Vie
                 verificationMode: $coordinator.verificationMode,
                 generateASCMHL: $coordinator.generateASCMHL,
                 makeReport: $coordinator.reportSettings.makeReport,
-                cameraLabel: coordinator.cameraLabelSettings.label
+                cameraLabel: coordinator.cameraLabelSettings.label,
+                reportPrefs: $coordinator.reportSettings
             ),
             actions: actions,
             locations: locations,
             problems: { problems },
             projectSetup: { projectSetup },
             labelContent: {
+#if os(macOS)
                 // Transfer details first: it is opened far more often than
                 // the camera label, and must not sit at the foot of the page.
+                // iOS shows it above the Card box instead (`SetupScreen`).
                 TransferDetailsSection(prefs: $coordinator.reportSettings)
                 Divider()
+#endif
                 labelContent
 #if os(macOS)
                 DriveConnectionDetailsSection(destinations: coordinator.destinationURLs)
