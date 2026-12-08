@@ -92,6 +92,10 @@ final class MacOSFileSystemService: FileSystemService, Sendable {
         try await local.getFileList(from: folderURL)
     }
 
+    func getUnsupportedEntries(from folderURL: URL) async throws -> [String] {
+        try await local.getUnsupportedEntries(from: folderURL)
+    }
+
     nonisolated func getFileSize(for url: URL) throws -> Int64 {
         try local.getFileSize(for: url)
     }

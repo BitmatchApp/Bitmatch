@@ -12,6 +12,10 @@ public struct CompareStats: Equatable, Sendable {
     public let onlyInLeftPaths: [String]
     public let onlyInRightPaths: [String]
     public let mismatchedPaths: [String]
+    /// Links, pipes and other entries that are not regular files, on either
+    /// side. Their contents are never read, so they can never count as a
+    /// match.
+    public let notComparedPaths: [String]
 
     public init(
         onlyInLeftCount: Int,
@@ -20,7 +24,8 @@ public struct CompareStats: Equatable, Sendable {
         mismatchedCount: Int,
         onlyInLeftPaths: [String] = [],
         onlyInRightPaths: [String] = [],
-        mismatchedPaths: [String] = []
+        mismatchedPaths: [String] = [],
+        notComparedPaths: [String] = []
     ) {
         self.onlyInLeftCount = onlyInLeftCount
         self.onlyInRightCount = onlyInRightCount
@@ -29,10 +34,15 @@ public struct CompareStats: Equatable, Sendable {
         self.onlyInLeftPaths = onlyInLeftPaths
         self.onlyInRightPaths = onlyInRightPaths
         self.mismatchedPaths = mismatchedPaths
+        self.notComparedPaths = notComparedPaths
     }
 
     /// True only when both folders contain the same files with matching content.
     public var isClean: Bool {
-        onlyInLeftCount == 0 && onlyInRightCount == 0 && mismatchedCount == 0
+        onlyInLeftCount == 0 && onlyInRightCount == 0 && mismatchedCount == 0 && notComparedPaths.isEmpty
     }
+
+    /// True when the folders show no difference but no file was compared
+    /// either: two empty folders are not evidence of a match.
+    public var comparedNothing: Bool { isClean && commonCount == 0 }
 }

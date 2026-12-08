@@ -68,6 +68,11 @@ public struct FolderComparer: Sendable {
         try Task.checkCancellation()
         SharedLogger.comparisonEvent(.comparePhase, run: run, phase: .listingDestination)
         let destFiles = try await fileAccess.getFileList(from: right)
+        try Task.checkCancellation()
+        // Entries that are not regular files are never read. They are named
+        // in the result so a folder holding one cannot be certified.
+        let notCompared = Set(try await fileAccess.getUnsupportedEntries(from: left))
+            .union(try await fileAccess.getUnsupportedEntries(from: right))
 
         let sourceMap = try buildFileMap(files: sourceFiles, base: left)
         let destMap = try buildFileMap(files: destFiles, base: right)
@@ -158,7 +163,8 @@ public struct FolderComparer: Sendable {
             mismatchedCount: mismatched.count,
             onlyInLeftPaths: onlyInSource.sorted(),
             onlyInRightPaths: onlyInDest.sorted(),
-            mismatchedPaths: mismatched.sorted()
+            mismatchedPaths: mismatched.sorted(),
+            notComparedPaths: notCompared.sorted()
         )
     }
 

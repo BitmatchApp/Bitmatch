@@ -23,6 +23,12 @@ public struct LocalFileAccess: FileAccess, Sendable {
         }.map(\.url)
     }
 
+    public func getUnsupportedEntries(from folderURL: URL) async throws -> [String] {
+        try await BoundedBlockingExecutor.check.performCancellable { check in
+            try CardSource.enumerateSource(base: folderURL, checkCancellation: check)
+        }.unsupported.map(\.relativePath)
+    }
+
     public func getFileSize(for url: URL) throws -> Int64 {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         return attributes[.size] as? Int64 ?? 0

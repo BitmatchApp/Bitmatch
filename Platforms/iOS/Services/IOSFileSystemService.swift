@@ -54,6 +54,18 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
         url.stopAccessingSecurityScopedResource()
     }
     
+    func getUnsupportedEntries(from folderURL: URL) async throws -> [String] {
+        try await BoundedBlockingExecutor.transfer.performCancellable { check in
+            guard folderURL.startAccessingSecurityScopedResource() else {
+                throw NSError(domain: "IOSFileSystemService", code: -1, userInfo: [
+                    NSLocalizedDescriptionKey: "Cannot access security-scoped folder"
+                ])
+            }
+            defer { folderURL.stopAccessingSecurityScopedResource() }
+            return try CardSource.enumerateSource(base: folderURL, checkCancellation: check)
+        }.unsupported.map(\.relativePath)
+    }
+
     func getFileList(from folderURL: URL) async throws -> [URL] {
         #if DEBUG
         let start = CFAbsoluteTimeGetCurrent()

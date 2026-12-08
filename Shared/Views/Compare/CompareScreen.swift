@@ -241,7 +241,7 @@ struct CompareScreen: View {
             CompareProgressSection(progress: progress, cancel: actions.cancel)
         case .finished(let outcome):
             switch outcome {
-            case .match, .sizesMatchNotVerified, .differ:
+            case .match, .sizesMatchNotVerified, .differ, .nothingCompared:
                 if let stats = presentation.stats {
                     CompareResultsView(
                         stats: stats,

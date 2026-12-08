@@ -10,11 +10,20 @@ public protocol FileAccess: Sendable {
     func startAccessing(url: URL) -> Bool
     func stopAccessing(url: URL)
     func getFileList(from folderURL: URL) async throws -> [URL]
+    /// Relative paths of the entries under a folder that are not regular
+    /// files (links, pipes, devices). A comparison cannot vouch for them, so
+    /// it must name them instead of dropping them.
+    func getUnsupportedEntries(from folderURL: URL) async throws -> [String]
     // DestinationWriter's descriptor-pinned fan-out path handles every local
     // copy with atomic writes, resume support, and streaming enumeration.
     nonisolated func getFileSize(for url: URL) throws -> Int64
     nonisolated func createDirectory(at url: URL) throws
     nonisolated func freeSpace(at url: URL) -> Int64
+}
+
+public extension FileAccess {
+    /// A file access that cannot see non-regular entries reports none.
+    func getUnsupportedEntries(from folderURL: URL) async throws -> [String] { [] }
 }
 
 // MARK: - Checksum Service Protocol
