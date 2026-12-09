@@ -130,6 +130,19 @@ if [[ -z "$ED_SIGNATURE" || -z "$FILE_LENGTH" ]]; then
   exit 65
 fi
 
+# The update window shows these notes itself. A link to the GitHub release
+# page made Sparkle load the whole web page inside the window.
+RELEASE_BODY=$(gh release view "v$VERSION" --repo BitmatchApp/Bitmatch --json body --jq .body)
+if [[ -z "$RELEASE_BODY" ]]; then
+  echo "GitHub release v$VERSION has no notes; publish the release first." >&2
+  exit 65
+fi
+RELEASE_NOTES_HTML=$(gh api markdown -f text="$RELEASE_BODY" -f mode=gfm -f context=BitmatchApp/Bitmatch)
+if [[ -z "$RELEASE_NOTES_HTML" ]]; then
+  echo "Could not render the release notes." >&2
+  exit 65
+fi
+
 echo "Cloning the appcast site"
 gh repo clone BitmatchApp/bitmatchapp.github.io "$SITE_DIR" -- --depth=1
 APPCAST_PATH="$SITE_DIR/appcast.xml"
@@ -142,6 +155,7 @@ APPCAST_MINIMUM_SYSTEM_VERSION="$MINIMUM_SYSTEM_VERSION" \
 APPCAST_PUB_DATE="$PUB_DATE" \
 APPCAST_SIGNATURE="$ED_SIGNATURE" \
 APPCAST_LENGTH="$FILE_LENGTH" \
+APPCAST_RELEASE_NOTES_HTML="$RELEASE_NOTES_HTML" \
 /usr/bin/python3 - "$APPCAST_PATH" <<'PY'
 import os
 import pathlib
@@ -180,7 +194,12 @@ ET.SubElement(item, "title").text = f"Version {version}"
 ET.SubElement(item, f"{{{SPARKLE_NS}}}version").text = os.environ["APPCAST_BUNDLE_VERSION"]
 ET.SubElement(item, f"{{{SPARKLE_NS}}}shortVersionString").text = os.environ["APPCAST_SHORT_VERSION"]
 ET.SubElement(item, "pubDate").text = os.environ["APPCAST_PUB_DATE"]
-ET.SubElement(item, f"{{{SPARKLE_NS}}}releaseNotesLink").text = (
+ET.SubElement(item, "description").text = (
+    '<div style="font: -apple-system-body; font-family: -apple-system, sans-serif; padding: 4px 8px;">'
+    + os.environ["APPCAST_RELEASE_NOTES_HTML"]
+    + "</div>"
+)
+ET.SubElement(item, f"{{{SPARKLE_NS}}}fullReleaseNotesLink").text = (
     f"https://github.com/BitmatchApp/Bitmatch/releases/tag/v{version}"
 )
 ET.SubElement(item, f"{{{SPARKLE_NS}}}minimumSystemVersion").text = os.environ["APPCAST_MINIMUM_SYSTEM_VERSION"]
