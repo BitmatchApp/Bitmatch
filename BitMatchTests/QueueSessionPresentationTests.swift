@@ -4,6 +4,206 @@ import Testing
 import BitMatchEngine
 
 struct QueueSessionPresentationTests {
+    private func metaRow(_ fixture: QueuePresentationFixture, state: LocalTransferState = .completed,
+                         mode: VerificationMode = .standard, fileOutcome: ResultOutcome = .verified,
+                         summary: String = "Ready", ended: Bool = true,
+                         files: Int? = 486, bytes: Int64 = 48_100_000_000) throws -> QueueSessionRow {
+        var record = try fixture.record(name: "A7IV_CARD2", state: state, mode: mode, summary: summary,
+                                        files: files, bytes: bytes, fileOutcome: fileOutcome,
+                                        destinationNames: ["Shuttle A", "Shuttle B"])
+        if mode == .quick { record.quickOnlyUnverified = true }
+        record.endedAt = ended ? Date(timeIntervalSince1970: 1_760_992_860) : nil
+        let queue = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: nil, mountedSourceIDs: [])
+        return queue.rows[0]
+    }
+
+    private var newYork: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/New_York")!
+        cal.locale = Locale(identifier: "en_US")
+        return cal
+    }
+
+    @Test func runningDetailNamesPhaseBackupFileAndRate() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let record = try fixture.record(name: "B_CAM", state: .running, destinationNames: ["Shuttle A", "Shuttle B", "Shuttle C"])
+        let progress = runningProgress(stage: .verifying, speed: 557_000_000, perDestination: [1, 0.4, 0])
+        let row = try runningRow(record, progress)
+        let detail = try #require(row.runningDetail(progress: progress, timeRemaining: "12 min", rate: "557 MB/s"))
+        #expect(detail.metaLine == "Verifying Shuttle B · 2 of 3 backups · 218 GB")
+        #expect(detail.currentFile == "B007C012.mov")
+        #expect(detail.timeAndRate == "About 12 min · 557 MB/s")
+    }
+
+    @Test func runningDetailCoversPhasesAndFallbacks() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let record = try fixture.record(name: "B_CAM", state: .running, destinationNames: ["Shuttle A", "Shuttle B"])
+        func detail(_ p: OperationProgress, _ time: String?, rate: String? = nil) throws -> RunningRowDetail {
+            try #require(try runningRow(record, p).runningDetail(progress: p, timeRemaining: time, rate: rate))
+        }
+        #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil), nil).metaLine == "Copying to Shuttle A, Shuttle B · 218 GB")
+        #expect(try detail(runningProgress(stage: .verifying, speed: nil, perDestination: [1, 1]), nil).metaLine == "Verifying Shuttle B · 2 of 2 backups · 218 GB")
+        #expect(try detail(runningProgress(stage: .generating, speed: nil, perDestination: nil), nil).metaLine == "Finishing · 218 GB")
+        #expect(try detail(runningProgress(stage: .preparing, speed: nil, perDestination: nil), nil).metaLine == "Preparing")
+        #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil, file: ""), nil).currentFile == nil)
+        #expect(try detail(runningProgress(stage: .copying, speed: 557_000_000, perDestination: nil), TransferProgressPresentation.estimatingTimeLeft, rate: "557 MB/s").timeAndRate == "Estimating…")
+        #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil), "3 min").timeAndRate == "About 3 min")
+        #expect(try detail(runningProgress(stage: .copying, speed: 557_000_000, perDestination: nil), nil, rate: "557 MB/s").timeAndRate == "557 MB/s")
+        // The raw sample is never shown, and the averaged rate stays blank while it is still estimating.
+        #expect(try detail(runningProgress(stage: .copying, speed: 557_000_000, perDestination: nil), nil).timeAndRate == nil)
+        #expect(try detail(runningProgress(stage: .copying, speed: 557_000_000, perDestination: nil), "3 min",
+            rate: TransferProgressPresentation.estimating).timeAndRate == "About 3 min")
+        #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil), nil).timeAndRate == nil)
+        let waiting = try fixture.record(name: "A_CAM", state: .queued)
+        let waitingRow = QueueSessionPresentation.make(records: [waiting], sessionIDs: [waiting.id], progress: nil, mountedSourceIDs: [waiting.id]).rows[0]
+        #expect(waitingRow.runningDetail(progress: nil, timeRemaining: nil) == nil)
+    }
+
+    private func runningProgress(stage: ProgressStage, speed: Double?, perDestination: [Double]?, file: String = "/Volumes/B_CAM/CLIP/B007C012.mov") -> OperationProgress {
+        OperationProgress(overallProgress: 0.61, currentFile: file, filesProcessed: 10, totalFiles: 20, currentStage: stage,
+            speed: speed, elapsedTime: nil, averageSpeed: nil, peakSpeed: nil, bytesProcessed: nil, totalBytes: 218_000_000_000,
+            perDestinationProgress: perDestination)
+    }
+
+    private func runningRow(_ record: LocalTransferRecord, _ progress: OperationProgress) throws -> QueueSessionRow {
+        QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: progress, mountedSourceIDs: [record.id]).rows[0]
+    }
+
+    @Test func metaLineFollowsTheGrammar() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let row = try metaRow(fixture)
+        #expect(row.metaLine(calendar: newYork) == "Verified 4:41 PM · Shuttle A, Shuttle B · 48.1 GB")
+    }
+
+    @Test func metaLineWithoutEndDateOmitsTime() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let row = try metaRow(fixture, ended: false)
+        #expect(row.metaLine(calendar: newYork) == "Verified · Shuttle A, Shuttle B · 48.1 GB")
+    }
+
+    @Test func metaLineDropsSizeWhenEvidenceHasNone() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let row = try metaRow(fixture, state: .queued, ended: false, files: nil)
+        #expect(row.evidence == nil)
+        #expect(row.metaLine(calendar: newYork) == "Queued · Shuttle A, Shuttle B")
+    }
+
+    @Test func metaLineSaysCopiedForUnverifiedCopies() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let row = try metaRow(fixture, state: .issues, mode: .quick, fileOutcome: .copiedUnverified)
+        #expect(row.safetyState == .copiedNotVerified)
+        #expect(row.metaLine(calendar: newYork) == "Copied 4:41 PM · Shuttle A, Shuttle B · 48.1 GB")
+    }
+
+    @Test func metaLineUsesPlainCauseWhenStoppedOrPaused() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let cause = "Original selected-file plan was not saved; whole-card coverage cannot be confirmed. Keep the source."
+        let paused = try metaRow(fixture, state: .issues, fileOutcome: .failed, summary: cause)
+        #expect(paused.cause != nil)
+        #expect(paused.metaLine(calendar: newYork).hasPrefix("Paused 4:41 PM · "))
+        let failed = try metaRow(fixture, state: .failed, fileOutcome: .failed, summary: cause)
+        let line = failed.metaLine(calendar: newYork)
+        #expect(line.hasPrefix("Stopped 4:41 PM · "))
+        #expect(line.split(separator: "·").count <= 3)
+        #expect(!line.contains("Shuttle A"))
+    }
+
+    @Test func plainCauseReplacesEngineWords() {
+        #expect(QueueSessionPresentation.plainCause(
+            "Original selected-file plan was not saved; whole-card coverage cannot be confirmed. Keep the source.")
+            == "can't confirm every file was copied")
+        #expect(QueueSessionPresentation.plainCause("Destination is full; Source unreadable.") == "backup is full")
+        #expect(QueueSessionPresentation.plainCause("Source disconnected.") == "card disconnected")
+    }
+
+    @Test func plainCauseKeepsNamesThatContainEngineWords() {
+        #expect(QueueSessionPresentation.plainCause("Destination 2 is full") == "backup 2 is full")
+        #expect(QueueSessionPresentation.plainCause("1 file failed on Destination 2") == "1 file failed on backup 2")
+        #expect(QueueSessionPresentation.plainCause("Couldn't read resource.xml") == "Couldn't read resource.xml")
+        #expect(QueueSessionPresentation.plainCause("Couldn't write to Resources and Sourcebook") == "Couldn't write to Resources and Sourcebook")
+        #expect(QueueSessionPresentation.plainCause("All destinations are full") == "All backups are full")
+    }
+
+    @Test func metaLineUsesTheUsersClock() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let row = try metaRow(fixture)
+        var german = newYork
+        german.locale = Locale(identifier: "de_DE")
+        #expect(row.metaLine(calendar: newYork).hasPrefix("Verified 4:41 PM"))
+        #expect(row.metaLine(calendar: german).hasPrefix("Verified 16:41"))
+    }
+
+    @Test func everySafetyStateHasAPinnedLabelAndSymbol() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        func row(_ state: CardSafetyState, stage: QueueSessionRow.FailureStage? = nil) throws -> QueueSessionRow {
+            let record = try fixture.record(name: "T", state: .completed)
+            var base = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: nil, mountedSourceIDs: []).rows[0]
+            base = QueueSessionRow(id: base.id, cardName: base.cardName, evidence: nil, destinations: "", safetyState: state,
+                progressFraction: nil, action: nil, cause: nil, copySummary: "", outcome: nil, destinationNames: [],
+                verificationModeName: "", failureStage: stage)
+            return base
+        }
+        let table: [(CardSafetyState, QueueSessionRow.FailureStage?, String, String)] = [
+            (.waiting, nil, "Queued", "clock"),
+            (.preparing, nil, "Copying", "arrow.triangle.2.circlepath"),
+            (.copying(progress: 10), nil, "Copying", "arrow.triangle.2.circlepath"),
+            (.verifying(progress: 10), nil, "Verifying", "arrow.triangle.2.circlepath"),
+            (.finishing(progress: 99), nil, "Copying", "arrow.triangle.2.circlepath"),
+            (.safeToErase, nil, "Safe to erase", "checkmark.circle.fill"),
+            (.copiedNotVerified, nil, "Copied, not verified", "circle.lefthalf.filled"),
+            (.needsAttention, nil, "Keep the card", "exclamationmark.triangle.fill"),
+            (.interrupted, nil, "Keep the card", "exclamationmark.triangle.fill"),
+            (.failed, .copy, "Didn't copy", "xmark.octagon.fill"),
+            (.failed, .verify, "Didn't verify", "xmark.octagon.fill"),
+        ]
+        for (state, stage, label, symbol) in table {
+            let r = try row(state, stage: stage)
+            #expect(r.queueLabel == label)
+            #expect(r.queueSymbol == symbol)
+            #expect((r.queueSymbol == "checkmark.circle.fill") == (state == .safeToErase))
+        }
+    }
+
+    @Test func causeNamesTheBackupThatRanOutOfSpace() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let spaceless = try fixture.record(name: "A", state: .issues, results: [.failed, .failed, .failed], failureReason: "outOfSpace")
+        let plain = try fixture.record(name: "B", state: .issues, results: [.failed, .failed, .failed])
+        let queue = QueueSessionPresentation.make(records: [spaceless, plain], sessionIDs: [spaceless.id, plain.id],
+            progress: nil, mountedSourceIDs: [])
+        let spaceRow = try #require(queue.rows.first { $0.id == spaceless.id })
+        let plainRow = try #require(queue.rows.first { $0.id == plain.id })
+        #expect(spaceRow.cause == "Shuttle A ran out of space · 3 files failed")
+        #expect(plainRow.cause == "3 files failed on Shuttle A")
+    }
+
+    @Test func queueLabelsSayWhatToDo() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let attention = try fixture.record(name: "A", state: .issues)
+        let mismatch = try fixture.record(name: "B", state: .failed, results: [.checksumMismatch])
+        let copyFail = try fixture.record(name: "C", state: .failed, results: [.failed])
+        let interrupted = try fixture.record(name: "D", state: .interrupted)
+        let queue = QueueSessionPresentation.make(records: [interrupted, copyFail, mismatch, attention],
+            sessionIDs: [attention.id, mismatch.id, copyFail.id, interrupted.id],
+            sessionRecordIDsInOrder: [attention.id, mismatch.id, copyFail.id, interrupted.id],
+            progress: nil, mountedSourceIDs: [])
+        #expect(queue.rows.map(\.queueLabel) == ["Keep the card", "Didn't verify", "Didn't copy", "Keep the card"])
+        #expect(queue.rows[1].failureStage == .verify && queue.rows[2].failureStage == .copy)
+        #expect(queue.rows[0].failureStage == nil)
+        #expect(queue.rows.map(\.queueSymbol) == ["exclamationmark.triangle.fill", "xmark.octagon.fill", "xmark.octagon.fill", "exclamationmark.triangle.fill"])
+        #expect(queue.tally.queueHeaderText == "2 keep the card · 2 didn't verify")
+    }
+
     @Test func reviewedMetadataStaysQuietAfterEverySelectedFileVerified() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }
@@ -19,8 +219,13 @@ struct QueueSessionPresentationTests {
         #expect(row.statusText == "Selected files verified")
         #expect(row.statusTint == .gray)
         #expect(row.statusSymbol == "checkmark.circle")
+        #expect(row.queueSymbol == "checkmark.circle")
         #expect(row.action == nil && row.cause == nil)
         #expect(row.evidence?.hasPrefix("1 file ·") == true)
+        let meta = row.metaLine()
+        #expect(meta.hasPrefix("Verified"))
+        #expect(!meta.contains("Paused") && !meta.contains("Stopped"))
+        #expect(meta.contains("Shuttle A"))
         #expect(outcome.finishTitle == "Selected files verified — Card")
         #expect(outcome.verdict.title == "Selected files verified")
         #expect(outcome.verdict.detail == "1 file verified on 1 destination")
@@ -35,10 +240,10 @@ struct QueueSessionPresentationTests {
         #expect(QueueDockBadgePolicy.totalUnresolvedCount(
             rows: queue.rows, reviewedIDs: [], standaloneAttentionIDs: [UUID()]) == 1)
         #expect(DockTileState.makeTransfer(state: .completed(.init(success: false, message: "Selected files verified")),
-            record: record, fraction: 1) == .appIcon)
-        #expect(DockTileState.makeTransfer(state: .copying, record: record, fraction: 0.4) == .running(percent: 40))
+            record: record, history: [record].compactMap { $0 }, fraction: 1) == .appIcon)
+        #expect(DockTileState.makeTransfer(state: .copying, record: record, history: [record].compactMap { $0 }, fraction: 0.4) == .running(percent: 40))
         #expect(DockTileState.makeTransfer(state: .completed(.init(success: false, message: "Review")),
-            record: nil, fraction: 1) == .needsReview)
+            record: nil, history: [nil].compactMap { $0 }, fraction: 1) == .needsReview)
         #expect(outcome.destinations.count == 1)
         #expect(outcome.destinations.first?.needsAttention == false)
         #expect(outcome.destinations.first?.detail == "Checksums matched for 1 of 1 files")
@@ -54,11 +259,32 @@ struct QueueSessionPresentationTests {
         #expect(record.results.contains { ResultOutcome(statusText: $0.status) == .excludedAppleDouble })
         #expect(record.cameraSettings.excludedAppleDoublePaths == ["._clip.mov"])
         #expect(outcome.guidance.contains("whole card is not backed up"))
-        let historyLabel = TransferLibraryPresentation.stateLabel(for: record)
+        let historyLabel = TransferLibraryPresentation.stateLabel(for: record, in: [record])
         #expect(historyLabel.title == "Selected files verified" && historyLabel.tint == .gray)
         #expect(TransferLibraryPresentation.fileCount(for: record) == 1)
-        #expect(MenuBarRecentTransfer.status(for: record)?.text == "Selected files verified")
-        #expect(MenuBarRecentTransfer.status(for: record)?.needsAttention == false)
+        #expect(MenuBarRecentTransfer.status(for: record, history: [record])?.text == "Selected files verified")
+        #expect(MenuBarRecentTransfer.status(for: record, history: [record])?.needsAttention == false)
+    }
+
+    @Test func historyFileCountExcludesGateFailedProvenSkipButKeepsSelectedFailures() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        var record = try fixture.record(name: "Card", state: .issues, outcome: .verified)
+        let source = record.source.url
+        let backup = record.destinations[0].url
+        record.skippedFinderMetadataPaths = [".DS_Store"]
+        record.results.append(ResultRow(path: source.appendingPathComponent(".DS_Store").path,
+            status: ResultOutcome.failed.statusText, size: 6148, checksum: nil,
+            destination: backup.lastPathComponent, destinationPath: backup.appendingPathComponent(".DS_Store").path,
+            failureReason: ResultFailureReason.sourceUnstable.rawValue))
+        record.results.append(ResultRow(path: source.appendingPathComponent("failed.mov").path,
+            status: ResultOutcome.failed.statusText, size: 10, checksum: nil,
+            destination: backup.lastPathComponent, destinationPath: backup.appendingPathComponent("failed.mov").path))
+        #expect(TransferLibraryPresentation.fileCount(for: record) == 2)
+        #expect(TransferJournal.plannedRows(record).count == 2)
+        #expect(!TransferLibraryPresentation.safetyState(for: record, in: [record]).isSafe)
+        record.skippedFinderMetadataPaths = nil
+        #expect(TransferLibraryPresentation.fileCount(for: record) == 3)
     }
 
     @Test func missingProofOrIncompleteEvidenceCannotQuietACompletedCard() throws {
@@ -99,26 +325,26 @@ struct QueueSessionPresentationTests {
         handoffFailure.summary = "ASC MHL could not be saved"
         let quick = try fixture.metadataExclusionRecord(mode: .quick)
         #expect(DockTileState.makeTransfer(state: .completed(.init(success: false, message: "Copied")),
-            record: quick, fraction: 1) == .needsReview)
+            record: quick, history: [quick].compactMap { $0 }, fraction: 1) == .needsReview)
         for record in [missingProof, missingPlan, missingFingerprint, mismatchedProject, missingRow, duplicate, failed, unverified,
                        noDigest, emptyDigest, cancelled, interrupted, handoffFailure, quick] {
             #expect(!TransferOutcomePresentation.hasVerifiedSelectedFiles(record))
-            let row = try #require(QueueSessionPresentation.completedRow(for: record))
+            let row = try #require(QueueSessionPresentation.completedRow(for: record, in: [record]))
             #expect(!row.selectedFilesVerified)
             #expect(row.statusTint != .gray)
             #expect(row.action == .review)
             #expect(row.outcome?.canEject == false)
-            #expect(TransferLibraryPresentation.stateLabel(for: record).title != "Selected files verified")
-            #expect(MenuBarRecentTransfer.status(for: record)?.needsAttention == true)
+            #expect(TransferLibraryPresentation.stateLabel(for: record, in: [record]).title != "Selected files verified")
+            #expect(MenuBarRecentTransfer.status(for: record, history: [record])?.needsAttention == true)
         }
         for record in [missingProof, failed, handoffFailure, noDigest, emptyDigest] {
-            let row = try #require(QueueSessionPresentation.completedRow(for: record))
+            let row = try #require(QueueSessionPresentation.completedRow(for: record, in: [record]))
             #expect(row.safetyState == .needsAttention)
             #expect(QueueDockBadgePolicy.unresolvedCount(rows: [row], reviewedIDs: []) == 1)
             #expect(QueueDockBadgePolicy.totalUnresolvedCount(
                 rows: [row], reviewedIDs: [], standaloneAttentionIDs: []) == 1)
             #expect(DockTileState.makeTransfer(state: .completed(.init(success: false, message: "Review")),
-                record: record, fraction: 1) == .needsReview)
+                record: record, history: [record].compactMap { $0 }, fraction: 1) == .needsReview)
         }
         for state in [LocalTransferState.queued, .running, .failed] {
             var record = original
@@ -136,7 +362,7 @@ struct QueueSessionPresentationTests {
             progress: nil, mountedSourceIDs: [])
         #expect(queue.tally.selectedFilesVerified == 1)
         #expect(queue.tally.needsAttention == 1)
-        #expect(queue.summaryTitle == "1 selected transfer verified · 1 needs attention")
+        #expect(queue.summaryTitle == "1 selected transfer verified · 1 keep the card")
         let accessory = QueueAccessoryPresentation.make(queue: queue)
         #expect(accessory.attentionRecordID == failed.id)
         #expect(accessory.tone == .warning)
@@ -290,7 +516,7 @@ struct QueueSessionPresentationTests {
 
         #expect(presentation.summaryTitle == nil)
         #expect(!presentation.showsQueueSummary)
-        #expect(presentation.tally.text == "2 not started")
+        #expect(presentation.tally.text == "2 queued")
     }
 
     @Test func tallyAndActionsPreserveEverySafetyClass() throws {
@@ -312,7 +538,7 @@ struct QueueSessionPresentationTests {
             mountedSourceIDs: Set([safe.id, quick.id, attention.id, failed.id, interrupted.id, waiting.id])
         )
 
-        #expect(presentation.tally.text == "1 safe to erase · 1 copied, not verified · 1 needs attention · 1 failed · 1 interrupted · 1 not started")
+        #expect(presentation.tally.text == "1 safe to erase · 1 copied, not verified · 1 keep the card · 1 didn't verify · 1 interrupted · 1 queued")
         #expect(presentation.summaryTitle == presentation.tally.text)
         #expect(presentation.ejectableCardIDs == [safe.id])
         #expect(presentation.rows.map(\.action) == [.eject, .review, .review, .review, .review, nil])
@@ -335,7 +561,7 @@ struct QueueSessionPresentationTests {
             mountedSourceIDs: Set([first.id, issue.id]), now: finishedAt
         )
 
-        #expect(presentation.summaryTitle == "2 safe to erase · 1 needs attention")
+        #expect(presentation.summaryTitle == "2 safe to erase · 1 keep the card")
         #expect(!presentation.showsEjectAllButton)
         #expect(presentation.ejectableCardIDs == [first.id])
         let lines = presentation.copySummary.split(separator: "\n")
@@ -678,11 +904,167 @@ struct QueueSessionPresentationTests {
         ).isEmpty)
     }
 
+    @Test func repeatedAttemptsOfOneCardCollapseToLatestRow() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let first = try fixture.record(name: "A7IV_CARD1", state: .failed, at: 1)
+        let second = try fixture.record(name: "A7IV_CARD1", state: .failed, at: 2)
+        var third = try fixture.record(name: "A7IV_CARD1", state: .issues, at: 3)
+        third.endedAt = Date(timeIntervalSince1970: 4)
+        let queue = QueueSessionPresentation.make(
+            records: [third, second, first], sessionIDs: [first.id, second.id, third.id],
+            sessionRecordIDsInOrder: [first.id, second.id, third.id],
+            progress: nil, mountedSourceIDs: [])
+        #expect(queue.rows.count == 1)
+        #expect(queue.rows[0].id == third.id)
+        #expect(queue.rows[0].earlierAttemptIDs == [first.id, second.id])
+        #expect(queue.rows[0].endedAt == third.endedAt)
+    }
+
+    @Test func differentCardsNeverCollapse() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let a = try fixture.record(name: "CardA", state: .failed, at: 1)
+        let b = try fixture.record(name: "CardB", state: .failed, at: 2)
+        let queue = QueueSessionPresentation.make(records: [b, a], sessionIDs: [a.id, b.id],
+            sessionRecordIDsInOrder: [a.id, b.id], progress: nil, mountedSourceIDs: [])
+        #expect(queue.rows.map(\.id) == [a.id, b.id])
+    }
+
+    @Test func queuedEarlierAttemptAndLaterEarlierNeverCollapse() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let queued = try fixture.record(name: "Card", state: .queued, at: 1)
+        let later = try fixture.record(name: "Card", state: .failed, at: 2)
+        let queue = QueueSessionPresentation.make(records: [later, queued], sessionIDs: [queued.id, later.id],
+            sessionRecordIDsInOrder: [queued.id, later.id], progress: nil, mountedSourceIDs: [])
+        #expect(queue.rows.map(\.id) == [queued.id, later.id])
+        #expect(queue.rows.allSatisfy { $0.earlierAttemptIDs.isEmpty })
+        // A finished attempt never absorbs the attempt before it when that one was clean.
+        let done = try fixture.record(name: "Done", state: .completed, outcome: .verified, at: 3)
+        let retry = try fixture.record(name: "Done", state: .failed, at: 4)
+        let q2 = QueueSessionPresentation.make(records: [retry, done], sessionIDs: [done.id, retry.id],
+            sessionRecordIDsInOrder: [done.id, retry.id], progress: nil, mountedSourceIDs: [])
+        #expect(q2.rows.map(\.id) == [done.id, retry.id])
+    }
+
+    @Test func completedAttemptsThatNeedAttentionCollapse() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let first = try fixture.record(name: "A7IV_CARD1", state: .completed, outcome: .failed, at: 1)
+        let second = try fixture.record(name: "A7IV_CARD1", state: .completed, outcome: .failed, at: 2)
+        let third = try fixture.record(name: "A7IV_CARD1", state: .completed, outcome: .failed, at: 3)
+        #expect(TransferLibraryPresentation.safetyState(for: first, in: [first]) == .needsAttention)
+        let queue = QueueSessionPresentation.make(
+            records: [third, second, first], sessionIDs: [first.id, second.id, third.id],
+            sessionRecordIDsInOrder: [first.id, second.id, third.id],
+            progress: nil, mountedSourceIDs: [])
+        #expect(queue.rows.count == 1)
+        #expect(queue.rows[0].id == third.id)
+        #expect(queue.rows[0].earlierAttemptIDs == [first.id, second.id])
+    }
+
     @Test func dockBadgeIncludesStandaloneAttentionSinceLaunch() {
         #expect(QueueDockBadgePolicy.totalUnresolvedCount(
             rows: [], reviewedIDs: [], standaloneAttentionIDs: [UUID(), UUID()]
         ) == 2)
     }
+
+    @Test func ejectedRowBecomesRemovedWhenItsVolumeGoes() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let record = try fixture.record(name: "Card", state: .completed, outcome: .verified, at: 1)
+        let ejected = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+            progress: nil, mountedSourceIDs: [], ejectedSourceIDs: [record.id])
+        #expect(ejected.rows[0].action == .ejected)
+        let removed = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+            progress: nil, mountedSourceIDs: [], ejectedSourceIDs: [record.id], removedSourceIDs: [record.id])
+        #expect(removed.rows[0].action == .removed)
+        let ejecting = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+            progress: nil, mountedSourceIDs: [record.id], ejectingSourceIDs: [record.id])
+        #expect(ejecting.rows[0].action == .ejecting)
+        // Removed only follows an eject; an unejected row stays on its own action.
+        let notEjected = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+            progress: nil, mountedSourceIDs: [], removedSourceIDs: [record.id])
+        #expect(notEjected.rows[0].action != .removed)
+        // Eject All must not pick a card that is already unmounting.
+        #expect(ejecting.ejectableCardIDs.isEmpty)
+    }
+
+    @Test func pausedRecordStillRunningInTheJournalIsReviewable() throws {
+        let fixture = try QueuePresentationFixture(); defer { fixture.cleanup() }
+        let record = try fixture.record(name: "A7IV_CARD1", state: .running)
+        let queue = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: nil,
+            mountedSourceIDs: [], pausedRecordID: record.id)
+        let row = try #require(queue.rows.first)
+        #expect(row.action == .review)
+        #expect(!row.isRunning)
+        #expect(row.queueLabel == "Keep the card")
+        #expect(queue.pausedCardID == record.id)
+        // Unpaused, the same record is still a running card.
+        let live = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: nil, mountedSourceIDs: [])
+        #expect(live.rows[0].isRunning)
+    }
+
+    @Test func pausedStripAndRemoveConfirmationWording() throws {
+        let fixture = try QueuePresentationFixture(); defer { fixture.cleanup() }
+        let record = try fixture.record(name: "A7IV_CARD1", state: .issues)
+        let queue = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: nil,
+            mountedSourceIDs: [], pausedRecordID: record.id)
+        #expect(queue.pausedStripText == "Paused at A7IV_CARD1. Keep that card until you review it.")
+        let confirm = try #require(QueueSessionPresentation.removeConfirmation(for: queue.rows[0]))
+        #expect(confirm.title == "Remove A7IV_CARD1 from the queue?")
+        #expect(confirm.message == "It isn't safe to erase yet. Files already copied stay on the backups.")
+        let safe = try fixture.record(name: "S1", state: .completed, outcome: .verified)
+        let safeQueue = QueueSessionPresentation.make(records: [safe], sessionIDs: [safe.id], progress: nil, mountedSourceIDs: [])
+        let safeRow = try #require(safeQueue.rows.first)
+        try #require(safeRow.safetyState.isSafe)
+        #expect(QueueSessionPresentation.removeConfirmation(for: safeRow) == nil)
+    }
+
+    // MARK: Attempt key: one row per card across remounts
+
+    @Test func attemptKeyUsesFileIDWithBirthTimeAndKeepsLegacyForm() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let base = try fixture.record(name: "A002APFV", state: .queued)
+        let source = base.source
+        let fileID = try #require(source.fileID)
+        let volumeID = try #require(source.volumeID)
+        let born = try #require(source.creationDate)
+        #expect(QueueSessionPresentation.attemptKey(for: base) == "\(volumeID)/file:\(fileID)/\(born.timeIntervalSinceReferenceDate)")
+
+        var remounted = base
+        remounted.source = try edited(source) { $0["resourceID"] = "another device number" }
+        #expect(QueueSessionPresentation.attemptKey(for: remounted) == QueueSessionPresentation.attemptKey(for: base),
+                "the same card after a remount collapses into one row")
+
+        var legacy = base
+        legacy.source = try edited(source) { $0.removeValue(forKey: "fileID") }
+        let resourceID = try #require(source.resourceID)
+        #expect(QueueSessionPresentation.attemptKey(for: legacy) == "\(volumeID)/\(resourceID)")
+        #expect(QueueSessionPresentation.attemptKey(for: legacy) != QueueSessionPresentation.attemptKey(for: base))
+    }
+
+    @Test func attemptKeyDistinguishesReusedFileIDWithDifferentBirthTime() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let base = try fixture.record(name: "A002APFV", state: .queued)
+        var sibling = base
+        var whole = base
+        // Fixed birth times inside one second, so a whole-second key cannot pass.
+        whole.source = try edited(base.source) { $0["creationDate"] = 700_000_000.0 }
+        sibling.source = try edited(base.source) { $0["creationDate"] = 700_000_000.25 }
+        #expect(QueueSessionPresentation.attemptKey(for: sibling) != QueueSessionPresentation.attemptKey(for: whole),
+                "birth times a quarter second apart are different folders")
+    }
+
+    private func edited(_ resource: LocalTransferResource, _ edit: (inout [String: Any]) throws -> Void) throws -> LocalTransferResource {
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(resource)) as? [String: Any])
+        try edit(&json)
+        return try JSONDecoder().decode(LocalTransferResource.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
 }
 
 private final class QueuePresentationFixture {
@@ -726,19 +1108,31 @@ private final class QueuePresentationFixture {
         state: LocalTransferState,
         mode: VerificationMode = .standard,
         outcome: ResultOutcome? = nil,
+        results outcomes: [ResultOutcome] = [],
         quickOnlyUnverified: Bool? = nil,
         size: Int64 = 64,
         summary: String = "Ready",
         wasReused: Bool = false,
-        at seconds: TimeInterval,
+        at seconds: TimeInterval = 0,
         projectID: UUID? = nil,
-        projectCardID: UUID? = nil
+        projectCardID: UUID? = nil,
+        files: Int? = nil,
+        bytes: Int64 = 0,
+        fileOutcome: ResultOutcome = .verified,
+        destinationNames: [String]? = nil,
+        failureReason: String? = nil
     ) throws -> LocalTransferRecord {
         let source = root.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let backups = try (destinationNames ?? []).map { name -> URL in
+            let url = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        }
         var record = LocalTransferRecord(
             id: UUID(), createdAt: Date(timeIntervalSince1970: seconds),
-            source: try LocalTransferResource(url: source), destinations: [try LocalTransferResource(url: backup)],
+            source: try LocalTransferResource(url: source),
+            destinations: try (backups.isEmpty ? [backup] : backups).map { try LocalTransferResource(url: $0) },
             verificationMode: mode, cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(),
             projectID: projectID, projectCardID: projectCardID
         )
@@ -753,6 +1147,32 @@ private final class QueuePresentationFixture {
                 destination: "Shuttle A", destinationPath: backup.appendingPathComponent("clip.mov").path,
                 wasReused: wasReused
             )]
+        }
+        if !outcomes.isEmpty {
+            record.plannedFileCounts = [outcomes.count]
+            record.results = outcomes.enumerated().map { index, outcome in
+                ResultRow(
+                    path: source.appendingPathComponent("clip\(index).mov").path,
+                    status: outcome.statusText, size: size, checksum: outcome == .verified ? "abc" : nil,
+                    destination: "Shuttle A", destinationPath: backup.appendingPathComponent("clip\(index).mov").path,
+                    wasReused: wasReused, failureReason: outcome == .verified ? nil : failureReason
+                )
+            }
+        }
+        if let files {
+            let roots = backups.isEmpty ? [backup] : backups
+            record.plannedFileCounts = roots.map { _ in files }
+            record.results = roots.flatMap { destination in
+                (0..<files).map { index in
+                    ResultRow(
+                        path: source.appendingPathComponent("clip\(index).mov").path,
+                        status: fileOutcome.statusText, size: index == 0 ? bytes : 0,
+                        checksum: fileOutcome == .verified ? "abc" : nil,
+                        destination: destination.lastPathComponent,
+                        destinationPath: destination.appendingPathComponent("clip\(index).mov").path
+                    )
+                }
+            }
         }
         return record
     }

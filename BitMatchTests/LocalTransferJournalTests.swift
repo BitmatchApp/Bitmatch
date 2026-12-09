@@ -1,10 +1,162 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import BitMatch
 import BitMatchEngine
 
 @MainActor
 struct LocalTransferJournalTests {
+    @Test func reportHandlingEligibilityIsCachedAcrossRepeatedReads() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let checks = Mutex(0)
+        let mainThread = Mutex(false)
+        let journal = LocalTransferJournal(fileURL: f.journal, beforeReportHandlingCheck: {
+            checks.withLock { $0 += 1 }
+            mainThread.withLock { $0 = Thread.isMainThread }
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: id)
+        try journal.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable", pendingWithdrawalPaths: [f.destination.appendingPathComponent("Reports/report.json").path])
+        for _ in 0..<100 where checks.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 { _ = journal.canMarkReportsHandled(id: id) }
+        #expect(checks.withLock { $0 } == 1)
+        #expect(!mainThread.withLock { $0 })
+    }
+
+    // Plant: trust the cached eligibility in markReportsHandled instead of checking disk.
+    @Test func markHandledRechecksDiskAndRetriesWhenProofAppears() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let json = f.destination.appendingPathComponent("Reports/report.json")
+        let id = try seedPendingWithoutVolumeIdentity(f, path: json.path)
+        let retries = Mutex(0)
+        let journal = LocalTransferJournal(fileURL: f.journal, beforeWithdrawalRetry: { _ in retries.withLock { $0 += 1 } })
+        for _ in 0..<100 where journal.withdrawalRetryIsInFlight(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        retries.withLock { $0 = 0 }
+        for _ in 0..<100 where !journal.canMarkReportsHandled(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(journal.canMarkReportsHandled(id: id))
+        try FileManager.default.createDirectory(at: json.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["jobId": id.uuidString, "source": ["path": f.source.path]]).write(to: json)
+        do {
+            try await journal.markReportsHandled(id: id, displayedPaths: journal.records.first { $0.id == id }?.pendingWithdrawalPaths ?? [], displayedRevision: journal.records.first { $0.id == id }?.revision)
+            Issue.record("The action must refuse when ownership proof appears")
+        } catch {
+            #expect(error.localizedDescription.contains("withdrawn automatically"))
+        }
+        #expect(retries.withLock { $0 } == 1)
+        #expect(journal.records.first(where: { $0.id == id })?.summary.contains("marked handled") == false)
+    }
+
+    @Test func retryTriggerAndUnchangedOutcomeInvalidateEligibility() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let path = f.destination.appendingPathComponent("Reports/report.json").path
+        let id = try seedPendingWithoutVolumeIdentity(f, path: path)
+        let checks = Mutex(0)
+        let journal = LocalTransferJournal(fileURL: f.journal, beforeReportHandlingCheck: { checks.withLock { $0 += 1 } })
+        for _ in 0..<100 where journal.withdrawalRetryIsInFlight(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where !journal.canMarkReportsHandled(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(journal.canMarkReportsHandled(id: id))
+        let previousChecks = checks.withLock { $0 }
+        journal.applicationWillEnterForeground()
+        #expect(!journal.canMarkReportsHandled(id: id))
+        for _ in 0..<100 where journal.withdrawalRetryIsInFlight(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where !journal.canMarkReportsHandled(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(journal.canMarkReportsHandled(id: id))
+        #expect(checks.withLock { $0 } > previousChecks)
+    }
+
+    // Plant: remove the generation comparison after the off-main check.
+    @Test func markHandledRefusesWhenRecordChangesDuringCheck() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let path = f.destination.appendingPathComponent("Reports/report.json").path
+        let id = try seedPendingWithoutVolumeIdentity(f, path: path)
+        let gate = Mutex((armed: false, entered: false, release: false))
+        let journal = LocalTransferJournal(fileURL: f.journal, beforeReportHandlingCheck: {
+            let wait = gate.withLock { state in
+                if state.armed { state.entered = true; return true }
+                return false
+            }
+            if wait {
+                while !gate.withLock({ $0.release }) { Thread.sleep(forTimeInterval: 0.001) }
+            }
+        })
+        defer { gate.withLock { $0.release = true } }
+        for _ in 0..<100 where journal.withdrawalRetryIsInFlight(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where !journal.canMarkReportsHandled(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(journal.canMarkReportsHandled(id: id))
+        gate.withLock { $0.armed = true }
+        let action = Task { try await journal.markReportsHandled(id: id, displayedPaths: journal.records.first { $0.id == id }?.pendingWithdrawalPaths ?? [], displayedRevision: journal.records.first { $0.id == id }?.revision) }
+        for _ in 0..<100 where !gate.withLock({ $0.entered }) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(gate.withLock { $0.entered })
+        journal.retainInterruptedOverride(id: id, summary: "Changed record", results: [],
+                                          pendingWithdrawalReason: "Still pending", pendingWithdrawalPaths: [path])
+        gate.withLock { $0.release = true }
+        do {
+            try await action.value
+            Issue.record("A changed record must not be acknowledged")
+        } catch {
+            #expect(error.localizedDescription.contains("withdrawn automatically"))
+        }
+        #expect(journal.records.first(where: { $0.id == id })?.pendingWithdrawalPaths == [path])
+    }
+
+    @Test func markHandledRefusesChangedConfirmation() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let oldPath = f.destination.appendingPathComponent("Reports/old.json").path
+        let newPath = f.destination.appendingPathComponent("Reports/new.json").path
+        let id = try seedPendingWithoutVolumeIdentity(f, path: oldPath)
+        let journal = LocalTransferJournal(fileURL: f.journal)
+        for _ in 0..<100 where journal.withdrawalRetryIsInFlight(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        let displayed = try #require(journal.records.first { $0.id == id })
+        journal.retainInterruptedOverride(id: id, summary: "Changed", results: [], pendingWithdrawalReason: "Pending", pendingWithdrawalPaths: [newPath])
+        await #expect(throws: LocalTransferJournal.ReportHandlingError.self) {
+            try await journal.markReportsHandled(id: id, displayedPaths: displayed.pendingWithdrawalPaths ?? [], displayedRevision: displayed.revision)
+        }
+        #expect(journal.records.first { $0.id == id }?.pendingWithdrawalPaths == [newPath])
+        let current = try #require(journal.records.first { $0.id == id })
+        await #expect(throws: LocalTransferJournal.ReportHandlingError.self) {
+            try await journal.markReportsHandled(id: id, displayedPaths: [newPath], displayedRevision: (current.revision ?? 0) &+ 1)
+        }
+        #expect(journal.records.first { $0.id == id }?.pendingWithdrawalPaths == [newPath])
+    }
+
+    private func seedPendingWithoutVolumeIdentity(_ f: (root: URL, source: URL, destination: URL, journal: URL), path: String) throws -> UUID {
+        let id: UUID
+        do {
+            let store = TransferJournal(fileURL: f.journal, recoverReportsOnInit: false)
+            id = try store.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+                                   cameraSettings: .init(), reportSettings: .init())
+            try store.markRunning(id: id)
+            try store.recordPendingReportPaths(id: id, paths: [path])
+            try store.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable", pendingWithdrawalPaths: [path])
+        }
+        var records = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: f.journal)) as? [[String: Any]])
+        var destinations = try #require(records[0]["destinations"] as? [[String: Any]])
+        destinations[0].removeValue(forKey: "volumeID")
+        records[0]["destinations"] = destinations
+        try JSONSerialization.data(withJSONObject: records).write(to: f.journal)
+        return id
+    }
+
+    @Test func reportHandlingIsBlockedDuringWithdrawalRetry() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let journal = LocalTransferJournal(fileURL: f.journal)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: id)
+        let report = f.destination.appendingPathComponent("Reports/report.json").path
+        try journal.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable", pendingWithdrawalPaths: [report])
+        #expect(!journal.withdrawalRetryIsInFlight(id: id))
+        journal.retryPendingReportWithdrawals(id: id)
+        #expect(journal.withdrawalRetryIsInFlight(id: id))
+        await #expect(throws: LocalTransferJournal.ReportHandlingError.self) { try await journal.markReportsHandled(id: id, displayedPaths: journal.records.first { $0.id == id }?.pendingWithdrawalPaths ?? [], displayedRevision: journal.records.first { $0.id == id }?.revision) }
+        #expect(journal.records.first(where: { $0.id == id })?.pendingWithdrawalPaths == [report])
+    }
+
     @Test func fingerprintMatchRequiresVerifiedCompletedHistory() throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
@@ -188,12 +340,12 @@ struct LocalTransferJournalTests {
             let saved = try #require(journal.records.first)
             #expect(saved.state == .issues)
             #expect(saved.quickOnlyUnverified == false)
-            #expect(TransferLibraryPresentation.safetyState(for: saved) == .needsAttention)
+            #expect(TransferLibraryPresentation.safetyState(for: saved, in: [saved]) == .needsAttention)
         }
 
         let restored = try #require(LocalTransferJournal(fileURL: f.journal).records.first)
         #expect(restored.quickOnlyUnverified == false)
-        #expect(TransferLibraryPresentation.safetyState(for: restored) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: restored, in: [restored]) == .needsAttention)
     }
 
     @Test func oldHistoryJSONDecodesWithoutNewSourceAndDiskFields() throws {
@@ -234,12 +386,12 @@ struct LocalTransferJournalTests {
         record.plannedFileCounts = [2]
         record.results = [ResultRow(path: "a.mov", status: ResultOutcome.verified.statusText, size: 1,
                                    checksum: "abc", destination: "Backup", wasReused: true)]
-        let json = try TransferHistoryDocument(record: record, asCSV: false)
+        let json = try TransferHistoryDocument(record: record, history: [record], asCSV: false)
         let payload = try #require(JSONSerialization.jsonObject(with: json.data) as? [String: Any])
         #expect(payload["retryOf"] as? String == record.retryOf?.uuidString)
         #expect(payload["plannedFileCounts"] as? [Int] == [2])
         #expect(!String(decoding: json.data, as: UTF8.self).contains(record.source.bookmark.base64EncodedString()))
-        let csv = String(decoding: try TransferHistoryDocument(record: record, asCSV: true).data, as: UTF8.self)
+        let csv = String(decoding: try TransferHistoryDocument(record: record, history: [record], asCSV: true).data, as: UTF8.self)
         #expect(csv.contains("client,reused"))
         #expect(csv.contains("\"retryOf\",\"\(try #require(record.retryOf).uuidString)\""))
         #expect(csv.contains("\"plannedFileCounts\",\"2\""))
@@ -375,6 +527,34 @@ struct LocalTransferJournalTests {
         #expect(decoded.copyDurationSeconds == nil)
         #expect(decoded.verifyDurationSeconds == nil)
         #expect(decoded.performanceTelemetry == nil)
+    }
+
+    /// Journals written before the record-level failure reason existed have
+    /// no such key; they decode with the reason unknown.
+    @Test func recordsWithoutAFailureReasonKeyStillDecode() throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        // The journal holds a file lock while it lives; release it before
+        // the file is rewritten and reopened.
+        var journal: LocalTransferJournal? = LocalTransferJournal(fileURL: f.journal)
+        let id = try #require(journal).enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+                                               cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        try #require(journal).fail(id: id, summary: "Try again", reason: .sourceNotConnected)
+        journal = nil
+        let encoded = try #require(try? Data(contentsOf: f.journal))
+        // The journal file is a JSON array of records.
+        var records = try #require(try JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        #expect(records[0]["failureReason"] as? String == ResultFailureReason.sourceNotConnected.rawValue)
+        records[0].removeValue(forKey: "failureReason")
+        let rewritten = try JSONSerialization.data(withJSONObject: records)
+        try rewritten.write(to: f.journal)
+        // Decode directly first so a decoding error is reported as such.
+        let decoded = try JSONDecoder().decode([LocalTransferRecord].self, from: rewritten)
+        #expect(decoded.first { $0.id == id }?.failureReason == nil)
+        let reloaded = LocalTransferJournal(fileURL: f.journal)
+        let record = try #require(reloaded.records.first { $0.id == id })
+        #expect(record.state == .failed)
+        #expect(record.failureReason == nil)
     }
 
     @Test func legacyPhaseDurationsDecodeIntoTelemetry() throws {
@@ -667,7 +847,7 @@ struct LocalTransferJournalTests {
                            summary: "Done", hadIssues: false)
         let record = try #require(journal.records.first)
         #expect(record.results.first?.status == "✅ Match")
-        let csv = try TransferHistoryDocument(record: record, asCSV: true)
+        let csv = try TransferHistoryDocument(record: record, history: [record], asCSV: true)
         let csvText = String(decoding: csv.data, as: UTF8.self)
         #expect(csvText.contains("verification,transfer_state,transfer_summary"))
         #expect(csvText.contains("\"Quick\",\"issues\""))
@@ -675,7 +855,7 @@ struct LocalTransferJournalTests {
         #expect(csvText.contains("reused,recorded_status"))
         #expect(csvText.contains("\"Copied · contents not verified\""))
         #expect(csvText.contains("\"✅ Match\""))
-        let json = try TransferHistoryDocument(record: record, asCSV: false)
+        let json = try TransferHistoryDocument(record: record, history: [record], asCSV: false)
         let payload = try #require(JSONSerialization.jsonObject(with: json.data) as? [String: Any])
         #expect(payload["state"] as? String == "issues")
         let exportedRow = try #require((payload["results"] as? [[String: Any]])?.first)
@@ -702,7 +882,7 @@ struct LocalTransferJournalTests {
                            summary: "Done", hadIssues: false)
         let record = try #require(journal.records.first)
 
-        let json = try TransferHistoryDocument(record: record, asCSV: false)
+        let json = try TransferHistoryDocument(record: record, history: [record], asCSV: false)
         let payload = try #require(JSONSerialization.jsonObject(with: json.data) as? [String: Any])
         #expect(payload["projectName"] as? String == "Venice Shoot")
         #expect(payload["clientName"] as? String == "Studio")
@@ -710,7 +890,7 @@ struct LocalTransferJournalTests {
         #expect((payload["results"] as? [[String: Any]])?.count == 1)
         #expect((payload["results"] as? [[String: Any]])?.first?["recordedStatus"] == nil)
 
-        let csv = try TransferHistoryDocument(record: record, asCSV: true)
+        let csv = try TransferHistoryDocument(record: record, history: [record], asCSV: true)
         let csvText = String(decoding: csv.data, as: UTF8.self)
         #expect(csvText.contains("transfer_summary,project,asc_mhl"))
         #expect(csvText.contains("\"Done\",\"Venice Shoot\",\"requested\""))

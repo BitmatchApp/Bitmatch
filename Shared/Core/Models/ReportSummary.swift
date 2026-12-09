@@ -15,6 +15,8 @@ struct ReportSummary {
     let matched: Int
     let issues: Int
     let workers: Int?
+    var verifyWorkers: Int? = nil
+    var verifyLanes: Int? = nil
     let appVersion: String
     let osVersion: String
     let client: String
@@ -39,6 +41,24 @@ struct ReportSummary {
     var hasRecordedTiming: Bool = true
     /// PDF wording only; never changes the saved verdict or erase permission.
     var verifiedSelection: VerifiedReportSelection? = nil
+    /// Only a proven Finder skip is omitted from the PDF issue list.
+    var finderSkipsProven: Bool = false
+    /// Failed final checks of Start-skipped files remain issues, not copied files.
+    var excludedFromFileCounts: Set<UUID> = []
+}
+
+extension ReportSummary {
+    /// "2 copy · 1 verify" for runs that recorded both stages, "2 copy · 1 verify
+    /// × 2 lanes" when the backups verified in lanes (lanes, not drives: a
+    /// drives the system could not identify share one lane); older
+    /// evidence carries one figure.
+    var workersDescription: String? {
+        guard let workers else { return nil }
+        guard let verifyWorkers else { return "\(workers) parallel" }
+        guard verifyWorkers > 0 else { return "\(workers) copy · no verify" }
+        if let verifyLanes, verifyLanes > 1 { return "\(workers) copy · \(verifyWorkers) verify × \(verifyLanes) lanes" }
+        return "\(workers) copy · \(verifyWorkers) verify"
+    }
 }
 
 /// Opaque, exact-scope proof for a neutral selected-file PDF banner. Automatic
@@ -78,8 +98,8 @@ struct VerifiedReportSelection: Sendable {
 
     static func saved(_ record: LocalTransferRecord) -> Self? {
         guard TransferOutcomePresentation.hasVerifiedSelectedFiles(record) else { return nil }
-        return Self(jobID: record.id, source: record.source.url,
-            destinations: record.destinations.map(\.url), mode: record.verificationMode, rows: record.results)
+        return Self(jobID: record.id, source: record.runSourceURL ?? record.source.url,
+            destinations: record.resultDestinationURLs, mode: record.verificationMode, rows: record.results)
     }
 
     static func beforeReport(operation: FileOperation, expectedMode: VerificationMode,
@@ -89,7 +109,9 @@ struct VerifiedReportSelection: Sendable {
         guard TransferCompletion.expectedExclusionQueueQualification(operation: operation,
             expectedMode: expectedMode, handoffIssues: handoffIssues, reportIssue: nil, project: project) != nil else { return nil }
         let rows = TransferCompletion.rows(from: operation)
-        guard rows.allSatisfy({ ResultOutcome(statusText: $0.status) == .excludedAppleDouble
+        // A skipped Finder view file passes only because the qualification
+        // above already applied `finderMetadataSkipsProven` to this operation.
+        guard rows.allSatisfy({ $0.isOmittedBySelection
             || ($0.isVerifiedStatus && $0.checksum?.isEmpty == false) }) else { return nil }
         return Self(jobID: operation.id, source: operation.sourceURL, destinations: operation.destinationURLs,
             mode: expectedMode, rows: rows)
@@ -105,6 +127,7 @@ struct VerifiedReportSelection: Sendable {
             && currentScope.recordedSelectedResults == scope.recordedSelectedResults
             && currentScope.recordedVerifiedResults == scope.recordedVerifiedResults
             && currentScope.recordedExcludedSourceFiles == scope.recordedExcludedSourceFiles
+            && currentScope.recordedSkippedFinderMetadata == scope.recordedSkippedFinderMetadata
             && summary.safetyState == .needsAttention && self.rows == rows.map(RowFact.init)
     }
 }

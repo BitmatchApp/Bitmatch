@@ -110,7 +110,7 @@ final class RemoteBackupCoordinator: ProjectRemoteCoordinator {
         try retryPendingCleanup()
         guard let job = try store.jobs().first(where: { $0.id == jobID }),
               let card = job.cardIngests.first(where: { $0.id == cardIngestID }),
-              card.localState == .locallySafe,
+              card.localState == .locallySafe, card.historySettled != false,
               card.locallySafeAt != nil,
               card.verifiedDestinationCount >= job.requiredLocalCopyCount,
               !(card.provenance.confirmedFingerprint ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -303,6 +303,20 @@ final class RemoteBackupCoordinator: ProjectRemoteCoordinator {
         results: [ResultRow]
     ) throws -> [VerifiedArtifact] {
         let packageComponents = try remotePath(from: card.renderedRelativePath).components
+        // A skipped Finder view file is on no local backup, so it has no
+        // artifact to upload. Only the skips the card recorded when it became
+        // locally safe (proven for that run) may be set aside; any other
+        // skipped row is an unverified file.
+        let provenSkipped = Set(card.skippedFinderMetadataPaths ?? [])
+        // Only the skips the setup analysis counted are in `fileCount`; one
+        // Finder wrote after the analysis never was. Older cards counted all.
+        let countedSkips = card.countedSkippedFinderMetadataCount ?? provenSkipped.count
+        guard Set(results.filter(\.isSkippedFinderMetadata).map(\.path)) == provenSkipped,
+              (0...provenSkipped.count).contains(countedSkips),
+              card.fileCount > countedSkips else {
+            throw RemoteBackupError.localArtifactNotVerified
+        }
+        let results = results.filter { !$0.isSkippedFinderMetadata }
         let verifiedRows = results.filter { row in
             row.isSuccessStatus && row.size >= 0 && validSHA256(row.checksum)
         }
@@ -330,7 +344,9 @@ final class RemoteBackupCoordinator: ProjectRemoteCoordinator {
               grouped.values.reduce(0, { $0 + $1.count }) == verifiedRows.count else {
             throw RemoteBackupError.localArtifactNotVerified
         }
-        let expectedCount = card.fileCount
+        // The card's file count includes the skipped Finder view files the
+        // analysis counted.
+        let expectedCount = card.fileCount - countedSkips
         let artifacts = try grouped.map { rootPath, pairs -> VerifiedArtifact in
             let entries = pairs.map(\.1).sorted { $0.relativePath.description < $1.relativePath.description }
             guard entries.count == expectedCount,

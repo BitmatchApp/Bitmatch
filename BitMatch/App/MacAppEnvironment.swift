@@ -72,8 +72,9 @@ final class MacAppEnvironment: ObservableObject {
     static func make(platformManager: PlatformManager = MacOSPlatformManager.shared) -> MacAppEnvironment {
         let store = CoreDataPhotographerJobStore(persistence: BitMatchPersistenceController.shared)
         let remoteBackupCoordinator = RemoteBackupCoordinator(store: store)
-        let jobs = PhotographerJobViewModel(store: store, remoteBackupCoordinator: remoteBackupCoordinator)
-        let coordinator = SharedAppCoordinator(platformManager: platformManager, photographerJobViewModel: jobs)
+        let journal = LocalTransferJournal()
+        let jobs = makeProjectViewModel(store: store, remoteBackupCoordinator: remoteBackupCoordinator, journal: journal)
+        let coordinator = SharedAppCoordinator(platformManager: platformManager, transferJournal: journal, photographerJobViewModel: jobs)
         let remoteBackups = MacRemoteBackupController.makeDefault(
             store: store,
             photographerJobViewModel: jobs,
@@ -84,6 +85,13 @@ final class MacAppEnvironment: ObservableObject {
         environment.dockTile = DockTileController(coordinator: coordinator)
         environment.transferSignals = MacTransferSignalController(coordinator: coordinator)
         return environment
+    }
+
+    static func makeProjectViewModel(store: any PhotographerJobStore,
+                                     remoteBackupCoordinator: any ProjectRemoteCoordinator,
+                                     journal: LocalTransferJournal) -> PhotographerJobViewModel {
+        PhotographerJobViewModel(store: store, remoteBackupCoordinator: remoteBackupCoordinator,
+                                 recoveryRecords: journal.records, historyAvailable: journal.historyAvailable)
     }
 
     /// Tests and previews: the given coordinator, no volume or camera

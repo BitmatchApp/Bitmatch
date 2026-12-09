@@ -19,9 +19,10 @@ enum FolderLayerMoveDirection: Sendable {
 
 @MainActor
 final class PhotographerJobViewModel: ObservableObject {
+    private static let preparationWorker = DriveAccessWorker(maxConcurrent: 2, maxQueued: 8, useBlockingThreads: true)
     typealias PreliminaryAnalyzer = @Sendable ([FileEntry]) throws -> CardAnalysis
     typealias ConfirmedAnalyzer = @Sendable ([ResultRow]) throws -> String
-    typealias EntryEnumerator = @Sendable (URL) throws -> [FileEntry]
+    typealias EntryEnumerator = @Sendable (URL, @Sendable () throws -> Void) throws -> [FileEntry]
 
     @Published private(set) var jobs: [PhotographerJob] = []
     @Published private(set) var presets: [PhotographerPreset] = []
@@ -69,6 +70,11 @@ final class PhotographerJobViewModel: ObservableObject {
         return jobs.first { $0.id == dashboardJobID }
     }
 
+    private var recoveryTransferRecords: [LocalTransferRecord] = []
+    private var recoveryHistoryAvailable: Bool?
+    // Initial loading can precede History injection. Retain the original card
+    // until reconciliation has had a chance to apply its terminal record.
+    private var unsettledCardsAtLoad: [UUID: CardIngest] = [:]
     private let store: any PhotographerJobStore
     private let now: () -> Date
     private let preliminaryAnalyzer: PreliminaryAnalyzer
@@ -83,15 +89,18 @@ final class PhotographerJobViewModel: ObservableObject {
     private var setupPreparationInvalidated = false
     private var setupTask: Task<Void, Never>?
     private var setupGeneration = UUID()
+    private let preparationWorkerKey = "project-preparation-\(UUID().uuidString)"
 
     init(
         store: any PhotographerJobStore,
         now: @escaping () -> Date = Date.init,
         preliminaryAnalyzer: @escaping PreliminaryAnalyzer = { try PhotographerCardAnalyzer.preliminaryAnalysis(entries: $0) },
         confirmedAnalyzer: @escaping ConfirmedAnalyzer = { try PhotographerCardAnalyzer.confirmedFingerprint(results: $0) },
-        entryEnumerator: @escaping EntryEnumerator = { try CardSource.enumerateRegularFiles(base: $0) },
+        entryEnumerator: @escaping EntryEnumerator = { url, check in try CardSource.enumerateRegularFiles(base: url, checkCancellation: check) },
         remoteBackupCoordinator: (any ProjectRemoteCoordinator)? = nil,
-        workflowDefaults: UserDefaults = .standard
+        workflowDefaults: UserDefaults = .standard,
+        recoveryRecords: [LocalTransferRecord] = [],
+        historyAvailable: Bool? = nil
     ) {
         self.store = store
         self.workflowDefaults = workflowDefaults
@@ -99,6 +108,8 @@ final class PhotographerJobViewModel: ObservableObject {
         self.preliminaryAnalyzer = preliminaryAnalyzer
         self.confirmedAnalyzer = confirmedAnalyzer
         self.entryEnumerator = entryEnumerator
+        self.recoveryTransferRecords = recoveryRecords
+        self.recoveryHistoryAvailable = historyAvailable ?? (recoveryRecords.isEmpty ? nil : true)
         #if os(macOS)
         self.remoteBackupCoordinator = remoteBackupCoordinator ?? RemoteBackupCoordinator(store: store)
         #else
@@ -279,7 +290,7 @@ final class PhotographerJobViewModel: ObservableObject {
         try prepareCard(
             photographerName: photographerName,
             cameraName: cameraName,
-            sourceDisplayName: sourceURL.lastPathComponent,
+            sourceDisplayName: VolumeRoute.cardName(for: sourceURL),
             analysis: analysis
         )
         preparedSourcePath = standardizedPath(sourceURL)
@@ -328,22 +339,29 @@ final class PhotographerJobViewModel: ObservableObject {
         currentSetupSignature = setupSignature
         let enumerator = entryEnumerator
         let analyzer = preliminaryAnalyzer
+        let workerKey = preparationWorkerKey
+        // The security scope belongs to the URL the person picked; a
+        // standardized copy drops it on iOS.
+        let scopeURL = sourceURL
         let standardizedSource = sourceURL.standardizedFileURL
         currentSourcePath = standardizedPath(standardizedSource)
         setupTask = Task { [weak self] in
-            let worker = Task.detached(priority: .userInitiated) {
-                do {
-                    let entries = try enumerator(standardizedSource)
-                    try Task.checkCancellation()
-                    return Result<CardAnalysis, Error>.success(try analyzer(entries))
-                } catch {
-                    return .failure(error)
+            let result: Result<CardAnalysis, Error>
+            do {
+                let analysis = try await Self.preparationWorker.performCancellable(
+                    mountKeys: [DriveAccessWorker.mountKey(for: standardizedSource)], jobKey: workerKey
+                ) { check in
+                    let scoped = scopeURL.startAccessingSecurityScopedResource()
+                    defer { if scoped { scopeURL.stopAccessingSecurityScopedResource() } }
+                    let entries = try enumerator(standardizedSource, check)
+                    try check()
+                    let analysis = try analyzer(entries)
+                    try check()
+                    return analysis
                 }
-            }
-            let result = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: {
-                worker.cancel()
+                result = .success(analysis)
+            } catch {
+                result = .failure(error)
             }
             guard let self, self.setupGeneration == generation else { return }
             self.isPreparing = false
@@ -538,7 +556,8 @@ final class PhotographerJobViewModel: ObservableObject {
     }
 
     func operationFailed() {
-        guard let jobID = activeJob?.id, let cardID = activeCardDraft?.id else { return }
+        guard let jobID = activeJob?.id, let cardID = activeCardDraft?.id,
+              projectCardState(jobID: jobID, cardID: cardID) != .locallySafe else { return }
         operationFailed(jobID: jobID, cardID: cardID)
     }
 
@@ -641,7 +660,10 @@ final class PhotographerJobViewModel: ObservableObject {
         cardID: UUID,
         analysis: CardAnalysis,
         results: [ResultRow],
-        independentDestinationCount: Int? = nil
+        independentDestinationCount: Int? = nil,
+        priorSourceFault: Bool = false,
+        provenSkippedSourcePaths: Set<String> = [],
+        persist: Bool = true
     ) throws -> PhotographerFinalizationResult {
         guard var job = jobForRun(jobID) else {
             throw PhotographerJobViewModelError.noActiveJob
@@ -660,7 +682,8 @@ final class PhotographerJobViewModel: ObservableObject {
             analysis: analysis,
             verifiedDestinationCount: currentCard.verifiedDestinationCount,
             warnings: duplicateWarning.map { [$0.message] } ?? [],
-            independentDestinationCount: independentDestinationCount
+            independentDestinationCount: independentDestinationCount,
+            priorSourceFault: priorSourceFault
         )
         // Compute before unsafe whole-card finalization clears the verified
         // destination count. The executor still has to prove these exclusions
@@ -668,8 +691,11 @@ final class PhotographerJobViewModel: ObservableObject {
         let excludedSourcePaths = Set(results.filter {
             ResultOutcome(statusText: $0.status) == .excludedAppleDouble
         }.map(\.path))
+        // Skipped Finder view files leave the card's expected files only when
+        // the executor proved them for this run; they are never exclusions.
         let allowsExpectedExclusionQueueContinuation = PhotographerReportPayload.allowsQueueContinuationForExpectedExclusions(
-            context: context, results: results, excludedSourcePaths: excludedSourcePaths
+            context: context, results: results, excludedSourcePaths: excludedSourcePaths,
+            provenSkippedSourcePaths: provenSkippedSourcePaths
         )
         let finalized: PhotographerReportPayload.FinalizedCard
         do {
@@ -677,9 +703,11 @@ final class PhotographerJobViewModel: ObservableObject {
                 context: context,
                 results: results,
                 finishedAt: now(),
-                confirmedFingerprint: confirmedAnalyzer
+                confirmedFingerprint: confirmedAnalyzer,
+                provenSkippedSourcePaths: provenSkippedSourcePaths
             )
         } catch {
+            if !persist { throw error }
             var failedCard = currentCard
             failedCard.localState = .issues
             failedCard.locallySafeAt = nil
@@ -698,6 +726,10 @@ final class PhotographerJobViewModel: ObservableObject {
         }
 
         job.cardIngests[cardIndex] = finalized.card
+        if !persist {
+            return finalizationResult(job: job, cardID: cardID, analysis: analysis,
+                allowsQueueContinuationForExpectedExclusions: allowsExpectedExclusionQueueContinuation)
+        }
         do {
             try persistRunJobThrowing(job)
         } catch {
@@ -713,14 +745,42 @@ final class PhotographerJobViewModel: ObservableObject {
         )
     }
 
+    /// Commit exactly the card used to create the settled report, retaining
+    /// any unrelated job edits made while the report was being written.
+    func commitPreparedIngest(_ prepared: PhotographerFinalizationResult) throws {
+        guard let context = prepared.context, var job = jobForRun(context.job.id),
+              let index = job.cardIngests.firstIndex(where: { $0.id == context.cardIngestID }),
+              let card = context.job.cardIngests.first(where: { $0.id == context.cardIngestID }),
+              job.cardIngests[index].localState == .copying || job.cardIngests[index].localState == .verifying else {
+            throw PhotographerReportError.cardNotReady
+        }
+        var committedCard = card
+        if committedCard.localState == .locallySafe { committedCard.historySettled = false }
+        job.cardIngests[index] = committedCard
+        try persistRunJobThrowing(job)
+        if activeCardDraft?.id == committedCard.id { activeCardDraft = committedCard }
+    }
+
+    func confirmHistorySettled(jobID: UUID, cardID: UUID) throws {
+        guard var job = jobForRun(jobID), let index = job.cardIngests.firstIndex(where: { $0.id == cardID }),
+              job.cardIngests[index].localState == .locallySafe,
+              job.cardIngests[index].historySettled == false else { return }
+        job.cardIngests[index].historySettled = true
+        try persistRunJobThrowing(job)
+        if activeCardDraft?.id == cardID { activeCardDraft = job.cardIngests[index] }
+    }
+
     func cancelIngest() {
-        guard let jobID = activeJob?.id, let cardID = activeCardDraft?.id else { return }
+        guard let jobID = activeJob?.id, let cardID = activeCardDraft?.id,
+              projectCardState(jobID: jobID, cardID: cardID) != .locallySafe else { return }
         cancelIngest(jobID: jobID, cardID: cardID)
     }
 
     func cancelIngest(jobID: UUID, cardID: UUID) {
         transitionCard(jobID: jobID, cardID: cardID, to: .cancelled) { card in
             card.locallySafeAt = nil
+            card.provenance.confirmedFingerprint = nil
+            card.verifiedDestinationCount = 0
         }
     }
 
@@ -999,6 +1059,68 @@ final class PhotographerJobViewModel: ObservableObject {
         }
     }
 
+    var portableFolderRecipes: [PortableTransferSettings.Recipe] {
+        presets.map { preset in
+            PortableTransferSettings.Recipe(layers: preset.recipe.layers.map {
+                .init(kind: $0.kind, isEnabled: $0.isEnabled)
+            })
+        }
+    }
+
+    func validatedPortableFolderRecipes() throws -> [PortableTransferSettings.Recipe] {
+        let stored = try store.presets().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let recipes = stored.map { preset in
+            PortableTransferSettings.Recipe(layers: preset.recipe.layers.map {
+                .init(kind: $0.kind, isEnabled: $0.isEnabled)
+            })
+        }
+        guard samePortableRecipes(recipes, portableFolderRecipes) else { throw TransferSettingsImportError.settingsChanged }
+        return portableFolderRecipes
+    }
+
+    func importPortableFolderRecipes(_ recipes: [PortableTransferSettings.Recipe]) throws {
+        guard recipes.count <= 32, recipes.allSatisfy(\.isValid) else { throw TransferSettingsImportError.invalidFile }
+        let stored = try store.presets().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let storedRecipes = stored.map { preset in
+            PortableTransferSettings.Recipe(layers: preset.recipe.layers.map {
+                .init(kind: $0.kind, isEnabled: $0.isEnabled)
+            })
+        }
+        guard samePortableRecipes(storedRecipes, portableFolderRecipes) else { throw TransferSettingsImportError.settingsChanged }
+        var knownRecipes = storedRecipes
+        var names = Set(stored.map { $0.name.lowercased() })
+        var additions: [PhotographerPreset] = []
+        var ordinal = 1
+        for recipe in recipes where !knownRecipes.contains(recipe) {
+            var name = "Imported recipe \(ordinal)"
+            while names.contains(name.lowercased()) {
+                ordinal += 1
+                name = "Imported recipe \(ordinal)"
+            }
+            ordinal += 1
+            names.insert(name.lowercased())
+            knownRecipes.append(recipe)
+            let id = UUID()
+            let folderRecipe = FolderRecipe(id: id, name: name, layers: recipe.layers.map {
+                FolderLayer(id: UUID(), kind: $0.kind, isEnabled: $0.isEnabled)
+            })
+            additions.append(PhotographerPreset(id: id, name: name, eventType: .wedding,
+                recipe: folderRecipe, requiredLocalCopyCount: 2))
+        }
+        guard !additions.isEmpty else { return }
+        try store.addPresetsAtomically(additions)
+        presets = (stored + additions).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func samePortableRecipes(_ lhs: [PortableTransferSettings.Recipe], _ rhs: [PortableTransferSettings.Recipe]) -> Bool {
+        var remaining = rhs
+        for recipe in lhs {
+            guard let index = remaining.firstIndex(of: recipe) else { return false }
+            remaining.remove(at: index)
+        }
+        return remaining.isEmpty
+    }
+
     func selectPreset(id: UUID) {
         if let builtInRecipe = FolderRecipe.builtInRecipe(id: id) {
             draftRecipe = builtInRecipe
@@ -1017,6 +1139,66 @@ final class PhotographerJobViewModel: ObservableObject {
         focusedCardIngestID = id
     }
 
+    /// Reconcile only cards with a known journal attempt. Older cards with no
+    /// journal entry keep their existing evidence.
+    func recoverIncompleteTransfers(_ records: [LocalTransferRecord], historyAvailable: Bool = true) {
+        recoveryTransferRecords = records
+        recoveryHistoryAvailable = historyAvailable
+        // Reconcile loaded cards without resetting an injected view model's
+        // current setup. Deferred stores are also checked in loadJobs().
+        for job in jobs {
+            for card in job.cardIngests {
+                let latest = records.filter { $0.projectID == job.id && $0.projectCardID == card.id }
+                    .max { $0.createdAt < $1.createdAt }
+                let unsettled = unsettledCardsAtLoad[card.id] ?? card
+                if card.localState == .locallySafe && card.historySettled == false {
+                    guard historyAvailable else { continue }
+                    if let latest, TransferLibraryPresentation.safetyState(for: latest, in: records) == .safeToErase {
+                        do { try confirmHistorySettled(jobID: job.id, cardID: card.id) }
+                        catch { lastError = error.localizedDescription }
+                    } else {
+                        operationFailed(jobID: job.id, cardID: card.id)
+                    }
+                    continue
+                }
+                if let latest, TransferLibraryPresentation.safetyState(for: latest, in: records) == .safeToErase,
+                   [.notStarted, .copying, .verifying].contains(unsettled.localState) {
+                    do {
+                        var recoveredJob = jobForRun(job.id) ?? job
+                        guard let index = recoveredJob.cardIngests.firstIndex(where: { $0.id == card.id }) else { continue }
+                        let saved = latest.projectCardSnapshot.flatMap { try? JSONDecoder().decode(CardIngest.self, from: $0) }
+                        var recovered: CardIngest
+                        if let saved, saved.id == card.id, saved.localState == .locallySafe {
+                            recovered = saved
+                        } else {
+                            // Older History lacks the prepared snapshot; retain the
+                            // recorded facts from the completed selected plan.
+                            recovered = unsettled
+                            recovered.localState = .locallySafe
+                            recovered.locallySafeAt = latest.endedAt
+                            recovered.verifiedDestinationCount = min(latest.independentDestinationCount ?? latest.resultDestinationURLs.count, latest.resultDestinationURLs.count)
+                            let skips = Set(latest.skippedFinderMetadataPaths ?? [])
+                            recovered.skippedFinderMetadataPaths = skips.isEmpty ? nil : skips.sorted()
+                            let selected = latest.results.filter(\.isVerifiedStatus)
+                            var seen = Set<String>()
+                            let canonical = selected.filter { seen.insert($0.path).inserted }
+                            recovered.countedSkippedFinderMetadataCount = skips.isEmpty ? nil
+                                : min(skips.count, max(0, recovered.fileCount - canonical.count))
+                            recovered.provenance.confirmedFingerprint = try? confirmedAnalyzer(canonical)
+                        }
+                        recoveredJob.cardIngests[index] = recovered
+                        try persistRunJobThrowing(recoveredJob)
+                        if activeCardDraft?.id == card.id { activeCardDraft = recovered }
+                    } catch { lastError = error.localizedDescription }
+                } else if [.locallySafe, .notStarted, .copying, .verifying].contains(card.localState), let latest,
+                          TransferLibraryPresentation.safetyState(for: latest, in: records) != .safeToErase {
+                    operationFailed(jobID: job.id, cardID: card.id)
+                }
+            }
+        }
+        unsettledCardsAtLoad.removeAll()
+    }
+
     private func loadJobs() {
         do {
             var recoveredCardCount = 0
@@ -1025,11 +1207,20 @@ final class PhotographerJobViewModel: ObservableObject {
                 var recovered = job
                 var changed = false
 
-                for index in recovered.cardIngests.indices where [
-                    PhotographerLocalState.notStarted,
-                    .copying,
-                    .verifying
-                ].contains(recovered.cardIngests[index].localState) {
+                for index in recovered.cardIngests.indices {
+                    let card = recovered.cardIngests[index]
+                    if card.localState == .locallySafe && card.historySettled == false && recoveryHistoryAvailable != true { continue }
+                    if [.notStarted, .copying, .verifying].contains(card.localState) { unsettledCardsAtLoad[card.id] = card }
+                    let latest = recoveryTransferRecords.filter {
+                        $0.projectID == recovered.id && $0.projectCardID == card.id
+                    }.max { $0.createdAt < $1.createdAt }
+                    if let latest, TransferLibraryPresentation.safetyState(for: latest, in: recoveryTransferRecords) == .safeToErase,
+                       [.notStarted, .copying, .verifying].contains(card.localState) { continue }
+                    let interrupted = [PhotographerLocalState.notStarted, .copying, .verifying].contains(card.localState)
+                        || (card.localState == .locallySafe && latest.map {
+                            TransferLibraryPresentation.safetyState(for: $0, in: recoveryTransferRecords) != .safeToErase
+                        } == true)
+                    guard interrupted else { continue }
                     recovered.cardIngests[index].localState = .issues
                     recovered.cardIngests[index].locallySafeAt = nil
                     recovered.cardIngests[index].provenance.confirmedFingerprint = nil
@@ -1054,6 +1245,9 @@ final class PhotographerJobViewModel: ObservableObject {
                 lastError = "Recovered \(recoveredCardCount) interrupted photographer \(recoveredCardCount == 1 ? "card" : "cards") and marked them as issues. Set up a new card to retry."
             } else {
                 lastError = nil
+            }
+            if let available = recoveryHistoryAvailable {
+                recoverIncompleteTransfers(recoveryTransferRecords, historyAvailable: available)
             }
         } catch {
             lastError = error.localizedDescription
@@ -1220,6 +1414,7 @@ final class PhotographerJobViewModel: ObservableObject {
         guard var job = jobForRun(jobID),
               let index = job.cardIngests.firstIndex(where: { $0.id == cardID }) else { return }
         guard job.cardIngests[index].localState == .notStarted
+                || job.cardIngests[index].localState == .locallySafe
                 || job.cardIngests[index].localState == .copying
                 || job.cardIngests[index].localState == .verifying else { return }
 
@@ -1275,7 +1470,9 @@ final class PhotographerJobViewModel: ObservableObject {
 
     private func canTransition(from current: PhotographerLocalState, to next: PhotographerLocalState) -> Bool {
         switch current {
-        case .locallySafe, .issues, .cancelled:
+        case .locallySafe:
+            return next == .issues || next == .cancelled
+        case .issues, .cancelled:
             return false
         case .notStarted:
             return next == .copying || next == .issues || next == .cancelled

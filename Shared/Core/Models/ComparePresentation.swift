@@ -185,6 +185,8 @@ enum CompareOutcome: Equatable, Sendable {
     case sizesMatchNotVerified
     /// Something differs.
     case differ
+    /// Nothing differs, but neither folder held a file to compare.
+    case nothingCompared
     case cancelled
     case failed(String)
 
@@ -197,6 +199,7 @@ enum CompareOutcome: Equatable, Sendable {
         case .completed, nil:
             guard let stats else { return nil }
             if !stats.isClean { return .differ }
+            if stats.comparedNothing { return .nothingCompared }
             return CompareCheckPlan.make(for: mode).verifiesContents ? .match : .sizesMatchNotVerified
         }
     }
@@ -252,12 +255,23 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 }
                 if stats.onlyInLeftCount > 0 { parts.append("\(stats.onlyInLeftCount) only in \(leftName)") }
                 if stats.onlyInRightCount > 0 { parts.append("\(stats.onlyInRightCount) only in \(rightName)") }
+                if !stats.notComparedPaths.isEmpty {
+                    let count = stats.notComparedPaths.count
+                    parts.append("\(count) \(count == 1 ? "link or special file" : "links or special files") that could not be compared")
+                }
             }
             return Self(
                 title: "Folders differ",
                 detail: parts.isEmpty ? "The folders are not the same." : parts.joined(separator: ", ") + ".",
                 symbol: "xmark.octagon.fill",
                 tone: .differ
+            )
+        case .nothingCompared:
+            return Self(
+                title: "Nothing to compare",
+                detail: "Neither \(leftName) nor \(rightName) holds a file to compare, so there is nothing to confirm.",
+                symbol: "exclamationmark.shield.fill",
+                tone: .notVerified
             )
         case .cancelled:
             return Self(
@@ -376,7 +390,7 @@ struct ComparePresentation: Equatable, Sendable {
     static let nonDestructiveMessage = "Check does not change your files."
     static let noSavedChecksumsMessage = "No saved checksums found here. Compare it with another folder instead."
     static let folderToCheckLabel = "Folder or drive to check"
-    static let anotherFolderLabel = "Another folder"
+    static let anotherFolderLabel = "Compare with"
 
     let left: CompareFolderSlot
     let right: CompareFolderSlot

@@ -10,11 +10,20 @@ public protocol FileAccess: Sendable {
     func startAccessing(url: URL) -> Bool
     func stopAccessing(url: URL)
     func getFileList(from folderURL: URL) async throws -> [URL]
+    /// Relative paths of the entries under a folder that are not regular
+    /// files (links, pipes, devices). A comparison cannot vouch for them, so
+    /// it must name them instead of dropping them.
+    func getUnsupportedEntries(from folderURL: URL) async throws -> [String]
     // DestinationWriter's descriptor-pinned fan-out path handles every local
     // copy with atomic writes, resume support, and streaming enumeration.
     nonisolated func getFileSize(for url: URL) throws -> Int64
     nonisolated func createDirectory(at url: URL) throws
     nonisolated func freeSpace(at url: URL) -> Int64
+}
+
+public extension FileAccess {
+    /// A file access that cannot see non-regular entries reports none.
+    func getUnsupportedEntries(from folderURL: URL) async throws -> [String] { [] }
 }
 
 // MARK: - Checksum Service Protocol
@@ -99,6 +108,13 @@ public struct FileOperation: Sendable {
     /// Classifier-backed paths for this run. Public/manual operations have no
     /// such fact; only the pipeline can record it after validating the review.
     public internal(set) var reviewedAppleDoubleExclusionPaths: [String]? = nil
+    /// Card-relative paths of the Finder view files (`.DS_Store`) this run
+    /// skipped. Empty when the setting was on and none were found; nil when
+    /// the setting was off or the run predates it. Only the pipeline records it.
+    public internal(set) var skippedFinderMetadataPaths: [String]? = nil
+    /// The copy and verify workers this run used, decided from the user's
+    /// choice and the storage it found. Only the pipeline records it.
+    public internal(set) var concurrency: TransferConcurrencyPlan? = nil
     public let estimatedTotalBytes: Int64? // For improved ETA calculation
     
     public var duration: TimeInterval? {
@@ -143,9 +159,26 @@ public struct FileOperationResult: Sendable {
     public let recopyOutcome: String?
     
     public var excludedAppleDouble: Bool = false
+    /// A Finder view file (`.DS_Store`) skipped by the user's setting. Never
+    /// copied, never a success.
+    public var skippedFinderMetadata: Bool = false
+    /// Set only on a row an end-of-run check failed after this backup's
+    /// readback had verified the file: the checksum that readback recorded.
+    /// Never makes the row verified (`verificationResult` stays nil).
+    public var recordedChecksumBeforeFailure: String? = nil
+
+    /// Canonical `ResultFailureReason` token the writer set on `error`.
+    public var failureDetail: String? {
+        (error as NSError?)?.userInfo["BitMatchFailureDetail"] as? String
+    }
+
+    public var failureReason: String? {
+        (error as NSError?)?.userInfo[ResultFailureReason.userInfoKey] as? String
+    }
 
     public var outcome: ResultOutcome {
         if excludedAppleDouble { return .excludedAppleDouble }
+        if skippedFinderMetadata { return .skippedFinderMetadata }
         if let verification = verificationResult {
             return verification.isValid ? .verified : .checksumMismatch
         }
@@ -153,6 +186,12 @@ public struct FileOperationResult: Sendable {
     }
 
     public var statusDescription: String { outcome.statusText }
+
+    /// The checksum a successful readback recorded; nil unless this row verified.
+    var verifiedChecksum: String? {
+        guard success, let verification = verificationResult, verification.isValid else { return nil }
+        return verification.sourceChecksum
+    }
 
     public init(sourceURL: URL, destinationURL: URL, success: Bool, error: Error?, fileSize: Int64, verificationResult: VerificationResult?, processingTime: TimeInterval, clipIntegrity: ClipIntegrityFinding? = nil, wasReused: Bool = false, failedOutputMarking: String? = nil, recopyOutcome: String? = nil) {
         self.sourceURL = sourceURL
@@ -178,6 +217,8 @@ public struct FileOperationResult: Sendable {
             recopyOutcome: recopyOutcome
         )
         result.excludedAppleDouble = excludedAppleDouble
+        result.skippedFinderMetadata = skippedFinderMetadata
+        result.recordedChecksumBeforeFailure = recordedChecksumBeforeFailure
         return result
     }
 }

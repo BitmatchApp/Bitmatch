@@ -56,6 +56,11 @@ struct CompareResultsView: View {
                     systemImage: "exclamationmark.triangle",
                     paths: stats.mismatchedPaths
                 )
+                pathSection(
+                    title: "Not compared (links or special files)",
+                    systemImage: "questionmark.circle",
+                    paths: stats.notComparedPaths
+                )
                 Text("Expand a list to see the files. Extra files do not mean the matching copies are damaged. Missing files or mismatches need attention before clearing the source. Export differences includes file paths; diagnostics does not.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -153,6 +158,7 @@ struct CompareReportDocument: FileDocument {
             rows += stats.onlyInRightPaths.map { ["only-in-destination", $0].map(quote).joined(separator: ",") }
             let mismatchCategory = verificationMode == .quick ? "size-differs" : "content-differs"
             rows += stats.mismatchedPaths.map { [mismatchCategory, $0].map(quote).joined(separator: ",") }
+            rows += stats.notComparedPaths.map { ["not-compared", $0].map(quote).joined(separator: ",") }
             data = Data((header + rows.joined(separator: "\n") + "\n").utf8)
         } else {
             struct Report: Encodable {
@@ -168,6 +174,7 @@ struct CompareReportDocument: FileDocument {
                 let onlyInSource: [String]
                 let onlyInDestination: [String]
                 let mismatched: [String]
+                let notCompared: [String]
             }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -184,7 +191,8 @@ struct CompareReportDocument: FileDocument {
                 mismatchedCount: stats.mismatchedCount,
                 onlyInSource: stats.onlyInLeftPaths,
                 onlyInDestination: stats.onlyInRightPaths,
-                mismatched: stats.mismatchedPaths
+                mismatched: stats.mismatchedPaths,
+                notCompared: stats.notComparedPaths
             ))
         }
     }

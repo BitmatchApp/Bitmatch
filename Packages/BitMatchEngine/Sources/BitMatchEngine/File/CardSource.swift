@@ -26,7 +26,10 @@ public enum SourceFingerprint: Sendable {
     /// prefixes keep file names containing separators unambiguous. Finder
     /// metadata is excluded so mounting a card on macOS cannot change its
     /// identity by adding AppleDouble, `.DS_Store`, or volume metadata.
-    public static func make<S: Sequence>(_ entries: S) -> String where S.Element == FileEntry {
+    /// Entries BitMatch does not copy are part of the card's identity: a card
+    /// that gained a link since it was verified is not the card that was
+    /// verified. A card without any keeps the fingerprint it always had.
+    public static func make<S: Sequence>(_ entries: S, unsupported: [CardSource.UnsupportedEntry] = []) -> String where S.Element == FileEntry {
         let sorted = entries.filter { !isMacMetadata($0.relativePath) }.sorted {
             if $0.relativePath != $1.relativePath { return $0.relativePath < $1.relativePath }
             if $0.size != $1.size { return $0.size < $1.size }
@@ -37,6 +40,12 @@ public enum SourceFingerprint: Sendable {
         for entry in sorted {
             let pathBytes = entry.relativePath.lengthOfBytes(using: .utf8)
             canonical += "\(pathBytes):\(entry.relativePath)\u{0}\(entry.size)\u{0}\(dateBits(entry.modificationDate))\n"
+        }
+        if !unsupported.isEmpty {
+            canonical += "\u{0}unsupported\n"
+            for entry in unsupported.sorted(by: { $0.relativePath < $1.relativePath }) {
+                canonical += "\(entry.relativePath.lengthOfBytes(using: .utf8)):\(entry.relativePath)\u{0}\(entry.kind.rawValue)\n"
+            }
         }
         return SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -132,9 +141,55 @@ public enum CardSource: Sendable {
         return values.isUbiquitousItem == true
     }
 
+    /// A source entry BitMatch does not copy. It is recorded so the run can
+    /// say so, and never opened or followed: a FIFO would block, a device
+    /// would be read, a link would reach outside the card.
+    public enum UnsupportedEntryKind: String, Equatable, Sendable, CaseIterable {
+        case symbolicLink
+        case namedPipe
+        case socket
+        case characterDevice
+        case blockDevice
+        case whiteout
+        case other
+
+        public var noun: String {
+            switch self {
+            case .symbolicLink: "symbolic link"
+            case .namedPipe: "named pipe"
+            case .socket: "socket"
+            case .characterDevice: "character device"
+            case .blockDevice: "block device"
+            case .whiteout: "whiteout"
+            case .other: "item of an unknown kind"
+            }
+        }
+
+        public var plural: String {
+            switch self {
+            case .other: "items of an unknown kind"
+            default: noun + "s"
+            }
+        }
+    }
+
     enum TreeEntryKind: Equatable, Sendable {
         case regularFile
         case directory
+        case unsupported(UnsupportedEntryKind)
+    }
+
+    public struct UnsupportedEntry: Hashable, Sendable {
+        public let url: URL
+        public let relativePath: String
+        public let kind: UnsupportedEntryKind
+    }
+
+    /// Everything a walk found: the regular files to copy and the entries
+    /// that cannot be. A consumer that drops the second list must say so.
+    public struct SourceEnumeration: Sendable {
+        public let files: [FileEntry]
+        public let unsupported: [UnsupportedEntry]
     }
 
     struct TreeEntry: Sendable {
@@ -196,17 +251,35 @@ public enum CardSource: Sendable {
     /// cloud-managed root is refused before enumeration starts.
     public static func enumerateRegularFiles(
         base: URL,
+        checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
         isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile
     ) throws -> [FileEntry] {
-        try Task.checkCancellation()
+        try enumerateSource(base: base, checkCancellation: checkCancellation, isDataless: isDataless).files
+    }
+
+    /// The regular files plus every entry the card holds that BitMatch does
+    /// not copy. The transfer records a failed row for each of the latter;
+    /// a walk that only lists regular files could certify a card as fully
+    /// backed up while a link or pipe on it was never mentioned.
+    public static func enumerateSource(
+        base: URL,
+        checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
+        isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile
+    ) throws -> SourceEnumeration {
+        try checkCancellation()
         if BackupTargetPolicy.isCloudManagedPath(base.standardizedFileURL.path) {
             throw CloudManagedSourceError()
         }
-        let tree = try enumerateTree(base: base)
+        let tree = try enumerateTree(base: base, checkCancellation: checkCancellation)
         var entries: [FileEntry] = []
+        var unsupported: [UnsupportedEntry] = []
         var datalessPaths: [String] = []
         for entry in tree {
-            try Task.checkCancellation()
+            try checkCancellation()
+            if case .unsupported(let kind) = entry.kind {
+                unsupported.append(UnsupportedEntry(url: entry.url, relativePath: entry.relativePath, kind: kind))
+                continue
+            }
             guard entry.kind == .regularFile else { continue }
             if isDataless(entry.url) {
                 datalessPaths.append(entry.relativePath)
@@ -225,14 +298,15 @@ public enum CardSource: Sendable {
                 firstFileName: first
             )
         }
-        try Task.checkCancellation()
-        return entries
+        try checkCancellation()
+        return SourceEnumeration(files: entries, unsupported: unsupported)
     }
 
     /// Enumerates through directory descriptors because Foundation hides every
     /// `._` name on Apple filesystems. Symlinks are never followed.
-    static func enumerateTree(base: URL) throws -> [TreeEntry] {
-        try Task.checkCancellation()
+    static func enumerateTree(base: URL, checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
+                              includeVolumeMetadataDirectories: Bool = false) throws -> [TreeEntry] {
+        try checkCancellation()
         if BackupTargetPolicy.isCloudManagedPath(base.standardizedFileURL.path) {
             throw CloudManagedSourceError()
         }
@@ -256,9 +330,10 @@ public enum CardSource: Sendable {
             throw BitMatchError.fileNotFound(base)
         }
 
-        return try enumerateTree(directoryFD: rootFD, root: root)
+        return try enumerateTree(directoryFD: rootFD, root: root, checkCancellation: checkCancellation,
+                                 includeVolumeMetadataDirectories: includeVolumeMetadataDirectories)
 #else
-        return try foundationTree(base: base)
+        return try foundationTree(base: base, checkCancellation: checkCancellation)
 #endif
     }
 
@@ -268,7 +343,9 @@ public enum CardSource: Sendable {
     static func enumerateTree(
         directoryFD: Int32,
         root: URL,
-        onRootEntryRead: ((String) throws -> Void)? = nil
+        checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
+        onRootEntryRead: ((String) throws -> Void)? = nil,
+        includeVolumeMetadataDirectories: Bool = false
     ) throws -> [TreeEntry] {
         var entries: [TreeEntry] = []
         try walk(
@@ -277,9 +354,11 @@ public enum CardSource: Sendable {
             relativeDirectory: "",
             depth: 0,
             onRootEntryRead: onRootEntryRead,
+            checkCancellation: checkCancellation,
+            includeVolumeMetadataDirectories: includeVolumeMetadataDirectories,
             entries: &entries
         )
-        try Task.checkCancellation()
+        try checkCancellation()
         return entries.sorted { $0.relativePath < $1.relativePath }
     }
 
@@ -289,6 +368,8 @@ public enum CardSource: Sendable {
         relativeDirectory: String,
         depth: Int,
         onRootEntryRead: ((String) throws -> Void)?,
+        checkCancellation: @Sendable () throws -> Void,
+        includeVolumeMetadataDirectories: Bool,
         entries: inout [TreeEntry]
     ) throws {
         let scanFD = Darwin.dup(directoryFD)
@@ -304,7 +385,7 @@ public enum CardSource: Sendable {
         defer { _ = closedir(directory) }
 
         while true {
-            try Task.checkCancellation()
+            try checkCancellation()
             errno = 0
             let rawEntry = readdir(directory)
             let readError = errno
@@ -348,7 +429,7 @@ public enum CardSource: Sendable {
             let itemURL = root.appendingPathComponent(relativePath)
             let type = info.st_mode & S_IFMT
             if type == S_IFDIR {
-                if depth == 0, skippedVolumeMetadataDirectories.contains(name) { continue }
+                if depth == 0 && !includeVolumeMetadataDirectories && skippedVolumeMetadataDirectories.contains(name) { continue }
                 entries.append(TreeEntry(
                     url: itemURL,
                     relativePath: relativePath,
@@ -370,6 +451,8 @@ public enum CardSource: Sendable {
                         relativeDirectory: relativePath,
                         depth: depth + 1,
                         onRootEntryRead: onRootEntryRead,
+                        checkCancellation: checkCancellation,
+                        includeVolumeMetadataDirectories: includeVolumeMetadataDirectories,
                         entries: &entries
                     )
                     _ = Darwin.close(childFD)
@@ -385,7 +468,28 @@ public enum CardSource: Sendable {
                     size: Int64(info.st_size),
                     modificationDate: modificationDate(info)
                 ))
+            } else {
+                // Every other kind is recorded, never opened or followed.
+                entries.append(TreeEntry(
+                    url: itemURL,
+                    relativePath: relativePath,
+                    kind: .unsupported(unsupportedKind(type)),
+                    size: 0,
+                    modificationDate: modificationDate(info)
+                ))
             }
+        }
+    }
+
+    private static func unsupportedKind(_ type: mode_t) -> UnsupportedEntryKind {
+        switch type {
+        case S_IFLNK: .symbolicLink
+        case S_IFIFO: .namedPipe
+        case S_IFSOCK: .socket
+        case S_IFCHR: .characterDevice
+        case S_IFBLK: .blockDevice
+        case S_IFWHT: .whiteout
+        default: .other
         }
     }
 
@@ -404,7 +508,7 @@ public enum CardSource: Sendable {
         )
     }
 #else
-    private static func foundationTree(base: URL) throws -> [TreeEntry] {
+    private static func foundationTree(base: URL, checkCancellation: @Sendable () throws -> Void) throws -> [TreeEntry] {
         let keys: Set<URLResourceKey> = [
             .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey,
             .fileSizeKey, .contentModificationDateKey,
@@ -423,17 +527,17 @@ public enum CardSource: Sendable {
         let resolver = RelativePathResolver(base: base)
         var entries: [TreeEntry] = []
         while let item = enumerator.nextObject() as? URL {
-            try Task.checkCancellation()
+            try checkCancellation()
             if enumerator.level == 1, isRootVolumeMetadataDirectory(item) {
                 enumerator.skipDescendants()
                 continue
             }
             let values = try item.resourceValues(forKeys: keys)
-            if values.isSymbolicLink == true { continue }
             let kind: TreeEntryKind
-            if values.isRegularFile == true { kind = .regularFile }
+            if values.isSymbolicLink == true { kind = .unsupported(.symbolicLink) }
+            else if values.isRegularFile == true { kind = .regularFile }
             else if values.isDirectory == true { kind = .directory }
-            else { continue }
+            else { kind = .unsupported(.other) }
             entries.append(TreeEntry(
                 url: item,
                 relativePath: try resolver.resolve(item),
@@ -443,7 +547,7 @@ public enum CardSource: Sendable {
             ))
         }
         if let traversalError = traversalError.withLock({ $0 }) { throw traversalError }
-        try Task.checkCancellation()
+        try checkCancellation()
         return entries
     }
 #endif

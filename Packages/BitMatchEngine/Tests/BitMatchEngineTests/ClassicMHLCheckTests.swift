@@ -90,6 +90,37 @@ struct ClassicMHLCheckTests {
         #expect(try fixture.snapshot() == before)
     }
 
+    @Test func workingExtrasRequireProofAndRecordedWorkingNamesRemainVisible() async throws {
+        let id = UUID(), other = UUID()
+        let recorded = "Reports/.unsettled-\(id.uuidString)-BitMatch_Report_2026-11-27T12-00-00Z.json"
+        let recordedStaging = "Reports/.bitmatch-staging-\(id.uuidString)/recorded.mov"
+        let fixture = try ClassicFixture(files: [(recorded, Data("recorded".utf8)),
+                                                  (recordedStaging, Data("media".utf8))])
+        defer { fixture.remove() }
+        let reports = fixture.media.appendingPathComponent("Reports")
+        let owned = reports.appendingPathComponent(".bitmatch-staging-" + id.uuidString)
+        try Data(id.uuidString.utf8).write(to: owned.appendingPathComponent(TransferJournal.stagingOwnerMarker))
+        try Data().write(to: owned.appendingPathComponent("extra"))
+        let foreign = reports.appendingPathComponent(".bitmatch-staging-" + other.uuidString)
+        try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: true)
+        try Data(id.uuidString.utf8).write(to: foreign.appendingPathComponent(TransferJournal.stagingOwnerMarker))
+        try Data().write(to: foreign.appendingPathComponent("extra"))
+        try Data().write(to: reports.appendingPathComponent(".unsettled-notes"))
+        let workingBase = ".unsettled-\(id.uuidString)-BitMatch_Report_2026-11-27T12-00-00Z"
+        for ext in ["pdf", "json", "csv"] + ChecksumAlgorithm.allCases.map({ $0.rawValue.lowercased() + ".txt" }) {
+            try Data().write(to: reports.appendingPathComponent("\(workingBase)-2.\(ext)-1"))
+        }
+        try JSONSerialization.data(withJSONObject: ["jobId": id.uuidString]).write(to: reports.appendingPathComponent("\(workingBase)-2.json-1"))
+        try Data().write(to: reports.appendingPathComponent("\(workingBase)-2.json-x"))
+        let result = try await run(fixture.media)
+        #expect(result.isIntact)
+        #expect(Set(result.matchingPaths) == [recorded, recordedStaging])
+        #expect(Set(result.newPaths) == ["Reports/.unsettled-notes", "Reports/\(workingBase)-2.json-x",
+            "Reports/.bitmatch-staging-\(id.uuidString)/extra",
+            "Reports/.bitmatch-staging-\(other.uuidString)/.bitmatch-owner",
+            "Reports/.bitmatch-staging-\(other.uuidString)/extra"])
+    }
+
     /// Plant: resolve every classic path against the selected root instead of
     /// its own manifest directory, or stop after the first nested inventory.
     @Test func nestedInventoriesUseTheirOwnDirectoriesAndRetainEveryRecord() async throws {
@@ -249,7 +280,7 @@ struct ClassicMHLCheckTests {
         let detachedDirectory = fixture.root.appendingPathComponent("detached-camera")
         let reads = ClassicReadLog()
         let replacementChecker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
-            classicChunkRead: { _, count in
+            inventoryChunkRead: { _, count in
                 if await reads.append(count) {
                     try FileManager.default.moveItem(at: originalDirectory, to: detachedDirectory)
                     try FileManager.default.createDirectory(at: originalDirectory, withIntermediateDirectories: false)
@@ -274,7 +305,7 @@ struct ClassicMHLCheckTests {
         try bytes.write(to: replacement)
         let reads = ClassicReadLog()
         let replacementChecker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
-            classicChunkRead: { url, count in
+            inventoryChunkRead: { url, count in
                 if await reads.append(count) {
                     try FileManager.default.removeItem(at: url)
                     try FileManager.default.moveItem(at: replacement, to: url)
@@ -296,7 +327,7 @@ struct ClassicMHLCheckTests {
         let before = try fixture.snapshot()
         let reads = ClassicReadLog()
         let cancelling = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
-            classicChunkRead: { _, count in
+            inventoryChunkRead: { _, count in
                 if await reads.append(count) { withUnsafeCurrentTask { $0?.cancel() } }
             })
         let discovery = try await cancelling.discover(under: fixture.media)
@@ -318,7 +349,7 @@ struct ClassicMHLCheckTests {
         defer { fixture.remove() }
         let reads = ClassicReadLog()
         let cancellationChecker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
-            classicChunkRead: { _, count in _ = await reads.append(count) })
+            inventoryChunkRead: { _, count in _ = await reads.append(count) })
         let discovery = try await cancellationChecker.discover(under: fixture.media)
         let before = try fixture.snapshot()
         let worker = Task {
@@ -343,7 +374,7 @@ struct ClassicMHLCheckTests {
         try bytes.write(to: outside)
         let reads = ClassicReadLog()
         let checked = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
-            classicChunkRead: { _, count in _ = await reads.append(count) })
+            inventoryChunkRead: { _, count in _ = await reads.append(count) })
         let discovery = try await checked.discover(under: fixture.media)
         await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
             _ = try await checked.check(discovery) { progress in

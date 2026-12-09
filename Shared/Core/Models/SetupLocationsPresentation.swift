@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import BitMatchEngine
+import Synchronization
 
 /// A destination is chosen as a folder, but people identify the physical
 /// backup by its volume. Keep that identity consistent across Setup,
@@ -150,7 +151,7 @@ struct SetupLocationsPresentation: Equatable {
     ) -> Self {
         let source = sourceURL.map { url in
             Source(
-                title: url.lastPathComponent,
+                title: VolumeRoute.cardName(for: url),
                 path: url.path,
                 detail: connectedSourceDetail
                     ?? sourceDetail(fileCount: sourceFileCount, bytes: omitsSourceSize ? nil : sourceBytes,
@@ -254,9 +255,31 @@ struct SetupLocationsPresentation: Equatable {
             guard route.count > 1 else { return nil }
             return route.joined(separator: " › ")
         }
+        // Off /Volumes (an iOS drive) the path says nothing readable about
+        // the drive, so ask the volume for every folder below its root: two
+        // nested folders with one name must not read as one.
+        if let folders = volumeFolders(for: url) {
+            return folderPath(driveName: driveName, folders: folders)
+        }
         let folder = url.lastPathComponent
         guard !folder.isEmpty, folder != driveName else { return nil }
         return "\(driveName) › \(folder)"
+    }
+
+    /// The folders between a path and its volume root never change for that
+    /// path, so one read serves every later redraw.
+    private static let knownFolders = Mutex<[String: [String]]>([:])
+
+    private static func volumeFolders(for url: URL) -> [String]? {
+        let key = url.standardizedFileURL.path
+        if let known = knownFolders.withLock({ $0[key] }) { return known }
+        guard let folders = VolumeRoute.route(for: url)?.folders else { return nil }
+        knownFolders.withLock { $0[key] = folders }
+        return folders
+    }
+
+    static func folderPath(driveName: String, folders: [String]) -> String? {
+        folders.isEmpty ? nil : ([driveName] + folders).joined(separator: " › ")
     }
 }
 

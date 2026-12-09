@@ -1,8 +1,29 @@
 // DestinationWriter.swift - Writes into a pinned backup folder: atomic
 // no-replace links where supported, durable direct final files on FAT-family
-// drives, reuse checks, and verified reads.
+// drives and measured network shares, reuse checks, and verified reads.
 import Foundation
 import Synchronization
+
+/// The filesystems that publish by writing the final name directly under a
+/// visible status marker, because they cannot hard link. Only measured
+/// types are listed: anything else keeps the link path and fails closed if
+/// the link is refused. The ASC MHL generator claims histories the same
+/// way on the same types.
+enum DirectPublicationFilesystems {
+    static let fatFamily: Set<String> = ["exfat", "msdos", "msdosfs", "fat", "fat32"]
+    /// Measured 2026-11-26 against the macOS SMB server: `linkat` returns
+    /// ENOTSUP and RENAME_EXCL is unsupported (docs/TRANSFER_MATRIX.md).
+    ///
+    /// `lifs` is what iOS and iPadOS report for an external exFAT or FAT
+    /// drive: the real filesystem runs in a user-space driver behind it.
+    /// Measured 2026-12-08 on iPadOS 26 with an exFAT drive: `linkat`
+    /// returns ENOTSUP.
+    static let measuredWithoutHardLinks: Set<String> = ["smbfs", "lifs"]
+    /// Volumes where a refused exclusive rename may fall back to an
+    /// exclusive copy: the FAT family, and the user-space mount iOS puts in
+    /// front of it.
+    static let exclusiveRenameMayBeRefused: Set<String> = fatFamily.union(["lifs"])
+}
 import CryptoKit
 #if canImport(Darwin)
 import Darwin
@@ -42,7 +63,22 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         var currentFD = destinationFD
         var logicalRoot = destination
         do {
-            let direct = try forceDirectFinalPublication || isFATFamily(directoryFD: destinationFD)
+            // FAT cannot hard link and neither can SMB; both publish by writing
+            // the final name directly under a visible status marker instead of
+            // linking a finished temp file. Only measured filesystems take this
+            // path, and the volume's own capabilities must agree; anything else
+            // keeps the link path and fails closed if the link is refused.
+            let fileSystem = try fileSystemType(directoryFD: destinationFD)
+            // Only a measured filesystem needs its capability words read.
+            let hardLinks = DirectPublicationFilesystems.measuredWithoutHardLinks.contains(fileSystem)
+                ? hardLinkSupport(directoryFD: destinationFD) : nil
+            let direct = publishesDirectly(
+                fileSystem: fileSystem, hardLinkSupport: hardLinks, forced: forceDirectFinalPublication)
+            SharedLogger.destinationFileSystem(fileSystem, publishesDirectly: direct,
+                                               hardLinks: hardLinks.map { $0 ? "yes" : "no" } ?? "unknown")
+            if direct, !forceDirectFinalPublication {
+                SharedLogger.destinationPublishesDirectly(fileSystem, path: destination.path)
+            }
             for component in rootComponents {
                 try validate(component: component)
                 let childFD = try openOrCreateDirectory(
@@ -61,6 +97,17 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
             _ = Darwin.close(currentFD)
             throw error
         }
+    }
+
+    /// Whether a destination publishes each file under its final name
+    /// directly (behind a visible status marker) instead of linking a
+    /// finished temp file. FAT always does. A measured filesystem (SMB) does
+    /// only when the volume itself says it cannot hard link; an unknown or a
+    /// "yes" answer keeps the link path, which fails closed if refused.
+    static func publishesDirectly(fileSystem: String, hardLinkSupport: Bool?, forced: Bool) -> Bool {
+        forced
+            || DirectPublicationFilesystems.fatFamily.contains(fileSystem)
+            || (DirectPublicationFilesystems.measuredWithoutHardLinks.contains(fileSystem) && hardLinkSupport == false)
     }
 
     public func openOrCreateDirectory(at relativeComponents: [String]) throws -> Int32 {
@@ -94,9 +141,10 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         logicalRootURL.appendingPathComponent(relativePath)
     }
 
-    /// FAT-family volumes have no hard links. A marker is saved before the
-    /// first direct final name can be created. Unknown filesystems still try
-    /// the atomic link path and fail closed if the capability is unavailable.
+    /// FAT-family volumes and measured network shares have no hard links. A
+    /// marker is saved before the first direct final name can be created.
+    /// Unknown filesystems still try the atomic link path and fail closed if
+    /// the capability is unavailable.
     func preparePublication(
         attemptID: UUID,
         sourcePaths: [String],
@@ -559,15 +607,45 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         return fd
     }
 
-    private static func isFATFamily(directoryFD: Int32) throws -> Bool {
+    /// Whether the volume holding the directory can hard link, read from its
+    /// capabilities; nil when the volume does not say. A volume that does not
+    /// answer keeps the link path, whose `linkat` then fails loudly rather
+    /// than silently changing mode.
+    static func hardLinkSupport(directoryFD: Int32) -> Bool? {
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
+        var reply = VolumeCapabilitiesReply()
+        let status = withUnsafeMutablePointer(to: &reply) { pointer in
+            fgetattrlist(directoryFD, &request, pointer, MemoryLayout<VolumeCapabilitiesReply>.size, 0)
+        }
+        guard status == 0, Int(reply.length) >= MemoryLayout<VolumeCapabilitiesReply>.size else { return nil }
+        let format = Int(VOL_CAPABILITIES_FORMAT)
+        let valid = withUnsafeBytes(of: reply.capabilities.valid) { $0.load(fromByteOffset: format * 4, as: UInt32.self) }
+        let capabilities = withUnsafeBytes(of: reply.capabilities.capabilities) { $0.load(fromByteOffset: format * 4, as: UInt32.self) }
+        return hardLinkSupport(validFormatBits: valid, formatCapabilities: capabilities)
+    }
+
+    /// The pure reading of the format capability words: nil unless the volume
+    /// marks the hard-link bit valid.
+    static func hardLinkSupport(validFormatBits valid: UInt32, formatCapabilities capabilities: UInt32) -> Bool? {
+        guard valid & UInt32(VOL_CAP_FMT_HARDLINKS) != 0 else { return nil }
+        return capabilities & UInt32(VOL_CAP_FMT_HARDLINKS) != 0
+    }
+
+    private struct VolumeCapabilitiesReply {
+        var length: UInt32 = 0
+        var capabilities = vol_capabilities_attr_t()
+    }
+
+    static func fileSystemType(directoryFD: Int32) throws -> String {
         var info = statfs()
         guard fstatfs(directoryFD, &info) == 0 else {
             throw posixError("Unable to identify destination filesystem")
         }
-        let filesystem = withUnsafeBytes(of: info.f_fstypename) { bytes in
+        return withUnsafeBytes(of: info.f_fstypename) { bytes in
             String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self).lowercased()
         }
-        return ["exfat", "msdos", "msdosfs", "fat", "fat32"].contains(filesystem)
     }
 
     private static func validate(component: String) throws {
@@ -1066,11 +1144,24 @@ public final class DestinationWriter {
         return failure.domain == NSPOSIXErrorDomain && failure.code == Int(ENOSPC)
     }
 
+    /// The first ENOSPC on a destination arrives as the raw system error;
+    /// tag it with the same reason the paused follow-ups carry.
+    private static func classifyingOutOfSpace(_ error: Error) -> Error {
+        guard isOutOfSpace(error) else { return error }
+        let failure = error as NSError
+        var userInfo = failure.userInfo
+        userInfo[ResultFailureReason.userInfoKey] = ResultFailureReason.outOfSpace.rawValue
+        return NSError(domain: failure.domain, code: failure.code, userInfo: userInfo)
+    }
+
     private static func outOfSpaceError() -> NSError {
         NSError(
             domain: NSPOSIXErrorDomain,
             code: Int(ENOSPC),
-            userInfo: [NSLocalizedDescriptionKey: "Destination is out of space; paused for the rest of this attempt"]
+            userInfo: [
+                NSLocalizedDescriptionKey: "Destination is out of space; paused for the rest of this attempt",
+                ResultFailureReason.userInfoKey: ResultFailureReason.outOfSpace.rawValue
+            ]
         )
     }
 
@@ -1090,7 +1181,15 @@ public final class DestinationWriter {
         spaceExhausted: SpacePauseTracker
     ) async throws {
         let fm = FileManager.default
-        let sourceAttributes = try fm.attributesOfItem(atPath: source.path)
+        let sourceAttributes: [FileAttributeKey: Any]
+        do {
+            sourceAttributes = try fm.attributesOfItem(atPath: source.path)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // The card could not even describe the file: a source read failure.
+            throw sourceReadError(error)
+        }
         let sourceSize = (sourceAttributes[.size] as? NSNumber)?.int64Value ?? 0
         let sourceModificationDate = sourceAttributes[.modificationDate] as? Date
         let sourceIdentity = fileIdentity(from: sourceAttributes)
@@ -1140,7 +1239,7 @@ public final class DestinationWriter {
                 if Self.isOutOfSpace(error) {
                     spaceExhausted.pause(destination.index)
                 }
-                await onError(destination.index, relativePath, error)
+                await onError(destination.index, relativePath, Self.classifyingOutOfSpace(error))
             }
         }
 
@@ -1156,7 +1255,11 @@ public final class DestinationWriter {
             try hooks?.beforeSourceOpen?(source)
             sourceHandle = try uncachedSourceHandle(for: source)
             hooks?.sourceDidOpen?(source)
+        } catch is CancellationError {
+            for file in active { file.cleanup() }
+            throw CancellationError()
         } catch {
+            let error = sourceReadError(error)
             for file in active { file.cleanup() }
             for destination in pendingReuse {
                 await onError(destination.index, relativePath, error)
@@ -1170,7 +1273,7 @@ public final class DestinationWriter {
 
         var initialSourceStat = stat()
         guard fstat(sourceHandle.fileDescriptor, &initialSourceStat) == 0 else {
-            let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Unable to inspect source file"])
+            let error = sourceReadError(NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Unable to inspect source file"]))
             for file in active { file.cleanup() }
             for destination in pendingReuse { await onError(destination.index, relativePath, error) }
             for file in active { await onError(file.destination.index, relativePath, error) }
@@ -1190,7 +1293,7 @@ public final class DestinationWriter {
                 try Task.checkCancellation()
                 if let pauseCheck { try await pauseCheck() }
                 let requested = min(chunkSize, Int(sourceSize - bytesRead))
-                var data = try sourceHandle.read(upToCount: requested) ?? Data()
+                var data = try readSource(sourceHandle, upToCount: requested)
                 guard !data.isEmpty else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true,
                                                  currentSourceIdentityPresent: false)
@@ -1255,7 +1358,7 @@ public final class DestinationWriter {
                             spaceExhausted.pause(result.file.destination.index)
                         }
                         result.file.cleanup()
-                        await onError(result.file.destination.index, relativePath, error)
+                        await onError(result.file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
                     } else {
                         survivors.append(result.file)
                     }
@@ -1266,18 +1369,18 @@ public final class DestinationWriter {
             }
 
             if !active.isEmpty {
-                let trailingData = try sourceHandle.read(upToCount: 1) ?? Data()
+                let trailingData = try readSource(sourceHandle, upToCount: 1)
                 let finalSourceAttributes: [FileAttributeKey: Any]
                 do {
                     finalSourceAttributes = try fm.attributesOfItem(atPath: source.path)
                 } catch {
-                    if !(error is CancellationError) {
-                        recordSourceStabilityFailure(.copyPathChanged,
-                                                     sourceIdentityPresent: true,
-                                                     currentSourceIdentityPresent: false,
-                                                     lookupError: error)
-                    }
-                    throw error
+                    if error is CancellationError { throw CancellationError() }
+                    recordSourceStabilityFailure(.copyPathChanged,
+                                                 sourceIdentityPresent: true,
+                                                 currentSourceIdentityPresent: false,
+                                                 lookupError: error)
+                    // The source vanished or changed under the copy.
+                    throw sourceInstabilityError(error)
                 }
                 var finalSourceStat = stat()
                 guard bytesRead == sourceSize else {
@@ -1436,7 +1539,7 @@ public final class DestinationWriter {
                     spaceExhausted.pause(file.destination.index)
                 }
                 file.cleanup()
-                await onError(file.destination.index, relativePath, error)
+                await onError(file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
             }
         }
     }
@@ -1472,19 +1575,36 @@ public final class DestinationWriter {
         let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC
         let fd = source.path.withCString { Darwin.open($0, flags) }
         guard fd >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Unable to open source file"])
+            throw sourceReadError(NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Unable to open source file"]))
         }
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
             _ = Darwin.close(fd)
-            throw FileOperationError.unsafeOperation("Source item is not a regular file")
+            throw sourceReadError(FileOperationError.unsafeOperation("Source item is not a regular file"))
         }
         guard fcntl(fd, F_NOCACHE, 1) != -1 else {
             let failure = errno
             _ = Darwin.close(fd)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(failure), userInfo: [NSLocalizedDescriptionKey: "Unable to bypass the source read cache"])
+            throw sourceReadError(NSError(domain: NSPOSIXErrorDomain, code: Int(failure), userInfo: [NSLocalizedDescriptionKey: "Unable to bypass the source read cache"]))
         }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    private static func sourceReadError(_ error: Error) -> NSError {
+        let original = error as NSError
+        var info = original.userInfo
+        if info[ResultFailureReason.userInfoKey] == nil {
+            let changedDuringChecksum = original.domain == "ChecksumEngine" && [-10, -11].contains(original.code)
+            info[ResultFailureReason.userInfoKey] = changedDuringChecksum
+                ? ResultFailureReason.sourceUnstable.rawValue : ResultFailureReason.sourceReadFailed.rawValue
+        }
+        return NSError(domain: original.domain, code: original.code, userInfo: info)
+    }
+
+    private static func readSource(_ handle: FileHandle, upToCount count: Int) throws -> Data {
+        do { return try handle.read(upToCount: count) ?? Data() }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw sourceReadError(error) }
     }
 
     private static func writeAll(
@@ -1517,8 +1637,18 @@ public final class DestinationWriter {
         NSError(
             domain: "DestinationWriter",
             code: -4,
-            userInfo: [NSLocalizedDescriptionKey: "Source file changed during copy; keep the source and inspect the backup for a partial file"]
+            userInfo: [
+                NSLocalizedDescriptionKey: "Source file changed during copy; keep the source and inspect the backup for a partial file",
+                ResultFailureReason.userInfoKey: ResultFailureReason.sourceUnstable.rawValue
+            ]
         )
+    }
+
+    private static func sourceInstabilityError(_ error: Error) -> NSError {
+        let original = error as NSError
+        var info = original.userInfo
+        info[ResultFailureReason.userInfoKey] = ResultFailureReason.sourceUnstable.rawValue
+        return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
 
     private static func recordSourceStabilityFailure(
@@ -1625,12 +1755,18 @@ public final class DestinationWriter {
 
 
     #if canImport(Darwin)
-    private static func reuseConflict(_ reason: String, relativePath: String) -> NSError {
+    /// `contentDiffers`: same size, different bytes or checksum. That is
+    /// either a rewritten backup or a card that read back differently, so it
+    /// gets a token that leaves the card unproven; a size difference is
+    /// plainly a different file.
+    private static func reuseConflict(_ reason: String, relativePath: String, contentDiffers: Bool = false) -> NSError {
         guard (relativePath as NSString).lastPathComponent.hasPrefix("._") else {
-            return existingDestinationConflictError(reason)
+            return existingDestinationConflictError(reason, failureReason: contentDiffers
+                ? .existingDestinationContentDiffers : .existingDestinationConflict)
         }
         return existingDestinationConflictError(
-            "A hidden companion file on the backup differs from the source. macOS can create or update these files on exFAT drives. BitMatch is refusing to overwrite it. Nothing was overwritten. Keep the source intact and export the results before retrying."
+            "A hidden companion file on the backup differs from the source. macOS can create or update these files on exFAT drives. BitMatch is refusing to overwrite it. Nothing was overwritten. Keep the source intact and export the results before retrying.",
+            failureReason: .companionConflict
         )
     }
 
@@ -1667,7 +1803,7 @@ public final class DestinationWriter {
                 hooks: hooks,
                 onIOBytes: reuseComparisonIOCallback(onIOBytes)
             ) else {
-                throw reuseConflict("Existing destination file bytes differ; refusing to overwrite it", relativePath: relativePath)
+                throw reuseConflict("Existing destination file bytes differ; refusing to overwrite it", relativePath: relativePath, contentDiffers: true)
             }
         }
 
@@ -1681,7 +1817,7 @@ public final class DestinationWriter {
             hooks: hooks,
             onIOBytes: reuseValidationIOCallback(onIOBytes)
         ) else {
-            throw reuseConflict("Existing destination file checksum differs; refusing to overwrite it", relativePath: relativePath)
+            throw reuseConflict("Existing destination file checksum differs; refusing to overwrite it", relativePath: relativePath, contentDiffers: true)
         }
 
     }
@@ -1892,18 +2028,24 @@ public final class DestinationWriter {
         let sourceSize = try sourceFileSize(source)
         func sourceChecksum(_ type: ChecksumAlgorithm) async throws -> String {
             let lastBytes = Mutex<Int64>(0)
-            return try await checksumService.generateChecksum(for: source, type: type) { fraction, _ in
-                guard fraction.isFinite else { return }
-                let current: Int64 = fraction >= 1 ? sourceSize
-                    : max(0, Int64(Double(sourceSize) * max(0, fraction)))
-                let delta = lastBytes.withLock { last -> Int64 in
-                    let delta = max(0, current - last)
-                    last = max(last, current)
-                    return delta
+            do {
+                return try await checksumService.generateChecksum(for: source, type: type) { fraction, _ in
+                    guard fraction.isFinite else { return }
+                    let current: Int64 = fraction >= 1 ? sourceSize
+                        : max(0, Int64(Double(sourceSize) * max(0, fraction)))
+                    let delta = lastBytes.withLock { last -> Int64 in
+                        let delta = max(0, current - last)
+                        last = max(last, current)
+                        return delta
+                    }
+                    if delta > 0 {
+                        onIOBytes?(destinationIndex, relativePath, .sourceHashing, Int(delta), 0, ProcessInfo.processInfo.systemUptime)
+                    }
                 }
-                if delta > 0 {
-                    onIOBytes?(destinationIndex, relativePath, .sourceHashing, Int(delta), 0, ProcessInfo.processInfo.systemUptime)
-                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw sourceReadError(error)
             }
         }
         if let sourceReadEvidence {
@@ -2137,7 +2279,7 @@ public final class DestinationWriter {
 
         var initial = stat()
         guard fstat(handle.fileDescriptor, &initial) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Unable to inspect source file"])
+            throw sourceReadError(NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Unable to inspect source file"]))
         }
         var hasher = MultiDigestHasher(algorithms: algorithms)
         var bytesRead: Int64 = 0
@@ -2147,7 +2289,7 @@ public final class DestinationWriter {
             let requested = min(4 * 1024 * 1024, Int(Int64(initial.st_size) - bytesRead))
             // Drain each chunk's buffer; see readPinnedDestination.
             let count = try autoreleasepool { () throws -> Int in
-                let read = try handle.read(upToCount: requested) ?? Data()
+                let read = try readSource(handle, upToCount: requested)
                 let data = try hooks?.transformVerificationSourceRead?(relativePath, read) ?? read
                 guard data.count == read.count else {
                     recordSourceStabilityFailure(.thoroughReadLengthMismatch,
@@ -2168,7 +2310,7 @@ public final class DestinationWriter {
             onIOBytes?(-1, relativePath, .sourceVerifying, count, 0, ProcessInfo.processInfo.systemUptime)
             bytesRead += Int64(count)
         }
-        let trailingData = try handle.read(upToCount: 1) ?? Data()
+        let trailingData = try readSource(handle, upToCount: 1)
         var final = stat()
         guard trailingData.isEmpty else {
             recordSourceStabilityFailure(.thoroughFinalTrailingData,
@@ -2266,7 +2408,14 @@ public final class DestinationWriter {
         hooks: FanOutHooks? = nil,
         onIOBytes: IOByteCallback? = nil
     ) async throws -> Bool {
-        let sourceAttributes = try FileManager.default.attributesOfItem(atPath: source.path)
+        let sourceAttributes: [FileAttributeKey: Any]
+        do {
+            sourceAttributes = try FileManager.default.attributesOfItem(atPath: source.path)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw sourceReadError(error)
+        }
         let sourceSize = (sourceAttributes[.size] as? NSNumber)?.int64Value ?? -1
         let sourceIdentity = fileIdentity(from: sourceAttributes)
         let sourceModificationDate = sourceAttributes[.modificationDate] as? Date
@@ -2289,7 +2438,7 @@ public final class DestinationWriter {
             try await PauseGate.waitIfCurrentIsPaused()
             // Drain each chunk's buffers; see readPinnedDestination.
             let (sourceCount, destinationCount, same, readSeconds, readEnded) = try autoreleasepool { () throws -> (Int, Int, Bool, TimeInterval, TimeInterval) in
-                let sourceRead = try sourceHandle.read(upToCount: 4 * 1024 * 1024) ?? Data()
+                let sourceRead = try readSource(sourceHandle, upToCount: 4 * 1024 * 1024)
                 let sourceData = try hooks?.transformVerificationSourceRead?(relativePath, sourceRead) ?? sourceRead
                 guard sourceData.count == sourceRead.count else {
                     recordSourceStabilityFailure(.comparisonReadLengthMismatch,
@@ -2308,6 +2457,8 @@ public final class DestinationWriter {
                     recordSourceStabilityFailure(.comparisonReadShort,
                                                  sourceIdentityPresent: true,
                                                  currentSourceIdentityPresent: false)
+                    throw sourceInstabilityError(NSError(domain: "DestinationWriter", code: -11,
+                        userInfo: [NSLocalizedDescriptionKey: "File changed while comparing bytes"]))
                 }
                 throw NSError(domain: "DestinationWriter", code: -11, userInfo: [NSLocalizedDescriptionKey: "File changed while comparing bytes"])
             }
@@ -2319,14 +2470,15 @@ public final class DestinationWriter {
             bytesRead += Int64(sourceCount)
         }
 
-        let sourceTrailingData = try sourceHandle.read(upToCount: 1) ?? Data()
+        let sourceTrailingData = try readSource(sourceHandle, upToCount: 1)
         let destinationTrailingData = try destinationHandle.read(upToCount: 1) ?? Data()
         let destinationFinal = try pinnedDestination.snapshot()
         guard sourceTrailingData.isEmpty else {
             recordSourceStabilityFailure(.comparisonSourceTrailingData,
                                          sourceIdentityPresent: true,
                                          currentSourceIdentityPresent: false)
-            throw NSError(domain: "DestinationWriter", code: -11, userInfo: [NSLocalizedDescriptionKey: "File changed while comparing bytes"])
+            throw sourceInstabilityError(NSError(domain: "DestinationWriter", code: -11,
+                userInfo: [NSLocalizedDescriptionKey: "File changed while comparing bytes"]))
         }
         guard destinationTrailingData.isEmpty else {
             throw NSError(domain: "DestinationWriter", code: -11, userInfo: [NSLocalizedDescriptionKey: "File changed while comparing bytes"])
@@ -2334,14 +2486,14 @@ public final class DestinationWriter {
         let sourceFinalAttributes: [FileAttributeKey: Any]
         do {
             sourceFinalAttributes = try FileManager.default.attributesOfItem(atPath: source.path)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            if !(error is CancellationError) {
-                recordSourceStabilityFailure(.comparisonSourceChanged,
-                                             sourceIdentityPresent: true,
-                                             currentSourceIdentityPresent: false,
-                                             lookupError: error)
-            }
-            throw error
+            recordSourceStabilityFailure(.comparisonSourceChanged,
+                                         sourceIdentityPresent: true,
+                                         currentSourceIdentityPresent: false,
+                                         lookupError: error)
+            throw sourceInstabilityError(error)
         }
         guard sourceRemainedStable(
             initialSize: sourceSize,
@@ -2357,7 +2509,8 @@ public final class DestinationWriter {
                                             finalAttributes: sourceFinalAttributes),
                                          sourceIdentityPresent: true,
                                          currentSourceIdentityPresent: true)
-            throw NSError(domain: "DestinationWriter", code: -11, userInfo: [NSLocalizedDescriptionKey: "File changed while comparing bytes"])
+            throw sourceInstabilityError(NSError(domain: "DestinationWriter", code: -11,
+                userInfo: [NSLocalizedDescriptionKey: "File changed while comparing bytes"]))
         }
         guard pinnedFileRemainedStable(destinationInitial, destinationFinal) else {
             throw NSError(domain: "DestinationWriter", code: -11, userInfo: [NSLocalizedDescriptionKey: "File changed while comparing bytes"])
@@ -2366,8 +2519,14 @@ public final class DestinationWriter {
     }
 
     private static func sourceFileSize(_ source: URL) throws -> Int64 {
-        let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
-        return (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+            return (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw sourceReadError(error)
+        }
     }
 
     private static func sourceIdentity(
@@ -2411,11 +2570,13 @@ public final class DestinationWriter {
     }
     #endif
 
-    fileprivate static func existingDestinationConflictError(_ reason: String) -> NSError {
-        NSError(
+    fileprivate static func existingDestinationConflictError(_ reason: String, failureReason: ResultFailureReason? = nil) -> NSError {
+        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: reason]
+        if let failureReason { userInfo[ResultFailureReason.userInfoKey] = failureReason.rawValue }
+        return NSError(
             domain: "DestinationWriter",
             code: NSFileWriteFileExistsError,
-            userInfo: [NSLocalizedDescriptionKey: reason]
+            userInfo: userInfo
         )
     }
 

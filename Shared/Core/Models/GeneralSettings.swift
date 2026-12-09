@@ -16,6 +16,12 @@ final class GeneralSettings: ObservableObject {
     static let notificationPromptAskedKey = "BitMatchNotificationPromptAsked"
     static let legacyNotifyFinishKey = "BitMatchNotifyWhenTransferEnds"
     static let localCrashEvidenceKey = LocalCrashEvidenceStore.consentKey
+    nonisolated static let copyWorkersKey = "BitMatchCopyConcurrency"
+    nonisolated static let verifyWorkersKey = "BitMatchVerifyConcurrency"
+    nonisolated static let verifyAfterCopyKey = "DisablePipelinedVerify"
+    nonisolated static let skipFinderViewFilesKey = "BitMatchSkipFinderViewFiles"
+    /// Picker choices for both stages; 0 is Auto.
+    nonisolated static let workerChoices = [0, 1, 2, 4, 8, 12, 16]
 
     private let defaults: UserDefaults
 
@@ -39,6 +45,23 @@ final class GeneralSettings: ObservableObject {
     }
     @Published var collectLocalCrashEvidence: Bool {
         didSet { defaults.set(collectLocalCrashEvidence, forKey: Self.localCrashEvidenceKey) }
+    }
+    /// 0 is Auto; otherwise a fixed worker count for the stage. Applies to
+    /// the next transfer, not one already running.
+    @Published var copyWorkers: Int {
+        didSet { defaults.set(copyWorkers, forKey: Self.copyWorkersKey) }
+    }
+    @Published var verifyWorkers: Int {
+        didSet { defaults.set(verifyWorkers, forKey: Self.verifyWorkersKey) }
+    }
+    @Published var verifyWhileCopying: Bool {
+        didSet { defaults.set(!verifyWhileCopying, forKey: Self.verifyAfterCopyKey) }
+    }
+    /// Skip Finder view files (`.DS_Store`) the engine proves hold only view
+    /// settings. On by default; applies to the next transfer and to cards
+    /// queued from now on (a queued card keeps the choice it was queued with).
+    @Published var skipFinderViewFiles: Bool {
+        didSet { defaults.set(skipFinderViewFiles, forKey: Self.skipFinderViewFilesKey) }
     }
     @Published private(set) var notificationPromptWasAnswered: Bool {
         didSet { defaults.set(notificationPromptWasAnswered, forKey: Self.notificationPromptAskedKey) }
@@ -65,11 +88,38 @@ final class GeneralSettings: ObservableObject {
         autoEjectWhenSafe = Self.bool(defaults, key: Self.autoEjectKey, default: false)
         playSounds = Self.bool(defaults, key: Self.playSoundsKey, default: false)
         collectLocalCrashEvidence = Self.bool(defaults, key: Self.localCrashEvidenceKey, default: false)
+        copyWorkers = Self.explicitWorkers(defaults.integer(forKey: Self.copyWorkersKey)) ?? 0
+        verifyWorkers = Self.explicitWorkers(defaults.integer(forKey: Self.verifyWorkersKey)) ?? 0
+        verifyWhileCopying = !defaults.bool(forKey: Self.verifyAfterCopyKey)
+        skipFinderViewFiles = Self.bool(defaults, key: Self.skipFinderViewFilesKey, default: true)
         notificationPromptWasAnswered = Self.bool(defaults, key: Self.notificationPromptAskedKey, default: false)
     }
 
     func markNotificationPromptAnswered() {
         notificationPromptWasAnswered = true
+    }
+
+    /// The picker choices, keeping a value written by hand selectable.
+    var copyWorkerChoices: [Int] { Self.choices(including: copyWorkers) }
+    var verifyWorkerChoices: [Int] { Self.choices(including: verifyWorkers) }
+
+    nonisolated static func choices(including value: Int) -> [Int] {
+        workerChoices.contains(value) ? workerChoices : (workerChoices + [value]).sorted()
+    }
+
+    /// A stored count, or nil for Auto. Anything above the engine's maximum
+    /// is the maximum.
+    nonisolated static func explicitWorkers(_ stored: Int) -> Int? {
+        stored > 0 ? min(TransferConcurrencyPlan.maximumWorkers, stored) : nil
+    }
+
+    /// What the engine receives at the start of each run. Read from the
+    /// defaults every time, so Settings apply without a relaunch.
+    nonisolated static func transferConcurrency(defaults: UserDefaults = .standard) -> TransferConcurrencySettings {
+        TransferConcurrencySettings(
+            copyWorkers: explicitWorkers(defaults.integer(forKey: copyWorkersKey)),
+            verifyWorkers: explicitWorkers(defaults.integer(forKey: verifyWorkersKey)),
+            verifyWhileCopying: !defaults.bool(forKey: verifyAfterCopyKey))
     }
 
     private static func bool(_ defaults: UserDefaults, key: String, default defaultValue: Bool) -> Bool {
@@ -150,6 +200,21 @@ enum GeneralSettingsPresentation {
     static let autoEject = "Eject cards automatically when safe to erase"
     static let soundsSection = "Sounds"
     static let playSounds = "Play sounds"
+    static let performanceSection = "Performance"
+    static let copyWorkers = "Copy workers"
+    static let verifyWhileCopying = "Verify while copying"
+    #if os(macOS)
+    static let verifyWorkers = "Verify workers per backup drive"
+    static let performanceFootnote = "Auto uses one worker per stage when macOS reports the card or a backup as a spinning hard drive, so the drive reads and writes in order instead of seeking between files. Verify workers are per backup drive while verifying during the copy: backups on different drives read back side by side, and backups on one drive share its lane; Thorough and Paranoid reread the card, so on a spinning card they use one lane, as they do on a card whose type macOS does not report when you set Verify workers yourself. A run never verifies more than 16 files at once across its drives. Otherwise Auto uses up to 4 copy workers and shares half your cores to verify across the drives. Some USB enclosures do not report the drive type; choose 1 for both stages if a hard drive still thrashes. Changes apply to the next transfer."
+    #else
+    // iOS cannot name the physical drive, so lanes key by volume.
+    static let verifyWorkers = "Verify workers per backup volume"
+    static let performanceFootnote = "Auto uses up to 4 copy workers and shares half your cores to verify across the backup volumes; verify workers are per backup volume, at most 16 at once across the volumes. Thorough and Paranoid reread the card, so a card whose type is not reported uses one lane when Verify workers is set to a number. iPhone and iPad cannot tell a spinning hard drive from an SSD, so choose 1 for both stages when a backup is a hard drive. Changes apply to the next transfer."
+    #endif
+    static let verifyWhileCopyingFootnote = "Off verifies each backup in one pass after all of its files are copied, so the verify workers setting does not apply. On a hard drive this avoids reading back while it is still writing."
+    static func workerChoice(_ value: Int) -> String { value == 0 ? "Auto" : "\(value)" }
+    static let skipFinderViewFiles = "Skip Finder view files (.DS_Store)"
+    static let skipFinderViewFilesFootnote = "Finder writes .DS_Store when a folder is browsed; it holds view settings, not footage. Skipped files are listed in the report and do not block the safe-to-erase verdict."
     static let notificationRequestFailed = "Couldn’t request permission. Try again or open Notification Settings."
     static func macNotificationSettingsURL(bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> URL {
         let base = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!
@@ -193,22 +258,28 @@ enum TransferNotificationPolicy {
 enum TransferNotificationDecision {
     /// Only a settled journal record can establish that intentional metadata
     /// exclusions were the sole reason the whole-card verdict stayed unsafe.
+    /// `records` is the whole journal: the routing decision must see a
+    /// retry's lineage before the person's preferences are applied, or a
+    /// downgraded retry could skip the attention notice they asked for.
     static func kind(
         record: LocalTransferRecord,
+        in records: [LocalTransferRecord],
         queueIsRunning: Bool,
         isReplayingQueuedTransfer: Bool,
         notifyAttention: Bool,
         notifyFinish: Bool,
         notifyEachQueuedCard: Bool
     ) -> TransferNotificationKind? {
-        guard let state = TransferOutcomePresentation.recordedState(for: record) else { return nil }
+        guard let state = TransferOutcomePresentation.recordedState(for: record, in: records) else { return nil }
         let issueCount = record.results.filter {
-            !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble
+            // A skipped Finder view file is not an issue; whether the skips
+            // are proven is already in the record's state above.
+            !$0.isSuccessStatus && !$0.isOmittedBySelection
         }.count
         return kind(
             state: state,
             issueCount: issueCount,
-            verifiedSelectedFiles: TransferOutcomePresentation.hasVerifiedSelectedFiles(record),
+            verifiedSelectedFiles: TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: records),
             queueIsRunning: queueIsRunning,
             isReplayingQueuedTransfer: isReplayingQueuedTransfer,
             notifyAttention: notifyAttention,

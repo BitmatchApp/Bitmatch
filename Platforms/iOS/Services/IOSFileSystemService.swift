@@ -54,20 +54,37 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
         url.stopAccessingSecurityScopedResource()
     }
     
+    func getUnsupportedEntries(from folderURL: URL) async throws -> [String] {
+        try await BoundedBlockingExecutor.transfer.performCancellable { check in
+            guard folderURL.startAccessingSecurityScopedResource() else {
+                throw NSError(domain: "IOSFileSystemService", code: -1, userInfo: [
+                    NSLocalizedDescriptionKey: "Cannot access security-scoped folder"
+                ])
+            }
+            defer { folderURL.stopAccessingSecurityScopedResource() }
+            return try CardSource.enumerateSource(base: folderURL, checkCancellation: check)
+        }.unsupported.map(\.relativePath)
+    }
+
     func getFileList(from folderURL: URL) async throws -> [URL] {
         #if DEBUG
         let start = CFAbsoluteTimeGetCurrent()
         #endif
 
-        // Acquire a single folder-level security scope
-        guard folderURL.startAccessingSecurityScopedResource() else {
-            throw NSError(domain: "IOSFileSystemService", code: -1, userInfo: [
-                NSLocalizedDescriptionKey: "Cannot access security-scoped folder"
-            ])
-        }
-        defer { folderURL.stopAccessingSecurityScopedResource() }
-
-        let fileURLs = try CardSource.enumerateRegularFiles(base: folderURL).map(\.url)
+        // Enumeration can block on slow external storage; run it on the
+        // engine's bounded blocking executor, not a cooperative thread. The
+        // security scope is taken and released inside the job: a cancelled
+        // caller returns at once while the enumeration may still be running,
+        // and it must keep its access until it actually finishes.
+        let fileURLs = try await BoundedBlockingExecutor.transfer.performCancellable { check in
+            guard folderURL.startAccessingSecurityScopedResource() else {
+                throw NSError(domain: "IOSFileSystemService", code: -1, userInfo: [
+                    NSLocalizedDescriptionKey: "Cannot access security-scoped folder"
+                ])
+            }
+            defer { folderURL.stopAccessingSecurityScopedResource() }
+            return try CardSource.enumerateRegularFiles(base: folderURL, checkCancellation: check)
+        }.map(\.url)
 
         #if DEBUG
         let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
@@ -136,6 +153,8 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
     
     @MainActor
     private func selectFolder(allowMultiple: Bool) async -> [URL] {
+        // Wait for the popover that asked for the picker to finish closing.
+        let presenter = await IOSDriverScanner.settledPresenter()
         return await withCheckedContinuation { continuation in
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
             picker.allowsMultipleSelection = allowMultiple
@@ -151,11 +170,7 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
             self.currentDelegate = delegate
             picker.delegate = delegate
             
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            let windows = scenes.flatMap { $0.windows }
-            let rootViewController = windows.first(where: { $0.isKeyWindow })?.rootViewController ?? windows.first?.rootViewController
-            if let rootViewController = rootViewController {
-                let presenter = topViewController(from: rootViewController)
+            if let presenter {
                 presenter.present(picker, animated: true)
             } else {
                 // Clear delegate if we can't present
@@ -164,15 +179,6 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
             }
         }
     }
-}
-
-@MainActor
-private func topViewController(from root: UIViewController) -> UIViewController {
-    var current = root
-    while let presented = current.presentedViewController {
-        current = presented
-    }
-    return current
 }
 
 // MARK: - Document Picker Delegate

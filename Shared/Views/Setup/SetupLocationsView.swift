@@ -113,10 +113,12 @@ struct SetupLocationsView: View {
             HStack(alignment: .top, spacing: 0) {
                 sourceBox.frame(minWidth: 180, maxWidth: .infinity)
                 verificationConnector(vertical: false)
-                    .frame(minWidth: 150, maxWidth: 190)
+                    .frame(minWidth: Self.connectorMinWidth, maxWidth: Self.connectorMaxWidth)
                     .padding(.top, 44)
-                destinationsBox.frame(minWidth: 250, maxWidth: .infinity)
+                destinationsBox.frame(minWidth: 180, maxWidth: .infinity)
             }
+            .padding(12)
+            .background(SetupLocationsPanelBackground())
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 sourceBox
@@ -124,35 +126,64 @@ struct SetupLocationsView: View {
                     .frame(maxWidth: .infinity)
                 destinationsBox
             }
+            .padding(12)
+            .background(SetupLocationsPanelBackground())
         }
     }
 
+    /// One well on the shared composer surface. The label sits outside the
+    /// well; the border says what the well wants: dashed means drop here,
+    /// a solid accent border means this is the next step.
     private func box<Content: View>(
         title: String,
         accessibilityLabel: String,
+        isNext: Bool,
+        isEmpty: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.subheadline.weight(.semibold))
+                .font(.headline)
                 .foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
-            content()
+            VStack(alignment: .leading, spacing: 8) { content() }
+                .padding(Spacing.container)
+                .frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading)
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.container)
+                        .fill(Color.primary.opacity(0.02))
+                )
+                .overlay {
+                    if isNext {
+                        RoundedRectangle(cornerRadius: Radius.container)
+                            .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                    } else if isEmpty {
+                        RoundedRectangle(cornerRadius: Radius.container)
+                            .stroke(
+                                Color.secondary.opacity(0.45),
+                                style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                            )
+                    } else {
+                        RoundedRectangle(cornerRadius: Radius.container)
+                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                    }
+                }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading)
-        .background(SetupLocationsPanelBackground())
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityLabel)
     }
 
     private var sourceAccessibilityLabel: String {
-        guard let source = presentation.source else { return "Source: not selected" }
-        return ["Source: \(source.title)", source.cameraName, source.detail].compactMap { $0 }.joined(separator: ", ")
+        guard let source = presentation.source else { return "Card: not selected" }
+        return ["Card: \(source.title)", source.cameraName, source.detail].compactMap { $0 }.joined(separator: ", ")
     }
 
     private var sourceBox: some View {
-        box(title: "Source", accessibilityLabel: sourceAccessibilityLabel) {
+        box(
+            title: "Card", accessibilityLabel: sourceAccessibilityLabel,
+            isNext: presentation.highlightsSource, isEmpty: presentation.source == nil
+        ) {
             sourceControl
         }
         .fileDrop(isTargeted: $isSourceTargeted, enabled: presentation.canEdit, perform: drops?.source)
@@ -193,7 +224,7 @@ struct SetupLocationsView: View {
         if let source = presentation.source {
             Button(action: actions.clearSource) {
                 Image(systemName: "xmark.circle.fill")
-                    .font(dynamicTypeSize.isAccessibilitySize ? .system(size: 24) : .body)
+                    .font(dynamicTypeSize.isAccessibilitySize ? .title2 : .body)
                     .frame(width: 24, height: 24)
                     .setupLocationTouchTarget()
                     .foregroundStyle(.secondary)
@@ -207,7 +238,11 @@ struct SetupLocationsView: View {
     }
 
     private var sourcePickerButton: some View {
-        Button { isSourcePickerPresented = true } label: {
+        // With nothing connected to list, the popover would only hold the
+        // folder button: a second tap for nothing. Open the picker directly.
+        Button {
+            if connectedSources.isEmpty { actions.pickSource() } else { isSourcePickerPresented = true }
+        } label: {
             HStack(spacing: 9) {
                 if !dynamicTypeSize.isAccessibilitySize {
                     Image(systemName: sourceIconName)
@@ -232,9 +267,9 @@ struct SetupLocationsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        Text("Choose source…").font(.headline)
+                        Text("Choose a card…").font(.headline)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(drops == nil ? "Connected card or folder" : "Connected card, folder, or drop here")
+                        Text(drops == nil ? "A card or folder, from Files" : "A card or folder, or drop it here")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -242,7 +277,7 @@ struct SetupLocationsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
                 Image(systemName: "chevron.down")
-                    .font(dynamicTypeSize.isAccessibilitySize ? .system(size: 20) : .caption)
+                    .font(dynamicTypeSize.isAccessibilitySize ? .title3 : .caption)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
@@ -253,7 +288,7 @@ struct SetupLocationsView: View {
         .buttonStyle(.plain)
         .layoutPriority(1)
         .disabled(!presentation.canEdit)
-        .accessibilityLabel(presentation.source == nil ? "Choose source" : "Change source")
+        .accessibilityLabel(presentation.source == nil ? "Choose card" : "Change card")
         .accessibilityValue(presentation.source?.title ?? "")
         .accessibilityHint("Lists connected cards and drives or opens a folder picker")
         .setupSourceControlBounds(.choose)
@@ -297,6 +332,9 @@ struct SetupLocationsView: View {
     /// How the copy gets from the card to the drives: not a third box but
     /// the connection between them, a small menu on the line with one plain
     /// line of explanation under it.
+    ///
+    /// iOS chooses the level in a row above the boxes (`SetupScreen`), so
+    /// there the connector is only the arrow.
     private func verificationConnector(vertical: Bool) -> some View {
         VStack(spacing: 6) {
             if vertical {
@@ -304,12 +342,16 @@ struct SetupLocationsView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
+#if os(macOS)
                 verificationMenu
+#endif
             } else {
                 HStack(spacing: 0) {
                     connectorLine
+#if os(macOS)
                     verificationMenu.fixedSize()
                     connectorLine
+#endif
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.tertiary)
@@ -317,16 +359,20 @@ struct SetupLocationsView: View {
                         .accessibilityHidden(true)
                 }
             }
-            Text(shortVerificationDetail)
-                .font(.caption)
-                .foregroundStyle(verificationMode == .quick ? AnyShapeStyle(ResultStatusTone.warning.color) : AnyShapeStyle(.secondary))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 10)
         }
+#if os(macOS)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Verification: \(verificationMode.rawValue). \(shortVerificationDetail)")
+#endif
     }
+
+#if os(macOS)
+    private static let connectorMinWidth: CGFloat = 150
+    private static let connectorMaxWidth: CGFloat = 190
+#else
+    private static let connectorMinWidth: CGFloat = 32
+    private static let connectorMaxWidth: CGFloat = 56
+#endif
 
     private var connectorLine: some View {
         Rectangle()
@@ -336,8 +382,13 @@ struct SetupLocationsView: View {
             .accessibilityHidden(true)
     }
 
+#if os(macOS)
     private var verificationMenu: some View {
         Menu {
+            // The mode's explanation lives in the menu now, not as a caption
+            // under the connector.
+            Text(shortVerificationDetail)
+            Divider()
             ForEach(VerificationMode.allCases) { mode in
                 Button { verificationMode = mode } label: {
                     if verificationMode == mode { Label(mode.rawValue, systemImage: "checkmark") }
@@ -364,16 +415,28 @@ struct SetupLocationsView: View {
     private var shortVerificationDetail: String {
         verificationMode.shortDescription
     }
+#endif
 
     private var destinationsAccessibilityLabel: String {
         let values = presentation.backups.map { [$0.title, $0.capacity].compactMap { $0 }.joined(separator: ", ") }
-        return values.isEmpty ? "Destinations: none selected" : "Destinations: " + values.joined(separator: "; ")
+        return values.isEmpty ? "Backups: none selected" : "Backups: " + values.joined(separator: "; ")
     }
 
     private var destinationsBox: some View {
-        box(title: "Destinations", accessibilityLabel: destinationsAccessibilityLabel) {
+        box(
+            title: "Backups", accessibilityLabel: destinationsAccessibilityLabel,
+            isNext: presentation.highlightsBackups, isEmpty: presentation.backups.isEmpty
+        ) {
             ForEach(Array(presentation.backups.enumerated()), id: \.element.id) { index, backup in
                 destinationRow(backup, index: index)
+            }
+            if presentation.backups.isEmpty {
+                Text(drops == nil
+                    ? "A folder on each backup drive, from Files"
+                    : "A folder on each backup drive, or drop them here")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             addDestinationButton
         }
@@ -415,7 +478,10 @@ struct SetupLocationsView: View {
             .help(backup.path)
             .layoutPriority(1)
             Spacer(minLength: 4)
+            // Once a folder is chosen the same control changes it; "Choose
+            // subfolder" there reads as a request for a deeper one.
             chooseSubfolderButton(
+                title: backup.folderPath == nil ? "Choose subfolder" : "Change folder",
                 help: "Choose a folder on \(backup.title)",
                 enabled: presentation.canEditBackups
             ) {
@@ -430,6 +496,7 @@ struct SetupLocationsView: View {
     }
 
     private func chooseSubfolderButton(
+        title: String = "Choose subfolder",
         help: String,
         enabled: Bool,
         symbolOnly: Bool = false,
@@ -439,11 +506,11 @@ struct SetupLocationsView: View {
             Group {
                 if symbolOnly {
                     Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 24))
+                        .font(.title2)
                         .frame(width: 24, height: 24)
                 } else {
                     ViewThatFits(in: .horizontal) {
-                        Label("Choose subfolder", systemImage: "folder.badge.plus")
+                        Label(title, systemImage: "folder.badge.plus")
                             .fixedSize()
                         Image(systemName: "folder.badge.plus")
                             .frame(width: 24, height: 24)
@@ -455,13 +522,19 @@ struct SetupLocationsView: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .foregroundStyle(.secondary)
-        .accessibilityLabel("Choose subfolder")
+        .accessibilityLabel(title)
         .help(help)
     }
 
     private var addDestinationButton: some View {
-        Button { isDestinationPickerPresented = true } label: {
-            Label("Add destination", systemImage: "plus")
+        Button {
+            if connectedDestinations.contains(where: { $0.kind != .card }) {
+                isDestinationPickerPresented = true
+            } else {
+                actions.pickBackups()
+            }
+        } label: {
+            Label("Add a backup…", systemImage: "plus")
                 .font(.subheadline.weight(.medium))
                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                 .setupLocationTouchTarget()
@@ -470,8 +543,8 @@ struct SetupLocationsView: View {
         .buttonStyle(.plain)
         .disabled(!presentation.canEditBackups)
         .foregroundStyle(Color.accentColor)
-        .accessibilityLabel("Add destination")
-        .accessibilityHint("Lists connected destination drives or opens a folder picker")
+        .accessibilityLabel("Add a backup")
+        .accessibilityHint("Lists connected backup drives or opens a folder picker")
         .popover(isPresented: $isDestinationPickerPresented, arrowEdge: .bottom) {
             SetupLocationPickerPopover(
                 purpose: .destinations,
@@ -576,7 +649,7 @@ struct SetupLocationsView: View {
             .accessibilityAction(named: "Remove from queue") { actions.removeStagedCard(item.id) }
             .contextMenu {
                 Button("Edit") { edit(item.id) }
-                Button("Move to Top") { actions.moveStagedCard(item.id, 0) }
+                Button("Move to top") { actions.moveStagedCard(item.id, 0) }
                     .disabled(index == 0)
                 Button("Remove", role: .destructive) { actions.removeStagedCard(item.id) }
             }
@@ -738,9 +811,7 @@ struct SetupLocationsView: View {
             return
         }
         transitionClearTask?.cancel()
-        let animation: Animation = reduceMotion
-            ? .easeInOut(duration: 0.18)
-            : .spring(duration: 0.4, bounce: 0.18)
+        let animation: Animation = reduceMotion ? Motion.quick : Motion.settle
         withAnimation(animation) { transitioningQueueID = id }
         transitionClearTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
@@ -841,8 +912,8 @@ struct SetupSelectedLocationBackground: View {
 
 struct SetupLocationsPanelBackground: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 10)
+        RoundedRectangle(cornerRadius: Radius.container)
             .fill(Color.primary.opacity(0.03))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: Radius.container).stroke(Color.primary.opacity(0.08)))
     }
 }

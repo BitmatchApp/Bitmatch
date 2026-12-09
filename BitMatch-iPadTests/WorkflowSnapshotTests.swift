@@ -165,6 +165,87 @@ final class WorkflowSnapshotTests: XCTestCase {
                     size: CGSize(width: 820, height: 1_100), name: "ipad-history-diagnostics")
     }
 
+    /// Issue #98 on iPhone and iPad: the running row expanded inside the
+    /// queue's lazy stack, scrolled while progress publishes. Opt-in, with a
+    /// watchdog because a layout pass that never returns cannot fail an assertion.
+    func testProbeExpandedRunningRowWhileScrolling() async throws {
+        guard ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_LAYOUT_PROBE"] == "1" else {
+            throw XCTSkip("Set BITMATCH_ISSUE98_LAYOUT_PROBE=1 to measure live queue layout")
+        }
+        let watchdog = Issue98Watchdog(limit: 20)
+        watchdog.start()
+        defer { watchdog.stop() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var found: UIWindowScene?
+        repeat {
+            found = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+            if found == nil { try await Task.sleep(for: .milliseconds(25)) }
+        } while found == nil && ContinuousClock.now < deadline
+        let scene = try XCTUnwrap(found, "A foreground scene is required")
+        let clock = ContinuousClock()
+        let repeats = ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_REPEATS"].flatMap { Int($0) } ?? 4
+        for round in 0..<repeats {
+            for size in [CGSize(width: 393, height: 520), CGSize(width: 760, height: 420), CGSize(width: 952, height: 420)] {
+                let fixture = try SnapshotFixture()
+                defer { fixture.restoreGlobalPreferences() }
+                for index in 1...5 {
+                    let card = fixture.root.appendingPathComponent("Roll \(index) – Camera A")
+                    try FileManager.default.createDirectory(at: card, withIntermediateDirectories: false)
+                    try Data("clip".utf8).write(to: card.appendingPathComponent("clip.mov"))
+                    _ = try fixture.coordinator.enqueue(source: card, destinations: [fixture.backup, fixture.secondBackup])
+                }
+                try fixture.seedRunning()
+                defer { fixture.endRunning() }
+                let coordinator = fixture.coordinator
+                let runningID = try XCTUnwrap(coordinator.queuePresentation.rows.first(where: \.isRunning)?.id)
+                let host = UIHostingController(rootView: ScrollView {
+                    TransferQueueSection(coordinator: coordinator, initiallyExpandedIDs: [runningID]).padding()
+                })
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(origin: .zero, size: size)
+                window.rootViewController = host
+                window.makeKeyAndVisible()
+                defer { window.isHidden = true; window.rootViewController = nil }
+                watchdog.beat("round=\(round) width=\(Int(size.width)) opening")
+                try await Task.sleep(for: .milliseconds(400))
+                let scroll = Self.issue98Descendants(of: host.view).compactMap { $0 as? UIScrollView }
+                    .max { $0.contentSize.height < $1.contentSize.height }
+                let span = max(0, (scroll?.contentSize.height ?? 0) - (scroll?.bounds.height ?? 0))
+                XCTAssertGreaterThan(span, 0, "The page must scroll for this probe")
+                var longest = 0.0
+                for tick in 0..<120 {
+                    let started = clock.now
+                    watchdog.beat("round=\(round) width=\(Int(size.width)) tick=\(tick)")
+                    let phase = Double(tick % 40) / 39
+                    scroll?.contentOffset = CGPoint(x: 0, y: span * (tick / 40 % 2 == 0 ? phase : 1 - phase))
+                    coordinator.progress = OperationProgress(
+                        overallProgress: Double(tick + 1) / 130,
+                        currentFile: tick.isMultiple(of: 2)
+                            ? "DCIM/clip.mov"
+                            : "AUX/REEL_2026_12_06_SEQUENCE_012/CLIP_042_CAMERA_A.MXF",
+                        filesProcessed: tick, totalFiles: 162,
+                        currentStage: .copying, speed: Double(3_900_000 + tick * 10_000),
+                        elapsedTime: 100 + Double(tick), averageSpeed: 3_900_000, peakSpeed: nil,
+                        bytesProcessed: Int64(tick) * 1_000_000, totalBytes: 5_700_000_000,
+                        stageProgress: nil, reusedCopies: nil,
+                        perDestinationTotals: [162, 162], perDestinationCompleted: [tick, max(0, tick - 3)])
+                    window.layoutIfNeeded()
+                    host.view.layoutIfNeeded()
+                    try await Task.sleep(for: .milliseconds(30))
+                    let elapsed = started.duration(to: clock.now).components
+                    longest = max(longest, Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15)
+                }
+                print("ISSUE98_SCROLL result ios round=\(round) size=\(Int(size.width))x\(Int(size.height)) span=\(Int(span)) ticks=120 max_ms=\(Int(longest))")
+                XCTAssertLessThan(longest, 2_000, "A progress tick while scrolling took \(Int(longest)) ms")
+            }
+        }
+    }
+
+    private static func issue98Descendants(of view: UIView) -> [UIView] {
+        view.subviews.flatMap { [$0] + issue98Descendants(of: $0) }
+    }
+
     func testCaptureStagedSetupStorageNote() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()
@@ -364,7 +445,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             fixture.coordinator.sourceURL = nil
             let blocked = WorkflowActionCaptureBounds()
             try await capture(ContentView(coordinator: fixture.coordinator), size: size,
-                name: "mobile-whole-blocked-\(Int(size.width))", expectedText: ["Choose source"],
+                name: "mobile-whole-blocked-\(Int(size.width))", expectedText: ["Choose a card to start"],
                 actionBounds: blocked, expectedActions: [.primary])
 
             try fixture.seedRunning()
@@ -419,9 +500,95 @@ final class WorkflowSnapshotTests: XCTestCase {
             try finished.seedCompletion()
             await settle()
             let settled = WorkflowActionCaptureBounds()
+            // At 375 pt the card title wraps as "CameraC-ard", so match the
+            // part of the name that survives the break.
             try await capture(ContentView(coordinator: finished.coordinator), size: size,
-                name: "mobile-whole-settled-\(Int(size.width))", expectedText: ["CameraCard"],
+                name: "mobile-whole-settled-\(Int(size.width))", expectedText: ["CameraC"],
                 actionBounds: settled, expectedActions: [.primary])
+        }
+    }
+
+    /// Advanced expanded in the whole shell, then scrolled as far as the page
+    /// goes: every control in it must end above the pinned action bar.
+    func testCaptureExpandedAdvancedAboveActionBar() async throws {
+        try requireCaptureConfiguration()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }, "A foreground scene is required")
+        for (name, size) in [("ipad-portrait", CGSize(width: 820, height: 1_180)),
+                             ("ipad-landscape", CGSize(width: 1_180, height: 820)),
+                             ("iphone", CGSize(width: 393, height: 852))] {
+            let fixture = try SnapshotFixture()
+            defer { fixture.restoreGlobalPreferences() }
+            fixture.seedSetup()
+            let actions = WorkflowActionCaptureBounds()
+            let host = UIHostingController(rootView: ContentView(coordinator: fixture.coordinator)
+                .environment(\.setupAdvancedInitiallyExpanded, true)
+                .environment(\.workflowActionBoundsObserver, { role, frame in actions.update(role, frame) }))
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: size)
+            window.rootViewController = host
+            window.overrideUserInterfaceStyle = .dark
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            func layout() async throws {
+                for _ in 0..<8 {
+                    window.layoutIfNeeded()
+                    host.view.layoutIfNeeded()
+                    try await Task.sleep(for: .milliseconds(75))
+                }
+            }
+            func write(_ suffix: String) throws {
+                let image = UIGraphicsImageRenderer(size: size).image { _ in
+                    window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+                }
+                guard let directory = outputDirectoryURL() else { return }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try XCTUnwrap(image.pngData()).write(
+                    to: directory.appendingPathComponent("advanced-\(name)-\(suffix).png"), options: .atomic)
+            }
+            try await layout()
+            try await Task.sleep(for: .milliseconds(600))
+            try await layout()
+            try write("top")
+            let views = Self.issue98Descendants(of: host.view)
+            let scrolls = views.compactMap { $0 as? UIScrollView }.filter { !($0 is UITextView) }
+            for scroll in scrolls {
+                print("ADVANCED_SCROLL \(name) frame=\(scroll.convert(scroll.bounds, to: nil)) content=\(scroll.contentSize) inset=\(scroll.adjustedContentInset) offset=\(scroll.contentOffset)")
+            }
+            let scroll = try XCTUnwrap(scrolls.max { $0.contentSize.height < $1.contentSize.height })
+            let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+            scroll.setContentOffset(CGPoint(x: 0, y: max(end, -scroll.adjustedContentInset.top)), animated: false)
+            try await layout()
+            try write("bottom")
+            let bar = try XCTUnwrap(actions.frames[.primary], "No pinned action in \(name)")
+            // Text fields are the only UIKit-backed controls on Setup: Operator
+            // and Notes in Transfer details above the boxes, and the custom
+            // label in Advanced.
+            let fields = Self.issue98Descendants(of: host.view).filter { $0 is UITextField || $0 is UITextView }
+                .map { $0.convert($0.bounds, to: nil) }
+            print("ADVANCED_FRAME \(name) fields=\(fields) bar=\(bar)")
+            XCTAssertEqual(fields.count, 3, "Advanced and Transfer details must both be open in \(name)")
+            // The bar pads its button by 12 pt; leave ~24 for a caption under the field.
+            let lowest = fields.map(\.maxY).max() ?? .infinity
+            XCTAssertLessThanOrEqual(lowest + 24, bar.minY - 12, "Advanced ends under the action bar in \(name)")
+        }
+    }
+
+    /// Setup with a card and backups chosen, in the three shells an owner
+    /// actually sees: iPad portrait (compact shell), iPad landscape and iPhone.
+    func testCaptureSetupScreenSizes() async throws {
+        try requireCaptureConfiguration()
+        for (name, size) in [("ipad-portrait", CGSize(width: 820, height: 1_180)),
+                             ("ipad-landscape", CGSize(width: 1_180, height: 820)),
+                             ("iphone", CGSize(width: 393, height: 852))] {
+            let fixture = try SnapshotFixture()
+            defer { fixture.restoreGlobalPreferences() }
+            fixture.seedSetup()
+            await settle()
+            for (suffix, appearance) in [("dark", UIUserInterfaceStyle.dark), ("light", .light)] {
+                try await capture(ContentView(coordinator: fixture.coordinator), size: size,
+                    name: "setup-\(name)-\(suffix)", appearance: appearance)
+            }
         }
     }
 
@@ -822,6 +989,43 @@ final class WorkflowSnapshotTests: XCTestCase {
     }
 }
 
+/// Ends the test process when the main thread stops reporting progress.
+private final class Issue98Watchdog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastBeat = Date()
+    private var label = "start"
+    private var running = false
+    private let limit: TimeInterval
+
+    init(limit: TimeInterval) { self.limit = limit }
+
+    func beat(_ label: String) {
+        lock.lock(); lastBeat = Date(); self.label = label; lock.unlock()
+    }
+
+    func start() {
+        lock.lock(); running = true; lastBeat = Date(); lock.unlock()
+        Thread.detachNewThread { [self] in
+            while true {
+                Thread.sleep(forTimeInterval: 1)
+                lock.lock()
+                let alive = running
+                let stalled = Date().timeIntervalSince(lastBeat)
+                let stuckAt = label
+                lock.unlock()
+                if !alive { return }
+                if stalled > limit {
+                    print("ISSUE98_SCROLL HUNG \(stuckAt) stalled_s=\(Int(stalled))")
+                    fflush(stdout)
+                    exit(98)
+                }
+            }
+        }
+    }
+
+    func stop() { lock.lock(); running = false; lock.unlock() }
+}
+
 @MainActor
 private final class SnapshotFixture {
     let root: URL
@@ -1064,7 +1268,7 @@ private final class SnapshotFixture {
         let record = try XCTUnwrap(coordinator.outcomeRecord, file: file, line: line)
         XCTAssertEqual(record.plannedFileCounts, [1, 1], file: file, line: line)
         XCTAssertEqual(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record), true, file: file, line: line)
-        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record), .safeToErase, file: file, line: line)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase, file: file, line: line)
         XCTAssertTrue(coordinator.showsOutcomeSummary, file: file, line: line)
         XCTAssertEqual(coordinator.queuePresentation.rows.first?.outcome?.safetyState, .safeToErase, file: file, line: line)
     }

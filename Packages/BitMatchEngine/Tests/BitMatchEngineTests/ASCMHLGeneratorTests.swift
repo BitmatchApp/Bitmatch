@@ -139,6 +139,58 @@ final class ASCMHLGeneratorTests: XCTestCase {
         XCTAssertEqual(result.recordedFileCount, 1)
     }
 
+    func testNetworkHistoryIgnoresProvenFinderViewFile() throws {
+        let (root, file) = try fixture()
+        let manifest = try ASCMHLGenerator.generateInitialHistory(
+            destinationURL: root, files: [file], startTime: Date(), toolVersion: "test",
+            readHooks: .init(fileSystemType: { "smbfs" }, didClaimHistory: {
+                try FinderMetadataFixtures.bud1(size: 6148).write(to: root.appendingPathComponent("ascmhl/.DS_Store"))
+            })
+        )
+        let xml = try String(contentsOf: manifest, encoding: .utf8)
+        XCTAssertFalse(xml.contains(".DS_Store"))
+        XCTAssertTrue(try ASCMHLGenerator.publicationIsComplete(at: manifest.deletingLastPathComponent().appendingPathComponent(ASCMHLGenerator.publicationStatusName)))
+    }
+
+    func testNetworkHistoryRejectsOrdinaryDSStore() throws {
+        let (root, file) = try fixture()
+        XCTAssertThrowsError(try ASCMHLGenerator.generateInitialHistory(
+            destinationURL: root, files: [file], startTime: Date(), toolVersion: "test",
+            readHooks: .init(fileSystemType: { "smbfs" }, didClaimHistory: {
+                try Data("ordinary data".utf8).write(to: root.appendingPathComponent("ascmhl/.DS_Store"))
+            })
+        ))
+    }
+
+    /// A network share cannot do the exclusive directory rename either, so its
+    /// history is claimed directly, named so Check requires the status record.
+    func testNetworkShareClaimsTheHistoryDirectlyWithItsOwnPrefix() async throws {
+        let (root, file) = try fixture()
+        let manifest = try ASCMHLGenerator.generateInitialHistory(
+            destinationURL: root, files: [file], startTime: Date(), toolVersion: "test",
+            readHooks: .init(fileSystemType: { "smbfs" })
+        )
+        XCTAssertTrue(manifest.lastPathComponent.hasPrefix(ASCMHLGenerator.directClaimManifestPrefix), manifest.lastPathComponent)
+        let history = manifest.deletingLastPathComponent()
+        let status = history.appendingPathComponent(ASCMHLGenerator.publicationStatusName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: status.path))
+        XCTAssertTrue(try ASCMHLGenerator.publicationIsComplete(at: status))
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".bitmatch-ascmhl-") })
+        let checker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+        let intact = try await checker.check(try await checker.discover(under: root)) { _ in }
+        XCTAssertTrue(intact.isIntact)
+        XCTAssertEqual(intact.recordedFileCount, 1)
+
+        // Without its status record the directly claimed history is not evidence.
+        try FileManager.default.removeItem(at: status)
+        do {
+            _ = try await checker.discover(under: root)
+            XCTFail("a DIRECT manifest without its status record must be refused as evidence")
+        } catch let error as SavedChecksumCheck.CheckError {
+            XCTAssertEqual(error, .unreadableEvidence)
+        }
+    }
+
     func testInterruptedDirectFATWritesStayMarkedAndUncheckable() async throws {
         for stopAfterChain in [false, true] {
             let (root, file) = try fixture()

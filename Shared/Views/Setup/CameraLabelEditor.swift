@@ -8,6 +8,11 @@ import Foundation
 struct CameraLabelEditor: View {
     @Binding var settings: CameraLabelSettings
     let sourceURL: URL?
+    #if !os(macOS)
+    // Wide enough for the longest preset on one line, and it grows with
+    // Dynamic Type: a 62 pt column broke "A-Cam" and "None" mid-word.
+    @ScaledMetric(relativeTo: .subheadline) private var presetColumnWidth: CGFloat = 76
+    #endif
 
     private static let presets = [
         "A-Cam", "B-Cam", "C-Cam", "D-Cam", "Main", "Audio", "Drone"
@@ -28,7 +33,7 @@ struct CameraLabelEditor: View {
                 .font(.subheadline.weight(.medium))
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 62), spacing: 8)],
+                columns: [GridItem(.adaptive(minimum: minimumPresetWidth), spacing: 8)],
                 alignment: .leading,
                 spacing: 8
             ) {
@@ -55,14 +60,33 @@ struct CameraLabelEditor: View {
         let selected = label.isEmpty
             ? settings.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             : settings.label == label
-        return Button(title) {
+        return Button {
             settings.label = label
+        } label: {
+            #if os(macOS)
+            Text(title)
+            #else
+            // One line, filling its column, so the presets form an even grid
+            // that reflows by whole buttons.
+            Text(title)
+                .font(.subheadline)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+            #endif
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.roundedRectangle(radius: 6))
         .tint(selected ? .accentColor : .secondary)
         .frame(minHeight: minimumButtonHeight)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var minimumPresetWidth: CGFloat {
+        #if os(macOS)
+        62
+        #else
+        presetColumnWidth
+        #endif
     }
 
     private var minimumButtonHeight: CGFloat {

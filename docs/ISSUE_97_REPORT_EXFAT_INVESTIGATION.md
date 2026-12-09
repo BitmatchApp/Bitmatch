@@ -1,0 +1,13 @@
+# Issue 97: report publication on exFAT
+
+macOS returned `ENOTSUP` (45) for the report writer's exclusive rename on a disposable exFAT image. Publication and journal withdrawal both failed on the original code. Descriptor-relative removal worked on the same volume.
+
+On FAT volumes that refuse exclusive rename, publication now claims the final name with `O_EXCL`, copies the staged bytes through the claimed descriptor, flushes the file and verifies the resulting size and digest. JSON still publishes last. The staged files stay available as ownership evidence until cleanup. When withdrawal needs the same fallback, BitMatch copies to an exclusively claimed hidden name and removes the original only after verifying both files. A competing name stays untouched.
+
+An abrupt stop during a direct write can leave a partial file. Recovery retains files whose ownership or contents it cannot prove and leaves the journal pending for inspection. This fallback does not make the whole report set an atomic filesystem transaction. The mounted regression tests cover file publication, owned replacement, collision rollback and journal withdrawal using disposable images.
+
+The first signed 0.2.16 smoke transfer verified both backups and wrote valid reports, but the sandbox left the staging marker and its AppleDouble companion. Cleanup now validates the companion and removes the marker first, giving the filesystem a chance to remove its own metadata file. Unexpected entries still retain the directory and its ownership proof.
+
+On the revised Developer ID build, a Standard transfer from a disposable APFS card to separate exFAT and APFS images completed with ASC MHL and reports enabled. The three media SHA-256 digests matched. The exFAT backup contained CSV, PDF, JSON and the checksum manifest, and both backups contained ASC MHL history. The report recorded two verified rows and `safeToErase: true`. No report staging directory or staging companion remained. History showed the same result after relaunch. Apple accepted both the app and DMG for notarization. The release DMG SHA-256 is `3f8d5779e31fbaffc279e5a014b5e04ec5ba78bdf85bac9fcf3fdce6265a2f95`.
+
+The mounted report suite passed six cases and the report commit-order suite passed 50 cases. The Mac app evidence matrix passed three tests after correcting its Master Report assertion to count selected files. It exercised ten transfers across five filesystems. The earlier Desktop build of the matrix stalled in the dynamic loader. The first Mac suite run timed out in a cancellation test before report generation, and that test passed on a focused rerun. The disk images exercise filesystem behavior. They do not certify physical drive removal or power loss.

@@ -4,6 +4,17 @@ import BitMatchEngine
 /// Keep older Quick rows' original status in the journal, but present their
 /// successful copy as unverified everywhere a person reads it.
 enum TransferHistoryResultPresentation {
+    /// The rows History's details show, at most `limit`: copied and failed
+    /// rows first, then excluded and skipped ones, each in saved order. The
+    /// engine records omitted rows before copying, so a card with many
+    /// folders would otherwise fill the list with skipped `.DS_Store` rows.
+    static func previewRows(_ rows: [ResultRow], limit: Int) -> [ResultRow] {
+        let limit = max(0, limit)
+        let selected = rows.lazy.filter { !$0.isOmittedBySelection }.prefix(limit)
+        let omitted = rows.lazy.filter(\.isOmittedBySelection).prefix(limit - selected.count)
+        return Array(selected) + Array(omitted)
+    }
+
     static func statusText(for row: ResultRow, mode: VerificationMode) -> String {
         if mode == .quick && row.isSuccessStatus {
             return "Copied · contents not verified"
@@ -11,10 +22,12 @@ enum TransferHistoryResultPresentation {
         if row.recopyOutcome == "recovered" {
             return row.status + " · recovered after one re-copy (first copy failed verification)"
         }
-        guard let note = row.markingNote else {
-            return row.recopyOutcome == "stillFailed" ? row.status + " · re-copy also failed" : row.status
-        }
-        return row.status + " · " + note + (row.recopyOutcome == "stillFailed" ? " · re-copy also failed" : "")
+        let reasonNote = row.failureDetail.map { " · " + $0 } ?? row.failureReason
+            .flatMap(ResultFailureReason.init(rawValue:))
+            .map { " · " + $0.rowNote } ?? ""
+        let recopy = row.recopyOutcome == "stillFailed" ? " · re-copy also failed" : ""
+        guard let note = row.markingNote else { return row.status + recopy + reasonNote }
+        return row.status + " · " + note + recopy + reasonNote
     }
 }
 
@@ -37,12 +50,14 @@ enum TransferLibraryPresentation {
 
         private enum DestinationState: Int, Sendable {
             case verified
+            case skipped
             case notVerified
             case excluded
             case failed
 
             init(_ row: ResultRow, mode: VerificationMode) {
                 if ResultOutcome(statusText: row.status) == .excludedAppleDouble { self = .excluded }
+                else if row.isSkippedFinderMetadata { self = .skipped }
                 else if !row.isSuccessStatus { self = .failed }
                 else if mode == .quick { self = .notVerified }
                 else if row.isVerifiedStatus { self = .verified }
@@ -101,7 +116,7 @@ enum TransferLibraryPresentation {
             for record in records {
                 try checkCancellation()
                 let destinationNames = DestinationIdentityPresentation.nameMap(
-                    for: record.destinations.map(\.url)
+                    for: record.resultDestinationURLs
                 )
                 var clips: [String: Clip] = [:]
                 var order: [String] = []
@@ -193,6 +208,7 @@ enum TransferLibraryPresentation {
             let destinations = first.destinationOrder.map { destination in
                 switch first.destinationStates[destination] ?? .failed {
                 case .verified: destination
+                case .skipped: "\(destination) (skipped Finder view file)"
                 case .notVerified: "\(destination) (not verified)"
                 case .failed: "\(destination) (failed)"
                 case .excluded: "\(destination) (intentionally excluded)"
@@ -255,7 +271,10 @@ enum TransferLibraryPresentation {
         let rowDetail: String?
     }
 
-    static func safetyState(for record: LocalTransferRecord) -> CardSafetyState {
+    /// What this record alone says. Private on purpose: a verified retry
+    /// can look safe here while an earlier attempt could not read the card,
+    /// so every verdict surface goes through the history-aware form.
+    private static func recordedSafetyState(for record: LocalTransferRecord) -> CardSafetyState {
         switch record.state {
         case .queued: return .waiting
         case .running: return .copying(progress: nil)
@@ -267,8 +286,12 @@ enum TransferLibraryPresentation {
                 // Older records have no explicit verdict, so keep them out of
                 // the benign copied-only state rather than hide a real issue.
                 guard record.quickOnlyUnverified == true else { return .needsAttention }
-                if hasCompleteEvidence(record, where: {
-                    ResultOutcome(statusText: $0.status) == .copiedUnverified
+                // `quickOnlyUnverified` is the verdict's copied-not-verified
+                // answer, which already required any skips to be proven.
+                if record.results.contains(where: { ResultOutcome(statusText: $0.status) == .copiedUnverified }),
+                   TransferJournal.finderMetadataSkipsProven(record),
+                   hasCompleteEvidence(record, where: {
+                    ResultOutcome(statusText: $0.status) == .copiedUnverified || $0.isSkippedFinderMetadata
                 }) {
                     return .copiedNotVerified
                 }
@@ -276,7 +299,14 @@ enum TransferLibraryPresentation {
                 // legacy record carries rows that claim otherwise.
                 return .needsAttention
             }
-            if record.state == .completed, hasCompleteEvidence(record, where: \.isVerifiedStatus) {
+            // The journal sets `.completed` only when the record's skipped
+            // Finder view files are proven, so a skipped row stands in for
+            // a copy here; an unproven skip leaves the record `.issues`. The
+            // same rule is asked again so a hand-edited or older `.completed`
+            // record cannot vouch for its own skipped rows.
+            if record.state == .completed, record.results.contains(where: \.isVerifiedStatus),
+               TransferJournal.finderMetadataSkipsProven(record),
+               hasCompleteEvidence(record, where: { $0.isVerifiedStatus || $0.isSkippedFinderMetadata }) {
                 return .safeToErase
             }
             return .needsAttention
@@ -285,16 +315,34 @@ enum TransferLibraryPresentation {
         }
     }
 
-    static func stateLabel(for record: LocalTransferRecord) -> StateLabel {
-        stateLabel(for: record, hasVerifiedSelectedFiles: TransferOutcomePresentation.hasVerifiedSelectedFiles(record))
+    /// Whole-history form: a verified retry keeps an earlier attempt's
+    /// source-fault warning, so an otherwise safe verdict is downgraded.
+    /// Callers with only one record cannot see lineage and must not claim
+    /// this check was done.
+    /// Deliberately lineage-blind: what this one record's own evidence says.
+    /// For callers that apply the lineage downgrade themselves (notification
+    /// kind, the finish screen's own wording). Never a verdict on its own.
+    static func safetyStateIgnoringLineage(for record: LocalTransferRecord) -> CardSafetyState {
+        recordedSafetyState(for: record)
     }
 
-    private static func stateLabel(for record: LocalTransferRecord, hasVerifiedSelectedFiles: Bool) -> StateLabel {
+    static func safetyState(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> CardSafetyState {
+        let base = recordedSafetyState(for: record)
+        guard base == .safeToErase,
+              SourceFaultLineage.assess(for: record, in: records).preventsSafeToEraseClaim else { return base }
+        return .needsAttention
+    }
+
+    static func stateLabel(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> StateLabel {
+        stateLabel(for: record, in: records, hasVerifiedSelectedFiles: TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: records))
+    }
+
+    private static func stateLabel(for record: LocalTransferRecord, in records: [LocalTransferRecord], hasVerifiedSelectedFiles: Bool) -> StateLabel {
         if hasVerifiedSelectedFiles {
             return StateLabel(title: "Selected files verified", accessibilityLabel: "Selected files verified",
                 systemImage: "checkmark.circle", tint: .gray, rowDetail: nil)
         }
-        return stateLabel(safetyState(for: record))
+        return stateLabel(safetyState(for: record, in: records))
     }
 
     /// A collapsed row's label and detail line from one evidence scan set.
@@ -305,13 +353,13 @@ enum TransferLibraryPresentation {
         let detailLine: String
     }
 
-    static func rowPresentation(for record: LocalTransferRecord) -> RowPresentation {
-        let verified = TransferOutcomePresentation.hasVerifiedSelectedFiles(record)
+    static func rowPresentation(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> RowPresentation {
+        let verified = TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: records)
         return RowPresentation(
-            stateLabel: stateLabel(for: record, hasVerifiedSelectedFiles: verified),
+            stateLabel: stateLabel(for: record, in: records, hasVerifiedSelectedFiles: verified),
             detailLine: detailLine(
                 destinationCount: record.destinations.count,
-                fileCount: fileCount(for: record, hasVerifiedSelectedFiles: verified)
+                fileCount: fileCount(for: record)
             )
         )
     }
@@ -335,7 +383,7 @@ enum TransferLibraryPresentation {
     ) -> Bool {
         let summaries = DestinationResultSummary.make(
             rows: record.results,
-            destinations: record.destinations.map(\.url)
+            destinations: record.resultDestinationURLs
         )
         guard summaries.count == record.destinations.count,
               summaries.allSatisfy({ summary in
@@ -349,7 +397,7 @@ enum TransferLibraryPresentation {
         // completed records visible, but do not infer whole-card safety.
         guard let planned = record.plannedFileCounts,
               savedResultsCoverSelectedPlan(
-                planned: planned, summaries: summaries,
+                planned: planned, summaries: summaries, plannedRows: TransferJournal.plannedRows(record),
                 destinationCount: record.destinations.count
               ) else { return false }
         return summaries.allSatisfy { Set($0.rows.map(\.path)) == expectedPaths }
@@ -360,20 +408,19 @@ enum TransferLibraryPresentation {
     /// Nil preserves the older records for which no selected-file plan exists.
     static func savedResultsCoverSelectedPlan(_ record: LocalTransferRecord) -> Bool? {
         guard let planned = record.plannedFileCounts else { return nil }
-        let summaries = DestinationResultSummary.make(rows: record.results, destinations: record.destinations.map(\.url))
+        let summaries = DestinationResultSummary.make(rows: record.results, destinations: record.resultDestinationURLs)
         return savedResultsCoverSelectedPlan(
-            planned: planned, summaries: summaries, destinationCount: record.destinations.count
+            planned: planned, summaries: summaries, plannedRows: TransferJournal.plannedRows(record), destinationCount: record.destinations.count
         )
     }
 
     private static func savedResultsCoverSelectedPlan(
-        planned: [Int], summaries: [DestinationResultSummary], destinationCount: Int
+        planned: [Int], summaries: [DestinationResultSummary], plannedRows: [ResultRow], destinationCount: Int
     ) -> Bool {
         guard !summaries.isEmpty, summaries.count == destinationCount,
               planned.count == summaries.count else { return false }
-        let selected = summaries.map { summary in
-            summary.rows.filter { ResultOutcome(statusText: $0.status) != .excludedAppleDouble }
-        }
+        let selectedIDs = Set(plannedRows.map(\.id))
+        let selected = summaries.map { summary in summary.rows.filter { selectedIDs.contains($0.id) } }
         guard zip(selected, planned).allSatisfy({ rows, count in
             rows.count == count && Set(rows.map(\.path)).count == count
         }) else { return false }
@@ -492,18 +539,12 @@ enum TransferLibraryPresentation {
     /// Files on the card, not result rows: each file has one row per
     /// destination, so two destinations showed "38 files" for a 19-file card.
     static func fileCount(for record: LocalTransferRecord) -> Int {
-        fileCount(for: record, hasVerifiedSelectedFiles: TransferOutcomePresentation.hasVerifiedSelectedFiles(record))
-    }
-
-    private static func fileCount(for record: LocalTransferRecord, hasVerifiedSelectedFiles: Bool) -> Int {
-        let rows = hasVerifiedSelectedFiles
-            ? record.results.filter { ResultOutcome(statusText: $0.status) != .excludedAppleDouble }
-            : record.results
-        return Set(rows.map(\.path)).count
+        // Both kinds of omission lie outside the selected plan.
+        return Set(TransferJournal.plannedRows(record).map(\.path)).count
     }
 
     static func detailLine(destinationCount: Int, fileCount: Int) -> String {
-        let backups = destinationCount == 1 ? "1 destination" : "\(destinationCount) destinations"
+        let backups = destinationCount == 1 ? "1 backup" : "\(destinationCount) backups"
         let files = fileCount == 1 ? "1 file" : "\(fileCount) files"
         return "\(backups) · \(files)"
     }
@@ -561,5 +602,19 @@ enum TransferLibraryPresentation {
             tint: record.state == .failed ? .red : .amber,
             rowDetail: nil
         )
+    }
+}
+
+extension VerificationScopeEvidence {
+    /// A saved attempt's scope, with the Finder-file setting that applied to
+    /// it: on when the run recorded a proven list (even an empty one), off
+    /// when its settings say so, and unknown (nil) for an older record, which
+    /// decodes the missing setting as on but never recorded a list.
+    init(record: LocalTransferRecord) {
+        let setting: Bool? = record.skippedFinderMetadataPaths != nil
+            ? true : (record.cameraSettings.skipFinderViewFiles ? nil : false)
+        self.init(selectedMode: record.verificationMode, results: record.results,
+                  includeModePlan: record.plannedFileCounts != nil, skipFinderViewFiles: setting,
+                  plannedRows: TransferJournal.plannedRows(record))
     }
 }

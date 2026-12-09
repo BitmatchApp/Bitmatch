@@ -25,6 +25,19 @@ extension EnvironmentValues {
     }
 }
 
+/// Layout-test seed: Setup opens Advanced and Transfer details once it has
+/// appeared, so the page grows under a laid-out scroll view the way a tap
+/// grows it. False in normal use.
+private struct SetupAdvancedInitiallyExpandedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+extension EnvironmentValues {
+    var setupAdvancedInitiallyExpanded: Bool {
+        get { self[SetupAdvancedInitiallyExpandedKey.self] }
+        set { self[SetupAdvancedInitiallyExpandedKey.self] = newValue }
+    }
+}
+
 private struct WorkflowActionBounds: ViewModifier {
     @Environment(\.workflowActionBoundsObserver) private var observer
     let role: WorkflowActionRole

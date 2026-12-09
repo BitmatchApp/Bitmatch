@@ -253,7 +253,7 @@ public final class SafetyValidator {
             return components.map(CameraLabelSettings.sanitizePathComponent)
         }
 
-        let cardName = source.lastPathComponent
+        let cardName = VolumeRoute.cardName(for: source)
         if settings.groupByCamera {
             let raw = settings.label.trimmingCharacters(in: .whitespacesAndNewlines)
             let group = raw.isEmpty ? "Camera" : CameraLabelSettings.sanitizePathComponent(raw)

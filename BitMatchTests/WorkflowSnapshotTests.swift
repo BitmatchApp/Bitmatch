@@ -92,6 +92,194 @@ final class WorkflowSnapshotTests: XCTestCase {
         running.endRunning()
     }
 
+    /// Opt-in live layout probe for issue #98. Uses the normal Mac workbench
+    /// and queue, with synthetic progress and scratch journal records.
+    func testProbeActiveQueueLayout() async throws {
+        guard ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_LAYOUT_PROBE"] == "1" else {
+            throw XCTSkip("Set BITMATCH_ISSUE98_LAYOUT_PROBE=1 to measure live queue layout")
+        }
+        let previousFrame = UserDefaults.standard.object(forKey: "BitMatch.windowFrame")
+        defer { UserDefaults.standard.set(previousFrame, forKey: "BitMatch.windowFrame") }
+        let clock = ContinuousClock()
+        for rowCount in [1, 8, 9, 29] {
+            let fixture = try SnapshotFixture()
+            defer { fixture.restoreGlobalPreferences() }
+            try fixture.seedActiveQueue(rowCount: rowCount)
+            defer { fixture.endRunning() }
+            for width in [580.0, 820.0, 1_100.0] {
+                let frame = CGRect(x: 0, y: 0, width: width, height: 680)
+                let window = NSWindow(contentRect: frame, styleMask: [.titled, .resizable],
+                    backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                let host = NSHostingView(rootView: ContentView(environment: fixture.environment))
+                window.contentView = host
+                defer { window.orderOut(nil); window.close() }
+                window.orderFront(nil)
+                try await Task.sleep(for: .milliseconds(250))
+                var intervals: [Double] = []
+                var layoutIntervals: [Double] = []
+                for tick in 0..<30 {
+                    let started = clock.now
+                    fixture.sharedCoordinator.progress = OperationProgress(
+                        overallProgress: Double(tick + 1) / 32,
+                        currentFile: tick.isMultiple(of: 2)
+                            ? "DCIM/clip.mov"
+                            : "AUX/REEL_2026_12_06_SEQUENCE_012/CLIP_042_CAMERA_A.MXF",
+                        filesProcessed: tick, totalFiles: 32,
+                        currentStage: .copying, speed: Double(60_000_000 + tick * 100_000))
+                    window.layoutIfNeeded()
+                    host.layoutSubtreeIfNeeded()
+                    let layout = started.duration(to: clock.now).components
+                    layoutIntervals.append(Double(layout.seconds) * 1_000 + Double(layout.attoseconds) / 1e15)
+                    try await Task.sleep(for: .milliseconds(40))
+                    let elapsed = started.duration(to: clock.now).components
+                    intervals.append(Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15)
+                }
+                let ordered = intervals.sorted()
+                let longestTick = try XCTUnwrap(ordered.last)
+                let longestLayout = try XCTUnwrap(layoutIntervals.max())
+                print("ISSUE98 rows=\(rowCount) width=\(Int(host.bounds.width)) samples=\(ordered.count) median_ms=\(ordered[ordered.count / 2]) max_ms=\(longestTick) max_sync_layout_ms=\(longestLayout)")
+            }
+        }
+    }
+
+    /// Issue #98, second report: seven cards, the running row expanded, a
+    /// short window, and the page scrolled while progress publishes. Before
+    /// the fix one layout pass at a 952-point-wide window never returned.
+    func testProbeExpandedRunningRowWhileScrolling() async throws {
+        guard ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_LAYOUT_PROBE"] == "1" else {
+            throw XCTSkip("Set BITMATCH_ISSUE98_LAYOUT_PROBE=1 to measure live queue layout")
+        }
+        // A layout pass that never returns cannot fail an assertion, so a
+        // watchdog reports the stuck tick and ends the process.
+        let watchdog = Issue98Watchdog(limit: 20)
+        watchdog.start()
+        defer { watchdog.stop() }
+        let requested = ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_WIDTHS"]?
+            .split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
+        let widths: [CGFloat] = requested ?? [580, 640, 700, 760, 820, 900, 952, 1_100]
+        // Nine or more rows move the queue into its own scroll view and lazy
+        // stack inside the page's scroll view.
+        let rowCount = ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_ROWS"].flatMap { Int($0) } ?? 7
+        let clock = ContinuousClock()
+        for width in widths {
+            let size = CGSize(width: width, height: 420)
+            let fixture = try SnapshotFixture()
+            defer { fixture.restoreGlobalPreferences() }
+            try fixture.seedActiveQueue(rowCount: rowCount)
+            defer { fixture.endRunning() }
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let runningID = try XCTUnwrap(fixture.sharedCoordinator.queuePresentation.rows.first(where: \.isRunning)?.id)
+            let host = NSHostingView(rootView: Issue98QueuePage(coordinator: fixture.sharedCoordinator, expandedID: runningID))
+            window.contentView = host
+            defer { window.orderOut(nil); window.close() }
+            watchdog.beat("width=\(Int(width)) opening")
+            window.orderFront(nil)
+            try await Task.sleep(for: .milliseconds(400))
+            let scrollViews = Self.descendants(of: host).compactMap { $0 as? NSScrollView }
+            let scroll = scrollViews.max { $0.frame.height < $1.frame.height }
+            let documentHeight = scroll?.documentView?.frame.height ?? 0
+            let visibleHeight = scroll?.contentView.bounds.height ?? 0
+            XCTAssertGreaterThan(documentHeight, visibleHeight, "The page must scroll for this probe")
+            var longest = 0.0
+            var total = 0.0
+            for tick in 0..<120 {
+                let started = clock.now
+                watchdog.beat("width=\(Int(width)) tick=\(tick)")
+                if let scroll, documentHeight > visibleHeight {
+                    let span = documentHeight - visibleHeight
+                    let phase = Double(tick % 40) / 39
+                    let y = span * (tick / 40 % 2 == 0 ? phase : 1 - phase)
+                    scroll.contentView.scroll(to: CGPoint(x: 0, y: y))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
+                // The queue's own scroll view, when it has one, moves at a
+                // different rate so the two offsets do not stay in step.
+                for inner in scrollViews where inner !== scroll {
+                    let span = max(0, (inner.documentView?.frame.height ?? 0) - inner.contentView.bounds.height)
+                    let phase = Double(tick % 28) / 27
+                    inner.contentView.scroll(to: CGPoint(x: 0, y: span * (tick / 28 % 2 == 0 ? 1 - phase : phase)))
+                    inner.reflectScrolledClipView(inner.contentView)
+                }
+                fixture.sharedCoordinator.progress = OperationProgress(
+                    overallProgress: Double(tick + 1) / 130,
+                    currentFile: tick.isMultiple(of: 2)
+                        ? "DCIM/clip.mov"
+                        : "AUX/REEL_2026_12_06_SEQUENCE_012/CLIP_042_CAMERA_A.MXF",
+                    filesProcessed: tick, totalFiles: 162,
+                    currentStage: .copying, speed: Double(3_900_000 + tick * 10_000),
+                    elapsedTime: 100 + Double(tick), averageSpeed: 3_900_000, peakSpeed: nil,
+                    bytesProcessed: Int64(tick) * 1_000_000, totalBytes: 5_700_000_000,
+                    stageProgress: nil, reusedCopies: nil,
+                    perDestinationTotals: [162, 162], perDestinationCompleted: [tick, max(0, tick - 3)])
+                window.layoutIfNeeded()
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(30))
+                let elapsed = started.duration(to: clock.now).components
+                let ms = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+                longest = max(longest, ms)
+                total += ms
+            }
+            print("ISSUE98_SCROLL result rows=\(rowCount) scrollViews=\(scrollViews.count) size=\(Int(width))x420 document=\(Int(documentHeight)) ticks=120 max_ms=\(Int(longest)) total_ms=\(Int(total))")
+            XCTAssertLessThan(longest, 2_000, "A progress tick while scrolling took \(Int(longest)) ms at width \(Int(width))")
+        }
+    }
+
+    private static func descendants(of view: NSView) -> [NSView] {
+        view.subviews.flatMap { [$0] + descendants(of: $0) }
+    }
+
+    /// Exercise the width breakpoints while the live row changes phase.
+    func testProbeActiveQueueResizeAndPhaseChange() async throws {
+        guard ProcessInfo.processInfo.environment["BITMATCH_ISSUE98_LAYOUT_PROBE"] == "1" else {
+            throw XCTSkip("Set BITMATCH_ISSUE98_LAYOUT_PROBE=1 to measure live queue layout")
+        }
+        let previousFrame = UserDefaults.standard.object(forKey: "BitMatch.windowFrame")
+        defer { UserDefaults.standard.set(previousFrame, forKey: "BitMatch.windowFrame") }
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedActiveQueue(rowCount: 29)
+        defer { fixture.endRunning() }
+        fixture.sharedCoordinator.sourceURL = nil
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 820, height: 680),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ContentView(environment: fixture.environment))
+        window.contentView = host
+        defer { window.orderOut(nil); window.close() }
+        window.orderFront(nil)
+        try await Task.sleep(for: .milliseconds(250))
+        let clock = ContinuousClock()
+        var longest = Duration.zero
+        let widths: [CGFloat] = [580, 820, 1_100]
+        let stages: [ProgressStage] = [.copying, .verifying, .generating]
+        for (index, stage) in stages.enumerated() {
+            for tick in 0..<10 {
+                let start = clock.now
+                window.setContentSize(CGSize(width: widths[tick % widths.count], height: 680))
+                fixture.sharedCoordinator.progress = OperationProgress(
+                    overallProgress: Double(index * 10 + tick + 1) / 32,
+                    currentFile: "ROLL_029/Camera_A_2026_12_06_Clip_\(tick).mxf",
+                    filesProcessed: index * 10 + tick, totalFiles: 32,
+                    currentStage: stage, speed: 80_000_000)
+                window.layoutIfNeeded()
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(40))
+                longest = max(longest, start.duration(to: clock.now))
+            }
+        }
+        print("ISSUE98 resize_and_phase rows=29 samples=30 max_interval=\(longest)")
+    }
+
+    func testCaptureWelcomePanel() throws {
+        try requireCaptureConfiguration()
+        try capture(WelcomeView(starOnGitHub: {}, getIOSAlpha: {}, close: {}),
+                    size: WelcomeView.size, name: "mac-welcome",
+                    expectedText: ["Welcome to BitMatch", "iPhone and iPad", "Close"])
+    }
+
     func testCaptureHistorySearchStates() throws {
         try requireCaptureConfiguration()
         for width in [580.0, 1_100.0] {
@@ -479,6 +667,71 @@ final class WorkflowSnapshotTests: XCTestCase {
     }
 }
 
+/// Ends the test process when the main thread stops reporting progress.
+private final class Issue98Watchdog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastBeat = Date()
+    private var label = "start"
+    private var running = false
+    private let limit: TimeInterval
+
+    init(limit: TimeInterval) { self.limit = limit }
+
+    func beat(_ label: String) {
+        lock.lock(); lastBeat = Date(); self.label = label; lock.unlock()
+    }
+
+    func start() {
+        lock.lock(); running = true; lastBeat = Date(); lock.unlock()
+        Thread.detachNewThread { [self] in
+            while true {
+                Thread.sleep(forTimeInterval: 1)
+                lock.lock()
+                let alive = running
+                let stalled = Date().timeIntervalSince(lastBeat)
+                let stuckAt = label
+                lock.unlock()
+                if !alive { return }
+                if stalled > limit {
+                    print("ISSUE98_SCROLL HUNG \(stuckAt) stalled_s=\(Int(stalled))")
+                    fflush(stdout)
+                    exit(98)
+                }
+            }
+        }
+    }
+
+    func stop() { lock.lock(); running = false; lock.unlock() }
+}
+
+/// The Mac page around the queue, reduced to what issue #98 involves: the
+/// outer scroll view, its padding, and the row-frame preference written back
+/// into state as `ContentView` does. The running row starts expanded.
+private struct Issue98QueuePage: View {
+    @ObservedObject var coordinator: SharedAppCoordinator
+    let expandedID: UUID
+    @State private var rowFrames: [UUID: CGRect] = [:]
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                VStack(alignment: .leading, spacing: 12) {
+                    TransferQueueSection(
+                        coordinator: coordinator,
+                        initiallyExpandedIDs: [expandedID],
+                        ejectSource: { _ in nil }
+                    )
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
+            .padding(.bottom, 20)
+            .coordinateSpace(name: QueueFlightSpace.name)
+            .onPreferenceChange(QueueRowFramesKey.self) { rowFrames = $0 }
+        }
+    }
+}
+
 @MainActor
 private final class SnapshotFixture {
     let root: URL
@@ -567,6 +820,32 @@ private final class SnapshotFixture {
             perDestinationTotals: [1, 1],
             perDestinationCompleted: [0, 0]
         )
+    }
+
+    func seedActiveQueue(rowCount: Int) throws {
+        seedSetup()
+        for index in 1..<rowCount {
+            let card = root.appendingPathComponent("Roll \(index) – Camera A")
+            try FileManager.default.createDirectory(at: card, withIntermediateDirectories: false)
+            try Data("clip".utf8).write(to: card.appendingPathComponent("clip.mov"))
+            let id = try sharedCoordinator.enqueue(source: card, destinations: [backup, secondBackup],
+                verificationMode: .standard)
+            if index.isMultiple(of: 2) {
+                try journal.markRunning(id: id)
+                try journal.recordPlan(id: id, fileCounts: [1, 1], selectedSourceBytes: 4)
+                let results = [backup, secondBackup].map { destination in
+                    ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText,
+                        size: 4, checksum: "synthetic-digest", destination: destination.lastPathComponent,
+                        destinationPath: destination.appendingPathComponent(card.lastPathComponent)
+                            .appendingPathComponent("clip.mov").path)
+                }
+                try journal.finish(id: id, results: results, summary: "Copied and verified", hadIssues: false)
+            }
+        }
+        try seedRunning()
+        let rows = sharedCoordinator.queuePresentation.rows
+        XCTAssertEqual(rows.count, rowCount)
+        XCTAssertEqual(rows.filter(\.isRunning).count, 1)
     }
 
     func endRunning() {
@@ -676,7 +955,7 @@ private final class SnapshotFixture {
         let record = try XCTUnwrap(sharedCoordinator.outcomeRecord, file: file, line: line)
         XCTAssertEqual(record.plannedFileCounts, [1, 1], file: file, line: line)
         XCTAssertEqual(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record), true, file: file, line: line)
-        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record), .safeToErase, file: file, line: line)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase, file: file, line: line)
         XCTAssertTrue(sharedCoordinator.showsOutcomeSummary, file: file, line: line)
         XCTAssertEqual(sharedCoordinator.queuePresentation.rows.first?.outcome?.safetyState, .safeToErase, file: file, line: line)
     }

@@ -22,6 +22,20 @@ public enum SharedLogger: Sendable {
           logger(for: category).info("\(message)")
       }
 
+      /// A destination chose direct publication (final names under a status
+      /// marker) because its filesystem cannot hard link. Type and reason are
+      /// public so release logs say which mode ran; the path stays private.
+      public static func destinationPublishesDirectly(_ fileSystemType: String, path: String) {
+          logger(for: .transfer).notice("event=destinationPublishesDirectly filesystem=\(fileSystemType, privacy: .public) reason=no_hard_links path=\(path)")
+      }
+
+      /// Which filesystem a destination reported and how it will publish.
+      /// Logged for every destination so a device that reports an unmeasured
+      /// name can be diagnosed from a release log. The path stays private.
+      public static func destinationFileSystem(_ fileSystemType: String, publishesDirectly: Bool, hardLinks: String) {
+          logger(for: .transfer).notice("event=destinationFileSystem filesystem=\(fileSystemType, privacy: .public) direct=\(publishesDirectly, privacy: .public) hardLinks=\(hardLinks, privacy: .public)")
+      }
+
       public static func debug(_ message: String, category: Category = .general) {
           logger(for: category).debug("\(message)")
       }
@@ -48,6 +62,10 @@ extension SharedLogger {
         case verifyConfiguration, clipInspectionStarted, clipInspectionFinished
         case compareStarted, comparePhase, compareProgress, compareFinished
         case appleDoubleExcluded
+        case finderMetadataSkipped
+        /// A `.DS_Store` at Start that could not be classified; copied as
+        /// ordinary data. Code: the POSIX error, or -1 for a file that changed.
+        case finderMetadataUnclassified
         case destinationIdentityRejected
         case sourceStabilityRejected
     }
@@ -172,7 +190,7 @@ public enum TransferInterruption: Int, Error, Sendable {
     case ownerReleased = 1, runSuperseded = 2
 }
 public enum TransferCancelOrigin: String, Codable, Sendable {
-    case user, menu, windowClose, appQuit
+    case user, menu, windowClose, appQuit, remote
 }
 
 extension SharedLogger {

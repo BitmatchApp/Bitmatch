@@ -1,10 +1,77 @@
 import XCTest
+import Synchronization
 @testable import BitMatchEngine
 #if canImport(Darwin)
 import Darwin
 #endif
 
 final class CardSourceTests: XCTestCase {
+    func testExplicitCancellationCheckStopsDescriptorWalk() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cancelled-walk-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("clip.txt")
+        try Data("original".utf8).write(to: file)
+        let checks = Mutex(0)
+        XCTAssertThrowsError(try CardSource.enumerateRegularFiles(base: root, checkCancellation: {
+            let count = checks.withLock { value in
+                value += 1
+                return value
+            }
+            if count >= 4 { throw CancellationError() }
+        })) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), Data("original".utf8))
+    }
+    /// A FIFO blocks any open until a writer appears, so this test finishing
+    /// is itself the proof that nothing opened it.
+    func testWalkRecordsEveryUnsupportedEntryKindWithoutOpeningIt() throws {
+        // A Unix socket path must fit sun_path (104 bytes), which the per-user
+        // temporary directory does not; the fixture lives under /tmp instead.
+        let root = URL(fileURLWithPath: "/tmp/bm-entries-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("CLIPS"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("clip".utf8).write(to: root.appendingPathComponent("CLIPS/A001.MOV"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("CLIPS/link.MOV"),
+                                                  withDestinationURL: root.appendingPathComponent("CLIPS/A001.MOV"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("dangling"),
+                                                  withDestinationURL: root.appendingPathComponent("nowhere"))
+        // A link to a folder is never descended: its files appear once.
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("CLIPS_ALIAS"),
+                                                  withDestinationURL: root.appendingPathComponent("CLIPS"))
+        XCTAssertEqual(mkfifo(root.appendingPathComponent("pipe").path, 0o600), 0)
+        let socketFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(socketFD, 0)
+        defer { _ = close(socketFD) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let socketPath = root.appendingPathComponent("sock").path
+        XCTAssertLessThan(socketPath.utf8.count, MemoryLayout.size(ofValue: address.sun_path))
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            socketPath.utf8CString.withUnsafeBytes { buffer.copyMemory(from: $0) }
+        }
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(socketFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        XCTAssertEqual(bound, 0)
+
+        let enumeration = try CardSource.enumerateSource(base: root)
+        XCTAssertEqual(enumeration.files.map(\.relativePath), ["CLIPS/A001.MOV"])
+        XCTAssertEqual(enumeration.unsupported.map(\.relativePath), ["CLIPS/link.MOV", "CLIPS_ALIAS", "dangling", "pipe", "sock"])
+        XCTAssertEqual(enumeration.unsupported.map(\.kind), [.symbolicLink, .symbolicLink, .symbolicLink, .namedPipe, .socket])
+        XCTAssertEqual(try CardSource.enumerateRegularFiles(base: root).map(\.relativePath), ["CLIPS/A001.MOV"],
+                       "Regular-file consumers see exactly what they always did")
+        // The card's identity changes with its unsupported entries, and only then.
+        let plain = SourceFingerprint.make(enumeration.files)
+        XCTAssertEqual(plain, SourceFingerprint.make(enumeration.files, unsupported: []))
+        XCTAssertNotEqual(plain, SourceFingerprint.make(enumeration.files, unsupported: enumeration.unsupported))
+        XCTAssertEqual(SourceFingerprint.make(enumeration.files, unsupported: enumeration.unsupported),
+                       SourceFingerprint.make(enumeration.files, unsupported: enumeration.unsupported.reversed()))
+    }
+
     func testMissingRootThrowsInsteadOfReturningEmptyManifest() {
         let missing = FileManager.default.temporaryDirectory
             .appendingPathComponent("missing-manifest-\(UUID().uuidString)")

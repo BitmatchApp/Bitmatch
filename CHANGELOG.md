@@ -4,6 +4,110 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.19] - 2026-12-08
+
+- iPhone and iPad: Setup puts Verification, with a line saying what the chosen level does, and Transfer details in one panel above the card. The task menu is a plain title and the One-time / Project switch no longer carries a second "Mode" label.
+
+- After a card fails, opening it to review now lets you start the next transfer. Start used to stay off until the card was skipped, removed or retried, although the message said review was enough. Nothing starts by itself, and the card stays listed as failed.
+
+- iPhone and iPad: copying to an exFAT or FAT drive works. iOS reports those drives under a name BitMatch did not recognise, so the first TestFlight build (28) refused every file. Found on a real iPad on 2026-12-08.
+
+- iPhone and iPad: a card chosen from Files is named for the card ("A001") on screen, in History and in the backup folder. It used to appear, and be filed, under a long identifier.
+
+- iPhone and iPad: "Choose a card" and "Add a backup" open the folder picker in one tap, and the picker no longer fails to appear. A backup folder shows every level of its path, and its button reads "Change folder" once a folder is chosen.
+
+- iPhone and iPad: the open Advanced section scrolls clear of the Start button, camera label buttons no longer break mid-word, and the transfer row at the bottom fills as the copy progresses. Screen dimming during a copy is now off unless you turn it on in Settings.
+
+- Transfer details sits above the camera label in Advanced.
+
+- Check against another folder no longer reports "Folders match" for two folders with no files to compare, and lists links and special files as not compared instead of leaving them out. Card transfers were not affected.
+
+- Check reads an ASC MHL history that carries a top-level `<metadata>` block, which other tools write. It used to report the whole history as unsupported.
+
+- On iPhone and iPad, the system's background-copy banner now ends as verified, copied but not verified, or not finished. It used to end with a full bar and "Finished" whatever happened.
+
+- The welcome note appears once more on the Mac, with news of the iPhone and iPad TestFlight alpha.
+
+- BitMatch for iPhone and iPad is available as a TestFlight alpha from 2026-12-08: [https://testflight.apple.com/join/eYvCADyn](https://testflight.apple.com/join/eYvCADyn). It needs iOS or iPadOS 18.5 or newer. This is an alpha build with far less testing than the Mac app: test with dummy footage or cards you have already backed up before using it on a shoot. The current TestFlight build is 0.2.18 (31); it replaces build 28, which could not copy to exFAT or FAT drives.
+
+## [0.2.18] - 2026-12-07
+
+- Fixed the Mac window freezing, sometimes for minutes, while a transfer was running with its row expanded and the page was scrolled. Copying stalled until the window recovered or the app was quit. The list of backups in the expanded progress panel was built lazily inside the scrolling page, and after a scroll SwiftUI could keep recalculating which of its rows were visible without finishing. The list is now laid out directly. This addresses GitHub issue #98.
+- On iPhone and iPad with iOS 26 or later, a copy asks the system to keep running after you leave the app, and the system shows its progress with a stop button. One request covers the cards of a queue. The system can still refuse or end it; then, and on earlier iOS versions, only the short grace period applies, as before. Checked on an iPad that the system accepts and starts the request; how long a real copy is kept alive in the background is not yet measured. The earlier background task never worked and is removed.
+
+- The iPhone and iPad app can be built for TestFlight (`Scripts/release_ios_testflight.sh`), declares its privacy manifest and shows as BitMatch on the Home Screen.
+
+- The mounted recovery suite fills a real exFAT and FAT32 volume with the clip itself and proves no retry reports the partial copy saved, including after a remount.
+
+## [0.2.17] - 2026-12-06
+
+- Improved transfer queue responsiveness while a copy is in progress, especially when the queue contains many cards. Row controls no longer repeatedly rebuild the full queue to check which card is paused. This addresses a performance problem found while investigating GitHub issue #98.
+
+## [0.2.16] - 2026-12-05
+
+- Fixed a failure saving or withdrawing transfer reports on exFAT and FAT backups that do not support exclusive rename (GitHub issue #97).
+
+## [0.2.15] - 2026-11-27
+
+- Backups on an SMB share (a NAS, or a Mac sharing a folder) work. Every file on such a share used to fail with "This destination filesystem cannot safely publish files" because SMB cannot hard link; an SMB share now publishes the FAT way, writing each file under its final name beneath a visible status marker, and its ASC MHL history tolerates a proven Finder `.DS_Store` in the history directory and is claimed the same way with a `0001_BitMatch_DIRECT_` manifest that Check requires the status record for. Measured against a macOS SMB share with the mounted-filesystem matrix; other network filesystems are unmeasured and keep the link path as before, failing closed if the link is refused. Two things to know: a share is only as durable as its server's own flush, and a verified read-back proves the server returned the bytes, not that they reached its disks. BitMatch 0.2.14 and earlier do not know the `DIRECT` manifest name: their Check refuses such a history, or, if its status record is missing, reads it as an ordinary one.
+
+- Each backup drive verifies in its own lane while verifying during the copy. 0.2.14 gave a run with a spinning drive one verify worker in total, so two backups read back one after the other; now backups on different drives read back side by side, each drive still reading its own files in order, and backups on one drive share its lane. When Thorough or Paranoid verification rereads a spinning card, the lanes collapse to one so the card is not read in two places at once. Most card readers do not report a drive type; for such a card the lanes collapse only when Verify workers is set to a number rather than Auto, so choosing 1 means one card reread at a time, while Auto keeps a lane per backup drive. Verify workers in Settings are per backup drive (per backup volume on iPhone and iPad), with at most 16 verifying at once across the drives; Auto on SSDs shares the previous pool across the drives. Reports state the lanes a run used (GitHub issue #92).
+
+- A read error while verifying one file on a backup fails only that file, naming the phase and the error, and keeps the known size; files already verified on that backup keep their checksums instead of all turning into blank failures (GitHub #95).
+
+- Finder's `.DS_Store` files on the card are skipped, so Finder rewriting one while you browse a backup no longer costs the card its safe-to-erase verdict. A file is skipped only when BitMatch reads it and proves it is a Finder view file (named exactly `.DS_Store`, a regular file with one link and a plausible size, starting with Finder's `Bud1` header with offsets that fit the file, and containing a padded allocator table and single `DSDB` directory entry that resolves to an allocated, in-file B-tree header block); anything else with that name is copied and verified like any other file, and so is one that cannot be read, or changed, between the card scan and Start: it is copied like any other file instead of stopping the run. Every skipped file found at Start is listed: one "⏭ Skipped Finder view file (.DS_Store)" row per backup in results, History, CSV, JSON and PDF, and a summary line ("2 Finder view files (.DS_Store) skipped: not card content; Finder recreates them"). Report totals (files, success rate, files per second and the card's file count) leave the skipped files out, so a clean run with a skip reads as verified in the Master Report. A skipped file does not block "Safe to erase" when every other file verified; the card is checked again at the end, so a skipped file that stopped being a Finder file fails the run with "the card changed", and a FAT or SMB backup's status marker stays incomplete. A Finder `.DS_Store` that appears on the card during the run is ignored at that final check when it proves to be a Finder view file: it is not copied and not listed. ASC MHL histories leave the skipped files out and add no ignore rule; the ASC reference verifier passes on such a backup even with Finder's own `.DS_Store` there. The AppleDouble `._*` exclusion is unchanged: it is still opt-in and still means the card is not safe to erase. Turn it off with Skip Finder view files (.DS_Store) in Settings → File handling, on Mac and iPad; off copies and verifies them as before. Reports state which setting the run used. Transfers queued by 0.2.14 replay with the skip on: their saved settings predate the setting. BitMatch 0.2.14 and earlier read a run with a skipped file as not safe (GitHub issue #93).
+
+- A file that changed on a backup after BitMatch checked it says why. A retry's lineage check now ignores proven skipped Finder files and excluded AppleDouble files on the earlier attempt, since neither says anything about whether the card read cleanly; before, an excluded AppleDouble row on a failed attempt could keep a later clean retry from "safe to erase". When something else wrote to a backup's copy during the run (Finder saving a folder's `.DS_Store` while you watch the folder, for example), the row still fails, but now reads "the backup's copy changed after BitMatch checked it; something else wrote to it, for example Finder" instead of a bare "❌ Failed". If the copy had verified first, the row keeps the checksum that readback recorded as separate evidence, shown in the JSON report only (never as a verified checksum, and never in the checksum manifest, CSV, PDF or History export); Quick mode has no readback, so it keeps none. A copy that vanished or changed size, a different file already at the name on the backup, and a backup that could not be checked at the end each give their own reason too. A file already on the backup with the same size but different contents is reported as leaving the card unproven, because the card may have returned different bytes, so a later retry does not make the card safe to erase on its own. The summary says "1 file not verified" (in Quick, "1 file failed") for a file whose row failed and keeps "has no result" for a file with no row at all. ASC MHL lines name the backup's volume rather than its folder, which two backups often share (two backups on one volume read "VOLUME/folder"), and when one backup cannot get a history the summary says which ones did ("ASC MHL saved on DEST_B; ASC MHL not created on DEST_A: 1 file not verified"). Histories were already written per backup; only the wording was ambiguous (GitHub issue #93).
+
+- Project cards wait for reports and History to finish before showing Locally Safe. Interrupted report publication is withdrawn on recovery, and History retains a visible interrupted attempt if its final write fails.
+
+- Report source sizes include selected files even when copying fails; processed byte totals count successful copies, and History JSON includes `totalBytesProcessed`. History waits for final report publication before marking a transfer complete. If a report or history write fails, BitMatch warns you to keep the card and reports the error.
+
+- Queued backups that reconnect at a new path now retain their run paths for safety checks and History exports. If saving the final transfer record fails, the project card is marked as needing attention. Finder view files must also contain an allocated database header to qualify for skipping.
+
+- Unproven Finder skip records now count as issues in reports and History; a retry cannot claim the card is safe when an earlier skipped row lacks proof. Interrupted backups name any recorded skips, and History's file count leaves out AppleDouble exclusions. Drives whose identity cannot be determined share one conservative verification lane.
+
+- JSON selection evidence records `skippedFinderViewFileCount` when Finder files are skipped. Reports claiming skipped files without an enabled recorded setting are no longer accepted as verified; older reports without skip fields remain readable.
+
+- Finder view files rewritten between the card scan and copying are classified using their current contents, and saved transfers retain the source name used for their backup folders. History can prove those skips without reconnecting the backup, and reports no longer count a skipped Finder file as a selected file when the final card check fails it.
+
+- For anyone reading reports by machine, the JSON report gains these keys: `performance.verifyLanes`, `statistics.skippedFinderViewFiles`, a failed item's `recordedChecksumBeforeFailure`, and `verificationScope.recordedSkippedFinderMetadata`, `skipFinderViewFiles` and `finderViewFilesSetting`; the History CSV summary adds `recordedSkippedFinderViewFiles`, `finderViewFiles` and `finderViewFilesSetting`; the History JSON adds `finderViewFiles` and carries the count and the setting inside `verificationScope` as `recordedSkippedFinderMetadata` and `finderViewFilesSetting`. Every new run writes `verifyLanes`, `skipFinderViewFiles` and `finderViewFilesSetting`; the others appear only when they have a value (a skipped file, a row that changed after it was checked). Reports written by earlier versions are unchanged.
+
+- Groundwork for BitMatch Remote: the protocol, admission store, safety-claim lease and in-process host and client cores. No user-visible change yet.
+
+- Known, not fixed: the same two iPhone/iPad report-text tests fail as in 0.2.13 and 0.2.14 (a History export line and the AppleDouble exclusion note in the details report), as recorded in docs/TODO.md. The iPhone/iPad suite otherwise passes on an iPad simulator.
+
+## [0.2.14] - 2026-11-26
+
+- A symbolic link, named pipe, socket or device on the card is no longer skipped in silence. Each one is a failed row on every backup ("the card holds an item BitMatch does not copy"), so the transfer ends with "Keep the card" instead of "All files copied and verified". Nothing opens or follows such entries. A source holding only such items is refused before copying. Compare and Check still list regular files only.
+- History is flushed to the drive before it replaces the previous file. A power cut right after a transfer can no longer lose the record that says it ran; process death alone never could, and that is still tested.
+- Settings → Verification gains Copy workers, Verify workers and Verify while copying. Auto now uses one worker per stage when the card or a backup is a spinning hard drive, so the heads read and write in order instead of seeking between files; SSDs keep the previous limits. Reports state the workers a run actually used instead of the machine's core count, and a drive's type comes from the system's medium type rather than from whether its filesystem supports cloning (GitHub issue #92).
+- Check reads ASC MHL evidence more strictly: every supported digest a record supplies is required, a recorded size is checked, and conflicting values for one file across generations or nested histories are refused as conflicting evidence instead of "latest wins". Unknown structure in a manifest is unsupported evidence, never skipped. Classic MHL from Offloader reads.
+- Existing History may change on upgrade: a retry whose earlier attempt failed without a recorded reason now reads "Needs attention" instead of safe, and saved evidence whose generations disagree about a file is now refused instead of trusting the newest. Both are the honest reading of what was recorded. A verified retry no longer clears an earlier attempt's card fault. Every place that can say "safe to erase" (History rows, CSV, JSON and regenerated PDF exports, the Dock tile, the menu bar, the queue, the eject guard, the finish screen and notifications) sees the whole history. An earlier attempt that failed without a recorded reason counts as unknown, not clean. Rows and reports say when the card changed or could not be read.
+- Filesystem work that can stall on a bad card runs on bounded blocking threads; a stalled card no longer ties up the app, and a transfer's final safety check never waits on an advisory scan.
+- The backup picker keeps drives with unknown capacity; a drive shared by two backups is described as "appear to be on the same drive".
+- Known, not fixed: two iPhone/iPad report-text tests fail as they did in 0.2.13 (a History export line and the AppleDouble exclusion note in the details report). Logged in the TODO.
+- Settings can carry folder recipes between Macs; imports add unselected presets and never names or paths. An import interrupted by a quit is finished on the next launch only while every current setting still matches one side of that import; otherwise it is dropped with a visible warning.
+
+- A one-time welcome from the maintainer on first launch, reopenable from Help → Welcome to BitMatch. Help also gains BitMatch on GitHub.
+
+## [0.2.13] - 2026-11-20
+
+- Reports now show clip previews for ProRes clips inside MXF files (ARRI ALEXA family). macOS does not open MXF for third-party apps, so BitMatch finds the first frame itself with a bounded scan and decodes it with the system ProRes decoder. Other MXF content (ARRIRAW, Sony XAVC) still has no preview.
+## [0.2.12] - 2026-11-18
+
+- Fix: Retrying a transfer after unplugging and reconnecting the card or a backup drive works again. The journal now remembers each folder by an identifier that survives remounts, while still refusing a different disk or a recreated folder at the same path. Records from older versions keep their previous rule until they are re-picked once while still connected; re-picking one after a reconnect is still refused, so start a new transfer for it.
+- Fix: Cards on UDF volumes, such as ARRI Codex Compact Drives, could not be added to the queue; every selection failed with "The original identity of … was never recorded". macOS reports no volume UUID for UDF, so the card's identity is now taken from the volume's name, capacity and creation date instead (GitHub issue #91).
+- History, Review and the queue row now say when a backup ran out of space ("BMMID ran out of space · 3 files failed") instead of only counting the failures. The journal summary carries the same reason.
+- When an exFAT or FAT backup keeps its own hidden companion file, so the card's AppleDouble file could not be copied there, the row and the summary say so, and the Ignore AppleDouble metadata files setting explains it while it is off.
+
+## [0.2.11] - 2026-10-22
+
+- Queue rows show the card name, a state label that says what to do ("Keep the card", "Didn't verify", "Didn't copy", "Safe to erase"), when it finished, which backups, and the size. A running row shows the phase, the current file and the measured rate, and fills as it copies. Repeated attempts at one card collapse to one row; the paused banner is one sentence and Remove from queue always works.
+- The finish names each backup by volume and folder, says exactly what was verified for the chosen mode, and Eject carries through to "Ejected · safe to remove" and "Removed" when the card leaves the reader. Notifications say "safe to erase" or "keep the card".
+- Mac: the tab strip stays visible in History, a bottom bar carries the one missing step and the Start, Check or Scan button, and the window follows its content without fighting a manual resize, zoom or tiling.
+- Every screen says card and backup instead of source and destination; the mode chooser is a row under the prompt; the two wells are equal.
+- One motion system: a settle spring and a 200 ms ease everywhere, the commit choreography when a card becomes safe to erase, and nothing that moves on its own. Spacing, radius and text-style tokens, with iOS light and Increase Contrast tints that clear 4.5:1.
 - Reduced memory use when generating PDF reports with many files, including long filenames. Reports keep their file results, previews and verification verdicts.
 - Mac drive discovery runs listing and drive checks off the main thread, with bounded workers and serialized checks for one mount path.
 - Camera hints scan large folders incrementally and check cancellation between entries.
@@ -22,9 +126,6 @@ All notable changes to this project will be documented in this file.
 - Safety counts are stricter: only destinations proven to be on different physical drives count toward required backup copies. Folders whose drive cannot be identified can still be used, but no longer prove independence on their own.
 - When a backup runs out of space, that destination now pauses for the rest of the attempt instead of being retried for every remaining file. Other backups finish normally; the full destination's files are recorded as failed, and copying there resumes on the next attempt after space is freed.
 - If a copied file fails verification, BitMatch now re-copies that one file once and verifies it again. The transfer only counts as good when the second copy verifies; History records that the first copy failed and the file recovered, or that the re-copy also failed. Files BitMatch did not write in that attempt, and files that could not be read back at all, are never re-copied or moved.
-
-## [0.2.11] - 2026-10-20
-
 - When every selected file and requested handoff verifies, ignored AppleDouble metadata stays out of normal warnings and counts. PDFs show selected files with a small disclosure; details and CSV/JSON keep the full exclusion list. Real problems still need attention.
 - iPhone and iPad keep Start, Pause, Resume and Cancel at the bottom of the screen. The source name has more room when using larger accessibility text.
 - History opens with less repeated work and searches clip names only when you ask. Saved transfers and their evidence stay intact.
@@ -33,6 +134,8 @@ All notable changes to this project will be documented in this file.
 - Older Quick transfers keep their “not verified” counts in recovery and results, even when an old record used a verified label.
 - Diagnostics handle overlapping writers more reliably and explain which final backup check stopped a transfer, without including footage names or paths.
 - Improved Standard retries for empty files on exFAT, with a fresh read before accepting a changed file identifier. Other file changes still stop the transfer.
+- Fixed queue row controls (the ⋯ menu and the expand chevron) not responding to clicks in the rebuilt row; the decorative fill layers no longer intercept them.
+- When a failed attempt pauses the queue, the Start bar now says "Review, skip, or remove the paused card first." instead of showing a silently disabled button.
 
 ## [0.2.10] - 2026-10-20
 

@@ -17,6 +17,21 @@ import BackgroundTasks
 #endif
 #endif
 
+/// A withdrawal belongs to one export generation; a later export can recreate
+/// the same directory name and must be tracked independently.
+struct StagingWithdrawalTracker {
+    private(set) var withdrawn: Set<String> = []
+    private var seenGeneration = 0
+
+    mutating func synchronize(generation: Int, intents: [String: Int]) {
+        guard generation != seenGeneration else { return }
+        withdrawn.subtract(intents.filter { $0.value > seenGeneration }.keys)
+        seenGeneration = generation
+    }
+
+    mutating func recordWithdrawn(_ paths: [String]) { withdrawn.formUnion(paths) }
+}
+
 fileprivate struct ProjectRunIdentity: Sendable {
     let jobID: UUID
     let cardID: UUID
@@ -119,6 +134,7 @@ enum SavedTransferPlanGate {
         _ record: LocalTransferRecord?,
         destinationCount: Int,
         authoritativeRows: [ResultRow],
+        skippedAtStartSourcePaths: Set<String> = [],
         priorWriteError: Error?
     ) throws {
         guard priorWriteError == nil,
@@ -128,11 +144,14 @@ enum SavedTransferPlanGate {
               plan.count == destinationCount else {
             throw TransferPlanPersistenceError.missingSavedPlan
         }
+        // A Finder view file skipped at Start was never planned. If the final
+        // gate failed it (it stopped being one mid-run), its failed row still
+        // is not a planned file; the verdict reports the changed card.
         let selectedRows = authoritativeRows.filter {
-            ResultOutcome(statusText: $0.status) != .excludedAppleDouble
+            $0.isInSelectedPlan && !(!$0.isSuccessStatus && skippedAtStartSourcePaths.contains($0.path))
         }
         let groups = DestinationResultSummary.make(
-            rows: selectedRows, destinations: record.destinations.map(\.url)
+            rows: selectedRows, destinations: record.resultDestinationURLs
         )
         guard groups.count == destinationCount,
               zip(plan, groups).allSatisfy({ expected, group in
@@ -202,6 +221,11 @@ class SharedAppCoordinator: ObservableObject {
         get {
             var settings = cameraLabels.settings
             settings.excludedAppleDoublePaths = appleDoubleSelection.enabled ? (appleDoubleSelection.paths ?? []) : nil
+            // The person's Settings choice, except while a saved record's
+            // settings are replayed for one run.
+            if !isReplayingQueuedTransfer {
+                settings.skipFinderViewFiles = composerSkipFinderViewFiles
+            }
             return settings
         }
         set {
@@ -235,6 +259,10 @@ class SharedAppCoordinator: ObservableObject {
     let transferJournal: LocalTransferJournal
     @Published private(set) var queueIsRunning = false
     @Published private(set) var queueMessage: String?
+    /// Set when a portable-settings import could not be finished or its
+    /// pending record could not be read, so the failure is visible in
+    /// Settings instead of silently retrying or discarding on each launch.
+    @Published var pendingTransferSettingsImportWarning: String?
     @Published private(set) var isReplayingQueuedTransfer = false
     @Published private(set) var queueSessionRecordIDs: Set<UUID> = [] {
         didSet { scheduleSourceAvailability() }
@@ -244,13 +272,26 @@ class SharedAppCoordinator: ObservableObject {
     @Published private(set) var ejectedQueueSourceIDs: Set<UUID> = [] {
         didSet { scheduleSourceAvailability() }
     }
+    @Published private(set) var ejectingQueueSourceIDs: Set<UUID> = []
+    @Published private(set) var removedQueueSourceIDs: Set<UUID> = []
     @Published private(set) var standaloneAttentionRecordIDsSinceLaunch: Set<UUID> = []
     @Published private(set) var queuePausedRecordID: UUID?
     @Published private(set) var reviewedQueueRecordID: UUID?
     @Published private(set) var queueSessionEnded = false
     @Published private(set) var queueSessionStarted = false
-    @Published private(set) var editingSetupTransferID: UUID?
-    private var queueSessionRecordOrder: [UUID] = []
+    @Published private(set) var editingSetupTransferID: UUID? {
+        didSet { if editingSetupTransferID == nil { editingSkipFinderViewFiles = nil } }
+    }
+    /// The Finder-file choice of the queued transfer being edited, kept
+    /// until the edit ends so saving it never swaps in the current Settings
+    /// value. Nil when not editing.
+    private var editingSkipFinderViewFiles: Bool?
+    private var isLoadingSetupTransfer = false
+    /// Preserve the edited record's choice while saving that record.
+    private var composerSkipFinderViewFiles: Bool {
+        editingSkipFinderViewFiles ?? generalSettings.skipFinderViewFiles
+    }
+    private(set) var queueSessionRecordOrder: [UUID] = []
     private var isProcessingQueue = false
     // Retained through access.release(), not just until the engine starts.
     private var queueInvocationID: UUID?
@@ -294,7 +335,11 @@ class SharedAppCoordinator: ObservableObject {
     /// Setup's Quick/Project choice. Held here, not in a view, so every
     /// Start (button, ⌘R) obeys it: choosing Project blocks Start until a
     /// card is prepared (thesis decision S-2).
-    @Published var usesProjectWorkflow = false
+    @Published var usesProjectWorkflow = false {
+        didSet {
+            if oldValue != usesProjectWorkflow { endSetupTransferEdit() }
+        }
+    }
     var photographerReportFinalizer: PhotographerReportFinalizer?
 
     // MARK: - Operation State
@@ -358,17 +403,32 @@ class SharedAppCoordinator: ObservableObject {
     @Published var currentOperation: FileOperation?
 
     // MARK: - Sub-coordinators
+    private let beforeFinalReportSettlement: (() throws -> Void)?
+    private let beforeRecoveryReportSettlement: (() throws -> Void)?
+    private let beforeRecoveryReportSettlementAsync: (() async -> Void)?
+    private let beforeProjectCardCommit: (() throws -> Void)?
+    private let beforeRecoveryReportPublish: (@Sendable (URL) throws -> Void)?
+    private let beforeRecoveryReportRestore: (@Sendable (URL) throws -> Void)?
+    private let afterFreshSettlementReportPublished: (([URL]) -> Void)?
+    private let beforeReportWithdrawal: (() throws -> Void)?
+    private var pendingProjectFinalization: (() throws -> Void)?
+    private var pendingProjectCardSnapshot: Data?
     private lazy var copyVerifyExecutor: CopyVerifyExecutor = {
         CopyVerifyExecutor(
             platformManager: platformManager,
             timingService: timingService,
             errorService: errorService,
             stateService: stateService,
-            backgroundTaskService: backgroundTaskService
+            backgroundTaskService: backgroundTaskService,
+            beforeRecoveryReportPublish: beforeRecoveryReportPublish,
+            beforeRecoveryReportRestore: beforeRecoveryReportRestore,
+            afterFreshSettlementReportPublished: afterFreshSettlementReportPublished
         )
     }()
     private(set) lazy var comparisonCoordinator: ComparisonCoordinator = {
-        ComparisonCoordinator(platformManager: platformManager)
+        ComparisonCoordinator(platformManager: platformManager, stagingRecords: { [weak self] in
+            self?.transferJournal.records ?? []
+        })
     }()
 
     enum CompletionExportError: LocalizedError {
@@ -382,6 +442,7 @@ class SharedAppCoordinator: ObservableObject {
     private var selectedSourceIdentity: LocalTransferResource?
     private var selectedDestinationIdentities: [URL: LocalTransferResource] = [:]
     private let driveAccessWorker: DriveAccessWorker
+    private let queuedSourceScanWorker = DriveAccessWorker(maxConcurrent: 2, maxQueued: 2, useBlockingThreads: true)
     private let driveJobNamespace = UUID().uuidString
     private let sourceAvailability: SourceAvailabilityModel
     private var selectionGeneration = 0
@@ -395,6 +456,7 @@ class SharedAppCoordinator: ObservableObject {
     private var cachedReadiness = TransferReadiness(status: .needsSource, blockers: [], warnings: [])
     @Published var sourceURL: URL? {
         didSet {
+            if oldValue != sourceURL && !isLoadingSetupTransfer { endSetupTransferEdit() }
             selectedSourceIdentity = nil
             scheduleSelectionPreparation()
         }
@@ -664,7 +726,8 @@ class SharedAppCoordinator: ObservableObject {
         }
         // A committed immutable card is retained even if the user selected
         // the next card while the journal was being saved.
-        if selectionGeneration == generation, sourceURL == source.url, destinationURLs == destinations {
+        if selectionGeneration == generation, sourceURL == source.url, destinationURLs == destinations,
+           editingSetupTransferID == editingID {
             editingSetupTransferID = nil
             composerBeforeEditing = nil
             editingOriginalAccess = nil
@@ -684,7 +747,7 @@ class SharedAppCoordinator: ObservableObject {
         }
         let id = sourceURL == nil ? nil : try await enqueueSelectionPrepared()
         guard !stagedSetupTransfers.isEmpty else {
-            throw FileOperationError.unsafeOperation("Choose a source and destinations first.")
+            throw FileOperationError.unsafeOperation("Choose a card and backups first.")
         }
         try Task.checkCancellation()
         startQueue()
@@ -720,14 +783,17 @@ class SharedAppCoordinator: ObservableObject {
         )
         editingSetupTransferID = record.id
         cameraLabels.clearDetectionPreservingSettings()
+        isLoadingSetupTransfer = true
         isReplayingQueuedTransfer = true
         sourceURL = access.sourceURL
         isReplayingQueuedTransfer = false
+        isLoadingSetupTransfer = false
         destinationURLs = access.destinationURLs
         selectedSourceIdentity = record.source
         selectedDestinationIdentities = Dictionary(uniqueKeysWithValues: zip(access.destinationURLs, record.destinations))
         scheduleSelectionPreparation()
         verificationMode = record.verificationMode
+        editingSkipFinderViewFiles = record.cameraSettings.skipFinderViewFiles
         cameraLabelSettings = record.cameraSettings
         reportSettings = record.reportSettings
         generateASCMHL = record.generateASCMHL
@@ -805,13 +871,13 @@ class SharedAppCoordinator: ObservableObject {
         if let context = activeRunContext, context.journalRecordID == activeJournalRecordID {
             return context.sourceURL
         }
-        return outcomeRecord?.source.url ?? sourceURL
+        return outcomeRecord.map { $0.runSourceURL ?? $0.source.url } ?? sourceURL
     }
     var presentedDestinationURLs: [URL] {
         if let context = activeRunContext, context.journalRecordID == activeJournalRecordID {
             return context.destinationURLs
         }
-        return outcomeRecord?.destinations.map(\.url) ?? destinationURLs
+        return outcomeRecord?.resultDestinationURLs ?? destinationURLs
     }
     private var runDestinationNames: [URL: String] = [:]
     var presentedDestinationNames: [String] {
@@ -834,6 +900,10 @@ class SharedAppCoordinator: ObservableObject {
     // MARK: - Camera Detection State
     @Published var detectedCamera: CameraCard?
     @Published var cameraDetectionInProgress = false
+    private var cameraDetectionTask: Task<Void, Never>?
+    private var cameraDetectionGeneration = 0
+    /// Set for the run in progress; read by the project-card finalizer.
+    private var activeRunLineagePreventsSafeClaim = false
     
     // MARK: - Folder Info State (delegated to FolderInfoService)
     // One per coordinator (the app has one); a shared singleton let parallel
@@ -925,10 +995,26 @@ class SharedAppCoordinator: ObservableObject {
         defaults: UserDefaults = .standard,
         physicalDiskIdentityProvider: any PhysicalDiskIdentityProviding = SystemPhysicalDiskIdentityProvider(),
         sourceEjectability: (@Sendable (URL) -> Bool)? = nil,
-        driveAccessWorker: DriveAccessWorker? = nil
+        driveAccessWorker: DriveAccessWorker? = nil,
+        beforeFinalReportSettlement: (() throws -> Void)? = nil,
+        beforeRecoveryReportSettlement: (() throws -> Void)? = nil,
+        beforeRecoveryReportSettlementAsync: (() async -> Void)? = nil,
+        beforeProjectCardCommit: (() throws -> Void)? = nil,
+        beforeRecoveryReportPublish: (@Sendable (URL) throws -> Void)? = nil,
+        beforeRecoveryReportRestore: (@Sendable (URL) throws -> Void)? = nil,
+        beforeReportWithdrawal: (() throws -> Void)? = nil,
+        afterFreshSettlementReportPublished: (([URL]) -> Void)? = nil
     ) {
+        self.beforeRecoveryReportPublish = beforeRecoveryReportPublish
+        self.beforeRecoveryReportRestore = beforeRecoveryReportRestore
+        self.afterFreshSettlementReportPublished = afterFreshSettlementReportPublished
+        self.beforeReportWithdrawal = beforeReportWithdrawal
+        self.beforeProjectCardCommit = beforeProjectCardCommit
+        self.beforeRecoveryReportSettlement = beforeRecoveryReportSettlement
+        self.beforeRecoveryReportSettlementAsync = beforeRecoveryReportSettlementAsync
+        self.beforeFinalReportSettlement = beforeFinalReportSettlement
         self.platformManager = platformManager
-        let worker = driveAccessWorker ?? DriveAccessWorker()
+        let worker = driveAccessWorker ?? DriveAccessWorker(useBlockingThreads: true)
         self.driveAccessWorker = worker
         self.sourceAvailability = SourceAvailabilityModel(worker: worker, ejectabilityProbe: sourceEjectability)
         self.sourceEjectability = sourceEjectability
@@ -973,18 +1059,18 @@ class SharedAppCoordinator: ObservableObject {
         let recoveredSessionIDs = Set(recoveredOrder)
         if persistedSession == nil {
             pausedID = selectedJournal.records.first {
-                recoveredSessionIDs.contains($0.id) && Self.isQueueProblem($0)
+                recoveredSessionIDs.contains($0.id) && Self.isQueueProblem($0, in: selectedJournal.records)
             }?.id
         } else {
             let skipped = skippedIDs
             let savedPauseIsStillValid = pausedID.flatMap { paused in
                 selectedJournal.records.first {
-                    $0.id == paused && Self.isQueueProblem($0) && !skipped.contains($0.id)
+                    $0.id == paused && Self.isQueueProblem($0, in: selectedJournal.records) && !skipped.contains($0.id)
                 }
             } != nil
             if !savedPauseIsStillValid && !sessionEnded {
                 pausedID = selectedJournal.records.first {
-                    recoveredSessionIDs.contains($0.id) && Self.isQueueProblem($0)
+                    recoveredSessionIDs.contains($0.id) && Self.isQueueProblem($0, in: selectedJournal.records)
                         && !skipped.contains($0.id)
                 }?.id
             }
@@ -1008,7 +1094,9 @@ class SharedAppCoordinator: ObservableObject {
             self.photographerJobViewModel = PhotographerJobViewModel(
                 store: selectedProjectStore,
                 remoteBackupCoordinator: UnavailableRemoteProjectCoordinator(store: selectedProjectStore),
-                workflowDefaults: defaults
+                workflowDefaults: defaults,
+                recoveryRecords: selectedJournal.records,
+                historyAvailable: selectedJournal.historyAvailable
             )
         }
         self.reportSettings = reportPrefsStore.load()
@@ -1019,6 +1107,7 @@ class SharedAppCoordinator: ObservableObject {
         } else {
             verificationMode = .standard
         }
+        self.photographerJobViewModel.recoverIncompleteTransfers(selectedJournal.records, historyAvailable: selectedJournal.historyAvailable)
         setupBindings()
         self.transferJournal.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -1040,6 +1129,7 @@ class SharedAppCoordinator: ObservableObject {
             .store(in: &cancellables)
         sourceAvailability.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        recoverPendingTransferSettingsImport()
         scheduleSourceAvailability()
         scheduleReadinessAssessment()
         setupProgressPresentation()
@@ -1091,9 +1181,7 @@ class SharedAppCoordinator: ObservableObject {
                 Task { @MainActor [weak self] in
                     await self?.folderInfoService.updateSource(url)
                 }
-                Task { @MainActor [weak self] in
-                    await self?.detectCameraFromSource(url)
-                }
+                self?.startCameraDetection(for: url)
             }
             .store(in: &cancellables)
 
@@ -1147,13 +1235,19 @@ class SharedAppCoordinator: ObservableObject {
         guard currentMode == .copyAndVerify else { return }
         guard let kind = TransferNotificationDecision.kind(
             record: record,
+            in: transferJournal.records,
             queueIsRunning: queueIsRunning,
             isReplayingQueuedTransfer: isReplayingQueuedTransfer,
             notifyAttention: generalSettings.notifyWhenCardNeedsAttention,
             notifyFinish: generalSettings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
         ) else { return }
-        guard let notice = TransferFinishNotice.make(record: record, kind: kind) else { return }
+        let lineageAssessment = SourceFaultLineage.assess(for: record, in: transferJournal.records)
+        guard let notice = TransferFinishNotice.make(
+            record: record, kind: kind,
+            priorSourceFault: !lineageAssessment.faults.isEmpty,
+            lineageIncomplete: lineageAssessment.preventsSafeToEraseClaim && lineageAssessment.faults.isEmpty
+        ) else { return }
         transferNotifier.post(notice)
     }
 
@@ -1575,12 +1669,21 @@ class SharedAppCoordinator: ObservableObject {
         loadSetupTransfer(record, access: access)
     }
 
+    private func endSetupTransferEdit() {
+        guard editingSetupTransferID != nil else { return }
+        editingSetupTransferID = nil
+        composerBeforeEditing = nil
+        editingOriginalAccess = nil
+    }
+
     func cancelSetupTransferEdit() {
         guard let snapshot = composerBeforeEditing else { return }
         cameraLabels.clearDetectionPreservingSettings()
+        isLoadingSetupTransfer = true
         isReplayingQueuedTransfer = true
         sourceURL = snapshot.source
         isReplayingQueuedTransfer = false
+        isLoadingSetupTransfer = false
         destinationURLs = snapshot.destinations
         selectedSourceIdentity = snapshot.sourceIdentity
         selectedDestinationIdentities = snapshot.destinationIdentities
@@ -1607,7 +1710,7 @@ class SharedAppCoordinator: ObservableObject {
             committedID = try enqueueSelection()
         }
         guard !stagedSetupTransfers.isEmpty else {
-            throw FileOperationError.unsafeOperation("Choose a source and destinations first.")
+            throw FileOperationError.unsafeOperation("Choose a card and backups first.")
         }
         startQueue()
         return committedID
@@ -1816,7 +1919,7 @@ class SharedAppCoordinator: ObservableObject {
     func skipPausedCardAndContinue(_ expectedID: UUID) {
         guard queuePausedRecordID == expectedID,
               let record = transferJournal.records.first(where: { $0.id == expectedID }),
-              Self.isQueueProblem(record) else { return }
+              Self.isQueueProblem(record, in: transferJournal.records) else { return }
         skippedQueueAttentionIDs.insert(expectedID)
         queuePausedRecordID = nil
         queueMessage = nil
@@ -1886,6 +1989,8 @@ class SharedAppCoordinator: ObservableObject {
         reviewedQueueAttentionIDs.subtract(ids)
         skippedQueueAttentionIDs.subtract(ids)
         ejectedQueueSourceIDs.subtract(ids)
+        ejectingQueueSourceIDs.subtract(ids)
+        removedQueueSourceIDs.subtract(ids)
         if let paused = queuePausedRecordID, ids.contains(paused) {
             queuePausedRecordID = nil
             queueMessage = nil
@@ -1901,13 +2006,12 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
-    /// Removes a stale failed/interrupted card from this queue without
-    /// deleting its History record. Unlike Skip and Continue, this does not
+    /// Removes the card pausing this queue, whatever its journal state,
+    /// without deleting its History record. Unlike Skip and Continue, this does not
     /// start waiting cards automatically.
     func removePausedCardFromQueue(_ expectedID: UUID) throws {
         guard queuePausedRecordID == expectedID,
-              let record = transferJournal.records.first(where: { $0.id == expectedID }),
-              Self.isQueueProblem(record) else {
+              transferJournal.records.contains(where: { $0.id == expectedID }) else {
             throw FileOperationError.unsafeOperation("Only the card pausing this queue can be removed.")
         }
         queueSessionRecordIDs.remove(expectedID)
@@ -1978,7 +2082,7 @@ class SharedAppCoordinator: ObservableObject {
         isReplayingQueuedTransfer = true
         defer { isReplayingQueuedTransfer = false }
         sourceURL = record.source.url
-        destinationURLs = record.destinations.map(\.url)
+        destinationURLs = record.resultDestinationURLs
         verificationMode = record.verificationMode
         results = record.results
         operationState = state
@@ -2000,15 +2104,20 @@ class SharedAppCoordinator: ObservableObject {
             progress: progress,
             mountedSourceIDs: sourceAvailability.availableIDs,
             ejectedSourceIDs: ejectedQueueSourceIDs,
+            ejectingSourceIDs: ejectingQueueSourceIDs,
+            removedSourceIDs: removedQueueSourceIDs,
             pausedRecordID: queuePausedRecordID
         )
     }
 
     var hasUnresolvedQueueRecords: Bool {
+        // A problem the person has opened is no longer holding the queue:
+        // the bar says "Review, skip, or remove", and review must count.
         guard let pausedID = queuePausedRecordID,
-              !skippedQueueAttentionIDs.contains(pausedID) else { return false }
+              !skippedQueueAttentionIDs.contains(pausedID),
+              !reviewedQueueAttentionIDs.contains(pausedID) else { return false }
         return transferJournal.records.contains {
-            $0.id == pausedID && Self.isQueueProblem($0)
+            $0.id == pausedID && Self.isQueueProblem($0, in: transferJournal.records)
         }
     }
 
@@ -2165,7 +2274,7 @@ class SharedAppCoordinator: ObservableObject {
             try requireCurrentQueuePreparation(invocationID)
             if stale.contains(0) {
                 let message = "\(record.title) is not connected"
-                try transferJournal.fail(id: record.id, summary: message)
+                try transferJournal.fail(id: record.id, summary: message, reason: .sourceNotConnected)
                 handleAttemptTerminal(recordID: record.id)
                 return
             }
@@ -2184,7 +2293,9 @@ class SharedAppCoordinator: ObservableObject {
                 for destination in destinationURLs {
                     try Task.checkCancellation()
                     if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: queuedSource) {
-                        throw FileOperationError.unsafeOperation(refusal)
+                        // Tagged at the source so the failure handler below
+                        // never has to guess which step refused.
+                        throw Self.queuePreparationError(refusal, reason: .backupRefused)
                     }
                 }
             }
@@ -2194,11 +2305,30 @@ class SharedAppCoordinator: ObservableObject {
             activeProjectCardID = nil
             projectRunCameraSettings = nil
             let queuedSourceURL = access.sourceURL
-            let sourceScan = Task.detached(priority: .userInitiated) {
-                try CardSource.enumerateRegularFiles(base: queuedSourceURL)
+            let scanWorker = queuedSourceScanWorker
+            let scanKey = driveJobNamespace + ".source-scan.\(invocationID)"
+            let sourceScan = Task {
+                try await scanWorker.performCancellable(
+                    mountKeys: [DriveAccessWorker.mountKey(for: queuedSourceURL)], jobKey: scanKey
+                ) { check in
+                    // Keep access for as long as the enumeration actually
+                    // runs; the caller's lease can end before it returns.
+                    let scoped = queuedSourceURL.startAccessingSecurityScopedResource()
+                    defer { if scoped { queuedSourceURL.stopAccessingSecurityScopedResource() } }
+                    return try CardSource.enumerateRegularFiles(base: queuedSourceURL, checkCancellation: check)
+                }
             }
             queuedSourceScanTask = sourceScan
-            let sourceManifest = try await sourceScan.value
+            let sourceManifest: [FileEntry]
+            do {
+                sourceManifest = try await sourceScan.value
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // The card could not be enumerated: a source read failure the
+                // record must remember, so a later verified retry still warns.
+                throw Self.queuePreparationError(error.localizedDescription, reason: .sourceReadFailed, underlying: error)
+            }
             try requireCurrentQueuePreparation(invocationID)
             queuedSourceScanTask = nil
             // An empty queued card fails its own record and stops the queue
@@ -2239,8 +2369,13 @@ class SharedAppCoordinator: ObservableObject {
         } catch {
             queueIsRunning = false
             queueMessage = error.localizedDescription
+            // Only a failure that tagged itself is classified. Anything else
+            // (an empty card, an unexpected error) stays unexplained, and a
+            // later retry cannot call the card safe on its own.
+            let reason = ((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String)
+                .flatMap(ResultFailureReason.init(rawValue:))
             do {
-                try transferJournal.fail(id: record.id, summary: error.localizedDescription)
+                try transferJournal.fail(id: record.id, summary: error.localizedDescription, reason: reason)
                 handleAttemptTerminal(recordID: record.id)
             } catch {
                 pauseQueueAttempt(
@@ -2268,10 +2403,22 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
-    private static func isQueueProblem(_ record: LocalTransferRecord) -> Bool {
-        let safety = TransferLibraryPresentation.safetyState(for: record)
+    /// The classification an error carried, if the code that threw it knew.
+    nonisolated static func taggedFailureReason(of error: Error) -> ResultFailureReason? {
+        ((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
+    }
+
+    /// A queue-preparation failure that carries its classification.
+    nonisolated private static func queuePreparationError(_ message: String, reason: ResultFailureReason, underlying: Error? = nil) -> NSError {
+        var info: [String: Any] = [NSLocalizedDescriptionKey: message, ResultFailureReason.userInfoKey: reason.rawValue]
+        if let underlying { info[NSUnderlyingErrorKey] = underlying as NSError }
+        return NSError(domain: "SharedAppCoordinator.queuePreparation", code: 1, userInfo: info)
+    }
+
+    private static func isQueueProblem(_ record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Bool {
+        let safety = TransferLibraryPresentation.safetyState(for: record, in: records)
         return (safety == .needsAttention || safety == .failed || safety == .interrupted)
-            && !TransferOutcomePresentation.hasVerifiedSelectedFiles(record)
+            && !TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: records)
     }
 
     func startOperation(
@@ -2281,6 +2428,9 @@ class SharedAppCoordinator: ObservableObject {
         var runCameraSettings = projectRunCameraSettings ?? cameraLabelSettings
         if !isReplayingQueuedTransfer {
             runCameraSettings.excludedAppleDoublePaths = cameraLabelSettings.excludedAppleDoublePaths
+            // A project run's folder recipe is built from an earlier
+            // snapshot; the skip choice is the one in Settings now.
+            runCameraSettings.skipFinderViewFiles = generalSettings.skipFinderViewFiles
         }
         let projectID = photographerReportFinalizer == nil ? nil : photographerJobViewModel.activeJob?.id
         let projectCardID = photographerReportFinalizer == nil ? nil : activeProjectCardID
@@ -2464,7 +2614,8 @@ class SharedAppCoordinator: ObservableObject {
                 independentDestinationCount: initialContext.independentDestinationCount,
                 sourceURL: initialContext.sourceURL,
                 destinationURLs: initialContext.destinationURLs,
-                sessionRecordIDs: Set(queueSessionRecordIDs)
+                sessionRecordIDs: Set(queueSessionRecordIDs),
+                operationID: startID
             )
             context = initialContext.recording(in: recordID)
             activeJournalRecordID = recordID
@@ -2515,7 +2666,7 @@ class SharedAppCoordinator: ObservableObject {
                 settings: context.cameraLabelSettings
             )
         } catch {
-            try? transferJournal.interrupt(id: recordID, summary: error.localizedDescription)
+            try? transferJournal.interrupt(id: recordID, summary: error.localizedDescription, reason: Self.taggedFailureReason(of: error))
             if currentTransferBelongsToQueueSession {
                 pauseQueueAttempt(recordID: recordID, message: error.localizedDescription)
             } else {
@@ -2567,6 +2718,11 @@ class SharedAppCoordinator: ObservableObject {
             projectID: context.projectID, projectCardID: context.projectCardID,
             record: transferJournal.records.first(where: { $0.id == recordID })
         )
+        // The record being run may be a retry; its lineage must reach the
+        // live report and the project card, which are written before History.
+        let lineagePreventsSafeClaim = transferJournal.records.first(where: { $0.id == recordID })
+            .map { SourceFaultLineage.assess(for: $0, in: transferJournal.records).preventsSafeToEraseClaim } ?? false
+        activeRunLineagePreventsSafeClaim = lineagePreventsSafeClaim
         let config = CopyVerifyConfig(
             operationId: startID,
             sourceURL: context.sourceURL,
@@ -2583,7 +2739,14 @@ class SharedAppCoordinator: ObservableObject {
             // demo seeder's own records on a flagged DEBUG launch; nil
             // everywhere else, and always nil in Release.
             fanOutHooks: demoFanOutHooks(for: context.journalRecordID),
-            expectedExclusionQueueIdentity: expectedExclusionQueueIdentity
+            expectedExclusionQueueIdentity: expectedExclusionQueueIdentity,
+            priorSourceFaultPreventsSafeClaim: lineagePreventsSafeClaim,
+            deferReportSafetyUntilHistory: true,
+            reportJobID: recordID,
+            recordReportPaths: transferJournal.reportPathRecorder(id: recordID),
+            recordIntendedReportFacts: transferJournal.intendedReportFactRecorder(id: recordID),
+            recordPublishedReportPaths: transferJournal.publishedReportPathRecorder(id: recordID),
+            initialPublicationRecord: transferJournal.records.first(where: { $0.id == recordID })
         )
 
         let callbacks = CopyVerifyCallbacks(
@@ -2620,9 +2783,14 @@ class SharedAppCoordinator: ObservableObject {
                       self.activeStartID == startID,
                       !self.startCancellationRequested else { return }
                 self.operationState = state
-                self.updateProjectLifecycle(for: state, projectIdentity: projectIdentity)
+                // A terminal engine verdict is provisional until reports and History settle.
+                if case .completed = state, projectIdentity != nil {
+                    // The settled branch below updates the card.
+                } else {
+                    self.updateProjectLifecycle(for: state, projectIdentity: projectIdentity)
+                }
             },
-            onAuthoritativeResults: { [weak self] allResults in
+            onAuthoritativeResultsAndSkips: { [weak self] allResults, skippedAtStart in
                 guard let self else {
                     SharedLogger.transferEvent(.authoritativeRefused, run: startID, code: TransferInterruption.ownerReleased.rawValue)
                     throw TransferInterruption.ownerReleased
@@ -2643,6 +2811,7 @@ class SharedAppCoordinator: ObservableObject {
                         self.transferJournal.records.first(where: { $0.id == recordID }),
                         destinationCount: context.destinationURLs.count,
                         authoritativeRows: allResults,
+                        skippedAtStartSourcePaths: skippedAtStart,
                         priorWriteError: runResults.planSaveError
                     )
                 } catch {
@@ -2673,55 +2842,260 @@ class SharedAppCoordinator: ObservableObject {
             isClearingSnapshottedComposerSource = false
         }
 
+        pendingProjectFinalization = nil
+        pendingProjectCardSnapshot = nil
+        var attemptingJournalFinish = false
+        var firstInterruptWriteFailure: String?
+        var publicationFailure: String?
+        var pendingWithdrawalReason: String?
+        var withdrawalPaths: [String]?
+        var stagingWithdrawals = StagingWithdrawalTracker()
+        func syncStagingGeneration() {
+            stagingWithdrawals.synchronize(generation: copyVerifyExecutor.stagingGeneration,
+                                            intents: copyVerifyExecutor.stagingIntentVersions)
+        }
+        func removedStagingPaths() -> [String] {
+            syncStagingGeneration()
+            return Array(stagingWithdrawals.withdrawn.union(copyVerifyExecutor.removedStagingPaths))
+        }
+        var reportMatchedByPath = false
+        func notePathMatchedReport() {
+            guard let record = transferJournal.storedRecord(id: recordID) else { return }
+            reportMatchedByPath = (record.relativeReportPaths ?? []).contains { mapping in
+                record.destinations.indices.contains(mapping.destinationIndex)
+                    && record.destinations[mapping.destinationIndex].volumeID == nil
+            }
+        }
+        func withdrawPublishedReports(excluding: Set<String> = [], includeStaging: Bool = true) -> String {
+            syncStagingGeneration()
+            let stored = transferJournal.storedRecord(id: recordID)
+            let paths = Set(copyVerifyExecutor.pendingPublishedReportPaths + (stored?.pendingReportPaths ?? [])
+                + (includeStaging ? (stored?.reportStagingPaths ?? []) : []))
+                .subtracting(copyVerifyExecutor.removedStagingPaths).subtracting(excluding).sorted()
+            do { try beforeReportWithdrawal?() } catch {
+                withdrawalPaths = Array(Set((withdrawalPaths ?? []) + paths)).sorted()
+                pendingWithdrawalReason = error.localizedDescription
+                return "Reports are unsettled and will be withdrawn: \(error.localizedDescription)."
+            }
+            guard let record = transferJournal.storedRecord(id: recordID) else {
+                if !paths.isEmpty {
+                    withdrawalPaths = Array(Set((withdrawalPaths ?? []) + paths)).sorted()
+                    pendingWithdrawalReason = "The original destination identity is unavailable"
+                }
+                return paths.isEmpty ? "No published reports to withdraw." : "Published reports could not be checked."
+            }
+            let outcomes = copyVerifyExecutor.withdrawPendingReports(record: record, excluding: excluding, includeStaging: includeStaging)
+            let pending = paths.filter { if case .pending = outcomes[$0] { return true }; return false }
+            let withdrawn = paths.filter { outcomes[$0] == .withdrawn }
+            let absent = paths.filter { outcomes[$0] == .absentOnVerifiedBackup }
+            stagingWithdrawals.recordWithdrawn((withdrawn + absent).filter { (record.reportStagingPaths ?? []).contains($0) })
+            if !pending.isEmpty {
+                withdrawalPaths = Array(Set((withdrawalPaths ?? []) + pending)).sorted()
+                pendingWithdrawalReason = pending.compactMap { path in
+                    guard case .pending(let reason) = outcomes[path] else { return nil }
+                    return "\(path): \(reason)"
+                }.joined(separator: "; ")
+            }
+            var notes: [String] = []
+            if !withdrawn.isEmpty {
+                let locations = withdrawn.map { copyVerifyExecutor.withdrawnReportPaths[$0] ?? $0 }
+                notes.append("Published reports were withdrawn: " + locations.joined(separator: ", ") + ".")
+            }
+            if !absent.isEmpty { notes.append("Reports found absent at the recorded destination: " + absent.joined(separator: ", ") + ".") }
+            let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+            if (withdrawn + absent).contains(where: { path in
+                roots.indices.contains { index in
+                    index < record.destinations.count && record.destinations[index].volumeID == nil
+                        && PathContainment.isStrictlyWithin(URL(fileURLWithPath: path).resolvingSymlinksInPath().path,
+                                                            root: roots[index].resolvingSymlinksInPath().path)
+                }
+            }) { notes.append("Destination identity unavailable; matched by path.") }
+            if !pending.isEmpty { notes.append("Report withdrawal remains pending: " + pending.joined(separator: ", ") + ".") }
+            return notes.isEmpty ? "No published reports to withdraw." : notes.joined(separator: " ")
+        }
+        func withdrawReportsNotReplacedByWarning() {
+            let replaced = copyVerifyExecutor.unsafeSettledReportPaths
+            let recorded = transferJournal.storedRecord(id: recordID)?.pendingReportPaths ?? []
+            let remaining = Set(copyVerifyExecutor.pendingPublishedReportPaths + recorded).subtracting(replaced)
+            if !remaining.isEmpty { _ = withdrawPublishedReports(excluding: replaced, includeStaging: false) }
+        }
         do {
             currentOperation = try await copyVerifyExecutor.execute(config: config, callbacks: callbacks)
             let belongsToQueueSession = runBelongsToQueueSession
             if startCancellationRequested {
-                try transferJournal.cancel(id: recordID, summary: "Cancelled by user (\(cancellationOrigin.rawValue)).", results: runResults.rows)
+                try await copyVerifyExecutor.settleReportAfterHistory(failure: "Transfer cancelled", record: transferJournal.storedRecord(id: recordID))
+                notePathMatchedReport()
+                withdrawReportsNotReplacedByWarning()
+                let summary = "Cancelled by user (\(cancellationOrigin.rawValue))." + (reportMatchedByPath ? " Destination identity unavailable; matched by path." : "")
+                try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
                 SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } else if case .completed(let info) = operationState {
-                // The report and a project card's independent evidence may
-                // already have been saved. If this final journal write fails,
-                // preserve those artifacts but never emit a settled success.
+                // Settle reports while History still describes a running transfer.
+                // If publication fails, the first terminal journal write is issues.
+                do {
+                    let reportPaths = copyVerifyExecutor.pendingPublishedReportPaths
+                    if !reportPaths.isEmpty { try transferJournal.recordPendingReportPaths(id: recordID, paths: reportPaths, publicationID: recordID) }
+                    try beforeFinalReportSettlement?()
+                    try await copyVerifyExecutor.settleReportAfterHistory(failure: nil, record: transferJournal.storedRecord(id: recordID))
+                    let settledPaths = copyVerifyExecutor.pendingPublishedReportPaths
+                    if !settledPaths.isEmpty {
+                        try transferJournal.recordPendingReportPaths(id: recordID, paths: settledPaths, publicationID: recordID)
+                    }
+                    notePathMatchedReport()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if startCancellationRequested { throw CancellationError() }
+                    let exportError = error
+                    var recoveryError: String?
+                    do {
+                        try beforeRecoveryReportSettlement?()
+                        try await copyVerifyExecutor.settleReportAfterHistory(failure: "Transfer report export failed: \(exportError.localizedDescription)", record: transferJournal.storedRecord(id: recordID))
+                        notePathMatchedReport()
+                        withdrawReportsNotReplacedByWarning()
+                    } catch {
+                        let deletion = withdrawPublishedReports()
+                        recoveryError = "Could not replace the reports with a keep-card warning: \(error.localizedDescription). \(deletion)"
+                    }
+                    publicationFailure = (["Transfer report export failed: \(exportError.localizedDescription). Keep the card.", recoveryError]
+                        .compactMap { $0 }).joined(separator: " ")
+                    if let projectIdentity {
+                        photographerJobViewModel.operationFailed(jobID: projectIdentity.jobID, cardID: projectIdentity.cardID)
+                    }
+                }
+                if startCancellationRequested { throw CancellationError() }
+                if publicationFailure == nil, (info.success || info.expectedExclusionQueueQualification != nil),
+                   let finalize = pendingProjectFinalization {
+                    do {
+                        try beforeProjectCardCommit?()
+                        try finalize()
+                    } catch {
+                        if startCancellationRequested || error is CancellationError { throw CancellationError() }
+                        let cardError = error
+                        var recoveryError: String?
+                        do {
+                            try beforeRecoveryReportSettlement?()
+                            try await copyVerifyExecutor.settleReportAfterHistory(failure: "Project card could not be saved: \(cardError.localizedDescription)", record: transferJournal.storedRecord(id: recordID))
+                            notePathMatchedReport()
+                            withdrawReportsNotReplacedByWarning()
+                        } catch {
+                            let deletion = withdrawPublishedReports()
+                            recoveryError = "Could not replace the reports with a keep-card warning: \(error.localizedDescription). \(deletion)"
+                        }
+                        publicationFailure = (["Project card could not be saved: \(cardError.localizedDescription). Keep the card.", recoveryError].compactMap { $0 }).joined(separator: " ")
+                        pendingProjectCardSnapshot = nil
+                        if let projectIdentity {
+                            photographerJobViewModel.operationFailed(jobID: projectIdentity.jobID, cardID: projectIdentity.cardID)
+                        }
+                    }
+                }
+                if startCancellationRequested { throw CancellationError() }
                 let durations = copyVerifyExecutor.completedPhaseDurations
+                attemptingJournalFinish = true
                 try transferJournal.finish(
                     id: recordID,
                     results: runResults.rows,
-                    summary: info.message,
-                    hadIssues: !info.success,
+                    summary: (publicationFailure ?? info.message)
+                        + (copyVerifyExecutor.reportReplacementMismatch.map { " " + $0 } ?? "")
+                        + (reportMatchedByPath ? " Destination identity unavailable; matched by path." : "")
+                        + (copyVerifyExecutor.stagingCleanupNotes.isEmpty ? "" : " " + copyVerifyExecutor.stagingCleanupNotes.values.sorted().joined(separator: "; ") + "."),
+                    hadIssues: publicationFailure != nil || !info.success,
                     quickOnlyUnverified: info.copiedNotVerified,
-                    expectedExclusionQueueQualification: info.expectedExclusionQueueQualification,
+                    expectedExclusionQueueQualification: publicationFailure == nil ? info.expectedExclusionQueueQualification : nil,
                     copyDurationSeconds: durations.copySeconds,
                     verifyDurationSeconds: durations.verifySeconds,
                     performanceTelemetry: copyVerifyExecutor.completedPerformanceTelemetry,
-                    sourceFingerprint: currentOperation?.sourceFingerprint
+                    sourceFingerprint: currentOperation?.sourceFingerprint,
+                    skippedFinderMetadataPaths: currentOperation?.skippedFinderMetadataPaths,
+                    projectCardSnapshot: pendingProjectCardSnapshot,
+                    cleanupOnlyStagingPaths: publicationFailure == nil ? Array(copyVerifyExecutor.stagingCleanupNotes.keys) : [],
+                    pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths()
                 )
+                attemptingJournalFinish = false
+                pendingProjectFinalization = nil
+                if publicationFailure == nil, let projectIdentity,
+                   let finished = transferJournal.records.first(where: { $0.id == recordID }),
+                   TransferLibraryPresentation.safetyState(for: finished, in: transferJournal.records) == .safeToErase {
+                    // A failed second card write leaves an unconfirmed card; History
+                    // can confirm it on the next load without changing its verdict.
+                    try? photographerJobViewModel.confirmHistorySettled(jobID: projectIdentity.jobID, cardID: projectIdentity.cardID)
+                }
+                updateProjectLifecycle(for: .completed(info), projectIdentity: projectIdentity)
+                copyVerifyExecutor.forgetSettledReport()
                 SharedLogger.transferEvent(.journalFinished, run: startID)
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } else {
-                try transferJournal.interrupt(id: recordID, summary: "Transfer did not reach verified completion.", results: runResults.rows)
+                try transferJournal.interrupt(id: recordID, summary: "Transfer did not reach verified completion.", results: runResults.rows, removedStagingPaths: removedStagingPaths())
                 SharedLogger.transferEvent(.journalInterrupted, run: startID)
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             }
         } catch {
+            let originalError = error
+            pendingProjectFinalization = nil
+            if let projectIdentity {
+                photographerJobViewModel.operationFailed(jobID: projectIdentity.jobID, cardID: projectIdentity.cardID)
+            }
+            if attemptingJournalFinish && !startCancellationRequested {
+                operationState = .failed
+            }
+            var reportFailure: String?
+            do {
+                let reason = startCancellationRequested ? "Transfer cancelled" :
+                    originalError is CancellationError ? "Transfer interrupted unexpectedly" :
+                    attemptingJournalFinish ? "Transfer history could not be saved: \(originalError.localizedDescription)" :
+                    "Transfer did not finish: \(originalError.localizedDescription)"
+                try beforeRecoveryReportSettlement?()
+                await beforeRecoveryReportSettlementAsync?()
+                try await copyVerifyExecutor.settleReportAfterHistory(failure: reason, record: transferJournal.storedRecord(id: recordID))
+                notePathMatchedReport()
+                withdrawReportsNotReplacedByWarning()
+            } catch {
+                let deletion = withdrawPublishedReports()
+                reportFailure = "The reports could not be replaced: \(error.localizedDescription). \(deletion)"
+            }
             let belongsToQueueSession = runBelongsToQueueSession
             queueIsRunning = false
             do {
                 if startCancellationRequested {
-                    try transferJournal.cancel(id: recordID, summary: "Cancelled by user (\(cancellationOrigin.rawValue)).", results: runResults.rows)
+                    let summary = ["Cancelled by user (\(cancellationOrigin.rawValue)).", reportFailure,
+                                   reportMatchedByPath ? "Destination identity unavailable; matched by path." : nil].compactMap { $0 }.joined(separator: " ")
+                    try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
                     SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
                 } else {
-                    let summary = error is CancellationError || error is TransferInterruption
+                    let baseSummary = originalError is CancellationError || originalError is TransferInterruption
                         ? "Transfer interrupted unexpectedly; partial results retained. Keep source media intact."
-                        : error.localizedDescription
-                    try transferJournal.interrupt(id: recordID, summary: summary, results: runResults.rows)
-                    SharedLogger.transferEvent(.journalInterrupted, run: startID, code: (error as NSError).code,
+                        : attemptingJournalFinish
+                            ? "Transfer history could not be saved: \(originalError.localizedDescription). Keep the card."
+                            : originalError.localizedDescription
+                    let summary = [baseSummary, publicationFailure, reportFailure,
+                                   copyVerifyExecutor.reportReplacementMismatch,
+                                   reportMatchedByPath ? "Destination identity unavailable; matched by path." : nil].compactMap { $0 }.joined(separator: " ")
+                    if let record = transferJournal.records.first(where: { $0.id == recordID }),
+                       record.state == .completed || record.state == .issues {
+                        // A flush may fail after the new journal was published.
+                        try transferJournal.recordReportPublicationFailure(id: recordID, summary: summary, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
+                    } else {
+                        do {
+                            try transferJournal.interrupt(id: recordID, summary: summary, results: runResults.rows,
+                                                          reason: Self.taggedFailureReason(of: originalError), pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
+                        } catch {
+                            firstInterruptWriteFailure = error.localizedDescription
+                            try transferJournal.interrupt(id: recordID, summary: summary, results: runResults.rows,
+                                                          reason: Self.taggedFailureReason(of: originalError), pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
+                        }
+                    }
+                    SharedLogger.transferEvent(.journalInterrupted, run: startID, code: (originalError as NSError).code,
                                                taskCancelled: Task.isCancelled)
                 }
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } catch {
-                let message = "Could not save transfer results: \(error.localizedDescription)"
+                let firstFailure = firstInterruptWriteFailure.map { "First interrupted-history write failed: \($0)." }
+                let message = (["Could not save transfer results: \(error.localizedDescription)", firstFailure, publicationFailure, reportFailure].compactMap { $0 }).joined(separator: " ")
+                transferJournal.retainInterruptedOverride(id: recordID, summary: "Transfer interrupted. " + message, results: runResults.rows,
+                                                         pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths,
+                                                         removedStagingPaths: removedStagingPaths(),
+                                                         pendingCancellation: startCancellationRequested)
                 if isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID) {
                     pauseQueueAttempt(recordID: recordID, message: message)
                 } else {
@@ -2772,6 +3146,8 @@ class SharedAppCoordinator: ObservableObject {
         reviewedQueueAttentionIDs.removeAll()
         skippedQueueAttentionIDs.removeAll()
         ejectedQueueSourceIDs.removeAll()
+        ejectingQueueSourceIDs.removeAll()
+        removedQueueSourceIDs.removeAll()
         queueSessionSourceVolumeIDs.removeAll()
         queuePausedRecordID = nil
         reviewedQueueRecordID = nil
@@ -2802,12 +3178,12 @@ class SharedAppCoordinator: ObservableObject {
             operationState = settled
         }
         notifyIfTransferEnded(record: record)
-        let safety = TransferLibraryPresentation.safetyState(for: record)
+        let safety = TransferLibraryPresentation.safetyState(for: record, in: transferJournal.records)
         let belongs = belongsToQueueSession
             ?? (isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID))
         switch safety {
         case .needsAttention, .failed, .interrupted:
-            if TransferOutcomePresentation.hasVerifiedSelectedFiles(record) {
+            if TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: transferJournal.records) {
                 // Every selected file and requested handoff verified; only
                 // reviewed metadata was excluded. Keep whole-card safety
                 // conservative without an attention signal or queue pause.
@@ -2830,7 +3206,7 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
-    private func pauseQueueAttempt(recordID: UUID, message: String) {
+    func pauseQueueAttempt(recordID: UUID, message: String) {
         queueIsRunning = false
         queuePausedRecordID = recordID
         queueMessage = message
@@ -2855,15 +3231,34 @@ class SharedAppCoordinator: ObservableObject {
         ejectedQueueSourceIDs.insert(id)
     }
 
+    /// The card's volume left the reader. Rows already ejected, or still
+    /// ejecting (the volume can vanish before the ejector returns), read
+    /// "Removed". The row itself stays until the user clears it.
+    func markQueueSourceRemoved(volumeID: String) {
+        let matching = transferJournal.records.filter {
+            $0.source.volumeID == volumeID
+                && (ejectedQueueSourceIDs.contains($0.id) || ejectingQueueSourceIDs.contains($0.id))
+        }.map(\.id)
+        guard !matching.isEmpty else { return }
+        removedQueueSourceIDs.formUnion(matching)
+    }
+
     #if os(macOS)
     func ejectQueueSource(
         _ id: UUID,
         using ejector: @Sendable (URL) async -> String? = { await CardEjectService.eject($0) }
     ) async -> String? {
+        // An unmount for this card is already running; a second one would
+        // clear its ejecting flag early.
+        if ejectingQueueSourceIDs.contains(id) { return nil }
         guard let record = transferJournal.records.first(where: { $0.id == id }),
-              TransferLibraryPresentation.safetyState(for: record) == .safeToErase else {
+              TransferLibraryPresentation.safetyState(for: record, in: transferJournal.records) == .safeToErase else {
             return "Only a verified card that is safe to erase can be ejected."
         }
+        // Claim the card before the first await so a second call arriving
+        // during prepare is refused; every exit path clears the flag.
+        ejectingQueueSourceIDs.insert(id)
+        defer { ejectingQueueSourceIDs.remove(id) }
         let access: LocalTransferAccess
         do {
             access = try await transferJournal.prepareSourceForEjection(
@@ -2872,7 +3267,7 @@ class SharedAppCoordinator: ObservableObject {
             try Task.checkCancellation()
             guard let current = transferJournal.records.first(where: { $0.id == id }),
                   current.source.bookmark == record.source.bookmark,
-                  TransferLibraryPresentation.safetyState(for: current) == .safeToErase else {
+                  TransferLibraryPresentation.safetyState(for: current, in: transferJournal.records) == .safeToErase else {
                 access.release()
                 return "The saved transfer changed. Review its results before ejecting."
             }
@@ -2880,7 +3275,11 @@ class SharedAppCoordinator: ObservableObject {
             return error.localizedDescription
         }
         defer { access.release() }
-        if let error = await ejector(access.sourceURL) { return error }
+        let ejectError = await ejector(access.sourceURL)
+        if let error = ejectError {
+            removedQueueSourceIDs.remove(id)
+            return error
+        }
         markQueueSourceEjected(id)
         return nil
     }
@@ -2973,22 +3372,33 @@ class SharedAppCoordinator: ObservableObject {
         }
 
         let analysis = photographerJobViewModel.preliminaryAnalysis
-        // Safety gates may only count destinations proven to be on distinct
-        // physical storage; unresolved identity must not inflate the count.
-        let independentDestinationCount = destinationIndependence.provenIndependentCopyCount
-        photographerReportFinalizer = { [weak photographerJobViewModel, jobID, cardID, analysis, independentDestinationCount] results in
+        // Safety gates count distinct resolved storage groups only. Unresolved
+        // identity must not inflate the count, and a resolved group is not
+        // proof of a physically separate device.
+        let independentDestinationCount = destinationIndependence.resolvedIdentityCopyCount
+        photographerReportFinalizer = { [weak self, weak photographerJobViewModel, jobID, cardID, analysis, independentDestinationCount] results, provenSkippedSourcePaths in
             guard let photographerJobViewModel, let analysis,
                   let state = photographerJobViewModel.projectCardState(jobID: jobID, cardID: cardID),
                   state == .copying || state == .verifying else {
                 throw PhotographerReportError.cardNotReady
             }
-            return try photographerJobViewModel.completeIngest(
-                jobID: jobID,
-                cardID: cardID,
-                analysis: analysis,
-                results: results,
-                independentDestinationCount: independentDestinationCount
-            )
+            // Fail closed if the coordinator is gone: never assume a clean lineage.
+            let priorSourceFault = self?.activeRunLineagePreventsSafeClaim ?? true
+            let prepared = try photographerJobViewModel.completeIngest(
+                jobID: jobID, cardID: cardID, analysis: analysis, results: results,
+                independentDestinationCount: independentDestinationCount,
+                priorSourceFault: priorSourceFault, provenSkippedSourcePaths: provenSkippedSourcePaths,
+                persist: false)
+            guard let card = prepared.context?.job.cardIngests.first(where: { $0.id == cardID }) else {
+                throw PhotographerReportError.cardNotReady
+            }
+            let snapshot = try JSONEncoder().encode(card)
+            self?.pendingProjectCardSnapshot = snapshot
+            self?.pendingProjectFinalization = { [weak photographerJobViewModel] in
+                guard let photographerJobViewModel else { throw PhotographerReportError.cardNotReady }
+                try photographerJobViewModel.commitPreparedIngest(prepared)
+            }
+            return prepared
         }
         activeProjectCardID = cardID
         // The job's folder recipe applies to this run only; the saved label
@@ -3092,10 +3502,10 @@ class SharedAppCoordinator: ObservableObject {
         guard let recordID else {
             // A natural finish can win the race before cancellation observes
             // the active record. In that case there is no running record left.
-            if !transferJournal.records.contains(where: { $0.state == .running }) { return }
+            if !transferJournal.hasStoredRunningRecord { return }
             throw CancellationSettlementError.journalRecordMissing
         }
-        guard let record = transferJournal.records.first(where: { $0.id == recordID }) else {
+        guard let record = transferJournal.storedRecord(id: recordID) else {
             throw CancellationSettlementError.journalRecordMissing
         }
         guard record.state != .running else {
@@ -3194,7 +3604,19 @@ class SharedAppCoordinator: ObservableObject {
     
     /// The camera card iPad shows next to the source. The label itself comes
     /// from `cameraLabels`, the same memory-aware path as the Mac.
-    private func detectCameraFromSource(_ url: URL?) async {
+    /// Only the newest detection may publish. Comparing the URL alone is
+    /// not enough: choosing A, then B, then A again would let the first A
+    /// scan publish over the later one and clear the in-progress flag early.
+    private func startCameraDetection(for url: URL?) {
+        cameraDetectionTask?.cancel()
+        cameraDetectionGeneration += 1
+        let generation = cameraDetectionGeneration
+        cameraDetectionTask = Task { @MainActor [weak self] in
+            await self?.detectCameraFromSource(url, generation: generation)
+        }
+    }
+
+    private func detectCameraFromSource(_ url: URL?, generation: Int) async {
         guard let url else {
             detectedCamera = nil
             cameraDetectionInProgress = false
@@ -3205,8 +3627,7 @@ class SharedAppCoordinator: ObservableObject {
 
         let result = await platformManager.cameraDetection.detectCamera(from: url)
 
-        // A newer source may have been chosen while detection ran.
-        guard sourceURL == url else { return }
+        guard generation == cameraDetectionGeneration, sourceURL == url else { return }
         detectedCamera = result.cameraCard
         cameraDetectionInProgress = false
     }
@@ -3410,7 +3831,7 @@ class SharedAppCoordinator: ObservableObject {
               record.state != .queued, record.state != .running else {
             throw CompletionExportError.noFinishedTransfer
         }
-        return try TransferHistoryDocument(record: record, asCSV: asCSV)
+        return try TransferHistoryDocument(record: record, history: transferJournal.records, asCSV: asCSV)
     }
     
     // MARK: - Mode Management
@@ -3724,5 +4145,26 @@ extension OperationReadinessAssessment {
             blockingIssues: readiness.blockers,
             isAnalysing: readiness.status == .analysing
         )
+    }
+}
+
+extension SharedAppCoordinator: RemoteSurface {
+    /// The Setup screen's prepared selection, so a remote choice gets the
+    /// same staged check, policy, project lock and worker. Discovery
+    /// bookkeeping is a platform view's concern and is not repeated here.
+    private var remoteLocationSelection: SetupLocationSelection {
+        SetupLocationSelection(
+            coordinator: self,
+            addBackup: { [weak self] in self?.addDestination($0) },
+            removeBackup: { [weak self] in self?.removeDestinationFolder($0) }
+        )
+    }
+
+    func chooseSourcePrepared(_ url: URL, worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
+        try await remoteLocationSelection.chooseSourcePrepared(url, worker: worker, jobKey: jobKey)
+    }
+
+    func addBackupsPrepared(_ urls: [URL], worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
+        try await remoteLocationSelection.addBackupsPrepared(urls, worker: worker, jobKey: jobKey)
     }
 }

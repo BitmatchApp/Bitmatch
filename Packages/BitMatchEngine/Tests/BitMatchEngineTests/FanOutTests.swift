@@ -8,6 +8,48 @@ import Darwin
 @testable import BitMatchEngine
 
 struct FanOutTests {
+    /// The capability words decide hard-link support only when the volume
+    /// marks the bit valid; a local APFS folder answers yes and the reply
+    /// struct parses on this machine.
+    @Test func hardLinkSupportReadsTheFormatCapabilityWordsAndAPFSAnswersYes() throws {
+        let bit = UInt32(VOL_CAP_FMT_HARDLINKS)
+        #expect(PinnedDestinationDirectory.hardLinkSupport(validFormatBits: bit, formatCapabilities: bit) == true)
+        #expect(PinnedDestinationDirectory.hardLinkSupport(validFormatBits: bit, formatCapabilities: 0) == false)
+        #expect(PinnedDestinationDirectory.hardLinkSupport(validFormatBits: 0, formatCapabilities: bit) == nil,
+                "a volume that does not mark the bit valid has not answered")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bitmatch-hardlink-cap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fd = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        #expect(fd >= 0)
+        defer { _ = Darwin.close(fd) }
+        #expect(PinnedDestinationDirectory.hardLinkSupport(directoryFD: fd) == true)
+        #expect(PinnedDestinationDirectory.hardLinkSupport(directoryFD: -1) == nil)
+        #expect(try PinnedDestinationDirectory.fileSystemType(directoryFD: fd) == "apfs")
+    }
+
+    /// FAT always publishes directly. SMB does only when the volume itself
+    /// says it cannot hard link: an unknown answer or a "yes" keeps the link
+    /// path. Any other filesystem links, whatever it says, unless forced.
+    @Test func directPublicationDecisionTable() {
+        let decide = PinnedDestinationDirectory.publishesDirectly
+        for answer: Bool? in [true, false, nil] {
+            #expect(decide("exfat", answer, false), "exfat \(String(describing: answer))")
+            #expect(decide("apfs", answer, true), "forced \(String(describing: answer))")
+            #expect(decide("smbfs", answer, true), "forced smbfs \(String(describing: answer))")
+        }
+        #expect(decide("smbfs", false, false))
+        #expect(!decide("smbfs", nil, false))
+        #expect(!decide("smbfs", true, false))
+        #expect(!decide("apfs", false, false))
+        #expect(!decide("apfs", nil, false))
+        // iOS reports an external FAT or exFAT drive as "lifs". It is
+        // measured like SMB: direct only on an explicit "cannot hard link".
+        #expect(decide("lifs", false, false))
+        #expect(!decide("lifs", nil, false))
+        #expect(!decide("lifs", true, false))
+    }
+
     @Test
     func copyStageStartsBeforeFirstLargeFileFinishes() async throws {
         try await FileOperationsTestLock.shared.run {
@@ -263,7 +305,7 @@ struct FanOutTests {
                 let verdict = fixture.verdict(for: operation, settings: settings)
                 #expect(!verdict.success)
                 #expect(verdict.message.contains(fixture.destinations[1].lastPathComponent))
-                #expect(verdict.message.contains("1 file has no result"))
+                #expect(verdict.message.contains("1 file not verified"))
             }
             #else
             #expect(true)
@@ -325,7 +367,7 @@ struct FanOutTests {
                 #expect(!verdict.success)
                 #expect(!verdict.copiedNotVerified)
                 #expect(verdict.message.contains(fixture.destinations[1].lastPathComponent))
-                #expect(verdict.message.contains("1 file has no result"))
+                #expect(verdict.message.contains(mode == .quick ? ": 1 file failed" : ": 1 file not verified"), "\(verdict.message)")
             }
             #else
             #expect(true)
@@ -400,6 +442,7 @@ struct FanOutTests {
             let failed = operation.results.filter { !$0.success }
             #expect(failed.count == 24)
             #expect(failed.allSatisfy { ($0.error as? NSError)?.code == Int(ENOSPC) })
+            #expect(failed.allSatisfy { $0.failureReason == ResultFailureReason.outOfSpace.rawValue })
             #expect(failed.contains { ($0.error as? NSError)?.localizedDescription.contains("paused for the rest of this attempt") == true })
             // Attempts on the full destination are bounded by the worker
             // count (each worker can be mid-file when the pause lands),
@@ -447,6 +490,69 @@ struct FanOutTests {
             let marked = try Data(contentsOf: root.appendingPathComponent("clip.bin.bitmatch-failed"))
             #expect(marked != original)
             #expect(fixture.verdict(for: operation, settings: settings).success)
+        }
+    }
+
+    @Test func recopyRetainsSourceInstabilityReason() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "recopy-source-unstable")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x33, count: 4096), to: "clip.bin")
+            let reads = Mutex(0)
+            let hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, data in
+                let first = reads.withLock { count in
+                    count += 1
+                    return count == 1
+                }
+                if first {
+                    var corrupted = data
+                    if !corrupted.isEmpty { corrupted[corrupted.startIndex] ^= 0xff }
+                    return corrupted
+                }
+                throw NSError(domain: "fixture", code: 1,
+                    userInfo: [ResultFailureReason.userInfoKey: ResultFailureReason.sourceUnstable.rawValue])
+            })
+            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations,
+                verificationMode: .thorough, settings: CameraLabelSettings(),
+                progressCallback: { _ in }, onFileResult: nil)
+            let failed = try #require(operation.results.first { $0.recopyOutcome == "stillFailed" })
+            #expect(!failed.success)
+            #expect(failed.failureReason == ResultFailureReason.sourceUnstable.rawValue)
+            #expect(failed.verificationResult == nil)
+        }
+    }
+
+    @Test func sourceOpenFailureIsSeparateFromBackupFailure() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "source-open-failure")
+            defer { fixture.cleanup() }
+            try fixture.write(Data("original".utf8), to: "clip.bin")
+            let hooks = DestinationWriter.FanOutHooks(beforeSourceOpen: { _ in
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+            })
+            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations,
+                verificationMode: .standard, settings: CameraLabelSettings(),
+                progressCallback: { _ in }, onFileResult: nil)
+            #expect(!operation.results.isEmpty)
+            #expect(operation.results.allSatisfy { !$0.success && $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue })
+            #expect(!fixture.verdict(for: operation, settings: CameraLabelSettings()).success)
+        }
+    }
+
+    @Test func cancellationAtSourceOpenIsNotAReadFailure() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "source-open-cancel")
+            defer { fixture.cleanup() }
+            try fixture.write(Data("original".utf8), to: "clip.bin")
+            let hooks = DestinationWriter.FanOutHooks(beforeSourceOpen: { _ in throw CancellationError() })
+            await #expect(throws: CancellationError.self) {
+                _ = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                    sourceURL: fixture.source, destinationURLs: fixture.destinations,
+                    verificationMode: .standard, settings: CameraLabelSettings(),
+                    progressCallback: { _ in }, onFileResult: nil)
+            }
         }
     }
 
@@ -551,7 +657,7 @@ struct FanOutTests {
             #expect(!verdict.success)
             #expect(!verdict.copiedNotVerified)
             #expect(verdict.message.contains(fixture.destinations[1].lastPathComponent))
-            #expect(verdict.message.contains("1 file has no result"))
+            #expect(verdict.message.contains("1 file not verified"))
             #else
             #expect(true)
             #endif

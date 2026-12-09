@@ -242,7 +242,7 @@ private struct RecentTransfersSection: View {
                         .accessibilityLabel("Show all transfers")
                 }
                 ForEach(records) { record in
-                    TransferRecordRow(record: record) { EmptyView() }
+                    TransferRecordRow(record: record, history: journal.records) { EmptyView() }
                 }
             }
             .padding(12)
@@ -309,6 +309,8 @@ struct SettingsSheetView: View {
                 Section("File handling") {
                     AppleDoubleSelectionView(review: coordinator.appleDoubleSelection)
                         .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
+                    FinderViewFilesSettingView(settings: generalSettings)
+                        .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
                 }
 
                 TransferSettingsSection(coordinator: coordinator)
@@ -367,6 +369,8 @@ struct SettingsSheetView: View {
                     }
                 }
 
+                TransferWorkersSection(settings: generalSettings)
+
                 Section("Handoff record") {
                     Toggle("ASC MHL handoff record", isOn: $coordinator.generateASCMHL)
                         .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: coordinator.verificationMode))
@@ -422,7 +426,7 @@ struct SettingsSheetView: View {
                         set: { UserDefaults.standard.set($0, forKey: "PreventAutoLockDuringTransfer") }
                     ))
                     Toggle("Dim Screen While Awake", isOn: Binding(
-                        get: { (UserDefaults.standard.object(forKey: "DimScreenWhileAwake") as? Bool) ?? true },
+                        get: { (UserDefaults.standard.object(forKey: "DimScreenWhileAwake") as? Bool) ?? false },
                         set: { UserDefaults.standard.set($0, forKey: "DimScreenWhileAwake") }
                     ))
                 }

@@ -51,7 +51,7 @@ enum PhotographerEventType: String, Codable, CaseIterable, Sendable {
     case commercial = "Commercial"
 }
 
-enum FolderLayerKind: String, Codable, CaseIterable, Sendable {
+enum FolderLayerKind: String, Codable, CaseIterable, Hashable, Sendable {
     case dateAndJob
     case originals
     case photographer
@@ -166,6 +166,17 @@ struct CardIngest: Identifiable, Codable, Equatable, Sendable {
     var totalBytes: Int64
     var verifiedDestinationCount: Int
     var remoteBackupSummaries: [UUID: RemoteBackupCardSummary]
+    /// Source paths of the skipped Finder view files the run proved, set only
+    /// with `.locallySafe`. They are on the card (`fileCount`) but on no
+    /// backup, so they are never part of the card's artifacts. Nil when none.
+    var skippedFinderMetadataPaths: [String]? = nil
+    /// Of `skippedFinderMetadataPaths`, how many the setup analysis counted
+    /// in `fileCount`. A `.DS_Store` Finder wrote after the analysis is
+    /// skipped but was never counted. Set with the paths; nil when none were
+    /// skipped and for cards saved before this field (all counted).
+    var countedSkippedFinderMetadataCount: Int? = nil
+    /// Nil denotes cards saved before History settlement tracking was added.
+    var historySettled: Bool? = nil
 
     init(
         id: UUID,
@@ -196,6 +207,7 @@ struct CardIngest: Identifiable, Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, provenance, sourceDisplayName, renderedRelativePath, localState
         case startedAt, locallySafeAt, fileCount, totalBytes, verifiedDestinationCount, remoteBackupSummaries
+        case skippedFinderMetadataPaths, countedSkippedFinderMetadataCount, historySettled
     }
 
     init(from decoder: Decoder) throws {
@@ -211,6 +223,9 @@ struct CardIngest: Identifiable, Codable, Equatable, Sendable {
         totalBytes = try values.decode(Int64.self, forKey: .totalBytes)
         verifiedDestinationCount = try values.decodeIfPresent(Int.self, forKey: .verifiedDestinationCount) ?? 0
         remoteBackupSummaries = try values.decodeIfPresent([UUID: RemoteBackupCardSummary].self, forKey: .remoteBackupSummaries) ?? [:]
+        skippedFinderMetadataPaths = try values.decodeIfPresent([String].self, forKey: .skippedFinderMetadataPaths)
+        countedSkippedFinderMetadataCount = try values.decodeIfPresent(Int.self, forKey: .countedSkippedFinderMetadataCount)
+        historySettled = try values.decodeIfPresent(Bool.self, forKey: .historySettled)
     }
 }
 
@@ -310,6 +325,9 @@ struct PhotographerReportContext: Codable, Equatable, Sendable {
     /// Caps verified destinations when several folders share one physical
     /// drive. Nil preserves records and call sites from older versions.
     var independentDestinationCount: Int? = nil
+    /// An earlier attempt at this card could not read it, or failed without
+    /// saying why. This run's backups may verify; the card is not safe.
+    var priorSourceFault: Bool = false
 }
 
 enum PhotographerReportError: Error, Equatable {
@@ -384,6 +402,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
 
     var isLocallySafe: Bool {
         card.localState == .locallySafe
+            && card.historySettled != false
             && locallySafeAt != nil
             && card.locallySafeAt != nil
             && !(card.provenance.confirmedFingerprint ?? "").isEmpty
@@ -437,7 +456,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
     private static func fullyBackedUpAt(for card: CardIngest, requiredLocalCopyCount: Int) -> Date? {
         // Remote evidence survives a stale/failed local attempt for audit, but
         // cannot promote that attempt to a whole-card backed-up claim.
-        guard card.localState == .locallySafe, card.locallySafeAt != nil,
+        guard card.localState == .locallySafe, card.historySettled != false, card.locallySafeAt != nil,
               nonblank(card.provenance.confirmedFingerprint) != nil,
               requiredLocalCopyCount > 0,
               card.verifiedDestinationCount >= requiredLocalCopyCount else { return nil }
@@ -463,31 +482,44 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
     static func finalizedCard(
         context: PhotographerReportContext,
         results: [ResultRow],
-        finishedAt: Date?
+        finishedAt: Date?,
+        provenSkippedSourcePaths: Set<String> = []
     ) throws -> FinalizedCard {
         return try finalizedCard(
             context: context,
             results: results,
             finishedAt: finishedAt,
-            confirmedFingerprint: PhotographerCardAnalyzer.confirmedFingerprint
+            confirmedFingerprint: PhotographerCardAnalyzer.confirmedFingerprint,
+            provenSkippedSourcePaths: provenSkippedSourcePaths
         )
     }
 
+    /// `provenSkippedSourcePaths` are the skipped Finder view files the
+    /// executor proved with `TransferCompletion.finderMetadataSkipsProven`
+    /// for this run (empty when they are not proven). Only those rows leave
+    /// the card's expected files; any other skipped row is unverified, so
+    /// the card stays unsafe.
     static func finalizedCard(
         context: PhotographerReportContext,
         results: [ResultRow],
         finishedAt: Date?,
-        confirmedFingerprint: ([ResultRow]) throws -> String
+        confirmedFingerprint: ([ResultRow]) throws -> String,
+        provenSkippedSourcePaths: Set<String> = []
     ) throws -> FinalizedCard {
         guard var card = context.job.cardIngests.first(where: { $0.id == context.cardIngestID }) else {
             throw PhotographerReportError.cardNotFound
         }
+        let (copiedRows, skipped) = withoutSkippedRows(results, provenSkippedSourcePaths)
 
-        if let evidence = finalEvidence(context: context, card: card, results: results) {
+        if let evidence = finalEvidence(context: context, card: card, results: copiedRows,
+                                        excludingSourcePaths: skipped) {
             card.localState = .locallySafe
             card.locallySafeAt = card.locallySafeAt ?? finishedAt ?? context.job.updatedAt
             card.provenance.confirmedFingerprint = try confirmedFingerprint(evidence.canonicalRows)
             card.verifiedDestinationCount = evidence.destinationCount
+            card.skippedFinderMetadataPaths = skipped.isEmpty ? nil : skipped.sorted()
+            card.countedSkippedFinderMetadataCount = skipped.isEmpty ? nil
+                : skipped.intersection(context.analysis.sourcePaths).count
             return FinalizedCard(
                 card: card,
                 verifiedDestinationCount: evidence.destinationCount
@@ -504,8 +536,15 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         guard let card = context.job.cardIngests.first(where: { $0.id == context.cardIngestID }) else {
             throw PhotographerReportError.cardNotFound
         }
-        let evidence = finalEvidence(context: context, card: card, results: results)
-        guard card.localState == .locallySafe,
+        // Only the skips the card recorded when it was finalized locally safe
+        // (which required them to be proven); the evidence and fingerprint
+        // below must still match exactly.
+        let skippedPaths = card.localState == .locallySafe
+            ? Set(card.skippedFinderMetadataPaths ?? []) : []
+        let (copiedRows, skipped) = withoutSkippedRows(results, skippedPaths)
+        let evidence = finalEvidence(context: context, card: card, results: copiedRows,
+                                     excludingSourcePaths: skipped)
+        guard card.localState == .locallySafe, card.historySettled != false,
               card.locallySafeAt != nil,
               let fingerprint = nonblank(card.provenance.confirmedFingerprint),
               let evidence,
@@ -519,12 +558,26 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         )
     }
 
+    /// The rows left once the given skipped Finder view files are set aside,
+    /// and the paths actually set aside. A skipped row outside `proven`
+    /// stays in, where it fails the all-verified check.
+    private static func withoutSkippedRows(
+        _ results: [ResultRow], _ proven: Set<String>
+    ) -> (rows: [ResultRow], skipped: Set<String>) {
+        guard !proven.isEmpty else { return (results, []) }
+        let setAside = results.filter { $0.isSkippedFinderMetadata && proven.contains($0.path) }
+        return (results.filter { !($0.isSkippedFinderMetadata && proven.contains($0.path)) },
+                Set(setAside.map(\.path)))
+    }
+
     private static func unsafeFinalizedCard(_ card: CardIngest) -> FinalizedCard {
         var card = card
         card.localState = .issues
         card.locallySafeAt = nil
         card.provenance.confirmedFingerprint = nil
         card.verifiedDestinationCount = 0
+        card.skippedFinderMetadataPaths = nil
+        card.countedSkippedFinderMetadataCount = nil
         return FinalizedCard(card: card, verifiedDestinationCount: 0)
     }
 
@@ -534,9 +587,11 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
     static func allowsQueueContinuationForExpectedExclusions(
         context: PhotographerReportContext,
         results: [ResultRow],
-        excludedSourcePaths: Set<String>
+        excludedSourcePaths: Set<String>,
+        provenSkippedSourcePaths: Set<String> = []
     ) -> Bool {
-        guard !excludedSourcePaths.isEmpty,
+        let (results, skipped) = withoutSkippedRows(results, provenSkippedSourcePaths)
+        guard !excludedSourcePaths.isEmpty, skipped.isDisjoint(with: excludedSourcePaths),
               let card = context.job.cardIngests.first(where: { $0.id == context.cardIngestID }),
               card.localState == .copying || card.localState == .verifying,
               context.job.requiredLocalCopyCount > 0,
@@ -556,7 +611,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         guard !selectedRows.isEmpty, selectedRows.allSatisfy(\.isVerifiedStatus) else { return false }
         return finalEvidence(
             context: context, card: card, results: selectedRows,
-            excludingSourcePaths: excludedSourcePaths
+            excludingSourcePaths: excludedSourcePaths.union(skipped)
         ) != nil
     }
 
@@ -590,6 +645,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
             && originalPaths.count == card.fileCount
             && identifiedRows.count == results.count
             && independentCount >= context.job.requiredLocalCopyCount
+            && !context.priorSourceFault
             && groups.values.allSatisfy { rows in
                 rows.count == expectedPaths.count
                     && Set(rows.map(\.path)) == expectedSet

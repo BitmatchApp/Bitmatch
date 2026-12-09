@@ -16,6 +16,7 @@ struct TransferLibraryView: View {
     @State private var showDiagnostics = false
     @State private var diagnosticsDocument: TransferDiagnosticsDocument?
     @State private var reauthorizeRecord: LocalTransferRecord?
+    @State private var reportsToMarkHandled: LocalTransferRecord?
     @State private var exportType = UTType.json
     @State private var expandedIDs: Set<UUID> = []
     @StateObject private var historySearch = TransferHistorySearchModel()
@@ -65,6 +66,7 @@ struct TransferLibraryView: View {
         return listContent(matches: matches, historyCount: counts.history)
             #if os(macOS)
             .navigationTitle("History")
+            .toolbar { toolbarContent }
             #else
             .navigationTitle("History")
             .navigationBarTitleDisplayMode(.inline)
@@ -73,7 +75,10 @@ struct TransferLibraryView: View {
             // Search only makes sense once History has something to search,
             // and it never grabs focus on its own — `.searchable` never autofocuses.
             .modifier(OptionalSearchable(isActive: counts.history > 0, text: searchBinding))
-            .onAppear { historySearch.resume(records: journal.records, query: search) }
+            .onAppear {
+                historySearch.resume(records: journal.records, query: search)
+                journal.historyAppeared()
+            }
             .onReceive(journal.$records) { records in
                 historySearch.replaceRecords(records)
             }
@@ -81,6 +86,29 @@ struct TransferLibraryView: View {
                 pdfTask?.cancel()
                 retryTask?.cancel()
                 historySearch.cancel()
+            }
+            .alert("Mark reports as handled?", isPresented: Binding(
+                get: { reportsToMarkHandled != nil },
+                set: { if !$0 { reportsToMarkHandled = nil } }
+            ), presenting: reportsToMarkHandled) { record in
+                Button("Mark reports as handled", role: .destructive) {
+                    reportsToMarkHandled = nil
+                    Task {
+                        do {
+                            try await journal.markReportsHandled(id: record.id, displayedPaths: record.pendingWithdrawalPaths ?? [], displayedRevision: record.revision)
+                        } catch LocalTransferJournal.ReportHandlingError.changed {
+                            if let current = journal.records.first(where: { $0.id == record.id }), !(current.pendingWithdrawalPaths ?? []).isEmpty {
+                                try? await Task.sleep(for: .milliseconds(300))
+                                reportsToMarkHandled = journal.records.first(where: { $0.id == current.id && !($0.pendingWithdrawalPaths ?? []).isEmpty })
+                            } else {
+                                errorMessage = LocalTransferJournal.ReportHandlingError.changed.localizedDescription
+                            }
+                        } catch { errorMessage = error.localizedDescription }
+                    }
+                }
+                Button("Cancel", role: .cancel) { reportsToMarkHandled = nil }
+            } message: { record in
+                Text("These files may still read safe:\n" + (record.pendingWithdrawalPaths ?? []).joined(separator: "\n"))
             }
             .sheet(item: $reauthorizeRecord) { record in
                 ReauthorizeLocationsView(coordinator: coordinator, journal: journal, recordID: record.id)
@@ -141,20 +169,21 @@ struct TransferLibraryView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                Button {
-                    do {
-                        diagnosticsDocument = TransferDiagnosticsDocument(data: try TransferDiagnosticStore.shared.exportData())
-                        showDiagnostics = true
-                    } catch { errorMessage = "Diagnostics could not be exported. \(error.localizedDescription)" }
-                } label: {
+                Button { exportDiagnostics() } label: {
                     Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.primary)
-                Text("Recent transfer phases and errors, plus Apple crash/hang summaries if enabled in Settings and available. No footage names or paths. Nothing is sent automatically.")
+                #if os(macOS)
+                Text("Diagnostics stay on this Mac until you export them.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                #else
+                Text("Diagnostics stay on this device until you export them.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -177,26 +206,41 @@ struct TransferLibraryView: View {
         )
     }
 
-    #if os(iOS)
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        // On Mac the shell already provides Back; History adds only Export.
+        #if os(iOS)
         if let onBack {
             ToolbarItem(placement: .navigation) {
                 Button(action: onBack) { Label("Back", systemImage: "chevron.left") }
                     .accessibilityHint("Returns to the transfer screen")
             }
         }
+        #endif
+        ToolbarItem(placement: .primaryAction) {
+            Button { exportDiagnostics() } label: {
+                Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
+            }
+            .accessibilityHint("Exports diagnostics as a file; nothing is sent automatically")
+        }
     }
-    #endif
+
+    private func exportDiagnostics() {
+        do {
+            diagnosticsDocument = TransferDiagnosticsDocument(data: try TransferDiagnosticStore.shared.exportData())
+            showDiagnostics = true
+        } catch { errorMessage = "Diagnostics could not be exported. \(error.localizedDescription)" }
+    }
 
     private func rowView(_ record: LocalTransferRecord, clipLine: String?) -> some View {
         let actions = TransferLibraryPresentation.actions(for: record)
         return DisclosureGroup(isExpanded: expandedBinding(record.id)) {
             if expandedIDs.contains(record.id) {
                 detailsView(record, actions: actions)
+                    .onAppear { journal.retryPendingReportWithdrawalsFromView(id: record.id) }
             }
         } label: {
-            TransferRecordRow(record: record, clipMatchLine: clipLine) {
+            TransferRecordRow(record: record, history: journal.records, clipMatchLine: clipLine) {
                 Menu {
                     menuItems(record, actions: actions)
                 } label: {
@@ -209,6 +253,7 @@ struct TransferLibraryView: View {
                 .accessibilityLabel("More actions for \(record.title)")
             }
         }
+        .onAppear { journal.retryPendingReportWithdrawalsFromView(id: record.id) }
         .contextMenu { menuItems(record, actions: actions) }
         #if os(iOS)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -229,7 +274,10 @@ struct TransferLibraryView: View {
         Binding(
             get: { expandedIDs.contains(id) },
             set: { isExpanded in
-                if isExpanded { expandedIDs.insert(id) } else { expandedIDs.remove(id) }
+                if isExpanded {
+                    journal.retryPendingReportWithdrawalsFromView(id: id)
+                    expandedIDs.insert(id)
+                } else { expandedIDs.remove(id) }
             }
         )
     }
@@ -257,7 +305,7 @@ struct TransferLibraryView: View {
         }
         if actions.removeFromQueue {
             Divider()
-            Button("Move to Top") {
+            Button("Move to top") {
                 do { try coordinator.moveQueuedTransferToTop(record.id) }
                 catch { errorMessage = error.localizedDescription }
             }
@@ -270,18 +318,42 @@ struct TransferLibraryView: View {
 
     @ViewBuilder
     private func detailsView(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
-        let safetyState = TransferLibraryPresentation.safetyState(for: record)
-        let scope = VerificationScopeEvidence(selectedMode: record.verificationMode,
-            results: record.results, includeModePlan: record.plannedFileCounts != nil)
+        let safetyState = TransferLibraryPresentation.safetyState(for: record, in: journal.records)
+        let scope = VerificationScopeEvidence(record: record)
         VStack(alignment: .leading, spacing: 8) {
             Label(safetyState.title, systemImage: safetyState.symbol)
                 .font(.caption.weight(.semibold)).foregroundStyle(safetyState.tint.color)
-            Text("Saved attempt message: \(record.summary)")
+            Text("Saved attempt message: \(record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary)")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !(record.pendingWithdrawalPaths ?? []).isEmpty {
+                if let note = record.pendingWithdrawalNote {
+                    Text(note)
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if journal.reportHandlingAccessUnavailable(id: record.id) {
+                    Text("BitMatch could not look at the backup; try again when it is reachable.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if journal.canMarkReportsHandled(id: record.id) {
+                    Button("Mark reports as handled") { reportsToMarkHandled = record }
+                        .disabled(journal.withdrawalRetryIsInFlight(id: record.id))
+                        .modifier(TouchTarget())
+                    if journal.withdrawalRetryIsInFlight(id: record.id) {
+                        Text("Wait for the report withdrawal retry to finish.")
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             Text(scope.selectedModeLine).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text(scope.recordedResultsLine).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let exclusion = scope.exclusionLine {
                 Text(exclusion).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let skip = TransferCompletion.finderMetadataSkipSummary(results: record.results, skipsProven: TransferJournal.finderMetadataSkipsProven(record)) {
+                Text(skip).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let setting = scope.finderViewFilesSettingLine {
+                Text(setting).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if record.plannedFileCounts == nil {
                 Text("Original selected-file plan was not saved; these details describe recorded results only.")
@@ -328,7 +400,7 @@ struct TransferLibraryView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(record.results.prefix(100)) { row in
+            ForEach(TransferHistoryResultPresentation.previewRows(record.results, limit: 100)) { row in
                 VStack(alignment: .leading) {
                     Text(row.fileName)
                     Text("\(row.destination ?? "Destination"): \(TransferHistoryResultPresentation.statusText(for: row, mode: record.verificationMode))")
@@ -336,7 +408,7 @@ struct TransferLibraryView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            if record.results.count > 100 { Text("Showing the first 100 files. Export includes every result.") }
+            if record.results.count > 100 { Text("Showing 100 results, copied and failed files first. Export includes every result.") }
         }
         .font(.caption)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -349,7 +421,8 @@ struct TransferLibraryView: View {
         pdfTask = Task {
             defer { preparingPDF = false }
             do {
-                let work = Task.detached { try await ReportExporter.historyPDF(record: record, includeThumbnails: previews) }
+                let history = journal.records
+                let work = Task.detached { try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: previews) }
                 let data = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
                 try Task.checkCancellation()
                 exportDocument = TransferHistoryDocument(data: data)
@@ -362,7 +435,7 @@ struct TransferLibraryView: View {
 
     private func export(_ record: LocalTransferRecord, asCSV: Bool) {
         do {
-            exportDocument = try TransferHistoryDocument(record: record, asCSV: asCSV)
+            exportDocument = try TransferHistoryDocument(record: record, history: journal.records, asCSV: asCSV)
             exportType = asCSV ? .commaSeparatedText : .json
             showExport = true
         } catch { errorMessage = error.localizedDescription }
@@ -387,7 +460,7 @@ private struct OptionalSearchable: ViewModifier {
 
     func body(content: Content) -> some View {
         if isActive {
-            content.searchable(text: $text, prompt: "Search cards, clips, or destinations")
+            content.searchable(text: $text, prompt: "Search cards, clips, or backups")
         } else {
             content
         }
@@ -673,6 +746,9 @@ struct TransferRecoveryDetails: View {
                         if summary.unverified > 0 { Text("\(summary.unverified) copied, unverified") }
                         Text("\(summary.failed) failed · \(summary.pending.map(String.init) ?? "—") pending")
                         if summary.excluded > 0 { Text("\(summary.excluded) excluded") }
+                        if summary.skipped > 0 {
+                            Text("\(summary.skipped) Finder view \(summary.skipped == 1 ? "file" : "files") skipped")
+                        }
                     }
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)

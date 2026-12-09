@@ -9,6 +9,13 @@ typealias ProjectJSONReport = EnhancedJSONReport<PhotographerReportPayload>
 /// the photographer project details) and hands it to `EvidenceWriter`, which
 /// writes every file.
 enum ReportExporter {
+    /// Count selected result rows. Gate-failed skips also need the recorded
+    /// Start-time skip paths, which the caller must filter first.
+    static func countedFileCount(_ results: [ResultRow]) -> Int {
+        results.filter(\.isInSelectedPlan).count
+    }
+
+    @discardableResult
     static func export(mode: AppMode,
                        jobID: UUID,
                        started: Date,
@@ -19,7 +26,9 @@ enum ReportExporter {
                        fileCount: Int,
                        matchCount: Int,
                        prefs: ReportPrefs,
-                       workers: Int,
+                       workers: Int?,
+                       verifyWorkers: Int? = nil,
+                       verifyLanes: Int? = nil,
                        totalBytesProcessed: Int64,
                        copyDurationSeconds: TimeInterval? = nil,
                        verifyDurationSeconds: TimeInterval? = nil,
@@ -28,7 +37,19 @@ enum ReportExporter {
                        generateFullReport: Bool = true,
                        photographerContext: PhotographerReportContext? = nil,
                        verifiedSelection: VerifiedReportSelection? = nil,
-                       pdfNotes: String? = nil) async throws {
+                       pdfNotes: String? = nil,
+                       plannedRows: [ResultRow]? = nil,
+                       skipsProven: Bool = false,
+                       excludedFromFileCounts: Set<UUID> = [],
+                       replacing: [URL]? = nil,
+                       recordIntendedPaths: (@Sendable ([String]) throws -> Void)? = nil,
+                       recordIntendedFacts: (@Sendable ([ReportFileFact]) throws -> Void)? = nil,
+                       didRemoveStaging: (@Sendable (String) -> Void)? = nil,
+                       didRetainStaging: (@Sendable (String, String) -> Void)? = nil,
+                       validatePublication: (@Sendable () throws -> Void)? = nil,
+                       validateReplacement: (@Sendable (URL) throws -> Void)? = nil,
+                       beforePublish: (@Sendable (URL) throws -> Void)? = nil,
+                       beforeRestore: (@Sendable (URL) throws -> Void)? = nil) async throws -> [URL] {
 
         var reportPrefs = prefs
         let automaticNotes = ResultPresentation.automaticReportNotes(results)
@@ -42,7 +63,11 @@ enum ReportExporter {
         let method = verification.label
 
         let destinationPaths = destinationURLs.map { $0.path }
-        let issues = results.filter { !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble }
+        // Only proven Finder skips are omitted from the issue count.
+        let issues = results.filter {
+            !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble
+                && !($0.isSkippedFinderMetadata && skipsProven)
+        }
 
         // Calculate performance metrics
         let duration = finished.timeIntervalSince(started)
@@ -63,6 +88,8 @@ enum ReportExporter {
             matched: matchCount,
             issues: issues.count,
             workers: workers,
+            verifyWorkers: verifyWorkers,
+            verifyLanes: verifyLanes,
             appVersion: appVersion,
             osVersion: osVersion,
             client: prefs.clientName,
@@ -82,8 +109,12 @@ enum ReportExporter {
             safetyState: safetyState,
             verifiedSelection: verifiedSelection
         )
+        summary.finderSkipsProven = skipsProven
+        summary.excludedFromFileCounts = excludedFromFileCounts
         if mode == .copyAndVerify, let selectedMode = prefs.verificationMode {
-            summary.verificationScope = VerificationScopeEvidence(selectedMode: selectedMode, results: results)
+            summary.verificationScope = VerificationScopeEvidence(selectedMode: selectedMode, results: results,
+                                                                  skipFinderViewFiles: prefs.skipFinderViewFiles,
+                                                                  plannedRows: plannedRows)
         }
 
         // Raw CSV/JSON retain the full evidence notes. Only a proof matching
@@ -114,7 +145,7 @@ enum ReportExporter {
 
         try Task.checkCancellation()
         // Auto-save to reports folder
-        try await EvidenceWriter.write(kind: mode.evidenceKind,
+        return try await EvidenceWriter.write(kind: mode.evidenceKind,
                                        destinationURLs: destinationURLs,
                                        pdfData: pdfData,
                                        results: results,
@@ -131,21 +162,35 @@ enum ReportExporter {
                                        matchCount: matchCount,
                                        totalBytesProcessed: totalBytesProcessed,
                                        workers: workers,
+                                       verifyWorkers: verifyWorkers,
+                                       verifyLanes: verifyLanes,
                                        filesPerSecond: filesPerSecond,
                                        prefs: reportPrefs,
                                        generateFullReport: shouldGenerateFullReport,
                                        projectCSV: projectCSV,
                                        projectJSON: projectJSON,
-                                       safeToErase: safetyState == .safeToErase)
+                                       safeToErase: safetyState == .safeToErase,
+                                       verificationScope: summary.verificationScope,
+                                       skipsProven: skipsProven,
+                                       excludedFromFileCounts: excludedFromFileCounts,
+                                       replacing: replacing,
+                                       recordIntendedPaths: recordIntendedPaths,
+                                       recordIntendedFacts: recordIntendedFacts,
+                                       didRemoveStaging: didRemoveStaging,
+                                       didRetainStaging: didRetainStaging,
+                                       validatePublication: validatePublication,
+                                       validateReplacement: validateReplacement,
+                                       beforePublish: beforePublish,
+                                       beforeRestore: beforeRestore)
     }
 
     /// Re-renders saved evidence without touching the source or changing the journal verdict.
-    static func historyPDF(record: LocalTransferRecord, includeThumbnails: Bool) async throws -> Data {
+    static func historyPDF(record: LocalTransferRecord, history: [LocalTransferRecord], includeThumbnails: Bool) async throws -> Data {
         try Task.checkCancellation()
-        var accesses: [(LocalTransferResource, LocalTransferReadAccess)] = []
+        var accesses: [(URL, LocalTransferReadAccess)] = []
         if includeThumbnails {
-            for resource in record.destinations {
-                if let access = try? resource.beginReadAccess() { accesses.append((resource, access)) }
+            for (resource, runRoot) in zip(record.destinations, record.resultDestinationURLs) {
+                if let access = try? resource.beginReadAccess() { accesses.append((runRoot, access)) }
             }
         }
         defer { accesses.forEach { $0.1.release() } }
@@ -153,8 +198,8 @@ enum ReportExporter {
             var path: String?
             if let oldPath = row.destinationPath {
                 let comparable = ResultPathMatch.comparablePath(oldPath)
-                for (resource, access) in accesses {
-                    let original = ResultPathMatch.comparablePath(resource.url.path)
+                for (runRoot, access) in accesses {
+                    let original = ResultPathMatch.comparablePath(runRoot.path)
                     if comparable.hasPrefix(original + "/") {
                         path = access.url.appendingPathComponent(String(comparable.dropFirst(original.count + 1))).path
                         break
@@ -165,24 +210,35 @@ enum ReportExporter {
                 destination: row.destination, destinationPath: path, clipIntegrity: row.clipIntegrity, wasReused: row.wasReused)
         }
         let thumbnails = try await ReportThumbnailService.collect(results: previewRows, enabled: includeThumbnails)
-        let recordedBytes = record.results.filter(\.isSuccessStatus).reduce(into: Int64(0)) { bytes, row in
+        let plannedRows = TransferJournal.plannedRows(record)
+        let recordedBytes = plannedRows.filter(\.isSuccessStatus).reduce(into: Int64(0)) { bytes, row in
             let sum = bytes.addingReportingOverflow(max(0, row.size)); bytes = sum.overflow ? Int64.max : sum.partialValue
         }
-        let files = Set(record.results.map(\.path)).count
+        let selectedIDs = Set(plannedRows.map(\.id))
+        let excludedIDs = Set(record.results.filter { !selectedIDs.contains($0.id) }.map(\.id))
+        let files = Set(plannedRows.map(\.path)).count
         let start = record.startedAt ?? record.createdAt
         let finish = record.endedAt ?? start
-        let safetyState = TransferLibraryPresentation.safetyState(for: record)
+        let safetyState = TransferLibraryPresentation.safetyState(for: record, in: history)
         // The saved summary may say "verified" even when the saved rows or
         // selected-file plan do not support that verdict. Keep it in the
         // History record/CSV/JSON, but omit it from unsafe regenerated PDFs.
+        // The saved verdict's own words for unproven skips, never re-derived,
+        // whether or not a skipped row is left.
+        let skipMismatch = record.summary.contains(TransferCompletion.finderMetadataSkipMismatch)
         let notes = [EvidenceWriter.normalizedNotes(record.reportSettings.notes),
             safetyState == .safeToErase ? record.summary : nil,
+            skipMismatch ? TransferCompletion.finderMetadataSkipMismatch + "." : nil,
             "Regenerated from saved history. No new verification was performed. Recorded results only.",
             record.startedAt == nil || record.endedAt == nil ? "Some original transfer timing is unavailable." : nil].compactMap { $0 }.joined(separator: "\n")
+        let skipsProven = TransferJournal.finderMetadataSkipsProven(record)
         var summary = ReportSummary(jobID: record.id, started: start, finished: finish, mode: .copyAndVerify,
-            source: record.source.url.path, destinations: record.destinations.map { $0.url.path }, totalFiles: files,
+            source: (record.runSourceURL ?? record.source.url).path, destinations: record.resultDestinationURLs.map(\.path), totalFiles: files,
             matched: record.results.filter(\.isVerifiedStatus).count,
-            issues: record.results.filter { !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble }.count,
+            issues: record.results.filter {
+                !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble
+                    && !($0.isSkippedFinderMetadata && skipsProven)
+            }.count,
             workers: nil, appVersion: "", osVersion: "",
             client: record.reportSettings.clientName, production: record.reportSettings.production, company: record.reportSettings.company,
             verificationMethod: record.verificationMode.rawValue, verificationMode: record.verificationMode,
@@ -192,8 +248,9 @@ enum ReportExporter {
             safetyState: safetyState,
             hasRecordedTiming: record.startedAt != nil && record.endedAt != nil,
             verifiedSelection: VerifiedReportSelection.saved(record))
-        summary.verificationScope = VerificationScopeEvidence(selectedMode: record.verificationMode,
-            results: record.results, includeModePlan: record.plannedFileCounts != nil)
+        summary.finderSkipsProven = skipsProven
+        summary.excludedFromFileCounts = excludedIDs
+        summary.verificationScope = VerificationScopeEvidence(record: record)
         if record.plannedFileCounts == nil {
             summary.verificationScopeNote = "Original selected-file plan was not saved; this export describes recorded results only."
         } else if TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false {
@@ -270,7 +327,9 @@ enum ReportExporter {
         copyDurationSeconds: TimeInterval? = nil,
         verifyDurationSeconds: TimeInterval? = nil,
         performanceTelemetry: TransferPerformanceTelemetry? = nil,
-        workers: Int,
+        workers: Int?,
+        verifyWorkers: Int? = nil,
+        verifyLanes: Int? = nil,
         prefs: ReportPrefs,
         photographerContext: PhotographerReportContext?
     ) throws -> ProjectJSONReport {
@@ -290,6 +349,8 @@ enum ReportExporter {
             verifyDurationSeconds: verifyDurationSeconds,
             performanceTelemetry: performanceTelemetry,
             workers: workers,
+            verifyWorkers: verifyWorkers,
+            verifyLanes: verifyLanes,
             prefs: prefs,
             project: try photographerContext.map {
                 try PhotographerReportPayload.make(context: $0, results: results, finishedAt: finished)

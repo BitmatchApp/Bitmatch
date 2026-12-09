@@ -12,7 +12,7 @@ extension TransferProgressPresentation {
             progress: coordinator.progress,
             ioProgress: coordinator.liveProgress.ioProgress,
             minimumRateUptime: coordinator.liveProgress.rateFloorUptime,
-            sourceName: coordinator.presentedSourceURL?.lastPathComponent,
+            sourceName: coordinator.presentedSourceURL.map(VolumeRoute.cardName(for:)),
             destinations: coordinator.presentedDestinationURLs,
             destinationNames: coordinator.presentedDestinationNames,
             speed: smoothing.formattedAverageDataRate,
@@ -45,7 +45,7 @@ extension TransferOutcomePresentation {
         let record = coordinator.outcomeRecord
         let rows = record?.results ?? coordinator.results
         let recordedIssueCount = rows.filter {
-            !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble
+            !$0.isSuccessStatus && !$0.isOmittedBySelection
         }.count
         let duration: TimeInterval? = record.flatMap { record in
             guard let started = record.startedAt, let ended = record.endedAt else { return nil }
@@ -56,16 +56,26 @@ extension TransferOutcomePresentation {
             && coordinator.transferJournal.persistenceError != nil
             && !coordinator.isOperationInProgress
             && coordinator.operationState == .failed
+        let history = coordinator.transferJournal.records
         let displayedState = journalWriteFailed
             ? OperationState.failed
-            : record.flatMap { recordedState(for: $0) } ?? coordinator.operationState
+            : record.flatMap { recordedState(for: $0, in: history) } ?? coordinator.operationState
+        // A verified retry keeps an earlier attempt's source fault, and a
+        // chain that cannot be walked is not evidence the card read fine.
+        let lineageAssessment = record.map { SourceFaultLineage.assess(for: $0, in: history) }
+            ?? SourceFaultLineage.Assessment.noFaultObserved
+        let priorSourceFault = !lineageAssessment.faults.isEmpty
+        let lineageIncomplete = lineageAssessment.preventsSafeToEraseClaim && !priorSourceFault
+        // The lineage wording says "this backup verified"; only say it when
+        // this record's own evidence would have called the card safe.
+        let thisBackupVerified = record.map { TransferLibraryPresentation.safetyStateIgnoringLineage(for: $0) == .safeToErase } ?? false
         return make(
             // The journal is the durable terminal outcome. An unexpected
             // interruption may leave the live state `.failed`, but its saved
             // record is `.interrupted`; Finish and History must agree.
             state: displayedState,
             rows: rows,
-            destinations: record?.destinations.map(\.url) ?? [],
+            destinations: record?.resultDestinationURLs ?? [],
             hasErrors: record == nil ? coordinator.hasErrors : recordedIssueCount > 0,
             hasCriticalErrors: record == nil && coordinator.hasCriticalErrors,
             errorCount: record == nil ? coordinator.errorCount : recordedIssueCount,
@@ -78,23 +88,42 @@ extension TransferOutcomePresentation {
             verificationMode: record?.verificationMode,
             canRetry: isFinished && record?.canRetry == true,
             canExport: isFinished,
-            sourceName: record?.title ?? coordinator.sourceURL?.lastPathComponent ?? "",
+            sourceName: record?.title ?? coordinator.sourceURL.map(VolumeRoute.cardName(for:)) ?? "",
             completionReason: journalWriteFailed
                 ? "Could not save transfer results. Keep the source and review History."
-                : record.map { recordedCompletionReason(for: $0) }
-                    ?? (coordinator.operationState == .failed ? coordinator.queueMessage : nil),
+                : priorSourceFault && thisBackupVerified
+                    ? "An earlier attempt could not read this card reliably. This backup verified, but do not erase the card."
+                    : lineageIncomplete && thisBackupVerified
+                        ? "The record of earlier attempts is incomplete. This backup verified, but do not erase the card."
+                        : record.map { recordedCompletionReason(for: $0) }
+                            ?? (coordinator.operationState == .failed ? coordinator.queueMessage : nil),
             independentDestinationCount: record?.independentDestinationCount,
             selectedFileVerificationQualified: record.map {
-                hasVerifiedSelectedFiles($0)
-            } ?? false
+                hasVerifiedSelectedFiles($0) && !priorSourceFault && !lineageIncomplete
+            } ?? false,
+            priorSourceFault: priorSourceFault,
+            lineageIncomplete: lineageIncomplete
         )
     }
 
     /// Translate a saved attempt into presentation state without treating an
     /// interrupted process as a user-requested cancellation in the journal.
+    /// Lineage-blind form for callers that apply the lineage downgrade
+    /// themselves (TransferFinishNotice takes it as parameters). Anything
+    /// that shows a verdict must use the history-aware form.
     static func recordedState(for record: LocalTransferRecord) -> OperationState? {
         let reason = recordedCompletionReason(for: record)
-        switch TransferLibraryPresentation.safetyState(for: record) {
+        switch TransferLibraryPresentation.safetyStateIgnoringLineage(for: record) {
+        case .safeToErase:
+            return .completed(.init(success: true, message: reason))
+        default:
+            return recordedState(for: record, in: [record])
+        }
+    }
+
+    static func recordedState(for record: LocalTransferRecord, in history: [LocalTransferRecord]) -> OperationState? {
+        let reason = recordedCompletionReason(for: record)
+        switch TransferLibraryPresentation.safetyState(for: record, in: history) {
         case .safeToErase:
             return .completed(.init(success: true, message: reason))
         case .copiedNotVerified:

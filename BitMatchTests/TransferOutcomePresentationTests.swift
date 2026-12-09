@@ -15,7 +15,8 @@ struct TransferOutcomePresentationTests {
         _ outcome: ResultOutcome,
         size: Int64 = 100,
         backup: URL,
-        wasReused: Bool = false
+        wasReused: Bool = false,
+        failureReason: String? = nil
     ) -> ResultRow {
         ResultRow(
             path: "/Card/\(name)",
@@ -24,7 +25,8 @@ struct TransferOutcomePresentationTests {
             checksum: outcome == .verified ? "abc" : nil,
             destination: backup.lastPathComponent,
             destinationPath: backup.appendingPathComponent(name).path,
-            wasReused: wasReused
+            wasReused: wasReused,
+            failureReason: failureReason
         )
     }
 
@@ -56,6 +58,121 @@ struct TransferOutcomePresentationTests {
             canExport: true,
             completionReason: completionReason
         )
+    }
+
+    /// A clean, fully verified card of `files` files on `destinations` backups.
+    private func make(
+        state: OperationState,
+        mode: VerificationMode?,
+        files: Int,
+        destinations count: Int,
+        seconds: TimeInterval,
+        destinationURL: URL? = nil
+    ) -> TransferOutcomePresentation {
+        let backups = (0..<count).map { index in
+            destinationURL
+                ?? URL(fileURLWithPath: "/Volumes/BACKUP \(index)/Card", isDirectory: true)
+        }
+        let rows = backups.flatMap { backup in
+            (0..<files).map { row("C\($0).mov", .verified, backup: backup) }
+        }
+        return TransferOutcomePresentation.make(
+            state: state, rows: rows, destinations: backups,
+            hasErrors: false, hasCriticalErrors: false, errorCount: 0, warningCount: 0,
+            duration: seconds, sourceFileCount: files, sourceBytes: 100,
+            verificationMode: mode, canRetry: true, canExport: true
+        )
+    }
+
+    /// A verified retry keeps an earlier source fault: the finish screen
+    /// must not call the card safe to erase, while still reporting this
+    /// attempt's rows as verified.
+    @Test func priorSourceFaultDowngradesSafeToErase() {
+        let rows = [row("C0.mov", .verified, backup: backupA), row("C0.mov", .verified, backup: backupB)]
+        let outcome = TransferOutcomePresentation.make(
+            state: .completed(.init(success: true, message: "Verified")),
+            rows: rows, destinations: [backupA, backupB],
+            hasErrors: false, hasCriticalErrors: false, errorCount: 0, warningCount: 0,
+            duration: 5, sourceFileCount: 1, sourceBytes: 100,
+            verificationMode: .standard, canRetry: true, canExport: true,
+            completionReason: "An earlier attempt could not read this card reliably. This backup verified, but do not erase the card.",
+            priorSourceFault: true
+        )
+        #expect(outcome.safetyState == .needsAttention)
+        #expect(outcome.advisoryLines.contains { $0.contains("earlier attempt") })
+        #expect(!outcome.canEject)
+    }
+
+    @Test func oneBackupOutOfSpaceIsNamedInTheIssueReason() {
+        let mid = URL(fileURLWithPath: "/Volumes/BMMID/Card", isDirectory: true)
+        let whee = URL(fileURLWithPath: "/Volumes/WheeDrive/Card", isDirectory: true)
+        func failed(_ n: String, _ backup: URL) -> ResultRow {
+            row(n, .failed, backup: backup, failureReason: "outOfSpace")
+        }
+        func build(_ rows: [ResultRow]) -> TransferOutcomePresentation {
+            TransferOutcomePresentation.make(
+                state: done, rows: rows, destinations: [mid, whee],
+                hasErrors: true, hasCriticalErrors: false, errorCount: 0, warningCount: 0,
+                duration: 5, sourceFileCount: 3, sourceBytes: 100,
+                verificationMode: .standard, canRetry: true, canExport: true
+            )
+        }
+        let oneBackup = (0..<3).map { failed("F\($0).mov", mid) } + (0..<3).map { row("V\($0).mov", .verified, backup: whee) }
+        #expect(build(oneBackup).verdict.detail == "BMMID ran out of space · 3 files failed")
+        let both = (0..<3).map { failed("F\($0).mov", mid) } + (0..<3).map { failed("G\($0).mov", whee) }
+        #expect(build(both).verdict.detail == "6 files failed")
+    }
+
+    private var done: OperationState { .completed(.init(success: true, message: "Verified")) }
+
+    @Test func unstableSourceIsIdentifiedAcrossBackups() {
+        let rows = [row("A.mov", .failed, backup: backupA, failureReason: "sourceUnstable"),
+                    row("A.mov", .failed, backup: backupB, failureReason: "sourceUnstable")]
+        let outcome = make(state: done, rows: rows, hasErrors: true)
+        #expect(outcome.verdict.detail.contains("card changed or could not be read consistently"))
+        #expect(outcome.safetyState != .safeToErase)
+    }
+
+    @Test func sourceReadFailureIsNotDescribedAsABackupFailure() {
+        let rows = [row("A.mov", .failed, backup: backupA, failureReason: "sourceReadFailed"),
+                    row("A.mov", .failed, backup: backupB, failureReason: "sourceReadFailed")]
+        let outcome = make(state: done, rows: rows, hasErrors: true)
+        #expect(outcome.verdict.detail.contains("card could not be read"))
+        #expect(outcome.safetyState != .safeToErase)
+    }
+
+    @Test func heroSubtitleIsExactForStandardVerify() {
+        let outcome = make(state: done, mode: .standard, files: 486, destinations: 2, seconds: 95)
+        #expect(outcome.heroSubtitle == "486 files read back from both backups and matched to the card. 1m 35s.")
+    }
+
+    @Test func heroSubtitleNamesThreeBackupsAndParanoid() {
+        let outcome = make(state: done, mode: .paranoid, files: 12, destinations: 3, seconds: 61)
+        #expect(outcome.heroSubtitle == "12 files compared byte for byte and matched to the card on 3 backups. 1m 1s.")
+    }
+
+    @Test func heroSubtitleNeverClaimsMoreThanTheMode() {
+        let quick = make(state: done, mode: .quick, files: 1, destinations: 1, seconds: 2)
+        #expect(quick.heroSubtitle == "1 file copied to the backup; sizes checked, not verified. 2s.")
+        let many = make(state: done, mode: .standard, files: 3, destinations: 3, seconds: 5)
+        #expect(many.heroSubtitle == "3 files read back from all 3 backups and matched to the card. 5s.")
+        let one = make(state: done, mode: .paranoid, files: 2, destinations: 1, seconds: 5)
+        #expect(one.heroSubtitle == "2 files compared byte for byte and matched to the card on the backup. 5s.")
+        #expect(!many.heroSubtitle.contains("byte for byte"))
+        #expect(!quick.heroSubtitle.contains("matched"))
+    }
+
+    @Test func heroSubtitleWithoutRecordedModeClaimsNoVerification() {
+        let outcome = make(state: done, mode: nil, files: 4, destinations: 2, seconds: 9)
+        #expect(outcome.heroSubtitle == "4 files copied to both backups; verification not recorded. 9s.")
+    }
+
+    @Test func destinationLineIsVolumeThenFolder() {
+        let outcome = make(
+            state: done, mode: .standard, files: 1, destinations: 1, seconds: 2,
+            destinationURL: URL(fileURLWithPath: "/Volumes/SHUTTLE A/Day_04/A_CAM")
+        )
+        #expect(outcome.destinations[0].title == "SHUTTLE A › Day_04/A_CAM")
     }
 
     private var partialRows: [ResultRow] {
@@ -289,6 +406,13 @@ struct TransferOutcomePresentationTests {
         #expect(outcome.destinations.count == 2)
         #expect(outcome.destinations.allSatisfy { $0.detail.hasPrefix("Interrupted") })
         #expect(outcome.destinations.first?.detail == "Interrupted: 1 of 2 files verified before the stop")
+    }
+
+    @Test func interruptedBackupWithOnlySkipsNamesThem() {
+        let outcome = make(state: .cancelled, rows: [row(".DS_Store", .skippedFinderMetadata, backup: backupA)])
+        let line = outcome.destinations.first { $0.id == backupA.path }
+        #expect(line?.detail == "Interrupted before any files were copied; 1 Finder view file skipped")
+        #expect(outcome.destinations.first { $0.id == backupB.path }?.detail == "Interrupted before any files were recorded")
     }
 
     @Test func bannerGuidanceSuppressionUsesSafetyStateNotCopy() {

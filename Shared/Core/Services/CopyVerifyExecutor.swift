@@ -13,11 +13,21 @@ struct PhotographerFinalizationResult {
     var allowsQueueContinuationForExpectedExclusions: Bool = false
 }
 
-typealias PhotographerReportFinalizer = @MainActor ([ResultRow]) throws -> PhotographerFinalizationResult
+/// The run's rows and the skipped Finder view files (source paths) that
+/// `TransferCompletion.finderMetadataSkipsProven` proved for this run, empty
+/// when they are not proven. The project never re-derives that rule.
+typealias PhotographerReportFinalizer = @MainActor (
+    _ rows: [ResultRow], _ provenSkippedSourcePaths: Set<String>
+) throws -> PhotographerFinalizationResult
 
 /// Configuration for a copy/verify operation
 struct CopyVerifyConfig {
     let operationId: UUID
+    let reportJobID: UUID?
+    let recordReportPaths: (@Sendable ([String]) throws -> Void)?
+    let recordIntendedReportFacts: (@Sendable ([ReportFileFact]) throws -> Void)?
+    let recordPublishedReportPaths: (@Sendable ([String], [String]) throws -> Void)?
+    let initialPublicationRecord: LocalTransferRecord?
     let sourceURL: URL
     let destinationURLs: [URL]
     let verificationMode: VerificationMode
@@ -37,6 +47,12 @@ struct CopyVerifyConfig {
     /// Frozen run and saved-journal identity agreed before execution. Missing
     /// for direct/legacy configs; never inferred from an absent finalizer.
     let expectedExclusionQueueIdentity: ExpectedExclusionQueueQualification?
+    /// An earlier attempt's card fault, or an unexplained one: the live
+    /// report and the project card may describe this run's backups as
+    /// verified, but never call the card safe.
+    let priorSourceFaultPreventsSafeClaim: Bool
+    /// Automatic reports stay cautious until the coordinator has saved History.
+    let deferReportSafetyUntilHistory: Bool
 
     init(
         operationId: UUID,
@@ -51,9 +67,23 @@ struct CopyVerifyConfig {
         photographerReportFinalizer: PhotographerReportFinalizer? = nil,
         generateASCMHL: Bool = false,
         fanOutHooks: DestinationWriter.FanOutHooks? = nil,
-        expectedExclusionQueueIdentity: ExpectedExclusionQueueQualification? = nil
+        expectedExclusionQueueIdentity: ExpectedExclusionQueueQualification? = nil,
+        priorSourceFaultPreventsSafeClaim: Bool = false,
+        deferReportSafetyUntilHistory: Bool = false,
+        reportJobID: UUID? = nil,
+        recordReportPaths: (@Sendable ([String]) throws -> Void)? = nil,
+        recordIntendedReportFacts: (@Sendable ([ReportFileFact]) throws -> Void)? = nil,
+        recordPublishedReportPaths: (@Sendable ([String], [String]) throws -> Void)? = nil,
+        initialPublicationRecord: LocalTransferRecord? = nil
     ) {
         self.operationId = operationId
+        self.reportJobID = reportJobID
+        self.recordReportPaths = recordReportPaths
+        self.recordIntendedReportFacts = recordIntendedReportFacts
+        self.recordPublishedReportPaths = recordPublishedReportPaths
+        self.initialPublicationRecord = initialPublicationRecord
+        self.priorSourceFaultPreventsSafeClaim = priorSourceFaultPreventsSafeClaim
+        self.deferReportSafetyUntilHistory = deferReportSafetyUntilHistory
         self.sourceURL = sourceURL
         self.destinationURLs = destinationURLs
         self.verificationMode = verificationMode
@@ -74,7 +104,10 @@ struct CopyVerifyCallbacks: Sendable {
     let onProgress: @MainActor @Sendable (OperationProgress) -> Void
     let onResult: @MainActor @Sendable (ResultRow) -> Void
     let onStateChange: @MainActor @Sendable (OperationState) -> Void
-    let onAuthoritativeResults: @MainActor @Sendable ([ResultRow]) throws -> Void
+    /// The authoritative rows, and the source paths of the Finder view files
+    /// the run skipped at Start (whatever their rows say now). Those are
+    /// never planned files, even when the final gate failed one.
+    let onAuthoritativeResults: @MainActor @Sendable ([ResultRow], Set<String>) throws -> Void
     let onIOProgress: @MainActor @Sendable (TransferIOProgress) -> Void
 
     init(
@@ -84,10 +117,22 @@ struct CopyVerifyCallbacks: Sendable {
         onAuthoritativeResults: @escaping @MainActor @Sendable ([ResultRow]) throws -> Void,
         onIOProgress: @escaping @MainActor @Sendable (TransferIOProgress) -> Void = { _ in }
     ) {
+        self.init(onProgress: onProgress, onResult: onResult, onStateChange: onStateChange,
+                  onAuthoritativeResultsAndSkips: { rows, _ in try onAuthoritativeResults(rows) },
+                  onIOProgress: onIOProgress)
+    }
+
+    init(
+        onProgress: @escaping @MainActor @Sendable (OperationProgress) -> Void,
+        onResult: @escaping @MainActor @Sendable (ResultRow) -> Void,
+        onStateChange: @escaping @MainActor @Sendable (OperationState) -> Void,
+        onAuthoritativeResultsAndSkips: @escaping @MainActor @Sendable ([ResultRow], Set<String>) throws -> Void,
+        onIOProgress: @escaping @MainActor @Sendable (TransferIOProgress) -> Void = { _ in }
+    ) {
         self.onProgress = onProgress
         self.onResult = onResult
         self.onStateChange = onStateChange
-        self.onAuthoritativeResults = onAuthoritativeResults
+        self.onAuthoritativeResults = onAuthoritativeResultsAndSkips
         self.onIOProgress = onIOProgress
     }
 }
@@ -113,10 +158,38 @@ final class CopyVerifyExecutor {
     private let stateService: OperationStateService
     private let backgroundTaskService: IOSBackgroundTaskService
     private let sleepPreventer: TransferSleepPreventing
+    private let beforeRecoveryReportPublish: (@Sendable (URL) throws -> Void)?
+    private let beforeRecoveryReportRestore: (@Sendable (URL) throws -> Void)?
+    private let afterFreshSettlementReportPublished: (([URL]) -> Void)?
 
     // MARK: - State
     private var handoffTask: Task<[String], Error>?
-    private var reportTask: Task<Void, Error>?
+    private var reportTask: Task<[URL], Error>?
+    private struct PendingReport {
+        let operation: FileOperation
+        let results: [ResultRow]
+        let config: CopyVerifyConfig
+        let photographerContext: PhotographerReportContext?
+        let handoffSummary: String?
+        let safetyState: CardSafetyState
+        let verifiedSelection: VerifiedReportSelection?
+        let phaseDurations: OperationPhaseDurations
+        let verdictMessage: String
+        let skipsProven: Bool
+        var files: [URL]
+    }
+    private var pendingReport: PendingReport?
+    private var unsettledStagingPaths: Set<String> = []
+    private(set) var removedStagingPaths: Set<String> = []
+    private(set) var stagingGeneration = 0
+    private(set) var stagingIntentVersions: [String: Int] = [:]
+    private(set) var stagingCleanupNotes: [String: String] = [:]
+    private var unsettledOriginalPaths: Set<String> = []
+    private var unsettledExportPaths: Set<String> = []
+    private(set) var withdrawnReportPaths: [String: String] = [:]
+    private(set) var unsafeSettledReportPaths: Set<String> = []
+    private(set) var reportReplacementMismatch: String?
+    private var lastReportFiles: [URL] = []
     private var cancellationRequested = false
     private var loggedFileError = false
     private var lastDiagnosticProgress: Date?
@@ -142,7 +215,10 @@ final class CopyVerifyExecutor {
         errorService: ErrorReportingService,
         stateService: OperationStateService,
         backgroundTaskService: IOSBackgroundTaskService,
-        sleepPreventer: TransferSleepPreventing = ProcessInfoSleepPreventer()
+        sleepPreventer: TransferSleepPreventing = ProcessInfoSleepPreventer(),
+        beforeRecoveryReportPublish: (@Sendable (URL) throws -> Void)? = nil,
+        beforeRecoveryReportRestore: (@Sendable (URL) throws -> Void)? = nil,
+        afterFreshSettlementReportPublished: (([URL]) -> Void)? = nil
     ) {
         self.platformManager = platformManager
         self.timingService = timingService
@@ -150,6 +226,9 @@ final class CopyVerifyExecutor {
         self.stateService = stateService
         self.backgroundTaskService = backgroundTaskService
         self.sleepPreventer = sleepPreventer
+        self.beforeRecoveryReportPublish = beforeRecoveryReportPublish
+        self.beforeRecoveryReportRestore = beforeRecoveryReportRestore
+        self.afterFreshSettlementReportPublished = afterFreshSettlementReportPublished
     }
 
     // MARK: - Execution
@@ -171,6 +250,18 @@ final class CopyVerifyExecutor {
 
     private func executeRun(config: CopyVerifyConfig, callbacks: CopyVerifyCallbacks) async throws -> FileOperation? {
         cancellationRequested = false
+        pendingReport = nil
+        unsettledStagingPaths.removeAll()
+        removedStagingPaths.removeAll()
+        stagingGeneration = 0
+        stagingIntentVersions.removeAll()
+        stagingCleanupNotes.removeAll()
+        unsettledOriginalPaths.removeAll()
+        unsettledExportPaths.removeAll()
+        withdrawnReportPaths.removeAll()
+        unsafeSettledReportPaths.removeAll()
+        reportReplacementMismatch = nil
+        lastReportFiles = []
         highestOverallProgress = 0
         pipelineWorkBytes = 0
         pipelineCompletedWorkBytes = 0
@@ -193,7 +284,9 @@ final class CopyVerifyExecutor {
 
         // Start iOS background task
         backgroundTaskService.beginOperation(estimatedFiles: config.estimatedFiles)
-        defer { backgroundTaskService.endOperation() }
+        // Stays false on every early exit, error and cancellation.
+        backgroundEnd = .notFinished
+        defer { backgroundTaskService.endOperation(backgroundEnd) }
 
         // Keep the Mac from idle-sleeping until this operation ends.
         let keepAwake = TransferKeepAwake(preventer: sleepPreventer, reason: "Copying and verifying destinations")
@@ -331,6 +424,10 @@ final class CopyVerifyExecutor {
 
     // MARK: - Progress Handling
 
+    /// How the current run ended, for the system's background banner. Set
+    /// only where the verdict is known.
+    private var backgroundEnd = BackgroundCopyEnd.notFinished
+
     private func handleProgress(_ progressUpdate: OperationProgress, callbacks: CopyVerifyCallbacks) {
         // A phase boundary or delayed child callback may not rewind the bar.
         // 100% belongs to the settled outcome, never this active executor.
@@ -375,7 +472,8 @@ final class CopyVerifyExecutor {
             loggedFileError = true
             SharedLogger.transferError(error, run: diagnosticRun)
         }
-        if !fileResult.excludedAppleDouble {
+        // Neither an exclusion nor a skipped Finder view file was copied.
+        if !fileResult.excludedAppleDouble && !fileResult.skippedFinderMetadata {
             timingService.recordFileResult(fileResult, verificationMode: verificationMode)
         }
         let resultRow = TransferCompletion.row(from: fileResult, destinationRoots: destinationRoots)
@@ -399,15 +497,32 @@ final class CopyVerifyExecutor {
         // The journal's selected-file plan is authoritative for this run.
         // Its failure must escape before MHL, project finalization or reports;
         // only a project finalizer error is recoverable as an amber outcome.
-        try callbacks.onAuthoritativeResults(allResults)
-        let photographerLifecycle = try Self.photographerLifecycleAfterAuthoritativeCompletion(
-            completion: {
-                guard let finalizer = config.photographerReportFinalizer else { return nil }
-                return try finalizer(allResults)
-            }
+        try callbacks.onAuthoritativeResults(allResults, TransferCompletion.skippedAtStartSourcePaths(operation))
+        // The same inputs the verdict below uses, so a project card leaves out
+        // only the skipped Finder view files the verdict will also accept.
+        let finderSkipsProven = TransferCompletion.finderMetadataSkipsProven(
+            rows: allResults, provenPaths: operation.skippedFinderMetadataPaths,
+            sourceFiles: operation.sourceManifest, destinations: config.destinationURLs,
+            source: config.sourceURL, settings: config.cameraLabelSettings
         )
+        let provenSkippedSourcePaths = finderSkipsProven
+            ? Set(allResults.filter(\.isSkippedFinderMetadata).map(\.path)) : []
         try checkCancellation()
         let handoffIssues = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
+        try checkCancellation()
+        let photographerLifecycle: PhotographerLifecycleFinalization
+        if !handoffIssues.isEmpty && config.photographerReportFinalizer != nil {
+            // A requested handoff is part of the transfer contract. Do not
+            // persist a safe card when that contract was not fulfilled.
+            photographerLifecycle = PhotographerLifecycleFinalization(context: nil, didPersist: false, locallySafe: nil)
+        } else {
+            photographerLifecycle = try Self.photographerLifecycleAfterAuthoritativeCompletion(
+                completion: {
+                    guard let finalizer = config.photographerReportFinalizer else { return nil }
+                    return try finalizer(allResults, provenSkippedSourcePaths)
+                }
+            )
+        }
         timingService.updateStage(.completed)
         let phaseDurations = timingService.phaseDurations(for: config.verificationMode)
         completedPhaseDurations = phaseDurations
@@ -425,12 +540,17 @@ final class CopyVerifyExecutor {
             project: TransferCompletion.ProjectGate(
                 didPersist: photographerLifecycle.didPersist,
                 locallySafe: photographerLifecycle.locallySafe
-            )
+            ),
+            skippedFinderMetadataPaths: operation.skippedFinderMetadataPaths
         )
-        let preReportSafetyState = ReportExporter.safetyState(
+        let ownSafetyState = ReportExporter.safetyState(
             authoritativeVerdict: preReportVerdict,
             rows: allResults
         )
+        // Evidence written now is durable: it must carry the same verdict
+        // History will show, so an earlier card fault downgrades it here too.
+        let preReportSafetyState = config.priorSourceFaultPreventsSafeClaim && ownSafetyState == .safeToErase
+            ? CardSafetyState.needsAttention : ownSafetyState
         // A failed requested report is a structured outcome, not a silent side effect:
         // verified media stays described as verified, but completion is issues.
         let reportIssue: String?
@@ -447,14 +567,29 @@ final class CopyVerifyExecutor {
                 operation: operation,
                 results: allResults,
                 config: config,
-                photographerContext: photographerLifecycle.context,
+                photographerContext: config.deferReportSafetyUntilHistory ? Self.cautiousReportContext(photographerLifecycle.context) : photographerLifecycle.context,
                 handoffSummary: handoffIssues.isEmpty ? nil : handoffIssues.joined(separator: "; "),
-                safetyState: preReportSafetyState,
-                verifiedSelection: VerifiedReportSelection.beforeReport(operation: operation,
+                safetyState: config.deferReportSafetyUntilHistory ? .needsAttention : preReportSafetyState,
+                verifiedSelection: config.deferReportSafetyUntilHistory ? nil : VerifiedReportSelection.beforeReport(operation: operation,
                     expectedMode: config.verificationMode, handoffIssues: handoffIssues,
                     project: Self.expectedExclusionProjectGate(config: config, lifecycle: photographerLifecycle)),
-                phaseDurations: phaseDurations
+                phaseDurations: phaseDurations,
+                verdictMessage: preReportVerdict.message,
+                skipsProven: finderSkipsProven,
+                additionalNotes: config.deferReportSafetyUntilHistory ? "Transfer history has not yet been saved. Keep the card." : nil,
+                publicationRecord: config.initialPublicationRecord
             )
+            if config.deferReportSafetyUntilHistory, reportIssue == nil {
+                pendingReport = PendingReport(operation: operation, results: allResults, config: config,
+                    photographerContext: photographerLifecycle.context,
+                    handoffSummary: handoffIssues.isEmpty ? nil : handoffIssues.joined(separator: "; "),
+                    safetyState: preReportSafetyState,
+                    verifiedSelection: VerifiedReportSelection.beforeReport(operation: operation,
+                        expectedMode: config.verificationMode, handoffIssues: handoffIssues,
+                        project: Self.expectedExclusionProjectGate(config: config, lifecycle: photographerLifecycle)),
+                    phaseDurations: phaseDurations, verdictMessage: preReportVerdict.message,
+                    skipsProven: finderSkipsProven, files: lastReportFiles)
+            }
         } else {
             reportIssue = nil
         }
@@ -472,9 +607,11 @@ final class CopyVerifyExecutor {
             project: TransferCompletion.ProjectGate(
                 didPersist: photographerLifecycle.didPersist,
                 locallySafe: photographerLifecycle.locallySafe
-            )
+            ),
+            skippedFinderMetadataPaths: operation.skippedFinderMetadataPaths
         )
         let succeeded = verdict.success
+        backgroundEnd = succeeded ? .verified : (verdict.copiedNotVerified ? .copiedNotVerified : .notFinished)
         let completionMessage = verdict.message
         let completionInfo = OperationCompletionInfo(
             success: succeeded,
@@ -532,7 +669,8 @@ final class CopyVerifyExecutor {
             sourceFiles: operation.sourceManifest,
             destinations: config.destinationURLs,
             source: config.sourceURL,
-            settings: config.cameraLabelSettings
+            settings: config.cameraLabelSettings,
+            skippedFinderMetadataPaths: operation.skippedFinderMetadataPaths
         )
         callbacks.onStateChange(.verifying)
         timingService.updateStage(.verifying)
@@ -659,39 +797,136 @@ final class CopyVerifyExecutor {
         handoffSummary: String? = nil,
         safetyState: CardSafetyState,
         verifiedSelection: VerifiedReportSelection?,
-        phaseDurations: OperationPhaseDurations
+        phaseDurations: OperationPhaseDurations,
+        verdictMessage: String = "",
+        skipsProven: Bool,
+        additionalNotes: String? = nil,
+        replacing: [URL]? = nil,
+        publicationRecord: LocalTransferRecord? = nil,
+        recovery: Bool = false,
+        settlement: Bool = false,
+        freshSettlement: Bool = false
     ) async throws -> String? {
-        try checkCancellation()
+        if !recovery { try checkCancellation() }
         SharedLogger.transferEvent(.reportStarted, run: config.operationId)
         // Matches are verified files only; a Quick copy is not a match.
         let matchCount = results.filter { TransferOutcomePresentation.isVerified($0) }.count
         // Evidence (Promise 3): bytes actually copied, one row per file per
         // backup. config.estimatedBytes is a progress estimate that falls
         // back to a placeholder when the source was not measured.
-        let totalBytesProcessed = results.filter { ResultOutcome(statusText: $0.status) != .excludedAppleDouble }.reduce(Int64(0)) { $0 + $1.size }
-        let fileCount = results.count
-        let workers = max(1, ProcessInfo.processInfo.activeProcessorCount)
+        let skippedAtStart = TransferCompletion.skippedAtStartSourcePaths(operation)
+        let plannedRows = results.filter {
+            $0.isInSelectedPlan && !(!$0.isSuccessStatus && skippedAtStart.contains($0.path))
+        }
+        let plannedIDs = Set(plannedRows.map(\.id))
+        let excludedFromFileCounts = Set(results.filter { !plannedIDs.contains($0.id) }.map(\.id))
+        let totalBytesProcessed = plannedRows.filter(\.isSuccessStatus).reduce(into: Int64(0)) { total, row in
+            let sum = total.addingReportingOverflow(max(0, row.size))
+            total = sum.overflow ? Int64.max : sum.partialValue
+        }
+        let fileCount = plannedRows.count
+        // The workers the run actually used, never the machine's core count.
+        let workers = operation.concurrency?.copyWorkers
+        let verifyWorkers = operation.concurrency?.verifyWorkers
+        let verifyLanes = operation.concurrency?.verifyLanes
 
         SharedLogger.info("Auto-report queued for job \(operation.id) with \(fileCount) rows", category: .transfer)
 
         let reportMode = config.currentMode
         var reportSettings = config.reportSettings
         reportSettings.verificationMode = config.verificationMode
+        reportSettings.skipFinderViewFiles = config.cameraLabelSettings.skipFinderViewFiles
+        if let additionalNotes { reportSettings.notes += "\n" + additionalNotes }
         let notesBeforeSelection = reportSettings.notes
         let excluded = results.filter { ResultOutcome(statusText: $0.status) == .excludedAppleDouble }
         if !excluded.isEmpty {
             let count = Set(excluded.map(\.path)).count
             reportSettings.notes += "\nSelection: \(count) AppleDouble source files intentionally excluded (listed in results). Only selected files were copied. Keep the source; the whole card is not backed up."
         }
+        // Skipped Finder view files: the verdict's own summary line (they are
+        // listed in results). When the verdict could not prove them, its
+        // mismatch words go in the notes too, so the evidence never reads as
+        // a clean run with "Issues 0".
+        if let skipLine = TransferCompletion.finderMetadataSkipSummary(results: results, skipsProven: skipsProven) {
+            reportSettings.notes += "\n\(skipLine)."
+        }
+        // Whenever the verdict says so, even with no skipped row left.
+        if verdictMessage.contains(TransferCompletion.finderMetadataSkipMismatch),
+           !reportSettings.notes.contains(TransferCompletion.finderMetadataSkipMismatch) {
+            reportSettings.notes += "\n\(TransferCompletion.finderMetadataSkipMismatch)."
+        }
         if let handoffSummary { reportSettings.notes += "\nASC MHL: \(handoffSummary)" }
         let reportResults = results
         let reportOperation = operation
         let reportContext = photographerContext
-
+        let reportJobID = config.reportJobID ?? reportOperation.id
+        let beforePublish = recovery ? beforeRecoveryReportPublish : nil
+        let beforeRestore = recovery ? beforeRecoveryReportRestore : nil
+        let recorder = config.recordReportPaths
+        let factRecorder = config.recordIntendedReportFacts
+        let publishedRecorder = config.recordPublishedReportPaths
+        if recorder != nil && publicationRecord == nil {
+            throw FileOperationError.unsafeOperation("The original report destination identity is unavailable. Keep the card.")
+        }
+        let initialPaths = replacing?.map(\.path) ?? publicationRecord.map { record in
+            // Before Reports exists, validate the selected backup itself.
+            (record.runDestinationURLs ?? record.destinations.map(\.url)).prefix(1).map {
+                $0.appendingPathComponent(".bitmatch-publication-check").path
+            }
+        }
+        let pathsToValidate = Mutex(initialPaths ?? [])
+        let intendedPaths = Mutex<[String]>([])
+        let removedStaging = Mutex<Set<String>>([])
+        let retainedNotes = Mutex<[String: String]>([:])
+        defer {
+            let intents = Set(intendedPaths.withLock { $0 }.filter { URL(fileURLWithPath: $0).lastPathComponent.hasPrefix(".bitmatch-staging-") })
+            if !intents.isEmpty {
+                stagingGeneration += 1
+                for path in intents { stagingIntentVersions[path] = stagingGeneration }
+            }
+            removedStagingPaths.subtract(intents)
+            let removed = removedStaging.withLock { $0 }
+            removedStagingPaths.formUnion(removed)
+            for path in removed { stagingCleanupNotes.removeValue(forKey: path) }
+            stagingCleanupNotes.merge(retainedNotes.withLock { $0 }) { _, latest in latest }
+        }
+        // Spelled as if-let rather than Optional.map returning a closure: the
+        // compiler cannot type-check the nested @Sendable closure form.
+        var recordIntendedPaths: (@Sendable ([String]) throws -> Void)? = nil
+        if let record = recorder {
+            recordIntendedPaths = { paths in
+                intendedPaths.withLock { $0 = paths }
+                try record(paths)
+                pathsToValidate.withLock { $0 = paths }
+            }
+        }
+        var validatePublication: (@Sendable () throws -> Void)? = nil
+        if initialPaths != nil {
+            validatePublication = {
+                guard var snapshot = publicationRecord else {
+                    throw FileOperationError.unsafeOperation("The original report destination identity is unavailable. Keep the card.")
+                }
+                let paths = pathsToValidate.withLock { $0 }
+                snapshot.relativeReportPaths = nil
+                snapshot.pendingReportPaths = paths
+                try TransferJournal.validateReportPublication(record: snapshot, paths: paths)
+            }
+        }
+        var validateReplacement: (@Sendable (URL) throws -> Void)? = nil
+        if let files = replacing {
+            let paths = files.map(\.path)
+            validateReplacement = { url in
+                guard let snapshot = publicationRecord else { throw ReportReplacementOwnershipError(path: url.path) }
+                try TransferJournal.validateReportReplacement(record: snapshot, paths: paths, target: url.path)
+            }
+        }
+        // A thrown export must not leave an earlier export's files looking like
+        // the result of this attempt.
+        lastReportFiles = []
         let work = Task.detached(priority: .utility) {
-            try await ReportExporter.export(
+            let files = try await ReportExporter.export(
                 mode: reportMode,
-                jobID: reportOperation.id,
+                jobID: reportJobID,
                 started: reportOperation.startTime,
                 finished: reportOperation.endTime ?? Date(),
                 sourceURL: reportOperation.sourceURL,
@@ -701,6 +936,8 @@ final class CopyVerifyExecutor {
                 matchCount: matchCount,
                 prefs: reportSettings,
                 workers: workers,
+                verifyWorkers: verifyWorkers,
+                verifyLanes: verifyLanes,
                 totalBytesProcessed: totalBytesProcessed,
                 copyDurationSeconds: phaseDurations.copySeconds,
                 verifyDurationSeconds: phaseDurations.verifySeconds,
@@ -709,23 +946,153 @@ final class CopyVerifyExecutor {
                 generateFullReport: reportSettings.makeReport,
                 photographerContext: reportContext,
                 verifiedSelection: verifiedSelection,
-                pdfNotes: verifiedSelection == nil ? nil : notesBeforeSelection
+                pdfNotes: verifiedSelection == nil ? nil : notesBeforeSelection,
+                plannedRows: plannedRows,
+                skipsProven: skipsProven,
+                excludedFromFileCounts: excludedFromFileCounts,
+                replacing: replacing,
+                recordIntendedPaths: recordIntendedPaths,
+                recordIntendedFacts: factRecorder,
+                didRemoveStaging: { path in _ = removedStaging.withLock { $0.insert(path) } },
+                didRetainStaging: { path, note in retainedNotes.withLock { $0[path] = note } },
+                validatePublication: validatePublication,
+                validateReplacement: validateReplacement,
+                beforePublish: beforePublish,
+                beforeRestore: beforeRestore
             )
+            // Promote only staging paths the writer actually removed. A retained
+            // directory stays recorded for cleanup without undoing publication.
+            let staged = Array(removedStaging.withLock { $0 })
+            try publishedRecorder?(files.map(\.path), staged)
+            return files
         }
-        reportTask = work
+        if !recovery { reportTask = work }
         defer { reportTask = nil }
+        var exportCompleted = false
         do {
-            try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
-            try checkCancellation()
+            if recovery {
+                lastReportFiles = try await work.value
+            } else {
+                lastReportFiles = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+            }
+            exportCompleted = true
+            // A successful export removed its owned staging directory itself.
+            let temporaryPaths = Set(intendedPaths.withLock { $0 }).subtracting(lastReportFiles.map(\.path))
+            unsettledExportPaths.subtract(temporaryPaths)
+            if !recovery {
+                if freshSettlement { afterFreshSettlementReportPublished?(lastReportFiles) }
+                try checkCancellation()
+            }
             SharedLogger.transferEvent(.reportFinished, run: config.operationId)
             return nil
         } catch is CancellationError {
+            if settlement { unsettledExportPaths.formUnion(exportCompleted ? lastReportFiles.map(\.path) : intendedPaths.withLock { $0 }) }
             throw CancellationError()
+        } catch let error as ReportReplacementOwnershipError {
+            if settlement { unsettledExportPaths.formUnion(intendedPaths.withLock { $0 }) }
+            throw error
+        } catch let error as ReportExportError where !error.pendingWithdrawalPaths.isEmpty {
+            if settlement { unsettledExportPaths.formUnion(intendedPaths.withLock { $0 }) }
+            unsettledStagingPaths.formUnion(error.pendingWithdrawalPaths)
+            throw error
         } catch {
-            try checkCancellation()
+            if settlement { unsettledExportPaths.formUnion(intendedPaths.withLock { $0 }) }
+            if !recovery { try checkCancellation() }
             SharedLogger.error("Auto-report failed for job \(operation.id): \(error.localizedDescription)", category: .transfer)
             return error.localizedDescription
         }
+    }
+
+    /// Preserve project identity while withholding its local-safety claim.
+    private static func cautiousReportContext(_ context: PhotographerReportContext?) -> PhotographerReportContext? {
+        guard let context else { return nil }
+        var job = context.job
+        if let index = job.cardIngests.firstIndex(where: { $0.id == context.cardIngestID }) {
+            job.cardIngests[index].localState = .issues
+            job.cardIngests[index].locallySafeAt = nil
+        }
+        return PhotographerReportContext(job: job, cardIngestID: context.cardIngestID, analysis: context.analysis,
+            verifiedDestinationCount: context.verifiedDestinationCount, warnings: context.warnings,
+            independentDestinationCount: context.independentDestinationCount, priorSourceFault: context.priorSourceFault)
+    }
+
+    /// Publish the final report before History settles. Keep its inputs until
+    /// the journal write succeeds so a failed write can publish a warning.
+    func settleReportAfterHistory(failure: String?, record: LocalTransferRecord?) async throws {
+        guard let pending = pendingReport else { return }
+        func export(replacing: [URL]?) async throws -> String? {
+            try await generateReport(
+            operation: pending.operation, results: pending.results, config: pending.config,
+            photographerContext: failure == nil ? pending.photographerContext : Self.cautiousReportContext(pending.photographerContext),
+            handoffSummary: pending.handoffSummary,
+            safetyState: failure == nil ? pending.safetyState : .needsAttention,
+            verifiedSelection: failure == nil ? pending.verifiedSelection : nil,
+            phaseDurations: pending.phaseDurations, verdictMessage: pending.verdictMessage,
+            skipsProven: pending.skipsProven,
+            additionalNotes: failure.map { "\($0). Keep the card." },
+            replacing: replacing, publicationRecord: record, recovery: failure != nil,
+            settlement: true, freshSettlement: failure == nil && replacing == nil
+        )
+        }
+        let issue: String?
+        do {
+            issue = try await export(replacing: pending.files)
+        } catch let mismatch as ReportReplacementOwnershipError {
+            unsettledOriginalPaths.formUnion(pending.files.map(\.path))
+            do {
+                issue = try await export(replacing: nil)
+            } catch {
+                // Cancellation can arrive after the fresh stem was published.
+                // Prefer replacing that stem with a warning during recovery.
+                if !lastReportFiles.isEmpty { pendingReport?.files = lastReportFiles }
+                throw error
+            }
+            reportReplacementMismatch = mismatch.localizedDescription
+                + (issue == nil ? " A new report was written alongside the recorded files." : "")
+        }
+        if let issue {
+            throw FileOperationError.unsafeOperation("Could not replace transfer reports: \(issue)")
+        }
+        pendingReport?.files = lastReportFiles
+        if !unsettledStagingPaths.isEmpty || (failure == nil && !unsettledOriginalPaths.isEmpty) {
+            throw FileOperationError.unsafeOperation("Reports are unsettled and will be withdrawn. Keep the card.")
+        }
+        if failure != nil {
+            unsafeSettledReportPaths = Set(lastReportFiles.map(\.path))
+            pendingReport = nil
+        }
+    }
+
+    var pendingPublishedReportPaths: [String] {
+        Array(Set((pendingReport?.files.map(\.path) ?? []) + Array(unsettledStagingPaths) + Array(unsettledOriginalPaths) + Array(unsettledExportPaths))
+            .subtracting(removedStagingPaths)).sorted()
+    }
+
+    /// Use the same identity and ownership checks as interrupted-run recovery.
+    func withdrawPendingReports(record: LocalTransferRecord, excluding: Set<String> = [], includeStaging: Bool = true) -> [String: TransferJournal.ReportWithdrawalOutcome] {
+        let allPaths = Set(pendingPublishedReportPaths + (record.pendingReportPaths ?? []) + (includeStaging ? (record.reportStagingPaths ?? []) : []))
+            .subtracting(removedStagingPaths)
+        let paths = allPaths.subtracting(excluding).sorted()
+        var snapshot = record
+        snapshot.pendingReportPaths = Array(allPaths).sorted()
+        // The executor may have published before paths were persisted.
+        if record.pendingReportPaths != paths { snapshot.relativeReportPaths = nil }
+        do {
+            try TransferJournal.validateReportPublication(record: snapshot, paths: paths)
+        } catch {
+            return Dictionary(uniqueKeysWithValues: paths.map { ($0, .pending(error.localizedDescription)) })
+        }
+        return TransferJournal.withdrawReports(record: snapshot, paths: paths) { original, hidden in
+            self.withdrawnReportPaths[original] = hidden
+        }
+    }
+
+    func forgetSettledReport() {
+        pendingReport = nil
+        unsettledStagingPaths.removeAll()
+        unsettledOriginalPaths.removeAll()
+        unsettledExportPaths.removeAll()
+        unsafeSettledReportPaths.removeAll()
     }
 
     static func photographerLifecycleAfterAuthoritativeCompletion(

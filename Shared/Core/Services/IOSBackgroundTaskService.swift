@@ -2,6 +2,15 @@
 import Foundation
 import BitMatchEngine
 
+/// How a transfer ended, as far as the system's background banner is told.
+enum BackgroundCopyEnd: Sendable {
+    case verified
+    /// The copy completed in a mode that does not verify (Quick).
+    case copiedNotVerified
+    /// Failed, cancelled, interrupted, or ended early for any reason.
+    case notFinished
+}
+
 #if os(iOS)
 import UIKit
 import UserNotifications
@@ -31,6 +40,26 @@ final class IOSBackgroundTaskService: ObservableObject {
     private var warnedLowBackgroundTime = false
     private var backgroundTimer: Timer?
 
+    /// Where the request for extended background time stands (iOS 26 and later).
+    enum ContinuedProcessingState: Equatable {
+        case notRequested
+        /// Before iOS 26 there is only the short grace period.
+        case unavailable
+        case submitted
+        case running
+        case refused(String)
+        /// The system or the user ended it; the copy stops when the app is suspended.
+        case expired
+    }
+    @Published private(set) var continuedProcessingState: ContinuedProcessingState = .notRequested
+    private var continuedTaskIdentifier: String?
+    private var continuedTaskBox: Any?
+    private var continuedTaskLinger: Task<Void, Never>?
+    private var lastOperationEnd: BackgroundCopyEnd = .notFinished
+    private var lastContinuedFiles = -1
+    private static let continuedTaskTitle = "Copy & Verify"
+    private static let continuedProgressUnits: Int64 = 1000
+
     #if canImport(ActivityKit)
     private var liveActivityBox: Any?
     private var lastLiveActivityProgress: Double = -1
@@ -51,10 +80,12 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     @inline(__always)
     private func isDimScreenEnabled() -> Bool {
+        // Off unless chosen: a screen that goes dark when a copy starts
+        // reads as something having gone wrong.
         if let obj = UserDefaults.standard.object(forKey: "DimScreenWhileAwake") {
-            return (obj as? Bool) ?? true
+            return (obj as? Bool) ?? false
         }
-        return true
+        return false
     }
 
     // MARK: - Public API
@@ -66,6 +97,7 @@ final class IOSBackgroundTaskService: ObservableObject {
             maybeDimScreen(true)
         }
         beginBackgroundTask()
+        beginContinuedProcessing(estimatedFiles: estimatedFiles)
 
         #if canImport(ActivityKit)
         if #available(iOS 16.1, *) {
@@ -74,8 +106,11 @@ final class IOSBackgroundTaskService: ObservableObject {
         #endif
     }
 
-    /// Call when operation completes or is cancelled
-    func endOperation() {
+    /// Call when operation completes or is cancelled. `verified` is true only
+    /// when the transfer ended with a verified result; the system's
+    /// background banner must not show a finished copy otherwise.
+    func endOperation(_ end: BackgroundCopyEnd = .notFinished) {
+        lastOperationEnd = end
         endBackgroundTask()
         if isKeepAwakeEnabled() {
             maybeDimScreen(false)
@@ -88,11 +123,12 @@ final class IOSBackgroundTaskService: ObservableObject {
         }
         #endif
 
-        scheduleNextBGProcessing()
+        endContinuedProcessingSoon()
     }
 
     /// Update Live Activity with current progress
     func updateProgress(_ progress: OperationProgress) {
+        updateContinuedProcessing(progress)
         #if canImport(ActivityKit)
         if #available(iOS 16.1, *) {
             updateLiveActivity(from: progress)
@@ -171,15 +207,158 @@ final class IOSBackgroundTaskService: ObservableObject {
         return NotificationPermissionPolicy.canPostWithoutRequest(status: status)
     }
 
-    private func scheduleNextBGProcessing() {
+    // MARK: - Continued processing (iOS 26 and later)
+
+    /// The system matches this against the wildcard entry in
+    /// `BGTaskSchedulerPermittedIdentifiers` (Config/BitMatch-iPad-Info.plist).
+    static var continuedTaskIdentifierPrefix: String {
+        (Bundle.main.bundleIdentifier ?? "BitMatch") + ".transfer"
+    }
+
+    /// Asks the system to keep the copy running after the app leaves the
+    /// screen. The system shows its own progress with a stop button, and may
+    /// still end the task; the short grace period above remains the fallback.
+    /// A request can only be made while the app is in front, so one task is
+    /// kept across the cards of a queue instead of asking again per card.
+    private func beginContinuedProcessing(estimatedFiles: Int) {
         #if canImport(BackgroundTasks)
-        if #available(iOS 13.0, *) {
-            let request = BGProcessingTaskRequest(identifier: "com.bitmatch.app.transferprocessing")
-            request.requiresExternalPower = false
-            request.requiresNetworkConnectivity = false
-            _ = try? BGTaskScheduler.shared.submit(request)
+        guard #available(iOS 26.0, *) else {
+            continuedProcessingState = .unavailable
+            return
+        }
+        continuedTaskLinger?.cancel()
+        continuedTaskLinger = nil
+        lastContinuedFiles = -1
+        if continuedTaskIdentifier != nil, continuedProcessingState == .submitted || continuedProcessingState == .running {
+            if let task = continuedTaskBox as? BGContinuedProcessingTask {
+                task.progress.completedUnitCount = 0
+                task.updateTitle(Self.continuedTaskTitle, subtitle: Self.continuedSubtitle(done: 0, total: estimatedFiles))
+            }
+            return
+        }
+        let identifier = Self.continuedTaskIdentifierPrefix + "." + UUID().uuidString
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+            MainActor.assumeIsolated {
+                IOSBackgroundTaskService.shared.continuedTaskDidStart(task, identifier: identifier)
+            }
+        }
+        guard registered else {
+            continuedProcessingState = .refused("identifier not permitted")
+            SharedLogger.warning("Background copy: the system refused the task identifier", category: .transfer)
+            return
+        }
+        let request = BGContinuedProcessingTaskRequest(
+            identifier: identifier,
+            title: Self.continuedTaskTitle,
+            subtitle: Self.continuedSubtitle(done: 0, total: estimatedFiles)
+        )
+        request.strategy = .queue
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            continuedTaskIdentifier = identifier
+            continuedProcessingState = .submitted
+        } catch {
+            continuedProcessingState = .refused(error.localizedDescription)
+            SharedLogger.warning("Background copy: request refused: \(error)", category: .transfer)
+        }
+        #else
+        continuedProcessingState = .unavailable
+        #endif
+    }
+
+    #if canImport(BackgroundTasks)
+    private func continuedTaskDidStart(_ task: BGTask, identifier: String) {
+        guard #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask,
+              identifier == continuedTaskIdentifier else {
+            // The copy this was requested for has already ended.
+            task.setTaskCompleted(success: true)
+            return
+        }
+        task.progress.totalUnitCount = Self.continuedProgressUnits
+        task.expirationHandler = {
+            Task { @MainActor in
+                IOSBackgroundTaskService.shared.continuedTaskDidExpire(identifier: identifier)
+            }
+        }
+        continuedTaskBox = task
+        continuedProcessingState = .running
+    }
+
+    private func continuedTaskDidExpire(identifier: String) {
+        guard identifier == continuedTaskIdentifier else { return }
+        if #available(iOS 26.0, *), let task = continuedTaskBox as? BGContinuedProcessingTask {
+            task.setTaskCompleted(success: false)
+        }
+        continuedTaskBox = nil
+        continuedTaskIdentifier = nil
+        continuedProcessingState = .expired
+        SharedLogger.warning("Background copy: the system ended the background task", category: .transfer)
+    }
+    #endif
+
+    private func updateContinuedProcessing(_ progress: OperationProgress) {
+        #if canImport(BackgroundTasks)
+        guard #available(iOS 26.0, *), let task = continuedTaskBox as? BGContinuedProcessingTask else { return }
+        // Leave the last unit for the end of the copy: a full bar reads as done.
+        let units = Int64((progress.overallProgress * Double(Self.continuedProgressUnits)).rounded(.down))
+        task.progress.completedUnitCount = max(task.progress.completedUnitCount,
+                                               min(max(units, 0), Self.continuedProgressUnits - 1))
+        if progress.filesProcessed != lastContinuedFiles {
+            lastContinuedFiles = progress.filesProcessed
+            task.updateTitle(Self.continuedTaskTitle,
+                             subtitle: Self.continuedSubtitle(done: progress.filesProcessed, total: progress.totalFiles))
         }
         #endif
+    }
+
+    /// What the system banner says when the task ends. Anything but a
+    /// verified copy is reported as not finished.
+    nonisolated static func continuedCompletion(_ end: BackgroundCopyEnd) -> (subtitle: String, success: Bool) {
+        switch end {
+        case .verified: ("Verified. Open BitMatch for the result.", true)
+        case .copiedNotVerified: ("Copied, not verified. Open BitMatch for the result.", true)
+        case .notFinished: ("Not finished. Open BitMatch to see what happened.", false)
+        }
+    }
+
+    /// Holds the task briefly so the next card in a queue can take it over.
+    private func endContinuedProcessingSoon() {
+        #if canImport(BackgroundTasks)
+        guard continuedTaskIdentifier != nil else {
+            if continuedProcessingState != .unavailable { continuedProcessingState = .notRequested }
+            return
+        }
+        continuedTaskLinger?.cancel()
+        continuedTaskLinger = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.endContinuedProcessing()
+        }
+        #endif
+    }
+
+    private func endContinuedProcessing() {
+        #if canImport(BackgroundTasks)
+        continuedTaskLinger = nil
+        guard let identifier = continuedTaskIdentifier else { return }
+        if #available(iOS 26.0, *), let task = continuedTaskBox as? BGContinuedProcessingTask {
+            let completion = Self.continuedCompletion(lastOperationEnd)
+            task.updateTitle(Self.continuedTaskTitle, subtitle: completion.subtitle)
+            // A full bar reads as done, so only a verified copy fills it.
+            if completion.success { task.progress.completedUnitCount = Self.continuedProgressUnits }
+            task.setTaskCompleted(success: completion.success)
+        } else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        }
+        continuedTaskBox = nil
+        continuedTaskIdentifier = nil
+        continuedProcessingState = .notRequested
+        #endif
+    }
+
+    static func continuedSubtitle(done: Int, total: Int) -> String {
+        guard total > 0 else { return "Copying" }
+        return "\(min(done, total)) of \(total) file\(total == 1 ? "" : "s")"
     }
 
     // MARK: - Screen Management
@@ -293,7 +472,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     var secondsRemainingProvider: (@MainActor () -> TimeInterval?)?
 
     func beginOperation(estimatedFiles: Int) {}
-    func endOperation() {}
+    func endOperation(_ end: BackgroundCopyEnd = .notFinished) {}
     func updateProgress(_ progress: OperationProgress) {}
 }
 #endif

@@ -9,6 +9,50 @@ import BitMatchEngine
 struct TransferLibraryPresentationTests {
     private let allStates: [LocalTransferState] = [.queued, .running, .interrupted, .completed, .issues, .failed, .cancelled]
 
+    @Test func recreatedStagingPathIsNotDroppedFromTheNextSettlement() {
+        var tracker = StagingWithdrawalTracker()
+        let reused = "/backup/Reports/.bitmatch-staging-job"
+        let older = "/backup/Reports/.bitmatch-staging-older"
+        tracker.synchronize(generation: 1, intents: [reused: 1, older: 1])
+        tracker.recordWithdrawn([reused, older])
+        tracker.synchronize(generation: 2, intents: [reused: 2, older: 1])
+        #expect(tracker.withdrawn == [older])
+        tracker.recordWithdrawn([reused])
+        #expect(tracker.withdrawn == [reused, older])
+        tracker.synchronize(generation: 4, intents: [reused: 3, older: 4])
+        #expect(tracker.withdrawn.isEmpty)
+    }
+
+    @Test func retainedStagingCleanupDoesNotChangeVerifiedVerdict() {
+        var record = PresentationTestSupport.record(state: .completed)
+        record.results = [PresentationTestSupport.row(.verified, destination: record.destinations[0].url)]
+        let stage = record.destinations[0].url.appendingPathComponent("Reports/.bitmatch-staging-" + record.id.uuidString).path
+        record.reportStagingPaths = [stage]
+        record.cleanupOnlyStagingPaths = [stage]
+        record.summary = "Verified. unexpected file(s) in \(stage) were left in place."
+        #expect(record.hasPendingReportRecovery)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .safeToErase)
+    }
+
+    @Test func markingReportsHandledDoesNotChangeSafetyVerdict() {
+        for state in [LocalTransferState.interrupted, .completed, .issues, .failed, .cancelled] {
+            var record = PresentationTestSupport.record(state: state)
+            record.pendingWithdrawalPaths = ["/backup/Reports/report.json"]
+            let before = TransferLibraryPresentation.safetyState(for: record, in: [record])
+            let after = TransferJournal.markingReportsHandled(record, date: Date(timeIntervalSince1970: 0))
+            #expect(TransferLibraryPresentation.safetyState(for: after, in: [after]) == before)
+            #expect(after.pendingWithdrawalPaths == nil)
+        }
+    }
+
+    @Test func handledReportsKeepTheirPathsAndWarning() {
+        var record = PresentationTestSupport.record(state: .interrupted)
+        record.pendingWithdrawalPaths = ["/backup/Reports/report.pdf"]
+        let handled = TransferJournal.markingReportsHandled(record)
+        #expect(handled.summary.contains("/backup/Reports/report.pdf"))
+        #expect(handled.summary.contains("may still read safe"))
+    }
+
     @Test func authoritativeHandoffRequiresTheSavedSelectedFilePlan() throws {
         var record = PresentationTestSupport.record(state: .running)
         record.plannedFileCounts = nil
@@ -23,6 +67,15 @@ struct TransferLibraryPresentationTests {
         let excluded = PresentationTestSupport.row(.excludedAppleDouble, destination: record.destinations[0].url)
         try SavedTransferPlanGate.requireSavedPlan(record, destinationCount: 1,
             authoritativeRows: [row, excluded], priorWriteError: nil)
+        // A link the card held is a failed row, not a selected file: the plan of
+        // one regular file is still complete and the gate must let the verdict run.
+        let link = ResultRow(path: "/Card/alias.mov", status: ResultOutcome.failed.statusText, size: 0, checksum: nil,
+            destination: "Backup", destinationPath: record.destinations[0].url.appendingPathComponent("alias.mov").path,
+            failureReason: ResultFailureReason.unsupportedSourceEntry.rawValue)
+        try SavedTransferPlanGate.requireSavedPlan(record, destinationCount: 1,
+            authoritativeRows: [row, excluded, link], priorWriteError: nil)
+        #expect(link.isInSelectedPlan == false)
+        #expect(row.isInSelectedPlan)
         record.plannedFileCounts = [2]
         #expect(throws: TransferPlanPersistenceError.self) {
             try SavedTransferPlanGate.requireSavedPlan(record, destinationCount: 1,
@@ -34,6 +87,23 @@ struct TransferLibraryPresentationTests {
                 authoritativeRows: [row],
                 priorWriteError: CocoaError(.fileWriteNoPermission))
         }
+    }
+
+    @Test func savedPlanUsesTheRunBackupPath() throws {
+        var record = PresentationTestSupport.record(state: .running)
+        let moved = URL(fileURLWithPath: "/remounted/Backup", isDirectory: true)
+        record.runDestinationURLs = [moved]
+        record.plannedFileCounts = [1]
+        let row = PresentationTestSupport.row(.verified, destination: moved)
+        try SavedTransferPlanGate.requireSavedPlan(record, destinationCount: 1,
+            authoritativeRows: [row], priorWriteError: nil)
+        record.results = [row]
+        record.state = .completed
+        #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == true)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .safeToErase)
+        let scope = VerificationScopeEvidence(record: record)
+        #expect(scope.recordedSelectedResults == 1)
+        #expect(scope.recordedVerifiedResults == 1)
     }
 
     @Test func liveExecutorSuccessIsReconciledToTheSavedTerminalVerdict() {
@@ -58,7 +128,7 @@ struct TransferLibraryPresentationTests {
     /// Plant: in `TransferLibraryPresentation.stateLabel`, change the
     /// `.interrupted` label's `tone: .warning` to `tone: .verified`.
     @Test func interruptedIsNotGreen() {
-        let label = TransferLibraryPresentation.stateLabel(for: PresentationTestSupport.record(state: .interrupted))
+        let label = TransferLibraryPresentation.stateLabel(for: PresentationTestSupport.record(state: .interrupted), in: [PresentationTestSupport.record(state: .interrupted)])
         #expect(label.tint != .green)
         #expect(label.tint == .amber)
     }
@@ -67,9 +137,22 @@ struct TransferLibraryPresentationTests {
         var record = PresentationTestSupport.record(state: .completed, verificationMode: .quick)
         record.results = [PresentationTestSupport.row(.copiedUnverified, destination: record.destinations[0].url)]
         record.quickOnlyUnverified = true
-        let label = TransferLibraryPresentation.stateLabel(for: record)
+        let label = TransferLibraryPresentation.stateLabel(for: record, in: [record])
         #expect(label.tint != .green)
         #expect(label.title == "Copied, not verified")
+    }
+
+    @Test func failureReasonIsSurfacedInHistoryWords() {
+        let space = ResultRow(path: "/card/clip.mov", status: ResultOutcome.failed.statusText,
+                              size: 4, checksum: nil, destination: "Backup", failureReason: "outOfSpace")
+        #expect(TransferHistoryResultPresentation.statusText(for: space, mode: .standard).hasSuffix(" · backup out of space"))
+        let companion = ResultRow(path: "/card/._clip.mov", status: ResultOutcome.failed.statusText,
+                                  size: 4, checksum: nil, destination: "Backup", failureReason: "companionConflict")
+        #expect(TransferHistoryResultPresentation.statusText(for: companion, mode: .standard)
+            .hasSuffix(" · the backup keeps its own hidden companion file"))
+        let plain = ResultRow(path: "/card/clip.mov", status: ResultOutcome.failed.statusText,
+                              size: 4, checksum: nil, destination: "Backup")
+        #expect(TransferHistoryResultPresentation.statusText(for: plain, mode: .standard) == ResultOutcome.failed.statusText)
     }
 
     @Test func failedReadbackMarkingIsSurfacedInHistoryWords() {
@@ -100,7 +183,7 @@ struct TransferLibraryPresentationTests {
         record.results = [PresentationTestSupport.row(.copiedUnverified, destination: record.destinations[0].url)]
         record.quickOnlyUnverified = true
 
-        let label = TransferLibraryPresentation.stateLabel(for: record)
+        let label = TransferLibraryPresentation.stateLabel(for: record, in: [record])
         #expect(label.title == "Copied, not verified")
         #expect(label.tint != .green)
         #expect(label.accessibilityLabel == "Copied, not verified: size check only")
@@ -112,32 +195,32 @@ struct TransferLibraryPresentationTests {
         record.summary = "The report could not be saved."
         record.quickOnlyUnverified = false
 
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
-        #expect(TransferLibraryPresentation.stateLabel(for: record).title == "Needs attention")
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
+        #expect(TransferLibraryPresentation.stateLabel(for: record, in: [record]).title == "Needs attention")
 
         // A pre-upgrade Quick record has no reliable distinction between a
         // clean size-only copy and another failed step, so remain conservative.
         record.quickOnlyUnverified = nil
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
     }
 
     @Test func quickRecordCannotBeSafeEvenWhenRowsClaimVerified() {
         var record = PresentationTestSupport.record(state: .completed, verificationMode: .quick)
         record.results = [PresentationTestSupport.row(.verified, destination: record.destinations[0].url)]
 
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
-        #expect(TransferLibraryPresentation.stateLabel(for: record).tint != .green)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
+        #expect(TransferLibraryPresentation.stateLabel(for: record, in: [record]).tint != .green)
     }
 
     @Test @MainActor func quickCopiedOnlyHistoryNeedsItsOriginalSelectedPlan() {
         var record = PresentationTestSupport.record(state: .issues, verificationMode: .quick)
         record.results = [PresentationTestSupport.row(.copiedUnverified, destination: record.destinations[0].url)]
         record.quickOnlyUnverified = true
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .copiedNotVerified)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .copiedNotVerified)
 
         record.plannedFileCounts = nil
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
-        #expect(TransferLibraryPresentation.stateLabel(for: record).tint != .green)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
+        #expect(TransferLibraryPresentation.stateLabel(for: record, in: [record]).tint != .green)
         #expect(TransferOutcomePresentation.recordedCompletionReason(for: record).contains("selected-file plan was not saved"))
         #expect(record.results.count == 1)
     }
@@ -151,7 +234,7 @@ struct TransferLibraryPresentationTests {
             if state == .completed {
                 record.results = [PresentationTestSupport.row(.verified, destination: record.destinations[0].url)]
             }
-            let label = TransferLibraryPresentation.stateLabel(for: record)
+            let label = TransferLibraryPresentation.stateLabel(for: record, in: [record])
             #expect((label.tint == .green) == (state == .completed), "\(state)")
         }
     }
@@ -159,7 +242,7 @@ struct TransferLibraryPresentationTests {
     @Test func completedWithoutVerifiedEvidenceIsNotGreen() {
         var record = PresentationTestSupport.record(state: .completed)
         record.results = [PresentationTestSupport.row(.copiedUnverified)]
-        let label = TransferLibraryPresentation.stateLabel(for: record)
+        let label = TransferLibraryPresentation.stateLabel(for: record, in: [record])
         #expect(label.title == "Needs attention")
         #expect(label.tint != .green)
     }
@@ -169,13 +252,13 @@ struct TransferLibraryPresentationTests {
         record.plannedFileCounts = [2]
         record.results = [PresentationTestSupport.row(.verified, destination: record.destinations[0].url)]
 
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
-        #expect(TransferLibraryPresentation.stateLabel(for: record).tint != .green)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
+        #expect(TransferLibraryPresentation.stateLabel(for: record, in: [record]).tint != .green)
 
         // An older journal can show verified rows without proving that they
         // covered the selected source set.
         record.plannedFileCounts = nil
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
     }
 
     @Test func duplicateVerifiedPathCannotHideMissingPlannedFile() {
@@ -184,7 +267,7 @@ struct TransferLibraryPresentationTests {
         let row = PresentationTestSupport.row(.verified, destination: record.destinations[0].url)
         record.results = [row, row]
 
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
     }
 
     @Test @MainActor func savedInterruptionKeepsItsHistoryWordingOnFinish() throws {
@@ -199,7 +282,7 @@ struct TransferLibraryPresentationTests {
             completionReason: record.summary
         )
 
-        #expect(finish.safetyState == TransferLibraryPresentation.safetyState(for: record))
+        #expect(finish.safetyState == TransferLibraryPresentation.safetyState(for: record, in: [record]))
         #expect(finish.finishTitle.contains("Transfer interrupted"))
         #expect(finish.visibleVerdictText.contains("interrupted unexpectedly"))
         #expect(finish.visibleVerdictText.contains("Do not erase"))
@@ -264,20 +347,20 @@ struct TransferLibraryPresentationTests {
         record.plannedFileCounts = [2]
         record.results = [first]
         #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false)
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
         record.results = [first, duplicate]
         #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false)
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
         record.results = [first, second]
         #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == true)
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .safeToErase)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .safeToErase)
         record.plannedFileCounts = [2, 2]
         #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false)
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
         record.plannedFileCounts = nil
         record.results = [first]
         #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == nil)
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
     }
 
     @Test func plannedSelectedCountDoesNotIncludeAppleDoubleExclusions() {
@@ -289,7 +372,7 @@ struct TransferLibraryPresentationTests {
                                     size: 2, checksum: nil, destination: "Backup",
                                     destinationPath: destination.appendingPathComponent("._A001.mov").path)]
         #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == true)
-        #expect(TransferLibraryPresentation.safetyState(for: record) == .needsAttention)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
     }
 
     /// Every pill supplies words and a symbol, so color is never the only cue.
@@ -299,7 +382,7 @@ struct TransferLibraryPresentationTests {
             if state == .completed {
                 record.results = [PresentationTestSupport.row(.verified, destination: record.destinations[0].url)]
             }
-            return TransferLibraryPresentation.stateLabel(for: record)
+            return TransferLibraryPresentation.stateLabel(for: record, in: [record])
         }
         #expect(labels.allSatisfy { !$0.title.isEmpty && !$0.systemImage.isEmpty })
         #expect(labels.allSatisfy { $0.rowDetail == nil })
@@ -574,9 +657,20 @@ struct TransferLibraryPresentationTests {
         #expect(TransferLibraryPresentation.fileCount(for: record) == 1)
     }
 
+    @Test func fileCountOmitsAppleDoubleEvenWhenSelectedFilesAreUnverified() {
+        var record = PresentationTestSupport.record(state: .issues)
+        let destination = record.destinations[0].url
+        record.results = [
+            ResultRow(path: "/Card/A.mov", status: ResultOutcome.failed.statusText, size: 1, checksum: nil, destination: "backup", destinationPath: destination.appendingPathComponent("A.mov").path),
+            ResultRow(path: "/Card/._A.mov", status: ResultOutcome.excludedAppleDouble.statusText, size: 1, checksum: nil, destination: "backup", destinationPath: destination.appendingPathComponent("._A.mov").path)
+        ]
+        #expect(TransferLibraryPresentation.fileCount(for: record) == 1)
+        #expect(TransferLibraryPresentation.rowPresentation(for: record, in: [record]).detailLine == "1 backup · 1 file")
+    }
+
     @Test func detailLineSingularizesOneBackupAndOneFile() {
-        #expect(TransferLibraryPresentation.detailLine(destinationCount: 1, fileCount: 1) == "1 destination · 1 file")
-        #expect(TransferLibraryPresentation.detailLine(destinationCount: 2, fileCount: 128) == "2 destinations · 128 files")
+        #expect(TransferLibraryPresentation.detailLine(destinationCount: 1, fileCount: 1) == "1 backup · 1 file")
+        #expect(TransferLibraryPresentation.detailLine(destinationCount: 2, fileCount: 128) == "2 backups · 128 files")
     }
 
     /// The combined row presentation must match the separate label/detail
@@ -590,8 +684,8 @@ struct TransferLibraryPresentationTests {
                 PresentationTestSupport.row(.verified, destination: destination),
                 PresentationTestSupport.row(.excludedAppleDouble, destination: destination)
             ]
-            let combined = TransferLibraryPresentation.rowPresentation(for: record)
-            #expect(combined.stateLabel == TransferLibraryPresentation.stateLabel(for: record))
+            let combined = TransferLibraryPresentation.rowPresentation(for: record, in: [record])
+            #expect(combined.stateLabel == TransferLibraryPresentation.stateLabel(for: record, in: [record]))
             #expect(combined.detailLine == TransferLibraryPresentation.detailLine(
                 destinationCount: record.destinations.count,
                 fileCount: TransferLibraryPresentation.fileCount(for: record)))

@@ -13,6 +13,75 @@ import BitMatchEngine
 /// No production History, app container, user media or retention rule changes.
 @MainActor
 final class HistoryMemoryAppProbeTests: XCTestCase {
+    func testMarkReportsHandledKeepsSavedVerdict() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("handled-ios-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("card"), backup = root.appendingPathComponent("backup")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        let historyURL = root.appendingPathComponent("history.json")
+        // The history file admits one open journal at a time, so the store
+        // that writes the fixture must be gone before the journal opens it.
+        let id: UUID
+        do {
+            let store = TransferJournal(fileURL: historyURL, recoverReportsOnInit: false)
+            id = try store.enqueue(sourceURL: source, destinationURLs: [backup], verificationMode: .standard,
+                                         cameraSettings: .init(), reportSettings: .init())
+            try store.markRunning(id: id)
+            try store.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable",
+                                  pendingWithdrawalPaths: [backup.appendingPathComponent("Reports/report.json").path])
+        }
+        // Manual handling is reserved for older records without volume identity.
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: historyURL)) as? [[String: Any]])
+        var destinations = try XCTUnwrap(saved[0]["destinations"] as? [[String: Any]])
+        destinations[0].removeValue(forKey: "volumeID")
+        saved[0]["destinations"] = destinations
+        try JSONSerialization.data(withJSONObject: saved).write(to: historyURL)
+        let journal = LocalTransferJournal(fileURL: historyURL)
+        for _ in 0..<100 where journal.withdrawalRetryIsInFlight(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        let before = try XCTUnwrap(journal.records.first { $0.id == id })
+        let verdict = TransferLibraryPresentation.safetyState(for: before, in: [before])
+        for _ in 0..<100 where !journal.canMarkReportsHandled(id: id) { try await Task.sleep(for: .milliseconds(10)) }
+        guard journal.canMarkReportsHandled(id: id) else {
+            XCTFail("The identity-free fixture must be eligible for manual report handling")
+            return
+        }
+        let displayed = try XCTUnwrap(journal.records.first { $0.id == id })
+        try await journal.markReportsHandled(id: id, displayedPaths: displayed.pendingWithdrawalPaths ?? [], displayedRevision: displayed.revision)
+        let after = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertNil(after.pendingWithdrawalPaths)
+        XCTAssertTrue(after.summary.contains("reports marked handled by the user on"))
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: after, in: [after]), verdict)
+    }
+
+    func testForegroundNotificationRetriesPendingReportWithdrawal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("withdrawal-ios-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("card")
+        let backup = root.appendingPathComponent("backup")
+        let reports = backup.appendingPathComponent("Reports")
+        let offline = backup.appendingPathComponent("offline")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        let journal = LocalTransferJournal(fileURL: root.appendingPathComponent("history.json"))
+        let id = try journal.enqueue(sourceURL: source, destinationURLs: [backup], verificationMode: .standard,
+                                     cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: id)
+        let json = reports.appendingPathComponent("report.json")
+        try JSONSerialization.data(withJSONObject: ["jobId": id.uuidString, "source": ["path": source.path]]).write(to: json)
+        try journal.recordPendingReportPaths(id: id, paths: [json.path])
+        try FileManager.default.moveItem(at: reports, to: offline)
+        try journal.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable")
+        try FileManager.default.moveItem(at: offline, to: reports)
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        for _ in 0..<100 {
+            if journal.records.first(where: { $0.id == id })?.pendingWithdrawalPaths == nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNil(journal.records.first(where: { $0.id == id })?.pendingWithdrawalPaths)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: json.path))
+    }
+
     func testActualHistoryMemoryAppProbe() async throws {
         guard ProcessInfo.processInfo.environment["BITMATCH_HISTORY_IOS_PROBE"] == "1" else {
             throw XCTSkip("Set BITMATCH_HISTORY_IOS_PROBE=1 for the bounded iOS History probe")
@@ -166,8 +235,8 @@ final class HistoryMemoryAppProbeTests: XCTestCase {
 
         responsiveness.beginPhase("exportAndRetry")
         let exportedRecord = try XCTUnwrap(reloadedJournal.records.first { $0.id == retryRecordID })
-        let jsonExport = try TransferHistoryDocument(record: exportedRecord, asCSV: false).data
-        let csvExport = try TransferHistoryDocument(record: exportedRecord, asCSV: true).data
+        let jsonExport = try TransferHistoryDocument(record: exportedRecord, history: [exportedRecord], asCSV: false).data
+        let csvExport = try TransferHistoryDocument(record: exportedRecord, history: [exportedRecord], asCSV: true).data
         let jsonObject = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonExport) as? [String: Any])
         let jsonRows = try XCTUnwrap(jsonObject["results"] as? [[String: Any]])
         XCTAssertEqual(jsonRows.count, 100)
@@ -192,7 +261,7 @@ final class HistoryMemoryAppProbeTests: XCTestCase {
         XCTAssertGreaterThan(prepVisibleCount, 0)
         metrics.mark("historyVisibleListFinished")
         let prepExpanded = try XCTUnwrap(prepRecords.first { $0.id == expandedRecordID })
-        _ = TransferLibraryPresentation.safetyState(for: prepExpanded)
+        _ = TransferLibraryPresentation.safetyState(for: prepExpanded, in: [prepExpanded])
         _ = TransferHistoryMetrics.make(prepExpanded)
         metrics.mark("historyExpandedDetailFinished")
         for row in prepExpanded.results {

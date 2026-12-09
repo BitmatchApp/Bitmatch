@@ -140,6 +140,130 @@ struct MainScreenQueueTests {
         await live.value
     }
 
+    private func makeCoordinatorWithPausedRunningCard() async throws
+        -> (SharedProjectFixture, SharedAppCoordinator, UUID, Task<Void, Never>) {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        coordinator.reportSettings.makeReport = false
+        coordinator.generateASCMHL = false
+        let live = Task { await coordinator.startOperation() }
+        #expect(await waitUntil { await fixture.operations.starts.count == 1 })
+        let id = try #require(coordinator.queuePresentation.rows.first?.id)
+        // The journal still says running while the queue is paused on this card.
+        coordinator.pauseQueueAttempt(recordID: id, message: "Stopped unexpectedly")
+        return (fixture, coordinator, id, live)
+    }
+
+    /// A completed, verified card whose source folder is still on disk.
+    private func makeCoordinatorWithSafeMountedCard() async throws
+        -> (SharedProjectFixture, SharedAppCoordinator, LocalTransferRecord) {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        let coordinator = fixture.coordinator
+        let journal = coordinator.transferJournal
+        let id = try journal.enqueue(
+            sourceURL: fixture.folders.source, destinationURLs: [fixture.folders.primary],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(), generateASCMHL: false
+        )
+        try journal.markRunning(id: id)
+        try journal.recordPlan(id: id, fileCounts: [1])
+        let backup = fixture.folders.primary
+        try journal.finish(
+            id: id,
+            results: [ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText,
+                                size: 4, checksum: "abc", destination: backup.lastPathComponent,
+                                destinationPath: backup.appendingPathComponent("clip.mov").path)],
+            summary: "Verified", hadIssues: false
+        )
+        let record = try #require(journal.records.first { $0.id == id })
+        return (fixture, coordinator, record)
+    }
+
+    private actor EjectGate {
+        var calls = 0
+        private var continuation: CheckedContinuation<Void, Never>?
+        func suspend() async { calls += 1; await withCheckedContinuation { continuation = $0 } }
+        func release() { continuation?.resume(); continuation = nil }
+        func noteCall() { calls += 1 }
+    }
+
+    @Test func aSecondEjectOfTheSameCardIsIgnoredWhileTheFirstRuns() async throws {
+        let (fixture, coordinator, record) = try await makeCoordinatorWithSafeMountedCard()
+        defer { fixture.folders.cleanup() }
+        let gate = EjectGate()
+        let first = Task { await coordinator.ejectQueueSource(record.id, using: { _ in await gate.suspend(); return nil }) }
+        // The flag is claimed before the first await (the journal prepare), so it
+        // is set as soon as the first call has run to its first suspension; a
+        // second call can never slip in during prepare.
+        for _ in 0..<200 where await gate.calls < 1 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(await gate.calls == 1)
+        #expect(coordinator.ejectingQueueSourceIDs.contains(record.id))
+        let second = await coordinator.ejectQueueSource(record.id, using: { _ in await gate.noteCall(); return nil })
+        #expect(second == nil)
+        #expect(await gate.calls == 1)
+        #expect(coordinator.ejectingQueueSourceIDs.contains(record.id))
+        await gate.release()
+        #expect(await first.value == nil)
+        #expect(coordinator.ejectedQueueSourceIDs.contains(record.id))
+        #expect(!coordinator.ejectingQueueSourceIDs.contains(record.id))
+    }
+
+    @Test func aFailedEjectClearsRemovedEvenIfTheVolumeVanishedFirst() async throws {
+        let (fixture, coordinator, record) = try await makeCoordinatorWithSafeMountedCard()
+        defer { fixture.folders.cleanup() }
+        let volumeID = try #require(record.source.volumeID)
+        let error = await coordinator.ejectQueueSource(record.id, using: { _ in
+            await MainActor.run {
+                coordinator.markQueueSourceRemoved(volumeID: volumeID)
+                #expect(coordinator.removedQueueSourceIDs.contains(record.id))
+            }
+            return "Busy"
+        })
+        #expect(error == "Busy")
+        #expect(!coordinator.removedQueueSourceIDs.contains(record.id))
+        #expect(!coordinator.ejectedQueueSourceIDs.contains(record.id))
+    }
+
+    @Test func ejectMarksEjectingThenEjectedThenRemoved() async throws {
+        let (fixture, coordinator, record) = try await makeCoordinatorWithSafeMountedCard()
+        defer { fixture.folders.cleanup() }
+        let error = await coordinator.ejectQueueSource(record.id, using: { _ in nil })
+        #expect(error == nil, "\(error ?? "")")
+        #expect(coordinator.ejectedQueueSourceIDs.contains(record.id))
+        #expect(!coordinator.ejectingQueueSourceIDs.contains(record.id))
+        let volumeID = try #require(record.source.volumeID)
+        coordinator.markQueueSourceRemoved(volumeID: "some-other-volume")
+        #expect(!coordinator.removedQueueSourceIDs.contains(record.id))
+        coordinator.markQueueSourceRemoved(volumeID: volumeID)
+        #expect(coordinator.removedQueueSourceIDs.contains(record.id))
+    }
+
+    private func finishLiveRun(_ fixture: SharedProjectFixture, _ coordinator: SharedAppCoordinator,
+                               _ live: Task<Void, Never>) async {
+        coordinator.cancelOperation()
+        await fixture.operations.gate.release()
+        await live.value
+        fixture.folders.cleanup()
+    }
+
+    @Test func removingPausedCardWorksWhileItsRecordIsStillRunning() async throws {
+        let (fixture, coordinator, id, live) = try await makeCoordinatorWithPausedRunningCard()
+        try coordinator.removePausedCardFromQueue(id)
+        #expect(!coordinator.queueSessionRecordIDs.contains(id))
+        #expect(coordinator.queuePausedRecordID == nil)
+        #expect(coordinator.transferJournal.records.contains { $0.id == id })
+        await finishLiveRun(fixture, coordinator, live)
+    }
+
+    @Test func removingANonPausedCardThrowsNamedReason() async throws {
+        let (fixture, coordinator, id, live) = try await makeCoordinatorWithPausedRunningCard()
+        #expect(throws: FileOperationError.self) { try coordinator.removePausedCardFromQueue(UUID()) }
+        #expect(coordinator.queuePausedRecordID == id)
+        await finishLiveRun(fixture, coordinator, live)
+    }
+
     @Test func startingOneCardAddsItsRunningRowToTheTransferList() async throws {
         let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
         defer { fixture.folders.cleanup() }
@@ -239,8 +363,77 @@ struct MainScreenQueueTests {
                 Issue.record("Expected unsafeOperation, got \(error)")
                 return
             }
-            #expect(message == "Choose a source and destinations first.")
+            #expect(message == "Choose a card and backups first.")
         }
+    }
+
+    /// Editing a queued card keeps the Finder-file choice it was queued with,
+    /// even after Settings changed; the edit's end returns to Settings.
+    @Test func editingAQueuedTransferKeepsItsFinderFileChoice() async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.generalSettings.skipFinderViewFiles = false
+        _ = try await coordinator.enqueueSelectionPrepared()
+        let id = try #require(coordinator.stagedSetupTransfers.first?.id)
+        #expect(coordinator.stagedSetupTransfers.first?.cameraSettings.skipFinderViewFiles == false)
+        coordinator.generalSettings.skipFinderViewFiles = true
+
+        try await coordinator.editSetupTransferPrepared(id: id)
+        #expect(!coordinator.cameraLabelSettings.skipFinderViewFiles)
+        coordinator.cancelSetupTransferEdit()
+        #expect(coordinator.cameraLabelSettings.skipFinderViewFiles)
+
+        try await coordinator.editSetupTransferPrepared(id: id)
+        coordinator.reportSettings.notes = "Edited"
+        #expect(await waitUntil { !coordinator.isAnalysingSource })
+        _ = try await coordinator.enqueueSelectionPrepared()
+        let updated = try #require(coordinator.stagedSetupTransfers.first { $0.id == id })
+        #expect(updated.reportSettings.notes == "Edited")
+        #expect(!updated.cameraSettings.skipFinderViewFiles)
+        #expect(coordinator.editingSetupTransferID == nil)
+        #expect(coordinator.cameraLabelSettings.skipFinderViewFiles)
+    }
+
+    @Test(arguments: [true, false])
+    func leavingQueuedEditUsesCurrentFinderSetting(project: Bool) async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.generalSettings.skipFinderViewFiles = false
+        _ = try await coordinator.enqueueSelectionPrepared()
+        let id = try #require(coordinator.stagedSetupTransfers.first?.id)
+        coordinator.generalSettings.skipFinderViewFiles = true
+        try await coordinator.editSetupTransferPrepared(id: id)
+        if project {
+            coordinator.usesProjectWorkflow = true
+        } else {
+            let newSource = fixture.folders.root.appendingPathComponent("another-card", isDirectory: true)
+            try FileManager.default.createDirectory(at: newSource, withIntermediateDirectories: true)
+            try Data("another".utf8).write(to: newSource.appendingPathComponent("clip.mov"))
+            coordinator.sourceURL = newSource
+        }
+        #expect(coordinator.editingSetupTransferID == nil)
+        #expect(coordinator.cameraLabelSettings.skipFinderViewFiles)
+        #expect(await waitUntil { !coordinator.isAnalysingSource })
+        await coordinator.startOperation()
+        let start = try #require(await fixture.operations.starts.first)
+        #expect(start.skipFinderViewFiles)
+    }
+
+    @Test func directRunDuringQueuedEditUsesCurrentFinderSetting() async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.generalSettings.skipFinderViewFiles = false
+        _ = try await coordinator.enqueueSelectionPrepared()
+        let id = try #require(coordinator.stagedSetupTransfers.first?.id)
+        coordinator.generalSettings.skipFinderViewFiles = true
+        try await coordinator.editSetupTransferPrepared(id: id)
+        #expect(await waitUntil { !coordinator.isAnalysingSource })
+        await coordinator.startOperation()
+        let start = try #require(await fixture.operations.starts.first)
+        #expect(start.skipFinderViewFiles)
     }
 
     @Test func editCancelRestoresComposerAndUpdateReplacesSnapshotInPlace() async throws {
@@ -273,11 +466,7 @@ struct MainScreenQueueTests {
         #expect(coordinator.verificationMode == .standard)
         #expect(coordinator.reportSettings.notes == "Keep original notes")
 
-        let replacementSource = fixture.folders.root.appendingPathComponent("replacement-card", isDirectory: true)
-        try FileManager.default.createDirectory(at: replacementSource, withIntermediateDirectories: true)
-        try Data("replacement".utf8).write(to: replacementSource.appendingPathComponent("B.ARW"))
         try await coordinator.editSetupTransferPrepared(id: id)
-        coordinator.sourceURL = replacementSource
         coordinator.destinationURLs = [fixture.folders.secondary]
         coordinator.verificationMode = .thorough
         coordinator.generateASCMHL = false
@@ -291,7 +480,7 @@ struct MainScreenQueueTests {
         #expect(coordinator.stagedSetupTransfers.map(\.id) == originalOrder)
         let updated = try #require(coordinator.stagedSetupTransfers.first { $0.id == id })
         #expect(updated.id == id)
-        #expect(updated.source.url == replacementSource)
+        #expect(updated.source.url.resolvingSymlinksInPath() == fixture.folders.source.resolvingSymlinksInPath())
         #expect(updated.destinations.map(\.url) == [fixture.folders.secondary])
         #expect(updated.verificationMode == .thorough)
         #expect(!updated.generateASCMHL)
@@ -530,7 +719,8 @@ private final class GatedQueuePipeline: FileOperationsService, @unchecked Sendab
         progressCallback: @escaping ProgressCallback, onFileResult: FileResultCallback?
     ) async throws -> FileOperation {
         await gate.record(RecordedStart(source: sourceURL, destinations: destinationURLs, label: settings.label,
-                                       destinationPathComponents: settings.destinationPathComponents, mode: verificationMode))
+                                       destinationPathComponents: settings.destinationPathComponents, mode: verificationMode,
+                                       skipFinderViewFiles: settings.skipFinderViewFiles))
         return try await pipeline.performFileOperation(
             sourceURL: sourceURL, destinationURLs: destinationURLs, verificationMode: verificationMode,
             settings: settings, estimatedTotalBytes: estimatedTotalBytes,

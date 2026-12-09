@@ -15,17 +15,23 @@ struct OutcomeFileCounts: Equatable, Sendable {
     let needsAttention: Int
 
     var excluded: Int = 0
+    /// Skipped Finder view files: not an issue and not an exclusion. The
+    /// verdict, not this count, says whether the run's skips are proven.
+    var skipped: Int = 0
 
-    var total: Int { verified + copiedNotVerified + needsAttention + excluded }
+    var total: Int { verified + copiedNotVerified + needsAttention + excluded + skipped }
 
     static func make(rows: [ResultRow], verificationMode: VerificationMode? = nil) -> Self {
         var verified = 0
         var copied = 0
         var attention = 0
         var excluded = 0
+        var skipped = 0
         for row in rows {
             if ResultOutcome(statusText: row.status) == .excludedAppleDouble {
                 excluded += 1
+            } else if row.isSkippedFinderMetadata {
+                skipped += 1
             } else if !row.isSuccessStatus {
                 attention += 1
             } else if verificationMode != .quick && TransferOutcomePresentation.isVerified(row) {
@@ -34,7 +40,8 @@ struct OutcomeFileCounts: Equatable, Sendable {
                 copied += 1
             }
         }
-        return Self(verified: verified, copiedNotVerified: copied, needsAttention: attention, excluded: excluded)
+        return Self(verified: verified, copiedNotVerified: copied, needsAttention: attention,
+                    excluded: excluded, skipped: skipped)
     }
 }
 
@@ -90,6 +97,8 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     let showsNewTransfer: Bool
     let newTransferHelp: String?
     let copySummary: String
+    /// The hero's one evidence sentence. Claims exactly what the mode did.
+    let heroSubtitle: String
 
     var isInterrupted: Bool { safetyState == .interrupted }
 
@@ -159,11 +168,21 @@ struct TransferOutcomePresentation: Equatable, Sendable {
 
     /// Reuse the saved classifier, exact selected-plan and final-handoff proof.
     /// A legacy status string or an empty digest cannot establish this result.
+    /// The selected-files claim is quiet and gray, so it must not hide an
+    /// earlier attempt's card fault: with the history in view it holds only
+    /// when the lineage would also allow a safe claim.
+    static func hasVerifiedSelectedFiles(_ record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Bool {
+        hasVerifiedSelectedFiles(record) && !SourceFaultLineage.assess(for: record, in: records).preventsSafeToEraseClaim
+    }
+
+    /// A skipped Finder view file passes only because the journal's own
+    /// qualification above already requires the record's skips to be proven
+    /// (`TransferJournal.permitsExpectedExclusionQueueContinuation` applies
+    /// the one predicate); this never re-derives that rule.
     static func hasVerifiedSelectedFiles(_ record: LocalTransferRecord) -> Bool {
         TransferJournal.permitsExpectedExclusionQueueContinuation(record)
             && record.results.allSatisfy {
-                ResultOutcome(statusText: $0.status) == .excludedAppleDouble
-                    || ($0.isVerifiedStatus && $0.checksum?.isEmpty == false)
+                $0.isOmittedBySelection || ($0.isVerifiedStatus && $0.checksum?.isEmpty == false)
             }
     }
 
@@ -186,7 +205,9 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         sourceName: String = "",
         completionReason: String? = nil,
         independentDestinationCount: Int? = nil,
-        selectedFileVerificationQualified: Bool = false
+        selectedFileVerificationQualified: Bool = false,
+        priorSourceFault: Bool = false,
+        lineageIncomplete: Bool = false
     ) -> Self {
         // `sourceName` passes through raw: `CompletionVerdictPresentation`
         // owns the empty-name fallback and its "The card" / "the card"
@@ -198,6 +219,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             hasErrors: hasErrors,
             hasCriticalErrors: hasCriticalErrors
         )
+        // Two folders on one drive are one backup in the wording, never two.
         let claimedDestinationCount = min(
             destinations.count,
             max(0, independentDestinationCount ?? destinations.count)
@@ -210,22 +232,22 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             cardName: sourceName,
             backupCount: claimedDestinationCount
         )
-        let safetyState = CardSafetyState.make(state: state, verdict: resolved)
+        let resolvedSafetyState = CardSafetyState.make(state: state, verdict: resolved)
+        // A verified retry does not clear an earlier attempt's source
+        // fault: the backup may be verified while the card stays unsafe
+        // to erase. Only an otherwise safe verdict is downgraded.
+        let safetyState = (priorSourceFault || lineageIncomplete) && resolvedSafetyState == .safeToErase
+            ? CardSafetyState.needsAttention : resolvedSafetyState
         let counts = OutcomeFileCounts.make(rows: rows, verificationMode: verificationMode)
         // The caller supplies the journal's persisted classifier/coverage/handoff
         // qualification. Status text alone must never hide a failed transfer.
         let selectedFilesVerified = selectedFileVerificationQualified
-            && safetyState == .needsAttention && verificationMode != nil && verificationMode != .quick
+            && resolvedSafetyState == .needsAttention && verificationMode != nil && verificationMode != .quick
             && counts.excluded > 0 && counts.verified > 0
             && counts.needsAttention == 0 && counts.copiedNotVerified == 0
-            && rows.allSatisfy {
-                ResultOutcome(statusText: $0.status) == .excludedAppleDouble
-                    || $0.checksum?.isEmpty == false
-            }
+            && rows.allSatisfy { $0.isOmittedBySelection || $0.checksum?.isEmpty == false }
             && !hasErrors && !hasCriticalErrors && errorCount == 0 && warningCount == 0
-        let selectedEvidence = Self.sourceEvidence(rows.filter {
-            ResultOutcome(statusText: $0.status) != .excludedAppleDouble
-        })
+        let selectedEvidence = Self.sourceEvidence(rows.filter { !$0.isOmittedBySelection })
 
         let verifiedBytes = rows.filter { verificationMode != .quick && Self.isVerified($0) }.reduce(into: Int64(0)) { total, row in
             let (sum, overflow) = total.addingReportingOverflow(max(0, row.size))
@@ -235,12 +257,16 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         let needsRetry = safetyState == .failed
             || safetyState == .interrupted
             || safetyState == .needsAttention
-        let sourceEvidence = sourceEvidence(rows)
+        // Files the mode claims were checked: skipped Finder view files were
+        // never copied, so they are named on their own, not counted here.
+        let copiedRows = counts.skipped == 0 ? rows : rows.filter { !$0.isSkippedFinderMetadata }
+        let sourceEvidence = sourceEvidence(copiedRows)
+        let skippedFileCount = Set(rows.filter(\.isSkippedFinderMetadata).map(\.path)).count
         let algorithm = algorithmLabel(verificationMode)
         let destinationNames = destinations.map(destinationDriveName)
         let allFilesReused = safetyState == .safeToErase
-            && !rows.isEmpty
-            && rows.allSatisfy { $0.isVerifiedStatus && $0.wasReused }
+            && !copiedRows.isEmpty
+            && copiedRows.allSatisfy { $0.isVerifiedStatus && $0.wasReused }
         let reason = issueReason(
             safetyState: safetyState,
             completionDetail: baseVerdict.detail,
@@ -270,7 +296,8 @@ struct TransferOutcomePresentation: Equatable, Sendable {
                 duration: duration,
                 reason: reason,
                 allFilesReused: allFilesReused,
-                fallback: baseVerdict.detail
+                fallback: baseVerdict.detail,
+                skippedFileCount: skippedFileCount
             ),
             symbol: selectedFilesVerified ? "checkmark.circle" : safetyState.symbol,
             // The banner names the card once. All guidance comes from the
@@ -297,7 +324,14 @@ struct TransferOutcomePresentation: Equatable, Sendable {
                 warningCount: warningCount
             ),
             clipFailureLines: ResultPresentation.clipFailureDescriptions(rows),
-            advisoryLines: [ResultPresentation.incompleteClipAdvisory(rows)].compactMap { $0 },
+            advisoryLines: [
+                priorSourceFault && resolvedSafetyState == .safeToErase
+                    ? "An earlier attempt could not read this card reliably. This backup verified, but do not erase the card."
+                    : lineageIncomplete && resolvedSafetyState == .safeToErase
+                        ? "The record of earlier attempts is incomplete, so BitMatch cannot confirm how this card read before. This backup verified, but do not erase the card."
+                        : nil,
+                ResultPresentation.incompleteClipAdvisory(rows)
+            ].compactMap { $0 },
             durationLabel: duration.map { makeDurationLabel(safetyState: safetyState, state: state, seconds: $0) },
             phaseDurationLabel: phaseDurationText(
                 copySeconds: copyDurationSeconds,
@@ -309,7 +343,8 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             verificationModeLabel: algorithm,
             destinations: makeDestinationLines(rows: rows, destinations: destinations,
                 interrupted: safetyState == .interrupted, verificationMode: verificationMode,
-                selectedFilesVerified: selectedFilesVerified),
+                selectedFilesVerified: selectedFilesVerified,
+                skipsUnproven: Self.verdictNamesSkipMismatch(state: state, completionReason: completionReason)),
             rowCount: rows.count,
             rowsTruncated: rows.count > fileListLimit,
             canRetry: allowsRetry,
@@ -326,8 +361,44 @@ struct TransferOutcomePresentation: Equatable, Sendable {
                 reason: reason,
                 allFilesReused: allFilesReused,
                 selectedFilesVerified: selectedFilesVerified
+            ),
+            heroSubtitle: makeHeroSubtitle(
+                fileCount: sourceFileCount ?? sourceEvidence.fileCount,
+                backupCount: destinations.count,
+                verificationMode: verificationMode,
+                duration: duration
             )
         )
+    }
+
+    private static func makeHeroSubtitle(
+        fileCount: Int,
+        backupCount: Int,
+        verificationMode: VerificationMode?,
+        duration: TimeInterval?
+    ) -> String {
+        let files = fileCount == 1 ? "1 file" : "\(fileCount) files"
+        let counted = backupCount <= 1 ? "the backup" : "\(backupCount) backups"
+        let readBackFrom: String
+        switch backupCount {
+        case ...1: readBackFrom = "the backup"
+        case 2: readBackFrom = "both backups"
+        default: readBackFrom = "all \(backupCount) backups"
+        }
+        var sentence: String
+        switch verificationMode {
+        case .standard, .thorough:
+            sentence = "\(files) read back from \(readBackFrom) and matched to the card"
+        case .paranoid:
+            sentence = "\(files) compared byte for byte and matched to the card on \(counted)"
+        case .quick:
+            sentence = "\(files) copied to \(counted); sizes checked, not verified"
+        case nil:
+            sentence = "\(files) copied to \(readBackFrom); verification not recorded"
+        }
+        sentence += "."
+        if let duration { sentence += " \(durationText(duration))." }
+        return sentence
     }
 
     // MARK: - Pieces
@@ -345,6 +416,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         case .verified: return "Verified"
         case .copiedUnverified: return "Copied, not verified"
         case .excludedAppleDouble: return "Excluded AppleDouble"
+        case .skippedFinderMetadata: return "Skipped Finder view file"
         case .checksumMismatch: return "Checksum mismatch"
         case .failed: return "Failed"
         }
@@ -461,9 +533,17 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         return String(format: "%d:%02d", minutes, secs)
     }
 
+    /// The verdict's own words say the skipped-file records do not match.
+    private static func verdictNamesSkipMismatch(state: OperationState, completionReason: String?) -> Bool {
+        let mismatch = TransferCompletion.finderMetadataSkipMismatch
+        if completionReason?.contains(mismatch) == true { return true }
+        if case .completed(let info) = state { return info.message.contains(mismatch) }
+        return false
+    }
+
     private static func makeDestinationLines(
         rows: [ResultRow], destinations: [URL], interrupted: Bool, verificationMode: VerificationMode?,
-        selectedFilesVerified: Bool
+        selectedFilesVerified: Bool, skipsUnproven: Bool = false
     ) -> [OutcomeDestinationLine] {
         let displayedRows = selectedFilesVerified ? rows.filter {
             ResultOutcome(statusText: $0.status) != .excludedAppleDouble
@@ -474,18 +554,25 @@ struct TransferOutcomePresentation: Equatable, Sendable {
                     id: summary.id,
                     title: destinationLabel(URL(fileURLWithPath: summary.id, isDirectory: true)),
                     detail: summary.detail,
-                    needsAttention: summary.needsAttention
+                    // A skip the verdict could not prove is not a calm line.
+                    needsAttention: summary.needsAttention || (skipsUnproven && summary.skippedCount > 0)
                 )
             }
             let verified = summary.rows.filter { verificationMode != .quick && Self.isVerified($0) }.count
+            let copiedRows = summary.rows.filter { !$0.isSkippedFinderMetadata }
             let detail: String
-            if summary.rows.isEmpty {
-                detail = "Interrupted before any files were recorded"
+            if copiedRows.isEmpty {
+                if summary.skippedCount > 0 {
+                    let skips = summary.skippedCount == 1 ? "1 Finder view file skipped" : "\(summary.skippedCount) Finder view files skipped"
+                    detail = "Interrupted before any files were copied; \(skips)"
+                } else {
+                    detail = "Interrupted before any files were recorded"
+                }
             } else if verificationMode == .quick {
                 let copied = summary.rows.filter(\.isSuccessStatus).count
                 detail = "Interrupted: \(copied) copied, contents not verified"
             } else {
-                detail = "Interrupted: \(verified) of \(summary.rows.count) files verified before the stop"
+                detail = "Interrupted: \(verified) of \(copiedRows.count) files verified before the stop"
             }
             return OutcomeDestinationLine(
                 id: summary.id,
@@ -553,6 +640,12 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         switch safetyState {
         case .needsAttention:
             if counts.needsAttention > 0 {
+                if rows.contains(where: { !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceUnstable.rawValue }) {
+                    return "The card changed or could not be read consistently · Review all backups"
+                }
+                if rows.contains(where: { !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue }) {
+                    return "The card could not be read · Review all backups"
+                }
                 let summaries = DestinationResultSummary.make(rows: rows, destinations: destinations)
                     .filter { $0.issueCount > 0 }
                 if summaries.count == 1, let summary = summaries.first {
@@ -560,6 +653,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
                         destinationDriveName(URL(fileURLWithPath: summary.id, isDirectory: true))
                     )
                     let files = summary.issueCount == 1 ? "1 file failed" : "\(summary.issueCount) files failed"
+                    if let reason = summary.sharedFailureReason { return "\(reason.backupLead(name)) · \(files)" }
                     return "\(files) on \(name)"
                 }
                 return counts.needsAttention == 1 ? "1 file failed" : "\(counts.needsAttention) files failed"
@@ -625,17 +719,24 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         duration: TimeInterval?,
         reason: String?,
         allFilesReused: Bool,
-        fallback: String
+        fallback: String,
+        skippedFileCount: Int = 0
     ) -> String {
         let destinationText = naturalList(destinations)
+        // Named only on a safe verdict, which already proved the skips; the
+        // words stay neutral, never "excluded".
+        let skipped = skippedFileCount > 0
+            ? "\(skippedFileCount) Finder view \(skippedFileCount == 1 ? "file" : "files") skipped" : nil
         switch safetyState {
         case .safeToErase:
             if allFilesReused {
-                return "Already on \(destinationText) · verified, nothing new copied"
+                return ["Already on \(destinationText) · verified, nothing new copied", skipped]
+                    .compactMap { $0 }
+                    .joined(separator: " · ")
             }
             let files = sourceFileCount == 1 ? "1 file" : "\(sourceFileCount) files"
             let size = ByteCountPresentation.fileSize(sourceBytes)
-            return ["\(files) · \(size) verified on \(destinationText)", algorithm, duration.map(durationText)]
+            return ["\(files) · \(size) verified on \(destinationText)", skipped, algorithm, duration.map(durationText)]
                 .compactMap { $0 }
                 .joined(separator: " · ")
         case .copiedNotVerified:
@@ -677,6 +778,8 @@ struct LiveResultsCounts: Equatable {
     static func make(rows: [ResultRow]) -> Self {
         var verified = 0, copied = 0, issues = 0
         for row in rows {
+            // A skipped Finder view file is neither copied nor an issue.
+            if row.isSkippedFinderMetadata { continue }
             if !row.isSuccessStatus {
                 issues += 1
             } else if TransferOutcomePresentation.isVerified(row) {

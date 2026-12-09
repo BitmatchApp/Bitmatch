@@ -2,6 +2,7 @@
 import Foundation
 import Darwin
 import Synchronization
+import CryptoKit
 
 public enum LocalTransferState: String, Codable, Sendable {
     case queued, running, interrupted, completed, issues, failed, cancelled
@@ -19,23 +20,51 @@ public struct LocalTransferResource: Codable, Sendable {
     public let volumeID: String?
     public let resourceID: String?
     public let creationDate: Date?
+    /// Device-free file identifier (the inode or synthesized file ID without
+    /// the mount's device number), which survives a remount where
+    /// `resourceID` does not. Recorded only on macOS for local, non-cloud
+    /// folders with a birth time; nil otherwise and in older records.
+    public let fileID: UInt64?
+    /// The card's name where the folder name is only an identifier (a card
+    /// chosen at its root on iOS); nil when the folder name is the name. The
+    /// record is where this name lives: `VolumeRoute` only caches it.
+    public let displayName: String?
 
     public init(url: URL) throws {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var current = url
         current.removeAllCachedResourceValues()
-        let values = try current.resourceValues(forKeys: [.isDirectoryKey, .volumeUUIDStringKey, .fileResourceIdentifierKey, .creationDateKey])
+        let values = try current.resourceValues(forKeys: Self.identityKeys)
         guard values.isDirectory == true else { throw LocalTransferJournalError.unavailable(url.lastPathComponent) }
         self.url = url
-        volumeID = values.volumeUUIDString
+        let name = VolumeRoute.cardName(for: url)
+        displayName = name == url.lastPathComponent ? nil : name
+        volumeID = Self.volumeIdentity(values)
         resourceID = values.fileResourceIdentifier.map { String(describing: $0) }
         creationDate = values.creationDate
         #if os(macOS)
+        fileID = Self.fileIDIfTrusted(fileIdentifier: values.fileIdentifier, volumeIsLocal: values.volumeIsLocal,
+                                      isUbiquitous: values.isUbiquitousItem, creationDate: values.creationDate,
+                                      path: url.resolvingSymlinksInPath().path)
         bookmark = try url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
         #else
+        fileID = nil
         bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
         #endif
+    }
+
+    /// A file identifier is trusted as durable folder identity only on a
+    /// local, non-cloud volume (network shares and File Provider domains may
+    /// synthesize it), only when the folder has a birth time to discriminate
+    /// a recreated folder with a reused identifier, and only when non-zero.
+    static func fileIDIfTrusted(fileIdentifier: UInt64?, volumeIsLocal: Bool?, isUbiquitous: Bool?,
+                                creationDate: Date?, path: String) -> UInt64? {
+        // `isUbiquitousItem` reads nil on every ordinary local folder (external
+        // drives included) and true only inside iCloud Drive, so nil is local.
+        guard let fileIdentifier, fileIdentifier != 0, volumeIsLocal == true, isUbiquitous != true,
+              creationDate != nil, !BackupTargetPolicy.isCloudManagedPath(path) else { return nil }
+        return fileIdentifier
     }
 
     /// Read access for optional history previews; requires the original destination identity.
@@ -51,6 +80,21 @@ public struct LocalTransferResource: Codable, Sendable {
         }
     }
 
+    /// Report settlement may use the recorded path when no volume identity was recorded.
+    fileprivate func beginReportAccess(at root: URL) throws -> LocalTransferReadAccess {
+        if volumeID != nil { return try beginReadAccess() }
+        let resolved = try? resolve()
+        let accessURL = resolved.flatMap { url in
+            PathContainment.isSamePath(url.resolvingSymlinksInPath().path, root.resolvingSymlinksInPath().path) ? url : nil
+        } ?? root
+        let scoped = accessURL.startAccessingSecurityScopedResource()
+        guard (try? root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+            if scoped { accessURL.stopAccessingSecurityScopedResource() }
+            throw LocalTransferJournalError.unavailable(root.lastPathComponent)
+        }
+        return LocalTransferReadAccess(url: accessURL, scoped: scoped)
+    }
+
     fileprivate func resolve() throws -> URL {
         var stale = false
         #if os(macOS)
@@ -59,6 +103,10 @@ public struct LocalTransferResource: Codable, Sendable {
         let resolved = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
         #endif
         guard !stale else { throw LocalTransferJournalError.unavailable(url.lastPathComponent) }
+        // Every run of a record resolves its source first, so this is where
+        // the record's own name takes precedence for the path about to be
+        // used: the backup folder is then the one its first attempt used.
+        if let displayName { VolumeRoute.adopt(displayName, for: resolved) }
         return resolved
     }
 
@@ -66,7 +114,7 @@ public struct LocalTransferResource: Codable, Sendable {
     public func validateIdentity(at resolved: URL) throws {
         var current = resolved
         current.removeAllCachedResourceValues()
-        let values = try current.resourceValues(forKeys: [.isDirectoryKey, .volumeUUIDStringKey, .fileResourceIdentifierKey, .creationDateKey])
+        let values = try current.resourceValues(forKeys: Self.identityKeys)
         // A bookmark keeps the selected URL reachable, but it is not enough to
         // prove that a path still names the original folder. Require both
         // identity components before using a persisted location. Treating a
@@ -76,23 +124,92 @@ public struct LocalTransferResource: Codable, Sendable {
             throw LocalTransferJournalError.unverifiableIdentity(name: url.lastPathComponent)
         }
         guard let volumeID,
-              let resourceID,
-              let resolvedVolumeID = values.volumeUUIDString,
-              let resolvedResourceID = values.fileResourceIdentifier,
+              let resolvedVolumeID = Self.volumeIdentity(values),
               values.isDirectory == true,
               resolvedVolumeID == volumeID,
-              String(describing: resolvedResourceID) == resourceID,
+              folderMatches(fresh: values, at: resolved),
               creationDate == nil || values.creationDate == creationDate,
               FileManager.default.isReadableFile(atPath: resolved.path) else {
             throw LocalTransferJournalError.unavailable(url.lastPathComponent)
         }
+    }
+
+    /// Stored side governs: a record with a `fileID` is matched on it alone
+    /// and fails closed when the fresh read has none (or the record has no
+    /// birth time to back it); a record without one is matched on the
+    /// device-bearing `resourceID`, today's rule, which is why an old record
+    /// re-picked after a remount is still refused by design.
+    /// The fresh identifier passes through the same eligibility rule as
+    /// recording, so a folder moved into an excluded location is not matched
+    /// on an identifier that would not have been recorded there.
+    func folderMatches(fresh values: URLResourceValues, at url: URL) -> Bool {
+        #if os(macOS)
+        let freshFileID = Self.fileIDIfTrusted(fileIdentifier: values.fileIdentifier, volumeIsLocal: values.volumeIsLocal,
+                                               isUbiquitous: values.isUbiquitousItem, creationDate: values.creationDate,
+                                               path: url.resolvingSymlinksInPath().path)
+        #else
+        let freshFileID: UInt64? = nil
+        #endif
+        return folderMatches(fileID: freshFileID,
+                             resourceID: values.fileResourceIdentifier.map { String(describing: $0) })
+    }
+
+    /// The same stored-governs rule against a freshly built resource.
+    func folderMatches(refreshed: LocalTransferResource) -> Bool {
+        folderMatches(fileID: refreshed.fileID, resourceID: refreshed.resourceID)
+    }
+
+    private func folderMatches(fileID freshFileID: UInt64?, resourceID freshResourceID: String?) -> Bool {
+        if let fileID {
+            guard creationDate != nil, let freshFileID, freshFileID != 0 else { return false }
+            return freshFileID == fileID
+        }
+        guard let resourceID, let freshResourceID else { return false }
+        return freshResourceID == resourceID
+    }
+
+    /// Symmetric: do two stored records name one folder? Volume and birth
+    /// time must be equal (strictly, as optionals), and both must carry the
+    /// same kind of folder identity: equal `fileID`s, or, for two records
+    /// without one, equal `resourceID`s. A mixed old/new pair is never the
+    /// same folder, and nil never matches nil. Not for stored-vs-fresh checks.
+    func namesSameFolder(as other: LocalTransferResource) -> Bool {
+        guard let volumeID, volumeID == other.volumeID, creationDate == other.creationDate else { return false }
+        switch (fileID, other.fileID) {
+        case let (mine?, theirs?):
+            // A zero identifier or a missing birth time is a malformed
+            // identity, never a match, as in folderMatches.
+            return mine != 0 && creationDate != nil && mine == theirs
+        case (nil, nil):
+            guard let resourceID else { return false }
+            return resourceID == other.resourceID
+        default: return false
+        }
+    }
+
+    static let identityKeys: Set<URLResourceKey> = [
+        .isDirectoryKey, .volumeUUIDStringKey, .fileResourceIdentifierKey, .creationDateKey,
+        .volumeNameKey, .volumeTotalCapacityKey, .volumeCreationDateKey,
+        .fileIdentifierKey, .volumeIsLocalKey, .isUbiquitousItemKey
+    ]
+
+    /// The volume's UUID when the file system has one. UDF volumes (ARRI Codex
+    /// Compact Drives, for example) report none on macOS, so a card on one is
+    /// identified by the facts its format fixed: the volume name, its total
+    /// capacity and its creation date. All three must be present; a partial
+    /// identity is no identity.
+    static func volumeIdentity(_ values: URLResourceValues) -> String? {
+        if let uuid = values.volumeUUIDString { return uuid }
+        guard let name = values.volumeName, let capacity = values.volumeTotalCapacity,
+              let created = values.volumeCreationDate else { return nil }
+        return "volume:\(name)|\(capacity)|\(created.timeIntervalSince1970)"
     }
 }
 
 public final class LocalTransferReadAccess: Sendable {
     public let url: URL
     private let scoped: Mutex<Bool>
-    fileprivate init(url: URL, scoped: Bool) { self.url = url; self.scoped = Mutex(scoped) }
+    init(url: URL, scoped: Bool) { self.url = url; self.scoped = Mutex(scoped) }
     public func release() {
         let wasScoped = scoped.withLock { scoped in defer { scoped = false }; return scoped }
         if wasScoped { url.stopAccessingSecurityScopedResource() }
@@ -113,6 +230,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     public let generateASCMHL: Bool
     public let projectID: UUID?
     public let projectCardID: UUID?
+    public var revision: UInt64? = nil
     public var state: LocalTransferState = .queued
     public var startedAt: Date?
     public var endedAt: Date?
@@ -120,6 +238,11 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     public var verifyDurationSeconds: TimeInterval? = nil
     public var performanceTelemetry: TransferPerformanceTelemetry? = nil
     public var summary: String = "Ready to copy"
+    /// Why the attempt failed when it has no rows to say so (not connected,
+    /// refused by policy, a card read failure before any file). A
+    /// `ResultFailureReason` raw value; nil for an unexplained failure and
+    /// for records written before this field existed.
+    public var failureReason: String? = nil
     public var results: [ResultRow] = []
     /// Added after launch; nil decodes records written by older versions.
     public var sourceFingerprint: String?
@@ -139,8 +262,59 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     /// Physical drives represented by `destinations`. Nil for older records
     /// whose disk independence was never assessed.
     public var independentDestinationCount: Int?
+    /// Card-relative paths of the Finder view files (`.DS_Store`) this
+    /// attempt skipped. Nil when none were skipped and for records written
+    /// before this field existed.
+    public var skippedFinderMetadataPaths: [String]? = nil
+    /// The source spelling used to name this attempt's output folders.
+    /// Nil for records written before this field was introduced.
+    public var runSourceURL: URL? = nil
+    /// Backup paths actually opened by this attempt; nil in older records.
+    public var runDestinationURLs: [URL]? = nil
 
-    public var title: String { source.url.lastPathComponent }
+    /// Report files that may be published before this attempt settles.
+    public var pendingReportPaths: [String]? = nil
+    /// Legacy most-recent staging path, retained for older readers and callers.
+    public var reportStagingPath: String? = nil {
+        didSet {
+            if let path = reportStagingPath {
+                reportStagingPaths = Array(Set((reportStagingPaths ?? []) + [path])).sorted()
+            }
+        }
+    }
+    /// Every staging directory remains recorded until removed or proven absent.
+    public var reportStagingPaths: [String]? = nil
+    /// Settled exports with only unrecognized staging contents left to clean.
+    public var cleanupOnlyStagingPaths: [String]? = nil
+    /// Indexed by the original destination selection; paths are relative to its run root.
+    public var relativeReportPaths: [RelativeReportPath]? = nil
+    public var pendingWithdrawalPaths: [String]? = nil
+    public var withdrawalReportsNotFound: Bool? = nil
+    /// IDs and withdrawal diagnostics are absent in older History records.
+    public var operationID: UUID? = nil
+    public var reportPublicationID: UUID? = nil
+    /// Publication-time file facts; absent in records made by older versions.
+    public var reportFileFacts: [ReportFileFact]? = nil
+    /// Digests of staged replacements, persisted before any rename.
+    public var intendedReportFileFacts: [ReportFileFact]? = nil
+    public var withdrawalReason: String? = nil
+    /// Paths actually withdrawn by the latest recovery attempt, for merging.
+    public var lastWithdrawnReportPaths: [String]? = nil
+    public var hasPendingReportRecovery: Bool {
+        state != .running && state != .queued &&
+            (!(pendingWithdrawalPaths ?? []).isEmpty || !(cleanupOnlyStagingPaths ?? []).isEmpty)
+    }
+    public var pendingWithdrawalNote: String? {
+        guard let paths = pendingWithdrawalPaths, !paths.isEmpty else { return nil }
+        return TransferJournal.pendingReportExplanation + " Pending: " + paths.joined(separator: ", ") + ". " + (withdrawalReason ?? "Withdrawal could not be confirmed.")
+    }
+    /// Opaque app-owned project card prepared from the same results as the report.
+    public var projectCardSnapshot: Data? = nil
+
+    /// Roots used to associate saved rows with this attempt’s backups.
+    public var resultDestinationURLs: [URL] { runDestinationURLs ?? destinations.map(\.url) }
+
+    public var title: String { source.displayName ?? VolumeRoute.cardName(for: source.url) }
     public var canRetry: Bool { state.canRetry && projectID == nil }
 
     public init(id: UUID, createdAt: Date, source: LocalTransferResource, destinations: [LocalTransferResource],
@@ -163,10 +337,10 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings
-        case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt
+        case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt, revision
         case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, summary, results, sourceFingerprint
-        case independentDestinationCount, retryOf, plannedFileCounts, quickOnlyUnverified, estimatedSourceBytes
-        case expectedExclusionQueueQualification
+        case independentDestinationCount, retryOf, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
+        case expectedExclusionQueueQualification, skippedFinderMetadataPaths, runSourceURL, runDestinationURLs, pendingReportPaths, reportStagingPath, reportStagingPaths, cleanupOnlyStagingPaths, relativeReportPaths, pendingWithdrawalPaths, withdrawalReportsNotFound, operationID, reportPublicationID, reportFileFacts, intendedReportFileFacts, withdrawalReason, lastWithdrawnReportPaths, projectCardSnapshot
     }
 
     public init(from decoder: Decoder) throws {
@@ -181,6 +355,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         generateASCMHL = try c.decodeIfPresent(Bool.self, forKey: .generateASCMHL) ?? true
         projectID = try c.decodeIfPresent(UUID.self, forKey: .projectID)
         projectCardID = try c.decodeIfPresent(UUID.self, forKey: .projectCardID)
+        revision = try c.decodeIfPresent(UInt64.self, forKey: .revision)
         state = try c.decode(LocalTransferState.self, forKey: .state)
         startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
         endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
@@ -201,12 +376,61 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         plannedFileCounts = try c.decodeIfPresent([Int].self, forKey: .plannedFileCounts)
         estimatedSourceBytes = try c.decodeIfPresent(Int64.self, forKey: .estimatedSourceBytes)
         quickOnlyUnverified = try c.decodeIfPresent(Bool.self, forKey: .quickOnlyUnverified)
+        failureReason = try c.decodeIfPresent(String.self, forKey: .failureReason)
+        skippedFinderMetadataPaths = try c.decodeIfPresent([String].self, forKey: .skippedFinderMetadataPaths)
+        runSourceURL = try c.decodeIfPresent(URL.self, forKey: .runSourceURL)
+        runDestinationURLs = try c.decodeIfPresent([URL].self, forKey: .runDestinationURLs)
+        pendingReportPaths = try c.decodeIfPresent([String].self, forKey: .pendingReportPaths)
+        reportStagingPath = try c.decodeIfPresent(String.self, forKey: .reportStagingPath)
+        let staging = (try c.decodeIfPresent([String].self, forKey: .reportStagingPaths) ?? []) + [reportStagingPath].compactMap { $0 }
+        reportStagingPaths = staging.isEmpty ? nil : Array(Set(staging)).sorted()
+        cleanupOnlyStagingPaths = try c.decodeIfPresent([String].self, forKey: .cleanupOnlyStagingPaths)
+        relativeReportPaths = try c.decodeIfPresent([RelativeReportPath].self, forKey: .relativeReportPaths)
+        pendingWithdrawalPaths = try c.decodeIfPresent([String].self, forKey: .pendingWithdrawalPaths)
+        withdrawalReportsNotFound = try c.decodeIfPresent(Bool.self, forKey: .withdrawalReportsNotFound)
+        operationID = try c.decodeIfPresent(UUID.self, forKey: .operationID)
+        reportPublicationID = try c.decodeIfPresent(UUID.self, forKey: .reportPublicationID)
+        reportFileFacts = try c.decodeIfPresent([ReportFileFact].self, forKey: .reportFileFacts)
+        intendedReportFileFacts = try c.decodeIfPresent([ReportFileFact].self, forKey: .intendedReportFileFacts)
+        withdrawalReason = try c.decodeIfPresent(String.self, forKey: .withdrawalReason)
+        lastWithdrawnReportPaths = try c.decodeIfPresent([String].self, forKey: .lastWithdrawnReportPaths)
+        projectCardSnapshot = try c.decodeIfPresent(Data.self, forKey: .projectCardSnapshot)
         // Unknown future qualifications are not permission to advance.
         expectedExclusionQueueQualification = try? c.decodeIfPresent(
             ExpectedExclusionQueueQualification.self, forKey: .expectedExclusionQueueQualification
         )
     }
-    public var issueCount: Int { results.filter { !$0.isSuccessStatus }.count }
+    /// Unproven skips and AppleDouble exclusions count as issues.
+    public var issueCount: Int {
+        let skipsProven = TransferJournal.finderMetadataSkipsProven(self)
+        return results.filter { !$0.isSuccessStatus && !($0.isSkippedFinderMetadata && skipsProven) }.count
+    }
+}
+
+public struct RelativeReportPath: Codable, Sendable {
+    public let destinationIndex: Int
+    public let path: String
+    public init(destinationIndex: Int, path: String) {
+        self.destinationIndex = destinationIndex
+        self.path = path
+    }
+}
+
+public struct ReportFileFact: Codable, Sendable {
+    public let path: String
+    public let size: UInt64?
+    public let modificationDate: Date?
+    public var sha256: String? = nil
+}
+
+public struct ReportReplacementOwnershipError: LocalizedError, Sendable {
+    public let path: String
+    public let changed: Bool
+    public init(path: String, changed: Bool = false) { self.path = path; self.changed = changed }
+    public var errorDescription: String? {
+        changed ? "A file at \(path) was changed by something else and was left in place."
+                : "A file at \(path) could not be verified and was left in place."
+    }
 }
 
 /// Retain this lease for the entire operation, then release it (or let it deinitialize).
@@ -256,6 +480,21 @@ public enum LocalTransferJournalError: LocalizedError, Sendable {
 /// All mutations reach disk before becoming visible. This store never starts
 /// work itself. Safe to use from any thread; one process holds the file lock.
 public final class TransferJournal: Sendable {
+    private struct SettlementMarker: Codable {
+        enum Phase: String, Codable { case writing, flushed }
+        let id: UUID
+        let state: LocalTransferState
+        let digest: String
+        // Legacy markers have no phase and cannot prove a successful flush.
+        let phase: Phase?
+    }
+
+    private static func settlementMarker(for record: LocalTransferRecord, phase: SettlementMarker.Phase = .writing) throws -> SettlementMarker {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let digest = SHA256.hash(data: try encoder.encode(record)).map { String(format: "%02x", $0) }.joined()
+        return SettlementMarker(id: record.id, state: record.state, digest: digest, phase: phase)
+    }
     private struct State {
         var records: [LocalTransferRecord] = []
         var persistenceError: String?
@@ -265,13 +504,25 @@ public final class TransferJournal: Sendable {
     private let state: Mutex<State>
     private let fileURL: URL
     private let lockDescriptor: Int32
+    private let afterJournalRename: (@Sendable () throws -> Void)?
+    private let afterFlushedMarkerRename: (@Sendable () throws -> Void)?
+    private let beforeSettlementMarkerRemoval: (@Sendable () throws -> Void)?
 
     public var records: [LocalTransferRecord] { state.withLock { $0.records } }
     public var persistenceError: String? { state.withLock { $0.persistenceError } }
+    public var historyAvailable: Bool { state.withLock { !$0.loadFailed } }
 
-    public init(fileURL: URL? = nil) {
+    public init(fileURL: URL? = nil, recoverReportsOnInit: Bool = true,
+                afterJournalRename: (@Sendable () throws -> Void)? = nil,
+                afterFlushedMarkerRename: (@Sendable () throws -> Void)? = nil,
+                beforeSettlementMarkerRemoval: (@Sendable () throws -> Void)? = nil,
+                beforeRecoveryPersist: (@Sendable () throws -> Void)? = nil) {
+        self.afterJournalRename = afterJournalRename
+        self.afterFlushedMarkerRename = afterFlushedMarkerRename
+        self.beforeSettlementMarkerRemoval = beforeSettlementMarkerRemoval
         let fileURL = fileURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("BitMatch/transfer-history.json")
+        let markerPrefix = ".\(fileURL.lastPathComponent).settling-"
         var initial = State()
         var lockDescriptor: Int32 = -1
         do {
@@ -288,19 +539,83 @@ public final class TransferJournal: Sendable {
                 let decoder = JSONDecoder()
                 decoder.userInfo[JournalDecodingMigrations.userInfoKey] = migrations
                 var recovered = try decoder.decode([LocalTransferRecord].self, from: Data(contentsOf: fileURL))
+                // A retry files under the name its first attempt recorded,
+                // whatever has happened to the name cache since.
+                for record in recovered {
+                    if let name = record.source.displayName { VolumeRoute.adopt(name, for: record.source.url) }
+                }
+                let markerNames = try FileManager.default.contentsOfDirectory(atPath: fileURL.deletingLastPathComponent().path)
+                let markerIDs = Set(markerNames.compactMap { name -> UUID? in
+                    guard name.hasPrefix(markerPrefix) else { return nil }
+                    return UUID(uuidString: String(name.dropFirst(markerPrefix.count)))
+                })
+                let unsettledIDs = Set(markerIDs.filter { id in
+                    let markerURL = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + id.uuidString)
+                    let witness = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + "witness-" + id.uuidString)
+                    if FileManager.default.fileExists(atPath: witness.path) { return true }
+                    guard let data = try? Data(contentsOf: markerURL),
+                          let marker = try? JSONDecoder().decode(SettlementMarker.self, from: data),
+                          marker.id == id, let record = recovered.first(where: { $0.id == id }),
+                          let expected = try? Self.settlementMarker(for: record) else { return true }
+                    return marker.phase != .flushed || marker.state != expected.state || marker.digest != expected.digest
+                })
                 var recoveredInterruption = false
-                for index in recovered.indices where recovered[index].state == .running {
-                    recovered[index].state = .interrupted
-                    recovered[index].summary = "Interrupted. Reconnect the original folders and retry to check the copies."
-                    recovered[index].endedAt = Date()
-                    recoveredInterruption = true
+                for index in recovered.indices {
+                    if recovered[index].state == .running || (unsettledIDs.contains(recovered[index].id)
+                        && (recovered[index].state == .completed || recovered[index].state == .issues)) {
+                        recovered[index].state = .interrupted
+                        recovered[index].endedAt = Date()
+                        recovered[index].summary = Self.interruptedSummary
+                        let paths = Array(Set((recovered[index].pendingReportPaths ?? []) + (recovered[index].reportStagingPaths ?? []))).sorted()
+                        recovered[index].pendingWithdrawalPaths = paths.isEmpty ? nil : paths
+                        if let paths = recovered[index].pendingWithdrawalPaths, !paths.isEmpty {
+                            recovered[index].withdrawalReason = "Withdrawal has not yet been checked"
+                            recovered[index].summary += Self.pendingNote + " Pending: " + paths.joined(separator: ", ") + ". Withdrawal has not yet been checked."
+                        }
+                        recoveredInterruption = true
+                    }
+                    if recovered[index].state != .queued && recovered[index].state != .running,
+                       !(recovered[index].reportStagingPaths ?? []).filter({ !(recovered[index].cleanupOnlyStagingPaths ?? []).contains($0) }).isEmpty,
+                       (recovered[index].pendingWithdrawalPaths ?? []).isEmpty,
+                       !recovered[index].summary.contains("reports marked handled by the user") {
+                        let cleanupOnly = Set(recovered[index].cleanupOnlyStagingPaths ?? [])
+                        recovered[index].pendingWithdrawalPaths = recovered[index].reportStagingPaths?.filter { !cleanupOnly.contains($0) }
+                        recovered[index].withdrawalReason = "Withdrawal has not yet been checked"
+                        recoveredInterruption = true
+                    }
+                    if !recoverReportsOnInit, !(recovered[index].pendingWithdrawalPaths ?? []).isEmpty,
+                       !recovered[index].summary.contains(Self.pendingNote) {
+                        if recovered[index].withdrawalReason == nil { recovered[index].withdrawalReason = "Withdrawal has not yet been checked" }
+                        Self.appendPendingNote(&recovered[index])
+                        recoveredInterruption = true
+                    }
+                    if recoverReportsOnInit && !(recovered[index].pendingWithdrawalPaths ?? []).isEmpty {
+                        Self.recoverReports(&recovered[index])
+                        recoveredInterruption = true
+                    } else if recoverReportsOnInit && !(recovered[index].cleanupOnlyStagingPaths ?? []).isEmpty {
+                        Self.recoverSettledStaging(&recovered[index])
+                        recoveredInterruption = true
+                    }
                 }
                 // Publish interruption even if the recovery write fails; never display a stale running claim.
                 initial.records = recovered
                 if recoveredInterruption || migrations.requiresPersistence {
+                    try beforeRecoveryPersist?()
                     try Self.persist(recovered, to: fileURL)
                 }
+                for id in markerIDs {
+                    let marker = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + id.uuidString)
+                    let witness = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + "witness-" + id.uuidString)
+                    try? FileManager.default.removeItem(at: witness)
+                    if (try? FileManager.default.removeItem(at: marker)) != nil {
+                        try? DurableJSONFile.flushDirectory(fileURL.deletingLastPathComponent(), folder: "the history folder")
+                    }
+                }
             }
+        } catch let failure as FlushAfterPublishFailure {
+            // The recovered journal is the file on disk; only its durability is
+            // unconfirmed. History stays writable and the warning is shown.
+            initial.persistenceError = failure.localizedDescription
         } catch {
             initial.loadFailed = true
             initial.persistenceError = error.localizedDescription
@@ -308,6 +623,1083 @@ public final class TransferJournal: Sendable {
         self.fileURL = fileURL
         self.lockDescriptor = lockDescriptor
         self.state = Mutex(initial)
+    }
+
+    private static let interruptedSummary = "Interrupted. Reconnect the original folders and retry to check the copies."
+    public static let pendingReportExplanation = "Reports on an unavailable backup may still read safe until withdrawn. Reconnect the backup so BitMatch can withdraw them. If this backup reports no volume identity, a missing file does not prove the report is gone; this entry will not clear by itself without ownership proof."
+    private static let pendingNote = " " + pendingReportExplanation
+
+    /// Acknowledges the operator's handling of unresolved reports without changing the transfer verdict.
+    public static func markingReportsHandled(_ record: LocalTransferRecord, date: Date = Date()) -> LocalTransferRecord {
+        guard !(record.pendingWithdrawalPaths ?? []).isEmpty else { return record }
+        var updated = record
+        updated.pendingWithdrawalPaths = nil
+        updated.withdrawalReason = nil
+        updated.summary = updated.summary.components(separatedBy: " Reports on an unavailable backup").first ?? updated.summary
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate, .withTime, .withTimeZone]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        updated.summary += " reports marked handled by the user on \(formatter.string(from: date)); these files may still read safe: " + (record.pendingWithdrawalPaths ?? []).joined(separator: ", ") + "."
+        return updated
+    }
+
+    public func markReportsHandled(id: UUID, date: Date = Date(), expectedRevision: UInt64? = nil) throws {
+        try update(id: id) { record in
+            if let expectedRevision, (record.revision ?? 0) != expectedRevision {
+                throw LocalTransferJournalError.invalidState
+            }
+            record = Self.markingReportsHandled(record, date: date)
+        }
+    }
+
+    /// Manual acknowledgement is a last resort, when neither volume identity
+    /// nor an ownership JSON can establish what happened automatically.
+    public enum ReportHandlingEligibility: Sendable {
+        case eligible, ineligible, inaccessible
+    }
+
+    public static func reportHandlingEligibility(_ record: LocalTransferRecord) -> ReportHandlingEligibility {
+        var accessFailed = false
+        let eligible = canMarkReportsHandled(record, access: { destination, root in
+            do { return try destination.beginReportAccess(at: root) }
+            catch { accessFailed = true; throw error }
+        })
+        return eligible ? .eligible : (accessFailed ? .inaccessible : .ineligible)
+    }
+
+    public static func canMarkReportsHandled(_ record: LocalTransferRecord) -> Bool {
+        if case .eligible = reportHandlingEligibility(record) { return true }
+        return false
+    }
+
+    static func canMarkReportsHandled(_ record: LocalTransferRecord,
+                                     access: (LocalTransferResource, URL) throws -> LocalTransferReadAccess) -> Bool {
+        let paths = Array(Set((record.pendingWithdrawalPaths ?? []) + (record.reportStagingPaths ?? []))).sorted()
+        guard !paths.isEmpty else { return false }
+        let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+        let jsonPaths = (record.pendingReportPaths ?? paths).filter { $0.hasSuffix(".json") }
+        let checkedPaths = paths + jsonPaths + (record.reportStagingPaths ?? [])
+        for path in checkedPaths {
+            guard let index = roots.indices.first(where: { reportRelativePath(path, root: roots[$0]) != nil }),
+                  index < record.destinations.count else { return false }
+            if paths.contains(path), record.destinations[index].volumeID != nil { return false }
+        }
+        for index in roots.indices {
+            let root = roots[index]
+            let relevant = checkedPaths.contains { reportRelativePath($0, root: root) != nil }
+            guard relevant else { continue }
+            guard index < record.destinations.count, let scope = try? access(record.destinations[index], root) else { return false }
+            defer { scope.release() }
+            let resolvedRoot = scope.url.standardizedFileURL.resolvingSymlinksInPath()
+            func resolve(_ path: String) -> URL? {
+                guard let relative = reportRelativePath(path, root: root) else { return nil }
+                let candidate = resolvedRoot.appendingPathComponent(relative).standardizedFileURL
+                guard PathContainment.isStrictlyWithin(candidate.path, root: resolvedRoot.path),
+                      PathContainment.isWithin(reportComparablePath(candidate.deletingLastPathComponent()), root: reportComparablePath(resolvedRoot)) else { return nil }
+                return candidate
+            }
+            for path in jsonPaths where reportRelativePath(path, root: root) != nil {
+                guard let url = resolve(path) else { return false }
+                if isOwnedReportJSON(url, record: record) || withdrawnJSONCandidates(for: url, recordID: record.id).contains(where: { isOwnedReportJSON($0, record: record) }) { return false }
+                for staging in record.reportStagingPaths ?? [] where reportRelativePath(staging, root: root) != nil {
+                    guard let folder = resolve(staging) else { return false }
+                    if ownsStagingDirectory(folder, recordID: record.id) && [url.lastPathComponent, "backup-" + url.lastPathComponent].contains(where: { isOwnedReportJSON(folder.appendingPathComponent($0), record: record) }) { return false }
+                }
+            }
+        }
+        return true
+    }
+
+    private static func reportComparablePath(_ url: URL) -> String {
+        PathContainment.comparablePath(url.standardizedFileURL.resolvingSymlinksInPath().path)
+    }
+
+    static func reportRelativePath(_ path: String, root: URL) -> String? {
+        let absolute = reportComparablePath(URL(fileURLWithPath: path))
+        let rootPath = reportComparablePath(root)
+        let prefix = rootPath == "/" ? "/" : rootPath + "/"
+        guard absolute.hasPrefix(prefix), absolute != rootPath else { return nil }
+        return String(absolute.dropFirst(prefix.count))
+    }
+
+    private static func relativePaths(_ paths: [String], record: LocalTransferRecord) -> [RelativeReportPath] {
+        let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+        return paths.compactMap { path in
+            for (index, root) in roots.enumerated() {
+                if let relative = reportRelativePath(path, root: root) {
+                    return RelativeReportPath(destinationIndex: index, path: relative)
+                }
+            }
+            return nil
+        }
+    }
+
+    static let stagingOwnerMarker = ".bitmatch-owner"
+
+    static func isStagingName(_ name: String, recordID: UUID) -> Bool {
+        let base = ".bitmatch-staging-" + recordID.uuidString
+        if name == base { return true }
+        guard name.hasPrefix(base + "-") else { return false }
+        let suffix = name.dropFirst(base.count + 1)
+        return ReportName.validSuffix(suffix, minimum: 2)
+    }
+
+    static func ownsStagingDirectory(_ directory: URL, recordID: UUID,
+                                     markerRead: (URL) throws -> Data = { try PinnedReportFile.readContents($0, maximumSize: 64) }) -> Bool {
+        var directoryInfo = stat()
+        guard lstat(directory.path, &directoryInfo) == 0, (directoryInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else { return false }
+        let marker = directory.appendingPathComponent(stagingOwnerMarker)
+        var info = stat()
+        guard lstat(marker.path, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              let data = try? markerRead(marker), data.count <= 64,
+              let text = String(data: data, encoding: .utf8) else { return false }
+        return text == recordID.uuidString
+    }
+
+    enum StagingCleanupResult: Equatable {
+        case removed
+        case retained(String)
+    }
+
+    /// All entry operations are anchored to the opened directory, even if a
+    /// different directory or a symlink is substituted at its old pathname.
+    @discardableResult
+    static func removeOwnedStagingDirectory(_ directory: URL, recordID: UUID, facts: [ReportFileFact],
+                                            afterOpening: () throws -> Void = {},
+                                            beforeNoiseRemoval: (String) throws -> Void = { _ in },
+                                            afterEntryRemoval: (String) throws -> Void = { _ in },
+                                            beforeDirectoryRemoval: () throws -> Void = {}) throws -> StagingCleanupResult {
+        let parent = directory.deletingLastPathComponent()
+        let name = directory.lastPathComponent
+        let parentFD = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parentFD >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(parentFD) }
+        let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(fd) }
+        var opened = stat(), named = stat()
+        guard fstat(fd, &opened) == 0, fstatat(parentFD, name, &named, AT_SYMLINK_NOFOLLOW) == 0,
+              opened.st_dev == named.st_dev, opened.st_ino == named.st_ino,
+              (named.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
+            throw FileOperationError.unsafeOperation("Staging directory changed")
+        }
+        try afterOpening()
+        func same(_ a: stat, _ b: stat) -> Bool {
+            a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size &&
+            a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
+            a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec &&
+            (b.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG)
+        }
+        func snapshot(_ entry: String) throws -> (stat, String, Bool) {
+            var pathInfo = stat()
+            guard fstatat(fd, entry, &pathInfo, AT_SYMLINK_NOFOLLOW) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            guard (pathInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
+                throw FileOperationError.unsafeOperation("Staging entry is not a regular file")
+            }
+            let file = openat(fd, entry, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            guard file >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            defer { close(file) }
+            var initial = stat(), final = stat()
+            guard fstat(file, &initial) == 0, same(pathInfo, initial) else {
+                throw FileOperationError.unsafeOperation("Staging entry changed")
+            }
+            var hash = SHA256()
+            var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+            var header: [UInt8] = []
+            while true {
+                let count = buffer.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress!, $0.count) }
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                if count == 0 { break }
+                if header.count < 4 { header.append(contentsOf: buffer.prefix(min(count, 4 - header.count))) }
+                hash.update(data: Data(buffer.prefix(count)))
+            }
+            guard fstat(file, &final) == 0, same(initial, final) else {
+                throw FileOperationError.unsafeOperation("Staging entry changed")
+            }
+            return (initial, hash.finalize().map { String(format: "%02x", $0) }.joined(),
+                    initial.st_size >= 26 && header == [0, 5, 22, 7])
+        }
+        func remove(_ entry: String, expected: (stat, String, Bool)) throws {
+            let current = try snapshot(entry)
+            var namedEntry = stat()
+            guard same(expected.0, current.0), expected.1 == current.1,
+                  fstatat(fd, entry, &namedEntry, AT_SYMLINK_NOFOLLOW) == 0, same(expected.0, namedEntry) else {
+                throw FileOperationError.unsafeOperation("Staging entry changed")
+            }
+            guard unlinkat(fd, entry, 0) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        }
+        let marker = try snapshot(stagingOwnerMarker)
+        let markerDigest = SHA256.hash(data: Data(recordID.uuidString.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard marker.1 == markerDigest else {
+            throw FileOperationError.unsafeOperation("Staging ownership marker is missing or does not match")
+        }
+        let duplicate = dup(fd)
+        guard duplicate >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        guard let stream = fdopendir(duplicate) else {
+            close(duplicate)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        var names: [String] = []
+        errno = 0
+        while let entry = readdir(stream) {
+            let entryName = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) { String(cString: $0) }
+            }
+            if entryName != "." && entryName != ".." { names.append(entryName) }
+            errno = 0
+        }
+        let readError = errno
+        closedir(stream)
+        guard readError == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(readError)) }
+        // Decide sidecar ownership before deleting reports, independent of directory order.
+        var written = Set([stagingOwnerMarker])
+        var writtenSnapshots: [String: (stat, String, Bool)] = [:]
+        for entry in names where entry != stagingOwnerMarker {
+            let report = entry.hasPrefix("backup-") ? String(entry.dropFirst(7)) : entry
+            let grammar = ReportName.withdrawnName(report: report, recordID: recordID)
+            guard ReportName.withdrawnReport(grammar) == report,
+                  let pinned = try? snapshot(entry),
+                  facts.contains(where: { URL(fileURLWithPath: $0.path).lastPathComponent == report && $0.sha256 == pinned.1 }) else { continue }
+            written.insert(entry)
+            writtenSnapshots[entry] = pinned
+        }
+        func isFinderFile(_ entry: String, pinned: (stat, String, Bool)) -> Bool {
+            let file = openat(fd, entry, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            guard file >= 0 else { return false }
+            defer { close(file) }
+            var info = stat()
+            guard fstat(file, &info) == 0, same(pinned.0, info) else { return false }
+            return (try? FinderMetadataSelection.isFinderViewFile(fd: file, size: Int64(info.st_size))) == true
+        }
+        let note = "unexpected file(s) in \(directory.path) were left in place"
+        var unexpected = false
+        var noiseRemovalFailed = false
+        var removedPrimaries = Set<String>()
+        let markerCompanionName = "._" + stagingOwnerMarker
+        var markerCompanion: (stat, String, Bool)?
+        // Process proven reports first; FAT may remove their companions as a side effect.
+        let entries = names.filter { $0 != stagingOwnerMarker }.sorted {
+            if written.contains($0) != written.contains($1) { return written.contains($0) }
+            return $0 < $1
+        }
+        for entry in entries {
+            let primary = entry.hasPrefix("._") ? String(entry.dropFirst(2)) : nil
+            let pinned: (stat, String, Bool)
+            do { pinned = try snapshot(entry) }
+            catch {
+                let failure = error as NSError
+                if let primary, removedPrimaries.contains(primary),
+                   failure.domain == NSPOSIXErrorDomain && failure.code == Int(ENOENT) { continue }
+                unexpected = true
+                continue
+            }
+            let sidecar = primary.map { written.contains($0) } == true && pinned.2
+            let finder = entry == ".DS_Store" && isFinderFile(entry, pinned: pinned)
+            let noise = sidecar || finder
+            guard noise || written.contains(entry) else { unexpected = true; continue }
+            do {
+                if noise { try beforeNoiseRemoval(entry) }
+                if entry == markerCompanionName {
+                    // The sandbox can refuse direct removal of this companion.
+                    // Removing its primary first lets the filesystem remove it.
+                    markerCompanion = pinned
+                    continue
+                }
+                try remove(entry, expected: noise ? pinned : writtenSnapshots[entry]!)
+                if written.contains(entry) { removedPrimaries.insert(entry) }
+                try afterEntryRemoval(entry)
+            } catch {
+                if noise { noiseRemovalFailed = true; continue }
+                throw error
+            }
+        }
+        if unexpected { return .retained(note) }
+        if noiseRemovalFailed { return .retained("staging cleanup could not be completed in \(directory.path); folder retained") }
+        guard fstatat(parentFD, name, &named, AT_SYMLINK_NOFOLLOW) == 0,
+              opened.st_dev == named.st_dev, opened.st_ino == named.st_ino,
+              (named.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
+            throw FileOperationError.unsafeOperation("Staging directory changed")
+        }
+        if let companion = markerCompanion {
+            let current = try snapshot(markerCompanionName)
+            guard same(companion.0, current.0), companion.1 == current.1 else { return .retained(note) }
+        }
+        try remove(stagingOwnerMarker, expected: marker)
+        do {
+            if let companion = markerCompanion {
+                var info = stat()
+                if fstatat(fd, markerCompanionName, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                    try remove(markerCompanionName, expected: companion)
+                } else if errno != ENOENT {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+            }
+            try beforeDirectoryRemoval()
+            guard unlinkat(parentFD, name, AT_REMOVEDIR) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        } catch {
+            let markerFD = openat(fd, stagingOwnerMarker, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard markerFD >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            let bytes = Array(recordID.uuidString.utf8)
+            let written = bytes.withUnsafeBytes { Darwin.write(markerFD, $0.baseAddress, $0.count) }
+            close(markerFD)
+            guard written == bytes.count else { throw FileOperationError.unsafeOperation("Could not restore staging ownership marker") }
+            let failure = error as NSError
+            if failure.domain == NSPOSIXErrorDomain, [Int(ENOTEMPTY), Int(EEXIST)].contains(failure.code) {
+                return .retained(note)
+            }
+            throw error
+        }
+        return .removed
+    }
+
+    public enum ReportWithdrawalOutcome: Sendable, Equatable {
+        case withdrawn
+        case absentOnVerifiedBackup
+        case pending(String)
+    }
+
+    /// Check the exact recorded paths before publishing or replacing reports.
+    /// A bookmark may follow a moved folder; publication must not follow it
+    /// while continuing to write through the old absolute path.
+    public static func validateReportPublication(record: LocalTransferRecord, paths: [String]) throws {
+        try validateReportPublication(record: record, paths: paths) { url in
+            var fresh = url
+            fresh.removeAllCachedResourceValues()
+            guard let values = try? fresh.resourceValues(forKeys: LocalTransferResource.identityKeys) else { return nil }
+            return LocalTransferResource.volumeIdentity(values)
+        }
+    }
+
+    static func validateReportPublication(record: LocalTransferRecord, paths: [String],
+                                          reportAccess: (LocalTransferResource, URL) throws -> LocalTransferReadAccess = { try $0.beginReportAccess(at: $1) },
+                                          volumeIdentityAt: (URL) -> String?) throws {
+        let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+        let mappings = record.relativeReportPaths ?? relativePaths(record.pendingReportPaths ?? paths, record: record)
+        func failure(_ path: String) -> NSError {
+            NSError(domain: "BitMatch.ReportPublication", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "The original destination or report volume could not be confirmed at \(path). Keep the card."
+            ])
+        }
+        for path in paths {
+            guard let index = roots.indices.first(where: { reportRelativePath(path, root: roots[$0]) != nil }),
+                  index < record.destinations.count,
+                  let relative = reportRelativePath(path, root: roots[index]), !relative.isEmpty,
+                  !relative.split(separator: "/").contains("..") else { throw failure(path) }
+            let destination = record.destinations[index]
+            let access = try reportAccess(destination, roots[index])
+            defer { access.release() }
+            let root = roots[index].standardizedFileURL.resolvingSymlinksInPath()
+            if destination.volumeID != nil { try destination.validateIdentity(at: root) }
+            let recorded = URL(fileURLWithPath: path).standardizedFileURL
+            let parent = recorded.deletingLastPathComponent().resolvingSymlinksInPath()
+            let target = parent.appendingPathComponent(recorded.lastPathComponent)
+            guard mappings.contains(where: { $0.destinationIndex == index && $0.path == relative }),
+                  PathContainment.isStrictlyWithin(target.path, root: root.path),
+                  PathContainment.isWithin(parent.path, root: root.path) else { throw failure(path) }
+            guard (try? parent.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                  destination.volumeID.map({ volumeIdentityAt(parent) == $0 }) ?? true else { throw failure(path) }
+            var info = stat()
+            if lstat(target.path, &info) == 0 {
+                let resolved = target.resolvingSymlinksInPath()
+                guard PathContainment.isStrictlyWithin(resolved.path, root: root.path),
+                      destination.volumeID.map({ volumeIdentityAt(resolved) == $0 }) ?? true else { throw failure(path) }
+            } else if errno != ENOENT { throw failure(path) }
+        }
+    }
+
+    private static func reportFactMatches(_ record: LocalTransferRecord, path: String, url: URL) throws -> Bool {
+        let pinned = try PinnedReportFile(url: url)
+        let facts = ((record.reportFileFacts ?? []) + (record.intendedReportFileFacts ?? []))
+            .filter { $0.path == path && ($0.sha256 != nil || $0.size != nil || $0.modificationDate != nil) }
+        // Legacy records have no per-file facts; the ownership JSON proves the set.
+        guard !facts.isEmpty else { return true }
+        return facts.contains { fact in
+            if let size = fact.size, pinned.size != size { return false }
+            if let digest = fact.sha256 { return pinned.sha256 == digest }
+            if let date = fact.modificationDate, pinned.modificationDate != date { return false }
+            return true
+        }
+    }
+
+    /// A path alone is never evidence that its current occupant belongs to this run.
+    public static func validateReportReplacement(record: LocalTransferRecord, paths: [String], target: String) throws {
+        try validateReportPublication(record: record, paths: paths)
+        func mismatch() -> ReportReplacementOwnershipError { ReportReplacementOwnershipError(path: target) }
+        guard paths.contains(target), let jsonPath = paths.first(where: { $0.hasSuffix(".json") }),
+              paths.filter({ $0.hasSuffix(".json") }).count == 1,
+              let data = try? PinnedReportFile.readContents(URL(fileURLWithPath: jsonPath)),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rawID = object["jobId"] as? String, let id = UUID(uuidString: rawID),
+              (record.reportPublicationID.map { $0 == id } ?? [record.id, record.operationID].compactMap { $0 }.contains(id)),
+              record.runSourceURL == nil || ((object["source"] as? [String: Any])?["path"] as? String) == record.runSourceURL?.path else { throw mismatch() }
+        let json = URL(fileURLWithPath: jsonPath)
+        let jsonMatches: Bool
+        do { jsonMatches = try reportFactMatches(record, path: jsonPath, url: json) }
+        catch { throw ReportReplacementOwnershipError(path: jsonPath) }
+        guard jsonMatches else { throw ReportReplacementOwnershipError(path: jsonPath, changed: true) }
+        let file = URL(fileURLWithPath: target)
+        let stem = json.deletingPathExtension().lastPathComponent
+        guard file.deletingLastPathComponent().standardizedFileURL == json.deletingLastPathComponent().standardizedFileURL,
+              file.lastPathComponent.hasPrefix(stem + "."),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: target),
+              attrs[.type] as? FileAttributeType == .typeRegular else { throw mismatch() }
+        let targetMatches: Bool
+        do { targetMatches = try reportFactMatches(record, path: target, url: file) }
+        catch { throw ReportReplacementOwnershipError(path: target) }
+        guard targetMatches else { throw ReportReplacementOwnershipError(path: target, changed: true) }
+    }
+
+    /// Withdraw only recorded files on the original, identity-checked backup.
+    /// The ownership JSON is moved last so a partial withdrawal remains retryable.
+    public static func withdrawReports(record: LocalTransferRecord, paths: [String],
+                                       didWithdraw: (String, String) -> Void = { _, _ in }) -> [String: ReportWithdrawalOutcome] {
+        withdrawReports(record: record, paths: paths, volumeIdentityAt: { url in
+            var url = url
+            url.removeAllCachedResourceValues()
+            guard let values = try? url.resourceValues(forKeys: LocalTransferResource.identityKeys) else { return nil }
+            return LocalTransferResource.volumeIdentity(values)
+        }, didWithdraw: didWithdraw)
+    }
+
+    private static func withdrawnJSONCandidates(for publicURL: URL, recordID: UUID) -> [URL] {
+        let parent = publicURL.deletingLastPathComponent()
+        let base = ReportName.withdrawnName(report: publicURL.lastPathComponent, recordID: recordID)
+        return ((try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)) ?? [])
+            .filter { url in
+                let name = url.lastPathComponent
+                if name == base { return true }
+                guard name.hasPrefix(base + "-") else { return false }
+                let suffix = name.dropFirst(base.count + 1)
+                return !suffix.isEmpty && suffix.allSatisfy { $0.isASCII && $0.isNumber }
+            }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private static func isOwnedReportJSON(_ url: URL, record: LocalTransferRecord) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              let data = try? PinnedReportFile.readContents(url),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rawID = object["jobId"] as? String, let id = UUID(uuidString: rawID) else { return false }
+        let accepted = record.reportPublicationID.map { Set([$0]) } ?? Set([record.id, record.operationID].compactMap { $0 })
+        return accepted.contains(id) && (record.runSourceURL == nil || ((object["source"] as? [String: Any])?["path"] as? String) == record.runSourceURL?.path)
+    }
+
+    static func withdrawReports(record: LocalTransferRecord, paths: [String],
+                                beforeWithdrawalMove: (URL) -> Void = { _ in },
+                                volumeIdentityAt: (URL) -> String?,
+                                reportAccessChanged: (Bool) -> Void = { _ in },
+                                beforeStagingAccess: (URL) throws -> Void = { _ in },
+                                reportAccess: (LocalTransferResource, URL) throws -> LocalTransferReadAccess = { try $0.beginReportAccess(at: $1) },
+                                didWithdraw: (String, String) -> Void = { _, _ in }) -> [String: ReportWithdrawalOutcome] {
+        let stagingPaths = paths.filter { isStagingName(URL(fileURLWithPath: $0).lastPathComponent, recordID: record.id) }
+        if !stagingPaths.isEmpty {
+            let rest = paths.filter { !stagingPaths.contains($0) }
+            var outcomes = rest.isEmpty ? [:] : withdrawReports(record: record, paths: rest, beforeWithdrawalMove: beforeWithdrawalMove, volumeIdentityAt: volumeIdentityAt, reportAccessChanged: reportAccessChanged, beforeStagingAccess: beforeStagingAccess, reportAccess: reportAccess, didWithdraw: didWithdraw)
+            let unexaminedPending = (record.pendingWithdrawalPaths ?? []).contains { candidate in
+                !stagingPaths.contains(candidate) && !rest.contains(candidate)
+            }
+            for path in stagingPaths {
+                if unexaminedPending || outcomes.values.contains(where: { if case .pending = $0 { return true }; return false }) {
+                    outcomes[path] = .pending("Public report withdrawal is still pending; staging proof retained")
+                    continue
+                }
+                let recordedURL = URL(fileURLWithPath: path).standardizedFileURL
+                do {
+                    let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+                    let originalRoots = record.destinations.map(\.url)
+                    let matches = roots.indices.filter { index in
+                        let parents = [roots[index]] + (originalRoots.indices.contains(index) ? [originalRoots[index]] : [])
+                        return parents.contains { reportComparablePath($0.appendingPathComponent("Reports", isDirectory: true))
+                            == reportComparablePath(recordedURL.deletingLastPathComponent()) }
+                    }
+                    guard matches.count == 1, let index = matches.first, record.destinations.indices.contains(index) else {
+                        throw FileOperationError.unsafeOperation("Invalid staging location")
+                    }
+                    let access = try reportAccess(record.destinations[index], roots[index])
+                    reportAccessChanged(true)
+                    defer { access.release(); reportAccessChanged(false) }
+                    let currentRoot = access.url.standardizedFileURL.resolvingSymlinksInPath()
+                    let url = currentRoot.appendingPathComponent("Reports", isDirectory: true).appendingPathComponent(recordedURL.lastPathComponent)
+                    try beforeStagingAccess(url)
+                    var stagingRecord = record
+                    var currentRoots = roots
+                    currentRoots[index] = currentRoot
+                    stagingRecord.runDestinationURLs = currentRoots
+                    stagingRecord.pendingReportPaths = [url.path]
+                    stagingRecord.relativeReportPaths = nil
+                    try validateReportPublication(record: stagingRecord, paths: [url.path], reportAccess: reportAccess, volumeIdentityAt: volumeIdentityAt)
+                    var info = stat()
+                    if lstat(url.path, &info) != 0 {
+                        guard errno == ENOENT else { throw FileOperationError.unsafeOperation("Cannot inspect staging directory") }
+                        if record.destinations[index].volumeID == nil {
+                            let parent = url.deletingLastPathComponent()
+                            let jsons = (record.pendingReportPaths ?? []).map { URL(fileURLWithPath: $0).standardizedFileURL }.filter {
+                                $0.pathExtension == "json" && reportComparablePath($0.deletingLastPathComponent()) == reportComparablePath(parent)
+                            }
+                            let hasProof = jsons.contains { json in
+                                var info = stat()
+                                if lstat(json.path, &info) == 0 { return isOwnedReportJSON(json, record: record) }
+                                guard errno == ENOENT else { return false }
+                                return withdrawnJSONCandidates(for: json, recordID: record.id).contains { isOwnedReportJSON($0, record: record) }
+                            }
+                            guard hasProof else { throw FileOperationError.unsafeOperation("destination identity unavailable; cannot confirm the report is gone") }
+                        }
+                        outcomes[path] = .absentOnVerifiedBackup
+                    } else {
+                        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
+                            throw FileOperationError.unsafeOperation("Staging path is not a directory")
+                        }
+                        guard ownsStagingDirectory(url, recordID: record.id) else {
+                            throw FileOperationError.unsafeOperation("Staging ownership marker is missing or does not match")
+                        }
+                        let cleanup = try removeOwnedStagingDirectory(url, recordID: record.id,
+                            facts: ((record.intendedReportFileFacts ?? []) + (record.reportFileFacts ?? [])).filter {
+                                let parent = URL(fileURLWithPath: $0.path).deletingLastPathComponent()
+                                return reportComparablePath(parent) == reportComparablePath(recordedURL.deletingLastPathComponent())
+                                    || reportComparablePath(parent) == reportComparablePath(url.deletingLastPathComponent())
+                            })
+                        switch cleanup {
+                        case .removed: outcomes[path] = .withdrawn
+                        case .retained(let note): outcomes[path] = .pending(note)
+                        }
+                    }
+                } catch { outcomes[path] = .pending(error.localizedDescription) }
+            }
+            return outcomes
+        }
+        let recordedPaths = record.pendingReportPaths ?? paths
+        let stagingJSONs: [String] = (record.reportStagingPaths ?? []).flatMap { path -> [String] in
+            let directory = URL(fileURLWithPath: path)
+            let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+            guard isStagingName(directory.lastPathComponent, recordID: record.id),
+                  roots.contains(where: { reportComparablePath($0.appendingPathComponent("Reports"))
+                      == reportComparablePath(directory.deletingLastPathComponent()) }) else { return [] }
+            return recordedPaths.filter { $0.hasSuffix(".json") }.flatMap { path in
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                return [directory.appendingPathComponent(name).path, directory.appendingPathComponent("backup-" + name).path]
+            }
+        }
+        let allPaths = recordedPaths + stagingJSONs
+        func isStaging(_ url: URL) -> Bool {
+            let name = url.deletingLastPathComponent().lastPathComponent
+            return name.hasPrefix(".BitMatch-report-staging-") || isStagingName(name, recordID: record.id)
+        }
+        let publicJSONs = allPaths.filter {
+            let url = URL(fileURLWithPath: $0)
+            return url.pathExtension == "json" && !isStaging(url)
+        }
+        if publicJSONs.count > 1 {
+            var outcomes = Dictionary(uniqueKeysWithValues: paths.map { ($0, ReportWithdrawalOutcome.pending("No matching report ownership JSON")) })
+            for jsonPath in publicJSONs {
+                let json = URL(fileURLWithPath: jsonPath)
+                let parent = json.deletingLastPathComponent().standardizedFileURL
+                let stem = json.deletingPathExtension().lastPathComponent + "."
+                let members = allPaths.filter { path in
+                    let url = URL(fileURLWithPath: path)
+                    let folder = url.deletingLastPathComponent().standardizedFileURL
+                    let inStaging = (folder.lastPathComponent.hasPrefix(".BitMatch-report-staging-") || isStagingName(folder.lastPathComponent, recordID: record.id)) && folder.deletingLastPathComponent() == parent
+                    let name = url.lastPathComponent.hasPrefix("backup-") ? String(url.lastPathComponent.dropFirst(7)) : url.lastPathComponent
+                    return (folder == parent || inStaging) && name.hasPrefix(stem)
+                }
+                let selected = paths.filter { members.contains($0) }
+                guard !selected.isEmpty else { continue }
+                var snapshot = record
+                snapshot.pendingReportPaths = members.filter { !stagingJSONs.contains($0) }
+                snapshot.relativeReportPaths = nil
+                outcomes.merge(withdrawReports(record: snapshot, paths: selected, beforeWithdrawalMove: beforeWithdrawalMove, volumeIdentityAt: volumeIdentityAt, reportAccessChanged: reportAccessChanged, beforeStagingAccess: beforeStagingAccess, reportAccess: reportAccess, didWithdraw: didWithdraw)) { _, new in new }
+            }
+            return outcomes
+        }
+        let mappings = (record.relativeReportPaths ?? relativePaths(recordedPaths, record: record))
+            + relativePaths(stagingJSONs, record: record)
+        let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+        var outcomes: [String: ReportWithdrawalOutcome] = [:]
+        for path in paths { outcomes[path] = .pending("Recorded path could not be mapped to a confirmed destination") }
+        for (index, root) in roots.enumerated() {
+            let group = paths.filter { reportRelativePath($0, root: root) != nil }
+            guard !group.isEmpty else { continue }
+            func fail(_ paths: [String], _ reason: String) {
+                for path in paths { outcomes[path] = .pending(reason) }
+            }
+            guard index < record.destinations.count else { fail(group, "Destination is unknown"); continue }
+            let destination = record.destinations[index]
+            let access: LocalTransferReadAccess
+            do { access = try reportAccess(destination, root) }
+            catch { fail(group, "Destination could not be confirmed: \(error.localizedDescription)"); continue }
+            reportAccessChanged(true)
+            defer { access.release(); reportAccessChanged(false) }
+            let rootURL = access.url.standardizedFileURL.resolvingSymlinksInPath()
+            func resolved(_ original: String) -> URL? {
+                guard let relative = reportRelativePath(original, root: root),
+                      !relative.isEmpty, !relative.split(separator: "/").contains("..") else { return nil }
+                let candidate = rootURL.appendingPathComponent(relative).standardizedFileURL
+                let recorded = URL(fileURLWithPath: original).standardizedFileURL
+                let fallback = FileManager.default.fileExists(atPath: recorded.path)
+                    && reportComparablePath(recorded.deletingLastPathComponent()) == reportComparablePath(rootURL.appendingPathComponent("Reports"))
+                guard mappings.contains(where: { $0.destinationIndex == index && $0.path == relative }) || fallback,
+                      PathContainment.isStrictlyWithin(candidate.path, root: rootURL.path),
+                      PathContainment.isWithin(reportComparablePath(candidate.deletingLastPathComponent()), root: reportComparablePath(rootURL)) else { return nil }
+                return candidate
+            }
+            // Recheck the root and the actual parent volume before any ENOENT
+            // conclusion or move. A missing parent is never proof of absence.
+            func verifiedParent(_ url: URL) -> Bool {
+                do {
+                    if destination.volumeID != nil { try destination.validateIdentity(at: rootURL) }
+                    guard (try? rootURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return false }
+                    let parent = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+                    guard PathContainment.isWithin(parent.path, root: rootURL.path),
+                          (try? parent.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                          destination.volumeID.map({ volumeIdentityAt(parent) == $0 }) ?? true else { return false }
+                    var info = stat()
+                    if lstat(url.path, &info) == 0 {
+                        let target = url.resolvingSymlinksInPath()
+                        return PathContainment.isStrictlyWithin(target.path, root: rootURL.path)
+                            && (destination.volumeID.map({ volumeIdentityAt(target) == $0 }) ?? true)
+                    }
+                    return errno == ENOENT
+                } catch { return false }
+            }
+            func absent(_ url: URL) -> Bool {
+                guard verifiedParent(url) else { return false }
+                var info = stat()
+                guard lstat(url.path, &info) != 0, errno == ENOENT else { return false }
+                return verifiedParent(url)
+            }
+            for path in group {
+                guard let url = resolved(path) else { fail([path], "Recorded path could not be mapped to the confirmed destination \(rootURL.path)"); continue }
+                guard verifiedParent(url) else { fail([path], "Report parent or its volume could not be confirmed at \(url.path)"); continue }
+                if absent(url) {
+                    if destination.volumeID != nil {
+                        outcomes[path] = .absentOnVerifiedBackup
+                    } else {
+                        fail([path], "destination identity unavailable; cannot confirm the report is gone")
+                    }
+                }
+            }
+            let outstanding = group.filter { if case .pending = outcomes[$0] { return true }; return false }
+            guard !outstanding.isEmpty else { continue }
+            let jsonPaths = allPaths.filter {
+                reportRelativePath($0, root: root) != nil && $0.hasSuffix(".json")
+                    && !isStaging(URL(fileURLWithPath: $0))
+            }
+            guard jsonPaths.count == 1 else {
+                for path in outstanding {
+                    if destination.volumeID == nil, let url = resolved(path), absent(url) {
+                        fail([path], "destination identity unavailable; cannot confirm the report is gone")
+                    } else {
+                        fail([path], "Recorded ownership JSON or report parent could not be confirmed: " + path)
+                    }
+                }
+                continue
+            }
+            let acceptedIDs = record.reportPublicationID.map { Set([$0]) }
+                ?? Set([record.id, record.operationID].compactMap { $0 })
+            let publicJSON = URL(fileURLWithPath: jsonPaths[0])
+            // Staging proof is inspected only while this destination's scope is held.
+            let stagedCandidates = allPaths.filter { path in
+                guard let url = resolved(path), isStaging(url),
+                      (try? beforeStagingAccess(url)) != nil,
+                      ownsStagingDirectory(url.deletingLastPathComponent(), recordID: record.id) else { return false }
+                return [publicJSON.lastPathComponent, "backup-" + publicJSON.lastPathComponent].contains(url.lastPathComponent)
+            }
+            // A staged JSON can prove a partially published stem only when the
+            // public JSON is absent. A foreign public occupant always wins.
+            let publicIsAbsent = resolved(jsonPaths[0]).map { absent($0) } ?? false
+            let hiddenCandidates: [URL] = publicIsAbsent ? resolved(jsonPaths[0]).map { withdrawnJSONCandidates(for: $0, recordID: record.id) } ?? [] : []
+            let jsonCandidates = [jsonPaths[0]] + (publicIsAbsent ? stagedCandidates : [])
+            var ownership: String?
+            var ownershipURL: URL?
+            var ownershipFailure: String?
+            for path in jsonCandidates {
+                guard let url = resolved(path), verifiedParent(url) else {
+                    if ownershipFailure == nil { ownershipFailure = "Recorded ownership JSON or report parent could not be confirmed at \(path)" }
+                    continue
+                }
+                let data: Data
+                do {
+                    if isStaging(url) { try beforeStagingAccess(url) }
+                    data = try PinnedReportFile.readContents(url)
+                }
+                catch {
+                    if ownershipFailure == nil { ownershipFailure = "ownership JSON could not be read at \(url.path): \(error.localizedDescription)" }
+                    continue
+                }
+                guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let rawID = object["jobId"] as? String, let id = UUID(uuidString: rawID) else {
+                    if ownershipFailure == nil { ownershipFailure = "Ownership JSON is unreadable or incomplete at \(url.path)" }
+                    continue
+                }
+                guard acceptedIDs.contains(id),
+                      record.runSourceURL == nil || ((object["source"] as? [String: Any])?["path"] as? String) == record.runSourceURL?.path else {
+                    if ownershipFailure == nil { ownershipFailure = "ownership does not match this run at \(url.path)" }
+                    continue
+                }
+                if path == jsonPaths[0] {
+                    do {
+                        guard try reportFactMatches(record, path: path, url: url) else {
+                            ownershipFailure = "Ownership JSON was changed by something else at \(url.path)"
+                            continue
+                        }
+                    } catch {
+                        ownershipFailure = "Ownership JSON could not be verified at \(url.path)"
+                        continue
+                    }
+                }
+                ownership = path
+                ownershipURL = url
+                break
+            }
+            if ownership == nil {
+                for candidate in hiddenCandidates where verifiedParent(candidate) && isOwnedReportJSON(candidate, record: record) && ((try? reportFactMatches(record, path: jsonPaths[0], url: candidate)) == true) {
+                    ownership = jsonPaths[0]
+                    ownershipURL = candidate
+                    break
+                }
+            }
+            guard let ownership, let json = ownershipURL else {
+                for path in outstanding {
+                    if destination.volumeID == nil, let url = resolved(path), absent(url) {
+                        fail([path], "destination identity unavailable; cannot confirm the report is gone")
+                    } else {
+                        fail([path], ownershipFailure ?? "Recorded ownership JSON could not be confirmed: " + path)
+                    }
+                }
+                continue
+            }
+            for path in outstanding.sorted(by: { ($0 == ownership ? 1 : 0) < ($1 == ownership ? 1 : 0) }) {
+                guard let url = resolved(path), verifiedParent(url), verifiedParent(json) else {
+                    fail([path], "Report parent or its volume could not be confirmed"); continue
+                }
+                if absent(url) {
+                    outcomes[path] = .absentOnVerifiedBackup
+                    continue
+                }
+                if url.deletingLastPathComponent().lastPathComponent.hasPrefix(".BitMatch-report-staging-") {
+                    do { try FileManager.default.removeItem(at: url); outcomes[path] = .withdrawn }
+                    catch { fail([path], "\(url.path): \(error.localizedDescription)") }
+                    continue
+                }
+                let pinned: PinnedReportFile
+                do { pinned = try PinnedReportFile(url: url) }
+                catch is PinnedReportFile.IdentityChanged { fail([path], "A file at \(url.path) was changed by something else and was left in place."); continue }
+                catch { fail([path], "A file at \(url.path) could not be verified and was left in place: \(error.localizedDescription)"); continue }
+                let facts = ((record.reportFileFacts ?? []) + (record.intendedReportFileFacts ?? []))
+                    .filter { $0.path == path && ($0.sha256 != nil || $0.size != nil || $0.modificationDate != nil) }
+                let matches = facts.isEmpty || facts.contains { fact in
+                    if let size = fact.size, size != pinned.size { return false }
+                    if let digest = fact.sha256 { return digest == pinned.sha256 }
+                    if let date = fact.modificationDate, date != pinned.modificationDate { return false }
+                    return true
+                }
+                guard matches else {
+                    fail([path], "A file at \(url.path) was changed by something else and was left in place.")
+                    continue
+                }
+                beforeWithdrawalMove(url)
+                do {
+                    let hidden = try pinned.withdraw(recordID: record.id)
+                    didWithdraw(path, hidden.path)
+                    outcomes[path] = .withdrawn
+                } catch let error as PinnedReportFile.ActionFailed {
+                    fail([path], error.localizedDescription)
+                } catch is PinnedReportFile.IdentityChanged {
+                    fail([path], "A file at \(url.path) was changed by something else and was left in place.")
+                } catch is CancellationError {
+                    fail([path], "Report withdrawal was cancelled; the file was left in place.")
+                } catch {
+                    fail([path], "A file at \(url.path) could not be verified and was left in place: \(error.localizedDescription)")
+                }
+            }
+        }
+        return outcomes
+    }
+
+    /// Settled reports remain public; retry only the recorded cleanup directories.
+    private static func recoverSettledStaging(_ record: inout LocalTransferRecord) {
+        let paths = record.cleanupOnlyStagingPaths ?? []
+        guard !paths.isEmpty else { return }
+        let outcomes = withdrawReports(record: record, paths: paths)
+        let retained = paths.filter { outcomes[$0] != .withdrawn && outcomes[$0] != .absentOnVerifiedBackup }
+        let removed = Set(paths).subtracting(retained)
+        record.cleanupOnlyStagingPaths = retained.isEmpty ? nil : retained
+        let staging = (record.reportStagingPaths ?? []).filter { !removed.contains($0) }
+        record.reportStagingPaths = staging.isEmpty ? nil : staging
+        record.reportStagingPath = staging.last
+        for path in removed {
+            let old = "unexpected file(s) in \(path) were left in place"
+            let date = ISO8601DateFormatter().string(from: Date())
+            let replacement = "staging folder removed on \(date)"
+            record.summary = record.summary.replacingOccurrences(of: old, with: replacement)
+            let failedCleanup = "staging cleanup could not be completed in \(path); folder retained"
+            record.summary = record.summary.replacingOccurrences(of: failedCleanup, with: replacement)
+        }
+        for path in retained {
+            guard case .pending(let note) = outcomes[path], !record.summary.contains(note) else { continue }
+            record.summary += " " + note + "."
+        }
+    }
+
+    /// The recorded paths, not filename conventions, define the withdrawal set.
+    private static func recoverReports(_ record: inout LocalTransferRecord) {
+        let paths = Array(Set((record.pendingWithdrawalPaths ?? []) + (record.reportStagingPaths ?? []))).sorted()
+        var hiddenPaths: [String: String] = [:]
+        let outcomes = withdrawReports(record: record, paths: paths, volumeIdentityAt: { url in
+            var url = url
+            url.removeAllCachedResourceValues()
+            guard let values = try? url.resourceValues(forKeys: LocalTransferResource.identityKeys) else { return nil }
+            return LocalTransferResource.volumeIdentity(values)
+        }, didWithdraw: { hiddenPaths[$0] = $1 })
+        let unresolved = paths.filter { if case .pending = outcomes[$0] { return true }; return false }
+        let withdrawn = paths.filter { outcomes[$0] == .withdrawn }
+        record.lastWithdrawnReportPaths = withdrawn.map { hiddenPaths[$0] ?? $0 }
+        let absent = paths.filter { outcomes[$0] == .absentOnVerifiedBackup }
+        let reasons = unresolved.compactMap { path -> String? in
+            guard case .pending(let reason) = outcomes[path] else { return nil }
+            return "\(path): \(reason)"
+        }
+        record.pendingWithdrawalPaths = unresolved.isEmpty ? nil : unresolved
+        let remainingStaging = (record.reportStagingPaths ?? []).filter {
+            outcomes[$0] != .withdrawn && outcomes[$0] != .absentOnVerifiedBackup
+        }
+        record.reportStagingPaths = remainingStaging.isEmpty ? nil : remainingStaging
+        record.reportStagingPath = remainingStaging.last
+        let cleanupOnly = (record.cleanupOnlyStagingPaths ?? []).filter { remainingStaging.contains($0) }
+        record.cleanupOnlyStagingPaths = cleanupOnly.isEmpty ? nil : cleanupOnly
+        record.withdrawalReason = unresolved.isEmpty ? nil : reasons.joined(separator: "; ")
+        record.summary = record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary
+        let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+        func matchedByPath(_ path: String) -> Bool {
+            roots.indices.contains { $0 < record.destinations.count && record.destinations[$0].volumeID == nil && reportRelativePath(path, root: roots[$0]) != nil }
+        }
+        if !withdrawn.isEmpty { record.summary += " Unsettled reports were withdrawn: " + withdrawn.joined(separator: ", ") + "." }
+        let verifiedAbsent = absent.filter { !matchedByPath($0) }
+        let pathAbsent = absent.filter(matchedByPath)
+        if !verifiedAbsent.isEmpty { record.summary += " Reports found absent on the verified backup: " + verifiedAbsent.joined(separator: ", ") + "." }
+        if !pathAbsent.isEmpty { record.summary += " Reports found absent at the recorded destination path: " + pathAbsent.joined(separator: ", ") + "." }
+        if (withdrawn + absent).contains(where: matchedByPath),
+           !record.summary.contains("Destination identity unavailable; matched by path.") {
+            record.summary += " Destination identity unavailable; matched by path."
+        }
+        if !unresolved.isEmpty {
+            record.summary += pendingNote + " Pending: " + unresolved.joined(separator: ", ") + ". " + (record.withdrawalReason ?? "Withdrawal could not be confirmed.")
+        }
+    }
+
+    public func retryPendingReportWithdrawals(id: UUID) throws {
+        guard let snapshot = records.first(where: { $0.id == id && $0.hasPendingReportRecovery }) else { return }
+        var recovered = snapshot
+        if (snapshot.pendingWithdrawalPaths ?? []).isEmpty { Self.recoverSettledStaging(&recovered) }
+        else { Self.recoverReports(&recovered) }
+        guard Self.withdrawalChanged(snapshot, recovered) else { return }
+        try applyWithdrawalRecovery(id: id, snapshot: snapshot, recovered: recovered)
+    }
+
+    @MainActor
+    @discardableResult
+    public func retryPendingReportWithdrawalsAsync(id: UUID, beforeIO: (@Sendable () -> Void)? = nil) async throws -> Bool {
+        guard let snapshot = records.first(where: { $0.id == id && $0.hasPendingReportRecovery }) else { return false }
+        let recovered = await Self.recoverPendingWithdrawals(snapshot, beforeIO: beforeIO)
+        guard Self.withdrawalChanged(snapshot, recovered) else { return false }
+        try applyWithdrawalRecovery(id: id, snapshot: snapshot, recovered: recovered)
+        return true
+    }
+
+    public static func recoverPendingWithdrawals(_ snapshot: LocalTransferRecord, beforeIO: (@Sendable () -> Void)? = nil) async -> LocalTransferRecord {
+        let worker = Task.detached {
+            beforeIO?()
+            var recovered = snapshot
+            if (snapshot.pendingWithdrawalPaths ?? []).isEmpty { Self.recoverSettledStaging(&recovered) }
+            else { Self.recoverReports(&recovered) }
+            return recovered
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private static func withdrawalChanged(_ a: LocalTransferRecord, _ b: LocalTransferRecord) -> Bool {
+        a.pendingWithdrawalPaths != b.pendingWithdrawalPaths || a.reportStagingPaths != b.reportStagingPaths || a.cleanupOnlyStagingPaths != b.cleanupOnlyStagingPaths || a.withdrawalReason != b.withdrawalReason || a.summary != b.summary
+    }
+
+    /// Apply only the paths examined by this attempt to the latest record.
+    public static func mergeWithdrawalRecovery(current: LocalTransferRecord, snapshot: LocalTransferRecord,
+                                                recovered: LocalTransferRecord) -> LocalTransferRecord {
+        var merged = current
+        if (snapshot.pendingWithdrawalPaths ?? []).isEmpty, !(snapshot.cleanupOnlyStagingPaths ?? []).isEmpty {
+            // Never apply an old cleanup result to a later export that reused
+            // a staging name while this asynchronous I/O was in flight.
+            guard current.revision == snapshot.revision, current.state == snapshot.state,
+                  (current.pendingWithdrawalPaths ?? []).isEmpty else { return current }
+            merged.reportStagingPaths = recovered.reportStagingPaths
+            merged.reportStagingPath = recovered.reportStagingPath
+            merged.cleanupOnlyStagingPaths = recovered.cleanupOnlyStagingPaths
+            merged.summary = recovered.summary
+            return merged
+        }
+        let handled = Set((snapshot.pendingWithdrawalPaths ?? []) + (snapshot.reportStagingPaths ?? []))
+        let unresolved = Set(recovered.pendingWithdrawalPaths ?? [])
+        let currentPending = current.pendingWithdrawalPaths ?? []
+        let currentPaths = Array(Set(currentPending + (current.reportStagingPaths ?? []))).sorted()
+        guard currentPending.contains(where: { handled.contains($0) }) else {
+            if current.summary.contains("reports marked handled by the user"),
+               let paths = recovered.lastWithdrawnReportPaths, !paths.isEmpty {
+                merged.summary += " Reports withdrawn after the user marked them handled: " + paths.joined(separator: ", ") + "."
+            }
+            return merged
+        }
+        let remaining = currentPaths.filter { !handled.contains($0) || unresolved.contains($0) }
+        merged.pendingWithdrawalPaths = remaining.isEmpty ? nil : remaining
+        merged.lastWithdrawnReportPaths = recovered.lastWithdrawnReportPaths
+        let removedStaging = Set(snapshot.reportStagingPaths ?? []).subtracting(recovered.reportStagingPaths ?? [])
+        let remainingStaging = (current.reportStagingPaths ?? []).filter { !removedStaging.contains($0) }
+        merged.reportStagingPaths = remainingStaging.isEmpty ? nil : remainingStaging
+        merged.reportStagingPath = remainingStaging.last
+        let cleanupOnly = (current.cleanupOnlyStagingPaths ?? []).filter { remainingStaging.contains($0) }
+        merged.cleanupOnlyStagingPaths = cleanupOnly.isEmpty ? nil : cleanupOnly
+        let otherPending = currentPaths.contains { !handled.contains($0) }
+        let reasons = [otherPending ? current.withdrawalReason : nil,
+                       !unresolved.isEmpty ? recovered.withdrawalReason : nil].compactMap { $0 }
+        merged.withdrawalReason = remaining.isEmpty ? nil : (reasons.isEmpty ? "Withdrawal has not yet been checked" : reasons.joined(separator: "; "))
+        let notePrefix = " Reports on an unavailable backup"
+        let base = snapshot.summary.components(separatedBy: notePrefix).first ?? snapshot.summary
+        let recoveredBase = recovered.summary.components(separatedBy: notePrefix).first ?? recovered.summary
+        let outcome = recoveredBase.hasPrefix(base) ? String(recoveredBase.dropFirst(base.count)) : ""
+        merged.summary = (current.summary.components(separatedBy: notePrefix).first ?? current.summary) + outcome
+        appendPendingNote(&merged)
+        return merged
+    }
+
+    public func applyWithdrawalRecovery(id: UUID, snapshot: LocalTransferRecord, recovered: LocalTransferRecord) throws {
+        try update(id: id) { record in
+            record = Self.mergeWithdrawalRecovery(current: record, snapshot: snapshot, recovered: recovered)
+        }
+    }
+
+    private struct AdvancedOverride: Error {}
+
+    @discardableResult
+    public func persistInterruptedOverride(_ override: LocalTransferRecord, expectedRevision: UInt64) throws -> Bool {
+        do { try update(id: override.id) { record in
+            if (record.revision ?? 0) != expectedRevision { throw AdvancedOverride() }
+            record.state = .interrupted
+            record.summary = override.summary
+            record.results = override.results
+            record.endedAt = override.endedAt
+            record.expectedExclusionQueueQualification = nil
+            record.pendingWithdrawalPaths = override.pendingWithdrawalPaths
+            record.pendingReportPaths = override.pendingReportPaths
+            record.reportStagingPaths = override.reportStagingPaths
+            record.reportStagingPath = override.reportStagingPath
+            record.relativeReportPaths = override.relativeReportPaths
+            record.withdrawalReason = override.withdrawalReason
+        }
+        } catch is AdvancedOverride { return false }
+        removeSettlementMarker(id: override.id)
+        return true
+    }
+
+    public func recordPendingReportPaths(id: UUID, paths: [String], publicationID: UUID? = nil) throws {
+        try update(id: id) { record in
+            guard record.state == .running else { throw LocalTransferJournalError.invalidState }
+            let staging = paths.filter { Self.isStagingName(URL(fileURLWithPath: $0).lastPathComponent, recordID: record.id) }
+            record.reportStagingPaths = Array(Set((record.reportStagingPaths ?? []) + staging)).sorted()
+            if let latest = staging.last { record.reportStagingPath = latest }
+            let publicPaths = paths.filter { !staging.contains($0) }
+            let allPaths = Array(Set((record.pendingReportPaths ?? []) + publicPaths)).sorted()
+            record.pendingReportPaths = allPaths
+            record.reportPublicationID = publicationID ?? record.reportPublicationID
+            record.relativeReportPaths = Self.relativePaths(allPaths, record: record)
+        }
+    }
+
+    /// Record staged bytes and their intended public paths atomically before publication.
+    public func recordIntendedReportFacts(id: UUID, facts: [ReportFileFact], publicationID: UUID? = nil) throws {
+        try update(id: id) { record in
+            guard record.state == .running else { throw LocalTransferJournalError.invalidState }
+            let paths = facts.map(\.path)
+            let allPaths = Array(Set((record.pendingReportPaths ?? []) + paths)).sorted()
+            record.pendingReportPaths = allPaths
+            record.relativeReportPaths = Self.relativePaths(allPaths, record: record)
+            record.reportPublicationID = publicationID ?? record.reportPublicationID
+            // Keep every unpromoted generation: an earlier replacement may
+            // already be public when its promotion failed.
+            record.intendedReportFileFacts = (record.intendedReportFileFacts ?? []) + facts
+        }
+    }
+
+    /// Promote recorded facts after confirming that staging directories are gone.
+    public func promoteIntendedReportFacts(id: UUID, paths: [String], stagingPaths: [String] = []) throws {
+        try update(id: id) { record in
+            guard record.state == .running else { throw LocalTransferJournalError.invalidState }
+            let intended = paths.compactMap { path in
+                (record.intendedReportFileFacts ?? []).last { $0.path == path }
+            }
+            guard intended.count == paths.count, Set(intended.map(\.path)) == Set(paths) else { throw LocalTransferJournalError.invalidState }
+            record.reportFileFacts = (record.reportFileFacts ?? []).filter { !paths.contains($0.path) } + intended
+            record.intendedReportFileFacts = (record.intendedReportFileFacts ?? []).filter { !paths.contains($0.path) }
+            // Only this publication's intent can identify its staging paths.
+            // Older paths belong to recovery, even if they still exist.
+            let staging = Array(Set(stagingPaths))
+            let remaining = staging.filter { path in
+                !(record.reportStagingPaths ?? []).contains(path)
+                    || !Self.currentStagingIsAbsent(path, record: record)
+            }
+            guard remaining.isEmpty else {
+                throw FileOperationError.unsafeOperation("Report staging cleanup could not be confirmed: " + remaining.joined(separator: ", "))
+            }
+            let retained = (record.reportStagingPaths ?? []).filter { !staging.contains($0) }
+            record.reportStagingPaths = retained.isEmpty ? nil : retained
+            record.reportStagingPath = retained.last
+        }
+    }
+
+    /// Check the exact destination opened by this run, without following an
+    /// older bookmark to a different mount or attempting recovery of old paths.
+    static func currentStagingIsAbsent(_ path: String, record: LocalTransferRecord) -> Bool {
+        let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
+        let target = URL(fileURLWithPath: path).standardizedFileURL
+        guard isStagingName(target.lastPathComponent, recordID: record.id) else { return false }
+        let matches = roots.indices.filter {
+            reportComparablePath(roots[$0].appendingPathComponent("Reports", isDirectory: true))
+                == reportComparablePath(target.deletingLastPathComponent())
+        }
+        guard matches.count == 1, let index = matches.first, record.destinations.indices.contains(index) else { return false }
+        let root = roots[index]
+        let scoped = root.startAccessingSecurityScopedResource()
+        defer { if scoped { root.stopAccessingSecurityScopedResource() } }
+        let destination = record.destinations[index]
+        if destination.volumeID != nil {
+            guard (try? destination.validateIdentity(at: root)) != nil else { return false }
+        }
+        let resolvedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
+        let parent = target.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard PathContainment.isStrictlyWithin(parent.path, root: resolvedRoot.path),
+              (try? parent.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return false }
+        var freshParent = parent
+        freshParent.removeAllCachedResourceValues()
+        if let volumeID = destination.volumeID {
+            guard let values = try? freshParent.resourceValues(forKeys: LocalTransferResource.identityKeys),
+                  LocalTransferResource.volumeIdentity(values) == volumeID else { return false }
+        } else {
+            // Without a volume identity, an owned public JSON on the contained
+            // destination is the proof used by report recovery as well.
+            let jsons = (record.pendingReportPaths ?? []).map { URL(fileURLWithPath: $0).standardizedFileURL }
+                .filter { $0.pathExtension == "json" && reportComparablePath($0.deletingLastPathComponent()) == reportComparablePath(parent) }
+            guard jsons.contains(where: { isOwnedReportJSON($0, record: record) }) else { return false }
+        }
+        let resolvedTarget = parent.appendingPathComponent(target.lastPathComponent)
+        var info = stat()
+        return lstat(resolvedTarget.path, &info) != 0 && errno == ENOENT
     }
 
     deinit {
@@ -506,6 +1898,7 @@ public final class TransferJournal: Sendable {
                 && current.bookmark == expected.bookmark
                 && current.volumeID == expected.volumeID
                 && current.resourceID == expected.resourceID
+                && current.fileID == expected.fileID
                 && current.creationDate == expected.creationDate
         }
     }
@@ -546,8 +1939,12 @@ public final class TransferJournal: Sendable {
             throw LocalTransferJournalError.unverifiableIdentity(name: name)
         }
         let volumeOK = original.volumeID == refreshed.volumeID
-        let resourceOK = original.resourceID == refreshed.resourceID
-        guard volumeOK && resourceOK else {
+        let resourceOK = original.folderMatches(refreshed: refreshed)
+        // The folder's birth time is the third identity component, as in
+        // validateIdentity: matching identifiers on a folder born at another
+        // time name a recreated folder, not the original.
+        let creationOK = original.creationDate == nil || original.creationDate == refreshed.creationDate
+        guard volumeOK && resourceOK && creationOK else {
             throw LocalTransferJournalError.identityMismatch(name: name)
         }
         // Keep a readable, directory-only replacement in the journal. Without
@@ -566,11 +1963,11 @@ public final class TransferJournal: Sendable {
 
     public func markRunning(id: UUID, independentDestinationCount: Int? = nil,
                             sourceURL: URL? = nil, destinationURLs: [URL]? = nil,
-                            sessionRecordIDs: Set<UUID> = []) throws {
+                            sessionRecordIDs: Set<UUID> = [], operationID: UUID? = nil) throws {
         try commit { records in
             guard !records.contains(where: { $0.state == .running }) else { throw LocalTransferJournalError.invalidState }
             return try Self.updated(records, id: id) { record in
-                guard record.state == .queued || record.canRetry else { throw LocalTransferJournalError.invalidState }
+                guard (record.state == .queued || record.canRetry), (record.pendingWithdrawalPaths ?? []).isEmpty else { throw LocalTransferJournalError.invalidState }
                 // Repeat identity checks after asynchronous preflight, against the exact
                 // paths the executor will open. A bookmark may now point elsewhere.
                 let source = sourceURL ?? record.source.url
@@ -584,12 +1981,25 @@ public final class TransferJournal: Sendable {
                 }
                 try Self.validateQueueOutputs(record: record, source: source, destinations: destinations, records: records, sessionRecordIDs: sessionRecordIDs)
                 record.state = .running
+                record.operationID = operationID
+                record.reportPublicationID = nil
+                record.reportFileFacts = nil
+                record.intendedReportFileFacts = nil
+                record.lastWithdrawnReportPaths = nil
+                record.withdrawalReason = nil
                 record.startedAt = Date()
+                record.runSourceURL = source
+                record.runDestinationURLs = destinations
                 record.endedAt = nil
                 record.summary = "Copying and verifying"
                 record.independentDestinationCount = independentDestinationCount
                 // A direct retry may reuse this record. Its earlier selected
                 // plan is not evidence for the new attempt.
+                record.pendingReportPaths = nil
+                // Retain any unresolved older staging directory across a retry.
+                record.relativeReportPaths = nil
+                record.withdrawalReportsNotFound = nil
+                record.projectCardSnapshot = nil
                 record.plannedFileCounts = nil
                 record.quickOnlyUnverified = nil
                 record.expectedExclusionQueueQualification = nil
@@ -629,10 +2039,7 @@ public final class TransferJournal: Sendable {
         for other in records where other.id != record.id && (other.state == .queued || other.state == .running
             || (sessionRecordIDs.contains(other.id) && other.startedAt != nil)) {
             // Rechecking the same original card is an intentional supported operation.
-            if record.source.volumeID != nil, record.source.resourceID != nil,
-               record.source.volumeID == other.source.volumeID,
-               record.source.resourceID == other.source.resourceID,
-               record.source.creationDate == other.source.creationDate { continue }
+            if record.source.namesSameFolder(as: other.source) { continue }
             let resources = [other.source] + other.destinations
             let urls = resources.map { (try? $0.resolve()) ?? $0.url }
             let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
@@ -650,13 +2057,14 @@ public final class TransferJournal: Sendable {
 
     /// A queued card whose original source cannot be opened never ran. Keep
     /// that distinction durable instead of turning it into an interruption.
-    public func fail(id: UUID, summary: String) throws {
+    public func fail(id: UUID, summary: String, reason: ResultFailureReason? = nil) throws {
         try update(id: id) { record in
             guard record.state == .queued || record.state == .running else {
                 throw LocalTransferJournalError.invalidState
             }
             record.state = .failed
             record.summary = summary
+            record.failureReason = reason?.rawValue
             record.endedAt = Date()
         }
     }
@@ -700,9 +2108,7 @@ public final class TransferJournal: Sendable {
                     cameraSettings: cameraSettings,
                     reportSettings: reportSettings,
                     generateASCMHL: generateASCMHL,
-                    retryOf: source.volumeID == record.source.volumeID
-                        && source.resourceID == record.source.resourceID
-                        && source.creationDate == record.source.creationDate ? record.retryOf : nil
+                    retryOf: source.namesSameFolder(as: record.source) ? record.retryOf : nil
                 )
                 record.estimatedSourceBytes = estimatedSourceBytes.flatMap { $0 >= 0 ? $0 : nil }
             }
@@ -744,9 +2150,7 @@ public final class TransferJournal: Sendable {
                     cameraSettings: cameraSettings,
                     reportSettings: reportSettings,
                     generateASCMHL: generateASCMHL,
-                    retryOf: source.volumeID == record.source.volumeID
-                        && source.resourceID == record.source.resourceID
-                        && source.creationDate == record.source.creationDate ? record.retryOf : nil
+                    retryOf: source.namesSameFolder(as: record.source) ? record.retryOf : nil
                 )
                 record.estimatedSourceBytes = estimatedSourceBytes.flatMap { $0 >= 0 ? $0 : nil }
             }
@@ -793,11 +2197,18 @@ public final class TransferJournal: Sendable {
         copyDurationSeconds: TimeInterval? = nil,
         verifyDurationSeconds: TimeInterval? = nil,
         performanceTelemetry: TransferPerformanceTelemetry? = nil,
-        sourceFingerprint: String? = nil
+        sourceFingerprint: String? = nil,
+        skippedFinderMetadataPaths: [String]? = nil,
+        projectCardSnapshot: Data? = nil,
+        cleanupOnlyStagingPaths: [String] = [],
+        pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []
     ) throws {
-        try update(id: id) { record in
+        try commit(settlementID: id) { records in try Self.updated(records, id: id) { record in
             guard record.state == .running else { throw LocalTransferJournalError.invalidState }
             record.results = results
+            // The engine-proven set (`FileOperation.skippedFinderMetadataPaths`).
+            // Status text alone never proves a skip.
+            record.skippedFinderMetadataPaths = skippedFinderMetadataPaths
             record.copyDurationSeconds = performanceTelemetry?.copyDurationSeconds
                 ?? copyDurationSeconds
                 ?? record.copyDurationSeconds
@@ -813,6 +2224,7 @@ public final class TransferJournal: Sendable {
                 )
             }
             record.sourceFingerprint = sourceFingerprint
+            record.projectCardSnapshot = projectCardSnapshot
             record.quickOnlyUnverified = record.verificationMode == .quick ? quickOnlyUnverified : nil
             // A current transfer records the selected manifest size before
             // copying. A shorter or duplicated result set is incomplete even
@@ -825,8 +2237,15 @@ public final class TransferJournal: Sendable {
             let missingVerification = record.verificationMode != .quick && results.contains { row in
                 row.isSuccessStatus && !row.isVerifiedStatus
             }
+            // A skipped Finder view file is not an issue only while the one
+            // predicate proves the record's skips; otherwise it is one. An
+            // unproven list is an issue even when no skipped row remains, and
+            // a record with no copied file is never complete.
+            let skipsProven = Self.finderMetadataSkipsProven(record)
             record.state = hadIssues || results.isEmpty || incompletePlan || missingVerification
-                || results.contains(where: { !$0.isSuccessStatus }) ? .issues : .completed
+                || !skipsProven || !results.contains(where: \.isSuccessStatus)
+                || results.contains(where: { !$0.isSuccessStatus && !($0.isSkippedFinderMetadata && skipsProven) })
+                ? .issues : .completed
             let truthfulSummary = incompletePlan
                 ? "Transfer results are incomplete. Do not erase the card."
                 : missingVerification && !hadIssues
@@ -843,18 +2262,26 @@ public final class TransferJournal: Sendable {
             } else {
                 record.summary = truthfulSummary
             }
+            Self.setPendingWithdrawal(&record, reason: pendingWithdrawalReason, paths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths)
+            if pendingWithdrawalReason == nil {
+                let retained = cleanupOnlyStagingPaths.filter { (record.reportStagingPaths ?? []).contains($0) }
+                record.cleanupOnlyStagingPaths = retained.isEmpty ? nil : Array(Set(retained)).sorted()
+            }
+            if pendingWithdrawalReason != nil { record.state = .issues; Self.appendPendingNote(&record) }
             record.endedAt = Date()
             record.expectedExclusionQueueQualification = expectedExclusionQueueQualification
             if !Self.permitsExpectedExclusionQueueContinuation(record) {
                 record.expectedExclusionQueueQualification = nil
             }
-        }
+        } }
+        removeSettlementMarker(id: id)
     }
 
     /// Recheck durable selected-file scope without opening old source media.
     /// Legacy, interrupted, cancelled and Quick records never qualify.
     public static func permitsExpectedExclusionQueueContinuation(_ record: LocalTransferRecord) -> Bool {
-        guard let qualification = record.expectedExclusionQueueQualification,
+        guard (record.pendingWithdrawalPaths ?? []).isEmpty,
+              let qualification = record.expectedExclusionQueueQualification,
               record.state == .issues, record.verificationMode != .quick,
               record.startedAt != nil, record.endedAt != nil,
               record.sourceFingerprint?.isEmpty == false,
@@ -866,10 +2293,80 @@ public final class TransferJournal: Sendable {
             guard record.projectID == projectID, record.projectCardID == cardID else { return false }
         }
         return TransferCompletion.exactExpectedExclusionRows(
-            rows: record.results, source: record.source.url,
-            destinations: record.destinations.map(\.url), settings: record.cameraSettings,
-            plannedFileCounts: counts
+            rows: record.results, source: rowSourceURL(record),
+            destinations: record.resultDestinationURLs, settings: record.cameraSettings,
+            plannedFileCounts: counts,
+            rootSource: record.runSourceURL ?? rowSourceURL(record),
+            finderMetadataSkipsProven: finderMetadataSkipsProven(record)
         )
+    }
+
+    /// `TransferCompletion.finderMetadataSkipsProven` for a saved record.
+    ///
+    /// A record keeps no source manifest, so the manifest handed to the
+    /// predicate is rebuilt from the record's own rows (every row's source
+    /// path), and only after the saved plan is covered exactly
+    /// (`hasCompletePlannedResults`: each backup's selected rows match
+    /// `plannedFileCounts`, recorded before copying from the manifest with
+    /// skipped files left out). Otherwise the manifest is nil and any skip is
+    /// unproven. For a persisted record, rule 4 (every proven path is on the
+    /// card's manifest) is therefore tautological: the record-level guarantee
+    /// is its rows, its planned counts and the card fingerprint, with every
+    /// other rule of the predicate (proven list, one row per backup at its
+    /// own place, no stray skipped row) still applied. A record with no
+    /// skipped row and no proven list has nothing to prove.
+    ///
+    /// The saved run source names backup roots; the row source supplies the
+    /// lexical spelling of the card paths, including for a symlinked selection.
+    public static func finderMetadataSkipsProven(_ record: LocalTransferRecord) -> Bool {
+        // Nothing to prove: no rebuilt manifest, no file-system work.
+        guard record.skippedFinderMetadataPaths?.isEmpty == false else {
+            return !record.results.contains(where: \.isSkippedFinderMetadata)
+        }
+        let manifest: [URL]? = hasCompletePlannedResults(record)
+            ? Set(record.results.map(\.path)).map { URL(fileURLWithPath: $0, isDirectory: false) }
+            : nil
+        return TransferCompletion.finderMetadataSkipsProven(
+            rows: record.results, provenPaths: record.skippedFinderMetadataPaths, sourceFiles: manifest,
+            destinations: record.resultDestinationURLs, source: record.runSourceURL ?? rowSourceURL(record),
+            settings: record.cameraSettings, savedRowSource: rowSourceURL(record)
+        )
+    }
+
+    /// The card folder the run read, found from the rows at the proven
+    /// paths: the one folder that holds every row and has a row at each
+    /// proven path (skipped, or failed by the final gate). Falls back to
+    /// the recorded run source when no single folder fits.
+    private static func rowSourceURL(_ record: LocalTransferRecord) -> URL {
+        let proven = (record.skippedFinderMetadataPaths ?? []) + (record.cameraSettings.excludedAppleDoublePaths ?? [])
+        let candidateRows = record.results.filter {
+            $0.isSkippedFinderMetadata || (!$0.isSuccessStatus && ($0.path as NSString).lastPathComponent == ".DS_Store")
+                || ResultOutcome(statusText: $0.status) == .excludedAppleDouble
+        }
+        let rowPaths = Set(candidateRows.map(\.path))
+        var candidates = Set<String>()
+        for path in rowPaths {
+            for relative in proven where path.hasSuffix("/" + relative) {
+                candidates.insert(String(path.dropLast(relative.count + 1)))
+            }
+        }
+        let fitting = candidates.filter { folder in
+            !folder.isEmpty
+                && proven.allSatisfy { rowPaths.contains(folder + "/" + $0) }
+                && record.results.allSatisfy { PathContainment.isStrictlyWithin($0.path, root: folder) }
+        }
+        guard fitting.count == 1, let folder = fitting.first else { return record.runSourceURL ?? record.source.url }
+        return URL(fileURLWithPath: folder, isDirectory: true)
+    }
+
+    /// Rows at a proven path that the final gate failed (the file stopped
+    /// being a Finder view file mid-run). Skipped at Start, they were never
+    /// in the saved plan.
+    private static func isFailedProvenSkip(_ row: ResultRow, source: URL, proven: Set<String>) -> Bool {
+        guard !row.isSuccessStatus, !row.isOmittedBySelection,
+              (row.path as NSString).lastPathComponent == ".DS_Store" else { return false }
+        let prefix = source.path.hasSuffix("/") ? source.path : source.path + "/"
+        return row.path.hasPrefix(prefix) && proven.contains(String(row.path.dropFirst(prefix.count)))
     }
 
     /// Most recent proof that this exact manifest completed with verified
@@ -886,18 +2383,23 @@ public final class TransferJournal: Sendable {
             .max { ($0.endedAt ?? .distantPast) < ($1.endedAt ?? .distantPast) }
     }
 
+    /// Every row verified, except skipped Finder view files, which count only
+    /// while `finderMetadataSkipsProven(record)` holds; the per-backup and
+    /// planned-count checks apply to the other rows.
     private static func hasCompleteVerifiedResults(_ record: LocalTransferRecord) -> Bool {
-        guard !record.results.isEmpty,
-              record.results.allSatisfy(\.isVerifiedStatus),
-              !record.destinations.isEmpty else { return false }
-        let groups = record.destinations.map { destination in
-            record.results.filter { row in
+        let rows = record.results.filter { !$0.isSkippedFinderMetadata }
+        guard !rows.isEmpty,
+              rows.allSatisfy(\.isVerifiedStatus),
+              !record.destinations.isEmpty,
+              finderMetadataSkipsProven(record) else { return false }
+        let groups = record.resultDestinationURLs.map { destination in
+            rows.filter { row in
                 guard let path = row.destinationPath else { return false }
-                return PathContainment.isWithin(path, root: destination.url.path)
+                return PathContainment.isWithin(path, root: destination.path)
             }
         }
         guard groups.allSatisfy({ !$0.isEmpty && Set($0.map(\.path)).count == $0.count }),
-              groups.reduce(0, { $0 + $1.count }) == record.results.count,
+              groups.reduce(0, { $0 + $1.count }) == rows.count,
               let expectedPaths = groups.first.map({ Set($0.map(\.path)) }),
               !expectedPaths.isEmpty else { return false }
         guard let plan = record.plannedFileCounts,
@@ -909,18 +2411,28 @@ public final class TransferJournal: Sendable {
     }
 
     /// Match the recorded selected-file count for each destination. Reviewed
-    /// AppleDouble exclusions are retained as evidence but are not selected
-    /// files, so they do not make a complete selected-file plan look short.
+    /// AppleDouble exclusions and entries BitMatch does not copy are retained
+    /// as evidence but are not selected files, so they do not make a complete
+    /// selected-file plan look short or long.
+    /// Rows that were selected at Start, excluding a skip later failed by the gate.
+    public static func plannedRows(_ record: LocalTransferRecord) -> [ResultRow] {
+        let proven = Set(record.skippedFinderMetadataPaths ?? [])
+        let source = rowSourceURL(record)
+        return record.results.filter {
+            $0.isInSelectedPlan && !(!proven.isEmpty && isFailedProvenSkip($0, source: source, proven: proven))
+        }
+    }
+
     private static func hasCompletePlannedResults(_ record: LocalTransferRecord) -> Bool {
         guard let plan = record.plannedFileCounts else { return false }
-        guard plan.count == record.destinations.count else { return false }
-        let selected = record.results.filter {
-            ResultOutcome(statusText: $0.status) != .excludedAppleDouble
-        }
-        let groups = record.destinations.map { destination in
+        guard plan.count == record.destinations.count, plan.count == record.resultDestinationURLs.count else { return false }
+        // A proven skip the final gate failed was skipped at Start, so the
+        // plan never counted it; its failure still makes the record unsafe.
+        let selected = plannedRows(record)
+        let groups = record.resultDestinationURLs.map { destination in
             selected.filter { row in
                 guard let path = row.destinationPath else { return false }
-                return PathContainment.isWithin(path, root: destination.url.path)
+                return PathContainment.isWithin(path, root: destination.path)
             }
         }
         guard groups.reduce(0, { $0 + $1.count }) == selected.count,
@@ -932,26 +2444,81 @@ public final class TransferJournal: Sendable {
         return groups.allSatisfy { Set($0.map(\.path)) == expectedPaths }
     }
 
-    public func interrupt(id: UUID, summary: String, results: [ResultRow]? = nil) throws {
+    /// A provisional report was written before settlement, but replacing it
+    /// with the final report failed after the journal finish succeeded.
+    public func recordReportPublicationFailure(id: UUID, summary: String, pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []) throws {
+        try update(id: id) { record in
+            guard record.state == .completed || record.state == .issues else { throw LocalTransferJournalError.invalidState }
+            record.state = .issues
+            Self.setPendingWithdrawal(&record, reason: pendingWithdrawalReason, paths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths)
+            record.summary = summary
+            Self.appendPendingNote(&record)
+            record.quickOnlyUnverified = false
+            record.expectedExclusionQueueQualification = nil
+        }
+        removeSettlementMarker(id: id)
+    }
+
+    public func interrupt(id: UUID, summary: String, results: [ResultRow]? = nil, reason: ResultFailureReason? = nil, pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []) throws {
         try update(id: id) { record in
             guard record.state == .running else { throw LocalTransferJournalError.invalidState }
             record.state = .interrupted
+            Self.setPendingWithdrawal(&record, reason: pendingWithdrawalReason, paths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths)
             record.expectedExclusionQueueQualification = nil
             record.summary = summary
+            Self.appendPendingNote(&record)
+            if let reason { record.failureReason = reason.rawValue }
             if let results { record.results = results }
             record.endedAt = Date()
         }
+        removeSettlementMarker(id: id)
     }
 
-    public func cancel(id: UUID, summary: String = "Cancelled", results: [ResultRow]? = nil) throws {
+    public func cancel(id: UUID, summary: String = "Cancelled", results: [ResultRow]? = nil, pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []) throws {
         try update(id: id) { record in
             guard record.state != .completed else { throw LocalTransferJournalError.invalidState }
             record.state = .cancelled
+            Self.setPendingWithdrawal(&record, reason: pendingWithdrawalReason, paths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths)
             record.expectedExclusionQueueQualification = nil
             record.summary = summary
+            Self.appendPendingNote(&record)
             if let results { record.results = results }
             record.endedAt = Date()
         }
+        removeSettlementMarker(id: id)
+    }
+
+    private func removeSettlementMarker(id: UUID) {
+        let marker = fileURL.deletingLastPathComponent().appendingPathComponent(".\(fileURL.lastPathComponent).settling-\(id.uuidString)")
+        let witness = fileURL.deletingLastPathComponent().appendingPathComponent(".\(fileURL.lastPathComponent).settling-witness-\(id.uuidString)")
+        do { try beforeSettlementMarkerRemoval?() } catch { return }
+        try? FileManager.default.removeItem(at: witness)
+        if (try? FileManager.default.removeItem(at: marker)) != nil {
+            try? DurableJSONFile.flushDirectory(fileURL.deletingLastPathComponent(), folder: "the history folder")
+        }
+    }
+
+    private static func setPendingWithdrawal(_ record: inout LocalTransferRecord, reason: String?, paths: [String]?, removedStagingPaths: [String]) {
+        let remaining = (record.reportStagingPaths ?? []).filter { !removedStagingPaths.contains($0) }
+        record.reportStagingPaths = remaining.isEmpty ? nil : remaining
+        record.reportStagingPath = remaining.last
+        let cleanupOnly = (record.cleanupOnlyStagingPaths ?? []).filter { remaining.contains($0) }
+        record.cleanupOnlyStagingPaths = cleanupOnly.isEmpty ? nil : cleanupOnly
+        guard let reason else { return }
+        let paths = Array(Set((paths ?? record.pendingReportPaths ?? []) + (record.reportStagingPaths ?? [])))
+            .filter { !removedStagingPaths.contains($0) }.sorted()
+        guard !paths.isEmpty else { return }
+        let allPaths = Array(Set((record.pendingReportPaths ?? []) + paths.filter { !isStagingName(URL(fileURLWithPath: $0).lastPathComponent, recordID: record.id) })).sorted()
+        record.pendingReportPaths = allPaths
+        record.relativeReportPaths = relativePaths(allPaths, record: record)
+        record.pendingWithdrawalPaths = paths
+        record.withdrawalReason = reason
+    }
+
+    private static func appendPendingNote(_ record: inout LocalTransferRecord) {
+        guard let paths = record.pendingWithdrawalPaths, !paths.isEmpty else { return }
+        record.summary = record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary
+        record.summary += pendingNote + " Pending: " + paths.joined(separator: ", ") + ". " + (record.withdrawalReason ?? "Withdrawal could not be confirmed.")
     }
 
     private func update(id: UUID, mutation: (inout LocalTransferRecord) throws -> Void) throws {
@@ -962,21 +2529,53 @@ public final class TransferJournal: Sendable {
                                 mutation: (inout LocalTransferRecord) throws -> Void) throws -> [LocalTransferRecord] {
         var updated = records
         guard let index = updated.firstIndex(where: { $0.id == id }) else { throw LocalTransferJournalError.invalidState }
+        let revision = updated[index].revision ?? 0
         try mutation(&updated[index])
+        updated[index].revision = revision &+ 1
         return updated
     }
 
     /// Computes the new records from the current ones and writes them, all
     /// under the lock, so no two changes interleave. Records change only
     /// after the write succeeds.
-    private func commit(_ change: ([LocalTransferRecord]) throws -> [LocalTransferRecord]) throws {
+    private func commit(settlementID: UUID? = nil, _ change: ([LocalTransferRecord]) throws -> [LocalTransferRecord]) throws {
         try state.withLock { state in
             guard !state.loadFailed else { throw LocalTransferJournalError.unreadableJournal(state.persistenceError ?? "Unknown error") }
             let updated = try change(state.records)
             do {
-                try Self.persist(updated, to: fileURL)
+                if let settlementID, let record = updated.first(where: { $0.id == settlementID }) {
+                    let marker = fileURL.deletingLastPathComponent().appendingPathComponent(".\(fileURL.lastPathComponent).settling-\(settlementID.uuidString)")
+                    try DurableJSONFile.write(try JSONEncoder().encode(Self.settlementMarker(for: record)), to: marker,
+                                              what: "the settlement marker", folder: "the history folder")
+                    try Self.persist(updated, to: fileURL, afterRename: afterJournalRename)
+                    // Keep a durable writing-phase witness while the flushed
+                    // stamp is installed: its own rename may land before its
+                    // directory flush fails, and rollback can fail too.
+                    let witness = fileURL.deletingLastPathComponent().appendingPathComponent(".\(fileURL.lastPathComponent).settling-witness-\(settlementID.uuidString)")
+                    try DurableJSONFile.write(try JSONEncoder().encode(Self.settlementMarker(for: record)), to: witness,
+                                              what: "the settlement witness", folder: "the history folder")
+                    do {
+                        try DurableJSONFile.write(try JSONEncoder().encode(Self.settlementMarker(for: record, phase: .flushed)), to: marker,
+                                                  what: "the settlement marker", folder: "the history folder", afterRename: afterFlushedMarkerRename)
+                        try FileManager.default.removeItem(at: witness)
+                    } catch {
+                        // A re-stamp can itself fail after rename. Restore the
+                        // conservative phase before propagating the failure.
+                        try? DurableJSONFile.write(try JSONEncoder().encode(Self.settlementMarker(for: record)), to: marker,
+                                                   what: "the settlement marker", folder: "the history folder")
+                        throw error
+                    }
+                } else {
+                    try Self.persist(updated, to: fileURL, afterRename: afterJournalRename)
+                }
                 state.records = updated
                 state.persistenceError = nil
+            } catch let failure as FlushAfterPublishFailure {
+                // A terminal verdict must not be published until its directory
+                // flush succeeds, even if its rename already reached disk.
+                if settlementID == nil { state.records = updated }
+                state.persistenceError = failure.localizedDescription
+                throw failure
             } catch {
                 state.persistenceError = error.localizedDescription
                 throw error
@@ -984,10 +2583,12 @@ public final class TransferJournal: Sendable {
         }
     }
 
-    private static func persist(_ updated: [LocalTransferRecord], to fileURL: URL) throws {
+    private static func persist(_ updated: [LocalTransferRecord], to fileURL: URL,
+                                afterRename: (@Sendable () throws -> Void)? = nil) throws {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(updated).write(to: fileURL, options: .atomic)
+        try DurableJSONFile.write(try encoder.encode(updated), to: fileURL,
+                                  what: "the journal", folder: "the history folder", afterRename: afterRename)
     }
 }

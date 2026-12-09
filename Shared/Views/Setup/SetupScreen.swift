@@ -24,6 +24,9 @@ struct SetupOptionsBindings {
     var generateASCMHL: Binding<Bool>
     var makeReport: Binding<Bool>
     var cameraLabel: String
+    /// Operator and notes. iOS shows them near the top of Setup; the Mac
+    /// keeps them in Advanced.
+    var reportPrefs: Binding<ReportPrefs>
 }
 
 /// One Setup screen for Mac, iPad and iPhone (UI plan step 4.8): choose a
@@ -56,6 +59,8 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
 
     @State private var width: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var accessibilityContrast
 
     init(
         presentation: SetupPresentation,
@@ -89,8 +94,15 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
+#if os(iOS)
+            // The empty boxes already say what to choose, so there is no
+            // prompt line here.
+            if !(layout == .sidebar && hasTrailingColumn) { workflowPicker }
+            transferSettings
+#else
             header
             if !(layout == .sidebar && hasTrailingColumn) { workflowPicker }
+#endif
             VStack(alignment: .leading, spacing: 0) {
                 locationsCard
                 // The problems slot adds its own top spacing when it shows
@@ -129,9 +141,59 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
 
     // MARK: Header and locations
 
+#if os(iOS)
+    /// How the copy is checked, and who is making it: the two things an
+    /// operator sets before choosing a card, so they sit above the boxes
+    /// and not in Advanced or between the boxes.
+    private var transferSettings: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                // The whole row opens the menu, and its value ends on the
+                // same edge as the chevron of the row below.
+                Menu {
+                    Picker("Verification", selection: options.verificationMode) {
+                        ForEach(VerificationMode.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("Verification")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 8)
+                        Text(options.verificationMode.wrappedValue.rawValue)
+                            .font(.subheadline)
+                            .foregroundStyle(.tint)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Verification")
+                .accessibilityValue(options.verificationMode.wrappedValue.rawValue)
+                .accessibilityHint(options.verificationMode.wrappedValue.shortDescription)
+                Text(options.verificationMode.wrappedValue.shortDescription)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+            }
+            .padding(.bottom, 10)
+            Divider()
+            TransferDetailsSection(prefs: options.reportPrefs)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .background(SetupLocationsPanelBackground())
+    }
+#endif
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Choose a source, then a folder on each destination drive.")
+            Text("Choose a card, then a folder on each backup drive.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -148,16 +210,37 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
 
     // MARK: Workflow
 
+    /// The mode chooser is a labelled row under the prompt: a segmented
+    /// One-time / Project control and the selected mode's one line. The
+    /// last-used mode is remembered by the workflow state behind
+    /// `presentation.workflow`.
     private var workflowPicker: some View {
-        let stack = layout == .compact
-            ? AnyLayout(VStackLayout(spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
-        return VStack(alignment: .leading, spacing: 6) {
-            stack {
-                workflowButton(.quick)
-                workflowButton(.project)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+#if os(macOS)
+                Text("Mode")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+#endif
+                Picker(Self.workflowPickerLabel, selection: Binding(
+                    get: { presentation.workflow },
+                    set: { actions.chooseWorkflow($0) }
+                )) {
+                    ForEach(TransferWorkflowPresentation.allCases, id: \.self) { workflow in
+                        Text(workflow.shortTitle).tag(workflow)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .disabled(presentation.isWorkflowLocked)
+                .accessibilityLabel(Self.workflowPickerLabel)
+                .accessibilityValue(presentation.workflow.title)
             }
-            .disabled(presentation.isWorkflowLocked)
+            Text(presentation.modeDescription)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if let hint = presentation.workflowLockHint {
                 Text(hint)
                     .font(.caption)
@@ -165,52 +248,18 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Transfer workflow")
+        .accessibilityLabel(Self.workflowPickerLabel)
     }
 
-    private func workflowButton(_ workflow: TransferWorkflowPresentation) -> some View {
-        let selected = presentation.workflow == workflow
-        return Button {
-            actions.chooseWorkflow(workflow)
-        } label: {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: workflow.symbol)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(workflow.title)
-                        .font(.subheadline.weight(.semibold))
-                    Text(workflow.detail)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                // A radio mark, not a green check: selected is not "done"
-                // (accessibility audit, green-means-verified).
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                    .accessibilityHidden(true)
-            }
-            .foregroundStyle(.primary)
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(selected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.10))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(workflow.title)
-        .accessibilityValue(selected ? "Selected" : "Not selected")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(workflow.detail)
+    /// iOS already has a task menu above Setup, and two controls called
+    /// "Mode" read as one. There the segments speak for themselves and only
+    /// assistive technology hears a name.
+    private static var workflowPickerLabel: String {
+#if os(macOS)
+        "Mode"
+#else
+        "Workflow"
+#endif
     }
 
     // MARK: Project
@@ -242,7 +291,7 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: display.symbol)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(display.tone.color)
+                    .foregroundStyle(display.tone.color(scheme: colorScheme, increasedContrast: accessibilityContrast == .increased))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(display.title)
@@ -255,7 +304,7 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
                 Spacer(minLength: 0)
             }
             .padding(12)
-            .background(display.tone.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+            .background(display.tone.color(scheme: colorScheme, increasedContrast: accessibilityContrast == .increased).opacity(0.10), in: RoundedRectangle(cornerRadius: Radius.container))
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Preflight: \(display.title). \(display.detail)")
         }
@@ -349,14 +398,12 @@ struct SetupStartControl: View {
         VStack(alignment: .center, spacing: 8) {
             Button(action: action) {
                 Label(start.title, systemImage: start.symbol)
+                    .font(.body)
                     .frame(maxWidth: .infinity, minHeight: usesBottomBar ? 52 : 32)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
             .buttonBorderShape(.roundedRectangle(radius: usesBottomBar ? 12 : 8))
-            // Grey while waiting on a step or a problem: a button that
-            // cannot be pressed should not look pressable.
-            .tint(start.canStart ? Color.accentColor : Color.gray)
             .disabled(!start.canStart)
             // The glow lives in its own layer with its own state: a
             // repeating animation on the button itself swept every layout

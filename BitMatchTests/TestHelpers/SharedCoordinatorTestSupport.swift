@@ -58,6 +58,7 @@ struct RecordedStart: Sendable {
     let label: String
     let destinationPathComponents: [String]?
     let mode: VerificationMode
+    let skipFinderViewFiles: Bool
 }
 
 actor RecordingOperationsGate {
@@ -119,7 +120,8 @@ final class RecordingFileOperations: FileOperationsService, @unchecked Sendable 
             destinations: destinationURLs,
             label: settings.label,
             destinationPathComponents: settings.destinationPathComponents,
-            mode: verificationMode
+            mode: verificationMode,
+            skipFinderViewFiles: settings.skipFinderViewFiles
         ))
         return FileOperation(
             sourceURL: sourceURL, destinationURLs: destinationURLs, startTime: Date(), endTime: Date(),
@@ -180,7 +182,7 @@ final class SharedProjectFixture {
     /// Workflow tests use distinct abstract disks; their temporary folders
     /// are not independent physical backups. Real provider/grouping behavior
     /// is checked separately, and callers can inject shared/unknown identities.
-    private struct DistinctFixtureDisks: PhysicalDiskIdentityProviding {
+    struct DistinctFixtureDisks: PhysicalDiskIdentityProviding {
         func physicalDiskIdentity(for url: URL) -> String? { "fixture-disk:" + url.standardizedFileURL.path }
     }
 

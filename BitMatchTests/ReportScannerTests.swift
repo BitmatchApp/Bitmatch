@@ -79,6 +79,34 @@ struct ReportScannerTests {
         #expect(cards.first?.verified == (safety == .safeToErase))
     }
 
+    @Test func checkAndCompareReportRemainsDiscoverable() async throws {
+        let root = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let finished = Date()
+        let rows = [ResultRow(path: "/card/clip.mov", status: ResultOutcome.verified.statusText,
+            size: 10, checksum: "abc", destination: "Backup")]
+        let report = try ReportExporter.makeEnhancedJSONReport(results: rows, jobID: UUID(),
+            started: finished.addingTimeInterval(-1), finished: finished, mode: .compareFolders,
+            sourceURL: URL(fileURLWithPath: "/card"), destinationURLs: [], fileCount: 1, matchCount: 1,
+            totalBytesProcessed: 10, duration: 1, workers: 1,
+            prefs: ReportPrefs(verificationMode: .standard), photographerContext: nil)
+        let url = root.appendingPathComponent(EvidenceWriter.reportFileName(finished: finished, pathExtension: "json"))
+        try EvidenceWriter.encodeEnhancedJSONReport(report).write(to: url)
+        let scan = await ReportScanner.scanReports(at: root)
+        #expect(scan.cards.count == 1)
+        #expect(scan.skipped.isEmpty)
+    }
+
+    @Test func sourceSizeIncludesFailedFilesWhenScanned() async throws {
+        let root = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try writeReport(mode: .standard, fileCount: 2, matchCount: 1, root: root)
+        let cards = await ReportScanner.scan(at: root)
+        let card = try #require(cards.first)
+        #expect(card.source.totalSize == 20)
+        #expect(!card.verified)
+    }
+
     @Test(arguments: [true, false])
     func missingOrDamagedRequestedPDFNeverClaimsVerification(remove: Bool) async throws {
         let root = try makeTemporaryFolder()
@@ -248,6 +276,48 @@ struct ReportScannerTests {
         object["source"] = source
         let changed = try #require(ReportScanner.transferCard(reportData: JSONSerialization.data(withJSONObject: object), reportURL: url))
         #expect(changed.verified == false)
+    }
+
+    /// A clean run that skipped a proven Finder view file: the totals count
+    /// the copied files only, so the Master Report reads it as verified.
+    @Test func aCleanRunWithASkippedFinderFileReadsAsVerified() async throws {
+        let root = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backup = root.appendingPathComponent("Backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        let rows = [
+            ResultRow(path: root.appendingPathComponent("card/clip.mov").path, status: ResultOutcome.verified.statusText,
+                      size: 10, checksum: "abc", destination: "Backup",
+                      destinationPath: backup.appendingPathComponent("clip.mov").path),
+            ResultRow(path: root.appendingPathComponent("card/.DS_Store").path,
+                      status: ResultOutcome.skippedFinderMetadata.statusText, size: 6148, checksum: nil,
+                      destination: "Backup", destinationPath: backup.appendingPathComponent(".DS_Store").path),
+        ]
+        let fileCount = ReportExporter.countedFileCount(rows)
+        #expect(fileCount == 1)
+        let finished = Date()
+        var prefs = ReportPrefs(verificationMode: .standard, makeReport: true)
+        prefs.skipFinderViewFiles = true
+        try await ReportExporter.export(mode: .copyAndVerify, jobID: UUID(), started: finished.addingTimeInterval(-1),
+            finished: finished, sourceURL: root.appendingPathComponent("card"), destinationURLs: [backup], results: rows,
+            fileCount: fileCount, matchCount: 1, prefs: prefs,
+            workers: 1, totalBytesProcessed: 10, safetyState: .safeToErase, skipsProven: true)
+        let files = try FileManager.default.contentsOfDirectory(at: backup.appendingPathComponent("Reports"),
+                                                                includingPropertiesForKeys: nil)
+        let json = try #require(files.first { $0.pathExtension == "json" })
+        let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
+        let statistics = try #require(object["statistics"] as? [String: Any])
+        #expect(statistics["totalFiles"] as? Int == 1)
+        #expect(statistics["matches"] as? Int == 1)
+        #expect(statistics["successRate"] as? Double == 100)
+        #expect(statistics["skippedFinderViewFiles"] as? Int == 1)
+        #expect((object["source"] as? [String: Any])?["fileCount"] as? Int == 1)
+        let csv = try String(contentsOf: try #require(files.first { $0.pathExtension == "csv" }), encoding: .utf8)
+        #expect(csv.contains("Total Files,1"), "\(csv)")
+        let cards = await ReportScanner.scan(at: root)
+        #expect(cards.count == 1)
+        #expect(cards.first?.verified == true)
+        #expect(cards.first?.fileCount == 1)
     }
 
     /// A Quick copy checks sizes only; its report must not read as verified.

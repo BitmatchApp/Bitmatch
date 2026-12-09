@@ -18,11 +18,12 @@ struct TransferFinishNotice: Equatable, Sendable {
 
     /// Use only a settled journal record. The executor may report success
     /// before the journal has persisted its plan and final verdict.
-    static func make(record: LocalTransferRecord, kind: TransferNotificationKind) -> TransferFinishNotice? {
+    static func make(record: LocalTransferRecord, kind: TransferNotificationKind,
+                     priorSourceFault: Bool = false, lineageIncomplete: Bool = false) -> TransferFinishNotice? {
         guard record.state != .queued, record.state != .running,
               let state = TransferOutcomePresentation.recordedState(for: record) else { return nil }
-        if TransferOutcomePresentation.hasVerifiedSelectedFiles(record) {
-            let names = record.destinations.map { TransferOutcomePresentation.destinationDriveName($0.url) }
+        if TransferOutcomePresentation.hasVerifiedSelectedFiles(record), !priorSourceFault, !lineageIncomplete {
+            let names = record.resultDestinationURLs.map { TransferOutcomePresentation.destinationDriveName($0) }
             return .init(
                 title: "\(record.title): selected files verified",
                 body: "Finished on \(naturalList(names)).",
@@ -32,9 +33,13 @@ struct TransferFinishNotice: Equatable, Sendable {
         return make(
             state: state,
             sourceName: record.title,
-            destinations: record.destinations.map(\.url),
-            issueCount: record.results.filter { !$0.isSuccessStatus }.count,
-            kind: kind
+            destinations: record.resultDestinationURLs,
+            // A skipped Finder view file is not an issue: the record's state
+            // above is safe only when its skips are proven.
+            issueCount: record.results.filter { !$0.isSuccessStatus && !$0.isSkippedFinderMetadata }.count,
+            kind: kind,
+            priorSourceFault: priorSourceFault,
+            lineageIncomplete: lineageIncomplete
         )
     }
 
@@ -46,24 +51,33 @@ struct TransferFinishNotice: Equatable, Sendable {
         sourceName: String,
         destinations: [URL],
         issueCount: Int,
-        kind: TransferNotificationKind
+        kind: TransferNotificationKind,
+        priorSourceFault: Bool = false,
+        lineageIncomplete: Bool = false
     ) -> TransferFinishNotice? {
         let card = sourceName.isEmpty ? "The card" : sourceName
         let verdict = completionVerdict(state: state, issueCount: issueCount)
-        let safetyState = CardSafetyState.make(state: state, verdict: verdict)
+        let resolvedSafetyState = CardSafetyState.make(state: state, verdict: verdict)
+        // A verified retry does not clear an earlier attempt's source fault.
+        let safetyState = (priorSourceFault || lineageIncomplete) && resolvedSafetyState == .safeToErase
+            ? CardSafetyState.needsAttention : resolvedSafetyState
         switch safetyState {
         case .safeToErase:
-            let names = destinations.map(TransferOutcomePresentation.destinationDriveName)
-            return .init(title: "\(card) is safe to erase", body: "Verified on \(naturalList(names)).", kind: kind)
+            let count = destinations.count
+            return .init(
+                title: "\(card) is safe to erase",
+                body: "\(card) is safe to erase. \(count) \(count == 1 ? "backup" : "backups") verified.",
+                kind: kind
+            )
         case .copiedNotVerified:
             guard kind != .queuedCardSuccess else { return nil }
             return .init(title: "\(card) was copied without checksum verification", body: "Do not erase the card.", kind: kind)
         case .needsAttention:
-            return .init(title: "\(card) needs attention", body: "Do not erase the card.", kind: .attention)
+            return .init(title: "\(card): keep the card", body: "Do not erase the card.", kind: .attention)
         case .failed:
-            return .init(title: "\(card) failed", body: "Do not erase the card.", kind: .attention)
+            return .init(title: "\(card): keep the card", body: "Do not erase the card.", kind: .attention)
         case .interrupted:
-            return .init(title: "\(card) was interrupted", body: "Do not erase the card.", kind: .attention)
+            return .init(title: "\(card): keep the card", body: "Do not erase the card.", kind: .attention)
         case .waiting, .preparing, .copying, .verifying, .finishing:
             return nil
         }

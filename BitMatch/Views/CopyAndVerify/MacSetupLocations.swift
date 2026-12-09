@@ -31,8 +31,8 @@ struct MacSetupLocations: View {
     private var platform: SetupLocationsPlatform {
         let volumeAccess = self.volumeAccess
         return SetupLocationsPlatform(
-            pickSource: { Self.chooseFolders(multiple: false, prompt: "Choose Source").first },
-            pickBackups: { Self.chooseFolders(multiple: true, prompt: "Add Destination") },
+            pickSource: { Self.chooseFolders(multiple: false, prompt: "Choose a card").first },
+            pickBackups: { Self.chooseFolders(multiple: true, prompt: "Add a backup") },
             addBackup: { volumeAccess.addDestination($0) },
             didApproveBackup: { urls, replaced in
                 urls.forEach(volumeAccess.recordPreparedDestinationAdd)
@@ -99,9 +99,10 @@ struct MacSetupLocations: View {
 
     private var connectedDestinationChoices: [SetupConnectedVolume] {
         let usableURLs = Set(volumeMonitor.connectedVolumes.filter { volume in
-            volume.cameraName == nil && (volume.freeBytes > 0 || coordinator.destinationURLs.contains {
-                $0.standardizedFileURL.path == volume.url.standardizedFileURL.path
-            })
+            volume.cameraName == nil && SetupConnectedMenuPolicy.hasPotentialCapacity(
+                volume.freeBytes,
+                isSelected: SetupConnectedMenuPolicy.isSelected(volume: volume.url, destinationURLs: coordinator.destinationURLs)
+            )
         }.map(\.url))
         return SetupConnectedMenuPolicy.destinationRows(
             connectedRows,

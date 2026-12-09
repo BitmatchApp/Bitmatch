@@ -1,5 +1,6 @@
 // FolderComparer.swift - Compares two folders, file by file.
 import Foundation
+import Darwin
 
 /// Compares two folder trees with the checks a verification mode asks for
 /// (`CompareCheckPlan`). Runs off the main actor and stops at task
@@ -7,10 +8,22 @@ import Foundation
 public struct FolderComparer: Sendable {
     public let fileAccess: any FileAccess
     public let checksum: any ChecksumService
+    private let stagingMarkerRead: @Sendable (URL) throws -> Data
+    private let stagingRecords: [LocalTransferRecord]
 
-    public init(fileAccess: any FileAccess, checksum: any ChecksumService) {
+    public init(fileAccess: any FileAccess, checksum: any ChecksumService, stagingRecords: [LocalTransferRecord] = []) {
         self.fileAccess = fileAccess
         self.checksum = checksum
+        self.stagingRecords = stagingRecords
+        self.stagingMarkerRead = { try PinnedReportFile.readContents($0, maximumSize: 16 * 1024 * 1024) }
+    }
+
+    init(fileAccess: any FileAccess, checksum: any ChecksumService,
+         stagingMarkerRead: @escaping @Sendable (URL) throws -> Data) {
+        self.fileAccess = fileAccess
+        self.checksum = checksum
+        self.stagingRecords = []
+        self.stagingMarkerRead = stagingMarkerRead
     }
 
     /// Reports progress through `progress`, which is awaited so updates
@@ -55,6 +68,11 @@ public struct FolderComparer: Sendable {
         try Task.checkCancellation()
         SharedLogger.comparisonEvent(.comparePhase, run: run, phase: .listingDestination)
         let destFiles = try await fileAccess.getFileList(from: right)
+        try Task.checkCancellation()
+        // Entries that are not regular files are never read. They are named
+        // in the result so a folder holding one cannot be certified.
+        let notCompared = Set(try await fileAccess.getUnsupportedEntries(from: left))
+            .union(try await fileAccess.getUnsupportedEntries(from: right))
 
         let sourceMap = try buildFileMap(files: sourceFiles, base: left)
         let destMap = try buildFileMap(files: destFiles, base: right)
@@ -71,15 +89,25 @@ public struct FolderComparer: Sendable {
         // held a `._` sidecar the backup does not have, and doubt fails
         // closed. Files present on both sides are never content-compared.
         let onlyInSource = sourceSet.subtracting(destSet)
-        let onlyInDest = destSet.subtracting(sourceSet).filter { path in
-            guard !Self.isOffloadManifest(path), !Self.isFinderMetadata(path) else { return false }
+        var workingEntries = WorkingReportEntry(records: stagingRecords, markerRead: stagingMarkerRead)
+        var onlyInDest = destSet.subtracting(sourceSet).filter { path in
+            let insideStaging = workingEntries.isOwnedStagingDescendant(path: path, root: right)
+            guard !workingEntries.isWorkingFile(path: path, root: right),
+                  !Self.isFinderMetadata(path) && (insideStaging || !Self.isOffloadManifest(path)) else { return false }
             #if canImport(Darwin)
-            if let item = destMap[path], TransferStatusMarker.validatedStatus(at: item.url, relativePath: path) != nil {
+            if !insideStaging, let item = destMap[path], TransferStatusMarker.validatedStatus(at: item.url, relativePath: path) != nil {
                 return false
             }
             #endif
             return true
         }
+        let stagingEntries = try workingEntries.nonFileStagingEntries(files: destFiles, root: right)
+        onlyInDest.formUnion(stagingEntries.compactMap { path, isDirectory in
+            var sourceInfo = stat()
+            if isDirectory, lstat(left.appendingPathComponent(path).path, &sourceInfo) == 0,
+               (sourceInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) { return nil }
+            return path
+        })
         let common = sourceSet.intersection(destSet).filter { !Self.isFinderMetadata($0) }
 
         var mismatched: Set<String> = []
@@ -135,7 +163,8 @@ public struct FolderComparer: Sendable {
             mismatchedCount: mismatched.count,
             onlyInLeftPaths: onlyInSource.sorted(),
             onlyInRightPaths: onlyInDest.sorted(),
-            mismatchedPaths: mismatched.sorted()
+            mismatchedPaths: mismatched.sorted(),
+            notComparedPaths: notCompared.sorted()
         )
     }
 
@@ -200,5 +229,136 @@ public struct FolderComparer: Sendable {
             map[key] = (fileURL, size)
         }
         return map
+    }
+}
+
+/// Working reports are ignored only as destination extras. A name alone never
+/// establishes ownership of a staging directory. Without History records, only
+/// the validated owner marker is suppressed inside staging.
+struct WorkingReportEntry {
+    private var ownership: [URL: Bool] = [:]
+    private var withdrawnOwnership: [String: Bool] = [:]
+    private let markerRead: (URL) throws -> Data
+    private let records: [LocalTransferRecord]
+
+    init(records: [LocalTransferRecord] = [], markerRead: @escaping (URL) throws -> Data = { try PinnedReportFile.readContents($0, maximumSize: 16 * 1024 * 1024) }) {
+        self.markerRead = markerRead
+        self.records = records
+    }
+
+    static func isWorkingFile(path: String, root: URL) -> Bool {
+        var entries = WorkingReportEntry()
+        return entries.isWorkingFile(path: path, root: root)
+    }
+
+    mutating func isWorkingFile(path: String, root: URL) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2 else { return false }
+        let name = parts[parts.count - 1]
+        if parts[parts.count - 2] == "Reports", ReportName.withdrawnReport(name) != nil {
+            let idText = String(name.dropFirst(".unsettled-".count).prefix(36))
+            guard let id = UUID(uuidString: idText) else { return false }
+            let folder = parts.dropLast().reduce(root) { $0.appendingPathComponent($1) }.standardizedFileURL
+            guard let report = ReportName.withdrawnReport(name) else { return false }
+            let stem: String
+            if report.hasSuffix(".txt"), let dot = report.dropLast(4).lastIndex(of: ".") {
+                stem = String(report[..<dot])
+            } else {
+                stem = (report as NSString).deletingPathExtension
+            }
+            let key = folder.path + "/" + id.uuidString + "/" + stem
+            if let cached = withdrawnOwnership[key] { return cached }
+            let prefix = ".unsettled-" + id.uuidString + "-"
+            let owned = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).contains { candidate in
+                guard candidate.hasPrefix(prefix),
+                      let json = ReportName.withdrawnReport(candidate), json == stem + ".json" else { return false }
+                let url = folder.appendingPathComponent(candidate)
+                var info = stat()
+                guard lstat(url.path, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+                      let data = try? markerRead(url),
+                      let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let raw = object["jobId"] as? String, UUID(uuidString: raw) == id else { return false }
+                return true
+            }
+            withdrawnOwnership[key] = owned
+            return owned
+        }
+        // Only immediate reports with a matching recorded digest and the marker are ours.
+        guard let index = ownedStagingIndex(path: path, root: root), index + 2 == parts.count else { return false }
+        let directoryName = parts[index]
+        let text = String(directoryName.dropFirst(".bitmatch-staging-".count).prefix(36))
+        guard let id = UUID(uuidString: text) else { return false }
+        let entry = parts[index + 1]
+        if entry == TransferJournal.stagingOwnerMarker { return true }
+        let report = entry.hasPrefix("backup-") ? String(entry.dropFirst(7)) : entry
+        guard ReportName.withdrawnReport(ReportName.withdrawnName(report: report, recordID: id)) == report,
+              let record = records.first(where: { $0.id == id }) else { return false }
+        let directory = parts[...index].reduce(root) { $0.appendingPathComponent($1) }.standardizedFileURL
+        guard let stageRelative = TransferJournal.reportRelativePath(directory.path, root: root),
+              let pinned = try? PinnedReportFile(url: directory.appendingPathComponent(entry)) else { return false }
+        let publicURL = directory.deletingLastPathComponent().appendingPathComponent(report).standardizedFileURL
+        guard let reportRelative = TransferJournal.reportRelativePath(publicURL.path, root: root) else { return false }
+        let facts = (record.intendedReportFileFacts ?? []) + (record.reportFileFacts ?? [])
+        if (record.reportStagingPaths ?? []).contains(where: { URL(fileURLWithPath: $0).standardizedFileURL == directory }),
+           facts.contains(where: { URL(fileURLWithPath: $0.path).standardizedFileURL == publicURL && $0.sha256 == pinned.sha256 }) {
+            return true
+        }
+        let roots = (record.runDestinationURLs ?? []) + record.destinations.map(\.url)
+        return roots.contains { recordedRoot in
+            (record.reportStagingPaths ?? []).contains {
+                TransferJournal.reportRelativePath($0, root: recordedRoot) == stageRelative
+            } && facts.contains {
+                TransferJournal.reportRelativePath($0.path, root: recordedRoot) == reportRelative && $0.sha256 == pinned.sha256
+            }
+        }
+    }
+
+    /// The usual file listing omits directories and special entries. They
+    /// remain visible when they occur inside an owned staging directory.
+    mutating func nonFileStagingEntries(files: [URL], root: URL) throws -> [String: Bool] {
+        let resolver = RelativePathResolver(base: root)
+        var result: [String: Bool] = [:]
+        for file in files where file.lastPathComponent == TransferJournal.stagingOwnerMarker {
+            let markerPath = try resolver.resolve(file)
+            guard isWorkingFile(path: markerPath, root: root) else { continue }
+            let directory = file.deletingLastPathComponent()
+            let prefix = String(markerPath.dropLast(TransferJournal.stagingOwnerMarker.count + 1))
+            for entry in try CardSource.enumerateTree(base: directory, includeVolumeMetadataDirectories: true) {
+                switch entry.kind {
+                case .directory: result[prefix + "/" + entry.relativePath] = true
+                case .unsupported: result[prefix + "/" + entry.relativePath] = false
+                case .regularFile: break
+                }
+            }
+        }
+        return result
+    }
+
+    mutating func isOwnedStagingDescendant(path: String, root: URL) -> Bool {
+        ownedStagingIndex(path: path, root: root) != nil
+    }
+
+    private mutating func ownedStagingIndex(path: String, root: URL) -> Int? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 3 else { return nil }
+        for index in 1..<(parts.count - 1) where parts[index - 1] == "Reports" {
+            let prefix = ".bitmatch-staging-"
+            let name = parts[index]
+            guard name.hasPrefix(prefix) else { continue }
+            let remainder = String(name.dropFirst(prefix.count))
+            guard remainder.count >= 36 else { continue }
+            let text = String(remainder.prefix(36))
+            guard let id = UUID(uuidString: text), id.uuidString == text,
+                  TransferJournal.isStagingName(name, recordID: id) else { continue }
+            let directory = parts[...index].reduce(root) { $0.appendingPathComponent($1) }.standardizedFileURL
+            let owned: Bool
+            if let cached = ownership[directory] { owned = cached }
+            else {
+                owned = TransferJournal.ownsStagingDirectory(directory, recordID: id, markerRead: markerRead)
+                ownership[directory] = owned
+            }
+            if owned { return index }
+        }
+        return nil
     }
 }

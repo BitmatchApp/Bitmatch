@@ -11,6 +11,7 @@ import BitMatchEngine
 struct CopyAndVerifyView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @State private var optionsExpanded = false
+    @Environment(\.setupAdvancedInitiallyExpanded) private var opensAdvanced
 
     var body: some View {
         CoordinatorSetupScreen(
@@ -44,6 +45,7 @@ struct CopyAndVerifyView: View {
             }
         }
         .padding(.horizontal, 20)
+        .onAppear { if opensAdvanced { optionsExpanded = true } }
     }
 }
 

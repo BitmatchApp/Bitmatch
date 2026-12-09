@@ -2,13 +2,419 @@ import AppKit
 import Foundation
 import XCTest
 import CryptoKit
+import PDFKit
 import Combine
 import Testing
+import Synchronization
 @testable import BitMatch
 @testable import BitMatchEngine
 
 @MainActor
 final class LocalTransferQueueIntegrationTests: XCTestCase {
+    func testCancellationAfterFreshSettlementPublicationTracksEveryStem() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: true), generateASCMHL: false)
+        weak var activeCoordinator: SharedAppCoordinator?
+        var freshPaths: [String] = []
+        var freshWasSafe: Bool?
+        var stagingAfterPublication: String?
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeFinalReportSettlement: {
+                let path = try XCTUnwrap(journal.records.first { $0.id == id }?.pendingReportPaths?.first { $0.hasSuffix(".json") })
+                try Data("foreign file".utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+            },
+            afterFreshSettlementReportPublished: { files in
+                freshPaths = files.map(\.path)
+                stagingAfterPublication = journal.storedRecord(id: id)?.reportStagingPath
+                if let json = files.first(where: { $0.pathExtension == "json" }),
+                   let data = try? Data(contentsOf: json),
+                   let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    freshWasSafe = object["safeToErase"] as? Bool
+                }
+                activeCoordinator?.cancelOperation()
+            })
+        activeCoordinator = coordinator
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(30)) {
+            journal.records.first(where: { $0.id == id })?.state == .cancelled && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        XCTAssertTrue(freshPaths.contains { $0.hasSuffix(".json") })
+        XCTAssertNil(stagingAfterPublication)
+        XCTAssertEqual(freshWasSafe, true)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertTrue(Set(freshPaths).isSubset(of: Set(record.pendingReportPaths ?? [])))
+        let persisted = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        let saved = try XCTUnwrap(persisted.first { $0.id == id })
+        XCTAssertEqual(saved.state, .cancelled)
+        XCTAssertEqual(Set(saved.pendingWithdrawalPaths ?? []), Set(record.pendingWithdrawalPaths ?? []))
+        let scan = await EvidenceReader.scanReports(at: f.destination)
+        XCTAssertTrue(scan.reports.allSatisfy { $0.snapshot.safeToErase == false })
+        let freshJSON = try XCTUnwrap(freshPaths.first { $0.hasSuffix(".json") })
+        let replacement = scan.reports.first { $0.url.path == freshJSON }
+        for path in freshPaths {
+            XCTAssertTrue((record.pendingWithdrawalPaths ?? []).contains(path) ||
+                (FileManager.default.fileExists(atPath: path) && replacement?.snapshot.safeToErase == false), path)
+        }
+    }
+
+    func testFailedFinishAndWarningRollbackTracksStagingForRetry() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in throw NSError(domain: "Finish", code: 1) })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeRecoveryReportPublish: { if $0.pathExtension == "json" { throw NSError(domain: "Publish", code: 1) } },
+            beforeRecoveryReportRestore: { _ in throw NSError(domain: "Restore", code: 1) },
+            beforeReportWithdrawal: { throw NSError(domain: "Withdrawal", code: 1) })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(30)) { !coordinator.isOperationInProgress && journal.records.first { $0.id == id }?.state == .interrupted }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        let staged = try XCTUnwrap(record.pendingWithdrawalPaths?.filter { $0.contains(".bitmatch-staging-") })
+        XCTAssertFalse(staged.isEmpty)
+        XCTAssertTrue(record.summary.contains("unsettled"))
+        XCTAssertFalse(record.summary.contains("Original reports retained"))
+        journal.historyAppeared()
+        let withdrawn = await waitUntil(timeout: .seconds(20)) { journal.records.first { $0.id == id }?.pendingWithdrawalPaths == nil }
+        XCTAssertTrue(withdrawn)
+        XCTAssertTrue(staged.allSatisfy { !FileManager.default.fileExists(atPath: $0) })
+    }
+    func testForeignReportOccupantSurvivesSettlementAndReplacementUsesFreshStem() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: true), generateASCMHL: false)
+        var foreign: URL?
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                XCTAssertNil(journal.storedRecord(id: id)?.reportStagingPath)
+                let path = try XCTUnwrap(journal.records.first { $0.id == id }?.pendingReportPaths?.first { $0.hasSuffix(".json") })
+                let url = URL(fileURLWithPath: path)
+                try Data("foreign file".utf8).write(to: url, options: .atomic)
+                foreign = url
+            })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(30)) {
+            guard let state = journal.records.first(where: { $0.id == id })?.state else { return false }
+            return state != .queued && state != .running && !coordinator.isOperationInProgress
+        }
+        guard ended else { XCTFail("The queued transfer did not finish"); return }
+        let url = try XCTUnwrap(foreign)
+        XCTAssertEqual(try Data(contentsOf: url), Data("foreign file".utf8))
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertTrue(record.summary.contains("could not be verified"))
+        XCTAssertTrue(record.summary.contains(url.path))
+        XCTAssertTrue(record.pendingWithdrawalPaths?.contains(url.path) == true)
+        let replacement = try XCTUnwrap(record.pendingReportPaths?.first { $0.hasSuffix(".json") && $0 != url.path })
+        XCTAssertNotEqual(replacement, url.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: replacement))
+    }
+    func testForeignPDFIsLeftInPlaceAndSettlementUsesFreshStem() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init(makeReport: true), generateASCMHL: false)
+        var foreign: URL?
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                let path = try XCTUnwrap(journal.records.first { $0.id == id }?.pendingReportPaths?.first { $0.hasSuffix(".pdf") })
+                foreign = URL(fileURLWithPath: path)
+                try Data("foreign PDF".utf8).write(to: try XCTUnwrap(foreign), options: .atomic)
+            })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(30)) {
+            guard let state = journal.records.first(where: { $0.id == id })?.state else { return false }
+            return state != .queued && state != .running && !coordinator.isOperationInProgress
+        }
+        guard ended else { XCTFail("The queued transfer did not finish"); return }
+        let url = try XCTUnwrap(foreign)
+        XCTAssertEqual(try Data(contentsOf: url), Data("foreign PDF".utf8))
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertTrue(record.summary.contains("changed by something else"))
+        XCTAssertTrue(record.summary.contains(url.path))
+        XCTAssertTrue(record.pendingReportPaths?.contains(where: { $0.hasSuffix(".pdf") && $0 != url.path }) == true)
+    }
+
+    func testFailedCancellationOverrideWithoutReportsRetriesPersistence() throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let gate = JournalFlushGate()
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeCancel: { _ in
+            throw NSError(domain: "Cancel", code: 1)
+        }, afterJournalRename: { if gate.shouldFail { throw NSError(domain: "Flush", code: 1) } })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+        try journal.markRunning(id: id)
+        XCTAssertThrowsError(try journal.cancel(id: id))
+        journal.retainInterruptedOverride(id: id, summary: "Cancelled", results: [], pendingCancellation: true)
+        XCTAssertEqual(journal.records.first { $0.id == id }?.state, .interrupted)
+        XCTAssertEqual(journal.storedRecord(id: id)?.state, .running)
+        gate.setFailure(true)
+        journal.historyAppeared()
+        XCTAssertEqual(journal.records.first { $0.id == id }?.state, .interrupted)
+        XCTAssertNotNil(journal.persistenceError)
+        gate.setFailure(false)
+        journal.historyAppeared()
+        XCTAssertEqual(journal.records.first { $0.id == id }?.state, .interrupted)
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertEqual(saved.first { $0.id == id }?.state, .interrupted)
+    }
+    func testAdvancedCompletionDiscardsFailedCancellationOverride() throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeCancel: { _ in
+            throw NSError(domain: "Cancel", code: 1)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+        try journal.markRunning(id: id)
+        try journal.recordPlan(id: id, fileCounts: [1])
+        XCTAssertThrowsError(try journal.cancel(id: id))
+        journal.retainInterruptedOverride(id: id, summary: "Old cancellation", results: [], pendingCancellation: true)
+        let row = ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText, size: 4,
+            checksum: "abc", destination: "backup", destinationPath: f.destination.appendingPathComponent("clip.mov").path)
+        try journal.finish(id: id, results: [row], summary: "Later completion", hadIssues: false)
+        journal.historyAppeared()
+        XCTAssertEqual(journal.records.first { $0.id == id }?.state, .completed)
+        XCTAssertEqual(journal.records.first { $0.id == id }?.summary, "Later completion")
+    }
+
+    func testFailedReplacementFactsPromotionWithdrawsOrReplacesSafeReports() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let promotions = Mutex(0)
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeReportFactsPromotion: { _ in
+            let count = promotions.withLock { count in count += 1; return count }
+            if count == 2 { throw NSError(domain: "FactsPromotion", code: 1) }
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults)
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(30)) {
+            guard let state = journal.records.first(where: { $0.id == id })?.state else { return false }
+            return state != .queued && state != .running && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        XCTAssertGreaterThanOrEqual(promotions.withLock { $0 }, 2)
+        let reports = await EvidenceReader.scanReports(at: f.destination)
+        XCTAssertFalse(reports.reports.contains { $0.snapshot.safeToErase == true })
+        XCTAssertNotEqual(journal.records.first { $0.id == id }?.state, .completed)
+    }
+
+    func testFailedPostPublicationFactsUpdateReplacesSafeReports() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        var calls = 0
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeRecordReportPaths: { _ in
+            calls += 1
+            if calls == 2 { throw NSError(domain: "FactsUpdate", code: 1) }
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults)
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(30)) {
+            journal.records.first(where: { $0.id == id })?.state == .issues && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(calls, 2)
+        let reports = await EvidenceReader.scanReports(at: f.destination)
+        XCTAssertEqual(reports.reports.count, 1)
+        XCTAssertEqual(reports.reports.first?.snapshot.safeToErase, false)
+        XCTAssertNil(journal.records.first { $0.id == id }?.pendingWithdrawalPaths)
+    }
+
+    func testUnflushedFinishNeverPublishesSafeOrEnablesAutoEject() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let failFlush = JournalFlushGate()
+        let recoveryGate = RecoverySettlementGate()
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            failFlush.setFailure(true)
+        }, afterJournalRename: {
+            if failFlush.shouldFail { throw NSError(domain: "Flush", code: 1) }
+        })
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in true },
+            beforeRecoveryReportSettlementAsync: { await recoveryGate.wait() })
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        var publishedCompleted = false
+        let subscription = journal.$records.sink { records in
+            if records.contains(where: { $0.id == id && $0.state == .completed }) { publishedCompleted = true }
+        }
+        defer { subscription.cancel() }
+        coordinator.autoEjectWhenSafe = true
+        coordinator.startQueue()
+        let reachedRecovery = await waitUntil(timeout: .seconds(30)) { await recoveryGate.entered }
+        XCTAssertTrue(reachedRecovery)
+        XCTAssertFalse(publishedCompleted)
+        if let row = coordinator.queuePresentation.rows.first(where: { $0.id == id }) {
+            XCTAssertFalse(QueueEjectPolicy.shouldAutoEject(row: row, platformSupportsEject: true, preferenceEnabled: true))
+        } else {
+            XCTFail("The active queue row must be visible")
+        }
+        failFlush.setFailure(false)
+        await recoveryGate.release()
+        _ = await waitUntil(timeout: .seconds(20)) { !coordinator.isOperationInProgress }
+        XCTAssertFalse(publishedCompleted)
+    }
+    func testWithdrawalOutcomeSurvivesRefreshWhileDetachedIOIsBlocked() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let entered = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeWithdrawalIO: {
+            entered.signal(); resume.wait()
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: id)
+        let reports = f.destination.appendingPathComponent("Reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        let json = reports.appendingPathComponent("report.json")
+        let sourcePath = try XCTUnwrap(journal.records.first { $0.id == id }?.runSourceURL?.path)
+        try JSONSerialization.data(withJSONObject: ["jobId": id.uuidString, "source": ["path": sourcePath]]).write(to: json)
+        try journal.recordPendingReportPaths(id: id, paths: [json.path], publicationID: id)
+        journal.retainInterruptedOverride(id: id, summary: "Keep the card", results: [],
+            pendingWithdrawalReason: "Unavailable", pendingWithdrawalPaths: [json.path])
+        journal.retryPendingReportWithdrawals(id: id)
+        let started = await waitUntil(timeout: .seconds(10)) { Self.semaphoreWasSignalled(entered) }
+        guard started else { resume.signal(); return XCTFail("Withdrawal did not start") }
+        defer { resume.signal() }
+        _ = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        let before = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertEqual(before.first { $0.id == id }?.pendingWithdrawalPaths, [json.path])
+        resume.signal()
+        let finished = await waitUntil(timeout: .seconds(10)) { !journal.withdrawalRetryIsInFlight(id: id) }
+        XCTAssertTrue(finished)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertNil(record.pendingWithdrawalPaths)
+        XCTAssertTrue(record.summary.contains("withdrawn"), record.summary)
+        XCTAssertFalse(record.summary.contains("found absent"), record.summary)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: json.path))
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertNil(saved.first { $0.id == id }?.pendingWithdrawalPaths)
+        XCTAssertTrue(saved.first { $0.id == id }?.summary.contains("withdrawn") == true)
+    }
+    func testHistoryPersistsInterruptedOverrideWithoutPendingReports() throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+        try journal.markRunning(id: id)
+        let row = ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText, size: 4,
+                            checksum: "abc", destination: f.destination.lastPathComponent,
+                            destinationPath: f.destination.appendingPathComponent("clip.mov").path)
+        journal.retainInterruptedOverride(id: id, summary: "Keep the card", results: [row])
+        journal.historyAppeared()
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertEqual(saved.first { $0.id == id }?.state, .interrupted)
+        XCTAssertEqual(saved.first { $0.id == id }?.results.count, 1)
+    }
+
+    func testHistoryRetriesFailedTerminalWritesWithReportsDisabled() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let failFlush = JournalFlushGate()
+        var interrupts = 0
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            failFlush.setFailure(true)
+        }, beforeInterrupt: { _ in
+            interrupts += 1
+        }, afterJournalRename: {
+            if failFlush.shouldFail { throw NSError(domain: "Flush", code: 1) }
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults)
+        coordinator.startQueue()
+        let failed = await waitUntil(timeout: .seconds(30)) {
+            interrupts == 2 && journal.records.first { $0.id == id }?.state == .interrupted
+        }
+        XCTAssertTrue(failed)
+        XCTAssertNil(journal.records.first { $0.id == id }?.pendingWithdrawalPaths)
+        XCTAssertNotNil(journal.persistenceError)
+        let before = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertFalse(before.first { $0.id == id }?.summary.contains("Could not save transfer results") == true)
+        let rows = journal.records.first { $0.id == id }?.results.count
+        XCTAssertGreaterThan(rows ?? 0, 0)
+        failFlush.setFailure(false)
+        journal.historyAppeared()
+        let after = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertEqual(after.first { $0.id == id }?.state, .interrupted)
+        XCTAssertEqual(after.first { $0.id == id }?.results.count, rows)
+        XCTAssertTrue(after.first { $0.id == id }?.summary.contains("Could not save transfer results") == true)
+    }
+    func testRepeatedHistoryRowsDoNotRetryOrPublishUnchangedWithdrawal() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        var attempts = 0
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeWithdrawalRetry: { _ in attempts += 1 })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: id)
+        let path = f.destination.appendingPathComponent("missing/report.json").path
+        try journal.recordPendingReportPaths(id: id, paths: [path])
+        try journal.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable", pendingWithdrawalPaths: [path])
+        let now = Date()
+        journal.retryPendingReportWithdrawalsFromView(id: id, now: now)
+        _ = await waitUntil(timeout: .seconds(10)) { attempts == 1 && journal.withdrawalRetryIsInFlight(id: id) == false }
+        var publications = 0
+        let subscription = journal.$records.dropFirst().sink { _ in publications += 1 }
+        defer { subscription.cancel() }
+        for _ in 0..<10 { journal.retryPendingReportWithdrawalsFromView(id: id, now: now.addingTimeInterval(29)) }
+        await Task.yield()
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(publications, 0)
+        journal.retryPendingReportWithdrawals(id: id)
+        _ = await waitUntil(timeout: .seconds(10)) { attempts == 2 && journal.withdrawalRetryIsInFlight(id: id) == false }
+        XCTAssertEqual(publications, 0, "An unchanged explicit retry must not republish History")
+        journal.retryPendingReportWithdrawalsFromView(id: id, now: now.addingTimeInterval(30))
+        _ = await waitUntil(timeout: .seconds(10)) { attempts == 3 && journal.withdrawalRetryIsInFlight(id: id) == false }
+        XCTAssertEqual(publications, 0)
+    }
+
+    func testFailedTerminalWritesRetainWithdrawalForHistoryRetry() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let reports = f.destination.appendingPathComponent("Reports")
+        let offline = f.destination.appendingPathComponent("offline-reports")
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            throw NSError(domain: "Finish", code: 1)
+        }, beforeInterrupt: { _ in throw NSError(domain: "Interrupt", code: 1) })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: true))
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, beforeRecoveryReportSettlement: {
+                try FileManager.default.moveItem(at: reports, to: offline)
+                throw NSError(domain: "Offline", code: 1)
+            })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { !coordinator.isOperationInProgress && coordinator.operationState == .failed }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        let paths = try XCTUnwrap(record.pendingWithdrawalPaths)
+        XCTAssertFalse(paths.isEmpty)
+        XCTAssertNotNil(record.withdrawalReason)
+        try FileManager.default.moveItem(at: offline, to: reports)
+        journal.historyAppeared()
+        let withdrawn = await waitUntil(timeout: .seconds(20)) { journal.records.first { $0.id == id }?.pendingWithdrawalPaths == nil }
+        XCTAssertTrue(withdrawn)
+        XCTAssertTrue(paths.allSatisfy { !FileManager.default.fileExists(atPath: $0) })
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertEqual(saved.first { $0.id == id }?.state, .interrupted)
+        XCTAssertNil(saved.first { $0.id == id }?.pendingWithdrawalPaths)
+    }
     func testReviewLegacyCompletedRecordUsesDerivedCautionWithoutChangingSavedSummary() throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -82,7 +488,446 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(record.results.count, 1)
         XCTAssertEqual(coordinator.operationState, .failed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.destination.appendingPathComponent("Reports").path))
-        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record), .safeToErase)
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
+    }
+
+    func testSuccessfulJournalFinishPublishesOneDiscoverableSafeReport() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: operations),
+            transferJournal: journal, defaults: f.defaults)
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .completed && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let scan = await EvidenceReader.scanReports(at: f.destination)
+        XCTAssertEqual(scan.reports.count, 1)
+        let url = try XCTUnwrap(scan.reports.first?.url)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        XCTAssertEqual(object["safeToErase"] as? Bool, true)
+        XCTAssertEqual(object["jobId"] as? String, id.uuidString)
+        XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "Reports")
+        let siblings = try FileManager.default.contentsOfDirectory(at: f.destination, includingPropertiesForKeys: nil)
+        XCTAssertFalse(siblings.contains { $0.lastPathComponent.hasPrefix(".BitMatch-report-staging-") })
+    }
+
+    func testFinalJournalFailureLeavesOnlyUnsafeReports() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        var safeBeforeFinish = false
+        var sawProvisional = false
+        var publishedPDF: URL?
+        let reports = f.destination.appendingPathComponent("Reports", isDirectory: true)
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            let urls = (try? FileManager.default.contentsOfDirectory(at: reports, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+            for url in urls where url.pathExtension == "json" {
+                sawProvisional = true
+                if let data = try? Data(contentsOf: url),
+                   let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   object["safeToErase"] as? Bool == true { safeBeforeFinish = true }
+            }
+            if let pdf = urls.first(where: { $0.pathExtension == "pdf" }) {
+                publishedPDF = pdf
+            }
+            throw NSError(domain: "BitMatchTestJournalFinish", code: 79)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: operations),
+            transferJournal: journal, defaults: f.defaults)
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .interrupted && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        XCTAssertTrue(sawProvisional)
+        XCTAssertTrue(safeBeforeFinish, "Final reports must settle before the completed journal write")
+        let files = try FileManager.default.contentsOfDirectory(at: reports, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let jsonURL = try XCTUnwrap(files.first { $0.pathExtension == "json" })
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])
+        XCTAssertEqual(object["safeToErase"] as? Bool, false)
+        XCTAssertTrue(String(decoding: try Data(contentsOf: jsonURL), as: UTF8.self).localizedCaseInsensitiveContains("history"))
+        let pdfURL = try XCTUnwrap(files.first { $0.pathExtension == "pdf" })
+        XCTAssertEqual(pdfURL, publishedPDF)
+        XCTAssertEqual(files.filter { $0.pathExtension == "json" }.count, 1)
+        let pdf = try XCTUnwrap(PDFDocument(url: pdfURL))
+        XCTAssertTrue(try XCTUnwrap(pdf.string).contains("NOT SAFE TO ERASE"))
+        XCTAssertTrue(try XCTUnwrap(pdf.string).localizedCaseInsensitiveContains("history"))
+        let scan = await EvidenceReader.scanReports(at: f.destination)
+        XCTAssertFalse(scan.reports.isEmpty)
+    }
+
+    func testFinalJournalFailurePreservesChangedPDFAndWritesWarningAlongsideIt() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let reports = f.destination.appendingPathComponent("Reports", isDirectory: true)
+        var changedPDF: URL?
+        var changedBytes: Data?
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            let urls = try FileManager.default.contentsOfDirectory(at: reports, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            let pdf = try XCTUnwrap(urls.first { $0.pathExtension == "pdf" })
+            var bytes = try Data(contentsOf: pdf)
+            bytes.append(Data("\n% Changed by another writer\n".utf8))
+            try bytes.write(to: pdf, options: .atomic)
+            changedPDF = pdf
+            changedBytes = bytes
+            throw NSError(domain: "BitMatchTestJournalFinish", code: 79)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: operations),
+            transferJournal: journal, defaults: f.defaults)
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .interrupted && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let foreignPDF = try XCTUnwrap(changedPDF)
+        XCTAssertEqual(try Data(contentsOf: foreignPDF), try XCTUnwrap(changedBytes))
+        let files = try FileManager.default.contentsOfDirectory(at: reports, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let warningJSON = try XCTUnwrap(files.first { url in
+            guard url.pathExtension == "json", let data = try? Data(contentsOf: url),
+                  let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+            return object["safeToErase"] as? Bool == false
+        })
+        let warningPDF = warningJSON.deletingPathExtension().appendingPathExtension("pdf")
+        XCTAssertNotEqual(warningPDF, foreignPDF)
+        let document = try XCTUnwrap(PDFDocument(url: warningPDF))
+        XCTAssertTrue(try XCTUnwrap(document.string).contains("NOT SAFE TO ERASE"))
+    }
+
+    func testFailedHistoryAndWarningExportDeletePublishedReports() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            throw NSError(domain: "BitMatchTestFinish", code: 1)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeRecoveryReportSettlement: { throw NSError(domain: "BitMatchTestWarningExport", code: 2) })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .interrupted && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertTrue(record.summary.contains("reports were withdrawn"))
+        let paths = try XCTUnwrap(record.pendingReportPaths)
+        XCTAssertFalse(paths.isEmpty)
+        for path in paths { XCTAssertFalse(FileManager.default.fileExists(atPath: path), path) }
+    }
+
+    func testForegroundRetryRechecksPendingWithdrawal() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let reports = f.destination.appendingPathComponent("Reports")
+        let offline = f.destination.appendingPathComponent("offline-reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: id)
+        let json = reports.appendingPathComponent("report.json")
+        try JSONSerialization.data(withJSONObject: ["jobId": id.uuidString, "source": ["path": f.source.path]]).write(to: json)
+        try journal.recordPendingReportPaths(id: id, paths: [json.path])
+        try FileManager.default.moveItem(at: reports, to: offline)
+        try journal.interrupt(id: id, summary: "Keep the card", pendingWithdrawalReason: "Unavailable")
+        try FileManager.default.moveItem(at: offline, to: reports)
+        journal.applicationWillEnterForeground()
+        let withdrawn = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.pendingWithdrawalPaths == nil
+        }
+        XCTAssertTrue(withdrawn)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: json.path))
+    }
+
+    func testFailedFinishNeverTouchesReplacementDestinationReports() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let offline = f.root.appendingPathComponent("offline-backup")
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            throw NSError(domain: "BitMatchTestFinish", code: 1)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeRecoveryReportSettlement: {
+                try FileManager.default.moveItem(at: f.destination, to: offline)
+                let replacement = f.destination.appendingPathComponent("Reports")
+                try FileManager.default.createDirectory(at: replacement, withIntermediateDirectories: true)
+                let originalReports = offline.appendingPathComponent("Reports")
+                for name in try FileManager.default.contentsOfDirectory(atPath: originalReports.path) where !name.hasPrefix(".") {
+                    try Data("replacement".utf8).write(to: replacement.appendingPathComponent(name))
+                }
+            })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .interrupted && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first(where: { $0.id == id }))
+        let paths = try XCTUnwrap(record.pendingReportPaths).filter { !URL(fileURLWithPath: $0).lastPathComponent.hasPrefix(".") }
+        XCTAssertFalse(paths.isEmpty)
+        for path in paths {
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data("replacement".utf8))
+        }
+        XCTAssertFalse((record.pendingWithdrawalPaths ?? []).isEmpty)
+        XCTAssertNotNil(record.withdrawalReason)
+        XCTAssertTrue(record.summary.contains("reports could not be replaced"))
+    }
+
+    func testFinalReportSettlementDoesNotPublishToReplacementDestination() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let offline = f.root.appendingPathComponent("offline-backup")
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                try FileManager.default.moveItem(at: f.destination, to: offline)
+                let replacement = f.destination.appendingPathComponent("Reports")
+                try FileManager.default.createDirectory(at: replacement, withIntermediateDirectories: true)
+                for name in try FileManager.default.contentsOfDirectory(atPath: offline.appendingPathComponent("Reports").path) where !name.hasPrefix(".") {
+                    try Data("replacement".utf8).write(to: replacement.appendingPathComponent(name))
+                }
+            })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .issues && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first(where: { $0.id == id }))
+        let paths = try XCTUnwrap(record.pendingReportPaths).filter { !URL(fileURLWithPath: $0).lastPathComponent.hasPrefix(".") }
+        XCTAssertFalse(paths.isEmpty)
+        for path in paths {
+            XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data("replacement".utf8))
+        }
+        XCTAssertFalse((record.pendingWithdrawalPaths ?? []).isEmpty)
+        XCTAssertNotNil(record.withdrawalReason)
+        XCTAssertTrue(record.summary.contains("report export failed"))
+    }
+    /// Polls a semaphore without blocking; `wait` itself is unavailable from async contexts.
+    nonisolated static func semaphoreWasSignalled(_ semaphore: DispatchSemaphore) -> Bool {
+        semaphore.wait(timeout: .now()) == .success
+    }
+
+
+    func testUnavailableReportsAfterFailedFinishRemainPendingUntilRetry() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let reports = f.destination.appendingPathComponent("Reports")
+        let offline = f.destination.appendingPathComponent("offline-reports")
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            throw NSError(domain: "BitMatchTestFinish", code: 1)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeRecoveryReportSettlement: {
+                try FileManager.default.moveItem(at: reports, to: offline)
+                throw NSError(domain: "BitMatchTestOffline", code: 2)
+            })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .interrupted && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertFalse(record.pendingWithdrawalPaths?.isEmpty ?? true)
+        XCTAssertNotNil(record.withdrawalReason)
+        let pendingNames = Set((record.pendingWithdrawalPaths ?? []).map { URL(fileURLWithPath: $0).lastPathComponent }.filter { !$0.hasPrefix(".") })
+        let publishedNames = Set(try FileManager.default.contentsOfDirectory(atPath: offline.path).filter { !$0.hasPrefix(".") })
+        XCTAssertEqual(pendingNames, publishedNames)
+        for ext in ["csv", "json", "pdf", "txt"] {
+            XCTAssertTrue(publishedNames.contains { $0.hasSuffix(".\(ext)") }, ext)
+        }
+        try FileManager.default.moveItem(at: offline, to: reports)
+        // Opening History schedules the retry without requiring an app restart.
+        journal.historyAppeared()
+        journal.historyAppeared()
+        let withdrawn = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.pendingWithdrawalPaths == nil
+        }
+        let reason = journal.records.first(where: { $0.id == id })?.withdrawalReason ?? "No withdrawal reason"
+        XCTAssertTrue(withdrawn, reason)
+        for path in record.pendingWithdrawalPaths ?? [] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: path), "\(path): \(reason)")
+        }
+    }
+
+    func testReportReplacementFailureFinishesHistoryWithIssues() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: operations),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                XCTAssertEqual(journal.records.first(where: { $0.id == id })?.state, .running)
+                throw NSError(domain: "BitMatchTestReportReplacement", code: 80)
+            })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .issues && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first(where: { $0.id == id }))
+        XCTAssertTrue(record.summary.contains("report export failed"))
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: journal.records), .safeToErase)
+        let scan = await EvidenceReader.scanReports(at: f.destination)
+        let report = try XCTUnwrap(scan.reports.first)
+        XCTAssertEqual(report.snapshot.safeToErase, false)
+        XCTAssertEqual(coordinator.queuePresentation.tally.safeToErase, 0)
+    }
+
+    func testReportReplacementAndJournalFailureNeverPublishCompletedHistory() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        var finishAttempts = 0
+        var interruptAttempts = 0
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            finishAttempts += 1
+            throw NSError(domain: "BitMatchTestJournalFinish", code: 79)
+        }, beforeInterrupt: { _ in
+            interruptAttempts += 1
+            throw NSError(domain: "BitMatchTestJournalInterrupt", code: 81)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: operations),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                throw NSError(domain: "BitMatchTestReportReplacement", code: 80)
+            })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            !coordinator.isOperationInProgress && coordinator.operationState == .failed
+        }
+        XCTAssertTrue(ended)
+        XCTAssertEqual(finishAttempts, 1, "The failed publication must be saved as issues in one finish attempt")
+        XCTAssertEqual(interruptAttempts, 2, "The interrupted write is retried once")
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertEqual(record.state, .interrupted)
+        XCTAssertTrue(TransferLibraryPresentation.isVisible(state: record.state, showHistory: true))
+        XCTAssertTrue(record.summary.contains("Could not save transfer results"))
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: journal.records), .safeToErase)
+        let persisted = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertNotEqual(persisted.first(where: { $0.id == id })?.state, .completed)
+        XCTAssertEqual(coordinator.queuePresentation.tally.safeToErase, 0)
+    }
+
+    func testSettlementCancellationIsRecordedAsInterruption() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: { throw CancellationError() })
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .interrupted && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertTrue(record.summary.localizedCaseInsensitiveContains("interrupt"))
+        XCTAssertFalse(record.summary.contains("report export failed"))
+        let scan = await EvidenceReader.scanReports(at: f.destination)
+        XCTAssertTrue(scan.reports.allSatisfy { $0.snapshot.safeToErase == false })
+    }
+
+    func testUserCancellationDuringReportSettlementIsSavedAsCancelled() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        weak var activeCoordinator: SharedAppCoordinator?
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeFinalReportSettlement: { activeCoordinator?.cancelOperation() })
+        activeCoordinator = coordinator
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.state == .cancelled && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertTrue(record.summary.contains("Cancelled by user"))
+        XCTAssertFalse(record.summary.contains("report export failed"))
+        let scan = await EvidenceReader.scanReports(at: f.destination)
+        XCTAssertTrue(scan.reports.allSatisfy { $0.snapshot.safeToErase == false })
+    }
+
+    func testCancellationWriteFailureRetainsWithdrawalRetryUntilHistoryAppears() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let offline = f.root.appendingPathComponent("offline-reports")
+        let reports = f.destination.appendingPathComponent("Reports")
+        weak var activeCoordinator: SharedAppCoordinator?
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeCancel: { _ in
+            throw NSError(domain: "CancelWrite", code: 1)
+        }, beforeFinish: { _ in
+            activeCoordinator?.cancelOperation()
+            throw NSError(domain: "FinishCancelled", code: 1)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeRecoveryReportSettlement: {
+                try FileManager.default.moveItem(at: reports, to: offline)
+                throw NSError(domain: "Offline", code: 1)
+            })
+        activeCoordinator = coordinator
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            !coordinator.isOperationInProgress && journal.records.first(where: { $0.id == id })?.pendingWithdrawalPaths != nil
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        let paths = try XCTUnwrap(record.pendingWithdrawalPaths)
+        XCTAssertFalse(paths.isEmpty)
+        XCTAssertNotNil(record.withdrawalReason)
+        try FileManager.default.moveItem(at: offline, to: reports)
+        journal.historyAppeared()
+        let withdrawn = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.pendingWithdrawalPaths == nil
+        }
+        XCTAssertTrue(withdrawn)
+        for path in paths { XCTAssertFalse(FileManager.default.fileExists(atPath: path)) }
     }
 
     func testLateJournalFinishFailureNeverEmitsASafeLiveVerdict() async throws {
@@ -114,7 +959,137 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(record.results.count, 1)
         XCTAssertEqual(coordinator.operationState, .failed)
         XCTAssertEqual(safeSignals, 0)
-        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record), .safeToErase)
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
+    }
+
+    func testProjectCardCommitFailureWritesIssuesOnceAndKeepCardReports() async throws {
+        let f = try CoordinatorFolders(); defer { f.cleanup() }
+        let store = InMemoryPhotographerJobStore()
+        var finishes = 0
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in finishes += 1 })
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, projectStore: store, defaults: f.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks(),
+            beforeProjectCardCommit: { throw NSError(domain: "CardCommit", code: 1) })
+        coordinator.destinationURLs = [f.primary, f.secondary]
+        coordinator.sourceURL = f.source
+        coordinator.generateASCMHL = false
+        coordinator.reportSettings.makeReport = true
+        let scanned = await waitUntil(timeout: .seconds(30)) {
+            coordinator.sourceFolderInfo?.url == f.source && !coordinator.isFolderInfoLoading(for: f.source)
+                && !coordinator.appleDoubleSelection.isReviewing && !coordinator.isAnalysingSource && coordinator.transferReadiness.isReady
+        }
+        guard scanned else { return XCTFail("Source analysis did not settle") }
+        let jobs = coordinator.photographerJobViewModel
+        jobs.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: Date(timeIntervalSince1970: 100))
+        try jobs.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", sourceURL: f.source,
+            setupSignature: PhotographerSetupSignature(clientName: "Smith", jobName: "Smith Wedding", eventDate: Date(timeIntervalSince1970: 100),
+                photographerName: "Mike", cameraName: "Sony A7 IV", cardNumber: 1, recipe: .wedding),
+            analysis: CardAnalysis(fingerprint: "preliminary", fileCount: 1, totalBytes: 4,
+                companionGroups: [], sourcePaths: [f.source.appendingPathComponent("A.ARW").path]))
+        let started = await coordinator.startProjectOperation()
+        XCTAssertTrue(started)
+        XCTAssertEqual(finishes, 1)
+        XCTAssertEqual(journal.records.first?.state, .issues)
+        let scan = await EvidenceReader.scanReports(at: f.primary)
+        XCTAssertFalse(scan.reports.isEmpty)
+        XCTAssertTrue(scan.reports.allSatisfy { $0.snapshot.safeToErase == false })
+    }
+
+    func testProjectCardDowngradesWhenFinalJournalWriteFails() async throws {
+        let f = try CoordinatorFolders()
+        defer { f.cleanup() }
+        let store = InMemoryPhotographerJobStore()
+        var project: PhotographerJobViewModel?
+        var cardWasSafeAtFinish = false
+        var cardWasUnconfirmedAtFinish = false
+        var cardWasSafeAtReportSettlement = false
+        var reportSettlementPending = false
+        var observedSafeWhileReportPending = false
+        var cardSafeAtRecovery = true
+        var verdictFailedAtRecovery = false
+        weak var recoveryCoordinator: SharedAppCoordinator?
+        let recoveryGate = RecoverySettlementGate()
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            reportSettlementPending = false
+            cardWasSafeAtFinish = project?.activeCard?.localState == .locallySafe
+            cardWasUnconfirmedAtFinish = project?.activeCard?.historySettled == false
+            throw NSError(domain: "BitMatchTestJournalFinish", code: 79)
+        })
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: operations),
+            transferJournal: journal, projectStore: store, defaults: f.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks(),
+            beforeFinalReportSettlement: {
+                reportSettlementPending = true
+                cardWasSafeAtReportSettlement = project?.activeCard?.localState == .locallySafe
+            }, beforeRecoveryReportSettlement: {
+                cardSafeAtRecovery = project?.activeCard?.localState == .locallySafe
+                verdictFailedAtRecovery = recoveryCoordinator?.operationState == .failed
+            }, beforeRecoveryReportSettlementAsync: { await recoveryGate.wait() },
+            beforeProjectCardCommit: { reportSettlementPending = false })
+        recoveryCoordinator = coordinator
+        let jobs = coordinator.photographerJobViewModel
+        let subscription = jobs.$activeCardDraft.sink { card in
+            if reportSettlementPending && card?.localState == .locallySafe { observedSafeWhileReportPending = true }
+        }
+        defer { subscription.cancel() }
+        project = jobs
+        coordinator.destinationURLs = [f.primary, f.secondary]
+        coordinator.sourceURL = f.source
+        coordinator.generateASCMHL = false
+        coordinator.reportSettings.makeReport = true
+        let scanned = await waitUntil(timeout: .seconds(30)) {
+            coordinator.sourceFolderInfo?.url == f.source
+                && !coordinator.isFolderInfoLoading(for: f.source)
+                && !coordinator.appleDoubleSelection.isReviewing
+                && !coordinator.isAnalysingSource
+                && coordinator.transferReadiness.isReady
+        }
+        guard scanned else { return XCTFail("Fixture source analysis did not settle before setup.") }
+        jobs.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: Date(timeIntervalSince1970: 100))
+        try jobs.prepareCard(
+            photographerName: "Mike", cameraName: "Sony A7 IV", sourceURL: f.source,
+            setupSignature: PhotographerSetupSignature(
+                clientName: "Smith", jobName: "Smith Wedding", eventDate: Date(timeIntervalSince1970: 100),
+                photographerName: "Mike", cameraName: "Sony A7 IV", cardNumber: 1, recipe: .wedding
+            ),
+            analysis: CardAnalysis(fingerprint: "preliminary", fileCount: 1, totalBytes: 4,
+                                   companionGroups: [], sourcePaths: [f.source.appendingPathComponent("A.ARW").path])
+        )
+        let jobID = try XCTUnwrap(jobs.activeJob?.id)
+        let cardID = try XCTUnwrap(jobs.activeCard?.id)
+        let task = Task { await coordinator.startProjectOperation() }
+        let reachedRecovery = await waitUntil(timeout: .seconds(30)) { await recoveryGate.entered }
+        XCTAssertTrue(reachedRecovery)
+        XCTAssertNotEqual(jobs.activeCard?.localState, .locallySafe)
+        XCTAssertEqual(coordinator.operationState, .failed)
+        await recoveryGate.release()
+        let started = await task.value
+        XCTAssertTrue(started)
+        let idle = await waitUntil(timeout: .seconds(10)) { !coordinator.isOperationInProgress }
+        XCTAssertTrue(idle)
+        XCTAssertFalse(cardWasSafeAtReportSettlement, "The card must stay in progress while reports are pending")
+        XCTAssertFalse(observedSafeWhileReportPending, "No Locally Safe card may be published while report settlement is pending")
+        XCTAssertTrue(cardWasSafeAtFinish, "The card must be committed before the terminal History write")
+        XCTAssertTrue(cardWasUnconfirmedAtFinish, "A committed card must remain unconfirmed until History settles")
+        XCTAssertFalse(cardSafeAtRecovery, "The card must be downgraded before report recovery starts")
+        XCTAssertTrue(verdictFailedAtRecovery, "The live verdict must be downgraded before report recovery starts")
+        XCTAssertEqual(journal.records.first?.state, .interrupted)
+        XCTAssertEqual(jobs.activeCard?.localState, .issues)
+        XCTAssertNil(jobs.activeCard?.locallySafeAt)
+        XCTAssertEqual(jobs.projectCardState(jobID: jobID, cardID: cardID), .issues)
+        let savedJob = try XCTUnwrap(store.storedJobs.first { $0.id == jobID })
+        let savedCard = try XCTUnwrap(savedJob.cardIngests.first { $0.id == cardID })
+        XCTAssertEqual(savedCard.localState, .issues)
+        XCTAssertNil(savedCard.locallySafeAt)
+        let reports = try FileManager.default.contentsOfDirectory(at: f.primary.appendingPathComponent("Reports"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let json = try XCTUnwrap(reports.first { $0.pathExtension == "json" })
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
+        XCTAssertEqual(object["safeToErase"] as? Bool, false)
+        XCTAssertNotNil(object["photographyJob"], "Unsafe evidence must retain project provenance")
     }
 
     func testUnexpectedCancellationErrorPersistsInterruptedRatherThanCancelled() async throws {
@@ -254,7 +1229,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(finished)
         let record = try XCTUnwrap(journal.records.first { $0.id == id })
         XCTAssertNotEqual(record.state, .completed)
-        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record), .safeToErase)
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
         XCTAssertTrue(record.summary.contains("Source folder is empty"))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.destination.path).isEmpty)
     }
@@ -361,7 +1336,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
 
         let directRecord = try XCTUnwrap(journal.records.first { $0.id == directID })
         XCTAssertEqual(directRecord.state, .completed, directRecord.summary)
-        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: directRecord), .safeToErase)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: directRecord, in: [directRecord]), .safeToErase)
         XCTAssertTrue(directRecord.reportSettings.makeReport)
         XCTAssertFalse(directRecord.generateASCMHL)
         XCTAssertEqual(
@@ -373,7 +1348,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
 
         let reports = f.destination.appendingPathComponent("Reports", isDirectory: true)
         let jsonURL = try XCTUnwrap(try FileManager.default
-            .contentsOfDirectory(at: reports, includingPropertiesForKeys: nil)
+            .contentsOfDirectory(at: reports, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
             .first { $0.pathExtension == "json" })
         let report = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any]
@@ -423,7 +1398,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let queuedRecord = try XCTUnwrap(journal.records.first { $0.id == queuedID })
         XCTAssertEqual(queuedRecord.verificationMode, .quick)
         XCTAssertEqual(queuedRecord.state, .issues)
-        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: queuedRecord), .copiedNotVerified)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: queuedRecord, in: [queuedRecord]), .copiedNotVerified)
         XCTAssertEqual(coordinator.sourceURL, composerSource)
         XCTAssertEqual(coordinator.destinationURLs, [composerDestination])
         XCTAssertEqual(coordinator.verificationMode, .paranoid)
@@ -546,7 +1521,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             destination: "Other",
             destinationPath: "/reviewed-backup/other.mov"
         )
-        coordinator.photographerReportFinalizer = { _ in
+        coordinator.photographerReportFinalizer = { _, _ in
             coordinator.results = [foreignRow]
             return PhotographerFinalizationResult(context: nil, locallySafe: true)
         }
@@ -926,7 +1901,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         }
     }
 
-    func testExitCancellationReportsPersistenceFailureAndLeavesRunningRecordVisible() async throws {
+    func testExitCancellationReportsPersistenceFailureAndKeepsExitBlocked() async throws {
         struct SaveFailed: Error {}
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -952,7 +1927,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("could not save it as interrupted"))
         }
         await run.value
-        XCTAssertEqual(journal.records.first?.state, .running)
+        XCTAssertEqual(journal.records.first?.state, .interrupted)
+        XCTAssertEqual(journal.storedRecord(id: try XCTUnwrap(journal.records.first?.id))?.state, .running)
         XCTAssertNotNil(coordinator.queueMessage)
     }
 
@@ -1226,6 +2202,13 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertFalse(relaunched.queueRunCommandEnabled)
         XCTAssertEqual(relaunched.queuePresentation.rows.map(\.id), [failedID])
 
+        // Opening the problem counts as dealing with it: the card stays in
+        // the list as failed, but it no longer holds Start.
+        relaunched.markQueueTransferReviewed(failedID)
+        XCTAssertFalse(relaunched.hasUnresolvedQueueRecords)
+        XCTAssertEqual(relaunched.queuePausedRecordID, failedID)
+        XCTAssertFalse(relaunched.queueIsRunning, "review must not start anything by itself")
+
         relaunched.skipPausedCardAndContinue(failedID)
         XCTAssertNil(relaunched.queuePausedRecordID)
         XCTAssertFalse(relaunched.hasUnresolvedQueueRecords)
@@ -1363,7 +2346,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
 
         XCTAssertTrue(coordinator.queueSessionEnded)
         XCTAssertFalse(coordinator.queueIsRunning)
-        XCTAssertEqual(coordinator.queuePresentation.summaryTitle, "2 failed")
+        XCTAssertEqual(coordinator.queuePresentation.summaryTitle, "2 didn't verify")
         XCTAssertTrue(coordinator.queuePresentation.showsQueueSummary)
         let persisted = try XCTUnwrap(journal.loadQueueSession())
         XCTAssertTrue(persisted.ended)
@@ -1433,7 +2416,9 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(starts.isEmpty)
     }
 
-    func testRetryReplacesVisibleCardAndSingleSuccessUsesNormalFinish() async throws {
+    /// An unexplained first failure is unknown territory: the retry's own
+    /// backup verifies, but nothing may call the card safe to erase.
+    func testRetryAfterUnexplainedFailureNeverCallsTheCardSafe() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)
@@ -1451,6 +2436,119 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             defaults: f.defaults
         )
         try journal.fail(id: originalID, summary: "Try again")
+        coordinator.retryTransfer(originalID)
+        let finished = await waitUntil(timeout: .seconds(15)) { @MainActor in
+            !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+                && journal.records.contains(where: { $0.id != originalID && $0.state == .completed })
+        }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(coordinator.queuePresentation.tally.safeToErase, 0)
+        XCTAssertEqual(coordinator.queuePresentation.tally.needsAttention, 1)
+    }
+
+    /// The queued card could not be enumerated at all. That is a source
+    /// read failure the record keeps, so a later verified retry still warns.
+    func testRetryAfterFailedSourceScanKeepsTheCardUnsafe() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        var reports = ReportPrefs()
+        reports.makeReport = false
+        let originalID = try journal.enqueue(
+            sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: reports, generateASCMHL: false
+        )
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared
+            )),
+            transferJournal: journal,
+            defaults: f.defaults
+        )
+        // The card itself is connected and opens, but a folder on it cannot
+        // be read: enumeration fails after admission, which is a card read
+        // failure, not "not connected".
+        let locked = f.source.appendingPathComponent("LOCKED")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        coordinator.startQueue()
+        let failed = await waitUntil(timeout: .seconds(15)) { @MainActor in
+            journal.records.first(where: { $0.id == originalID })?.state == .failed
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        try FileManager.default.removeItem(at: locked)
+        XCTAssertTrue(failed)
+        XCTAssertEqual(journal.records.first(where: { $0.id == originalID })?.failureReason,
+                       ResultFailureReason.sourceReadFailed.rawValue)
+        coordinator.retryTransfer(originalID)
+        let finished = await waitUntil(timeout: .seconds(15)) { @MainActor in
+            !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+                && journal.records.contains(where: { $0.id != originalID && $0.state == .completed })
+        }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(coordinator.queuePresentation.tally.safeToErase, 0)
+        XCTAssertEqual(coordinator.queuePresentation.tally.needsAttention, 1)
+    }
+
+    /// The automatic report is durable evidence written during the run.
+    /// After a card fault, a verified retry's JSON must not say safe to erase.
+    func testLiveReportWrittenDuringRetryCarriesTheLineageDowngrade() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        var reports = ReportPrefs()
+        reports.makeReport = true
+        let originalID = try journal.enqueue(
+            sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: reports, generateASCMHL: false
+        )
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared
+            )),
+            transferJournal: journal,
+            defaults: f.defaults
+        )
+        try journal.fail(id: originalID, summary: "The card could not be read", reason: .sourceReadFailed)
+        coordinator.retryTransfer(originalID)
+        let finished = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+                && journal.records.contains(where: { $0.id != originalID && $0.state != .queued && $0.state != .running })
+        }
+        XCTAssertTrue(finished)
+        let enumerator = FileManager.default.enumerator(at: f.destination, includingPropertiesForKeys: nil)
+        var jsonReports: [URL] = []
+        while let url = enumerator?.nextObject() as? URL {
+            if url.pathExtension == "json" { jsonReports.append(url) }
+        }
+        XCTAssertFalse(jsonReports.isEmpty, "no JSON report was written under the destination")
+        for url in jsonReports {
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            XCTAssertNotEqual(payload["safeToErase"] as? Bool, true, "\(url.lastPathComponent) claims safe to erase")
+        }
+        XCTAssertEqual(coordinator.queuePresentation.tally.safeToErase, 0)
+    }
+
+    func testRetryReplacesVisibleCardAndSingleSuccessUsesNormalFinish() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        var reports = ReportPrefs()
+        reports.makeReport = false
+        let originalID = try journal.enqueue(
+            sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: reports, generateASCMHL: false
+        )
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared
+            )),
+            transferJournal: journal,
+            defaults: f.defaults
+        )
+        // The first attempt never read the card: a classified, non-source
+        // failure. The verified retry may then call the card safe.
+        try journal.fail(id: originalID, summary: "Card not connected", reason: .sourceNotConnected)
         coordinator.retryTransfer(originalID)
         let finished = await waitUntil(timeout: .seconds(15)) { @MainActor in
             !coordinator.queueIsRunning && !coordinator.isOperationInProgress
@@ -1827,8 +2925,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(record.state, .issues)
         XCTAssertEqual(try Data(contentsOf: f.source.appendingPathComponent("clip.mov")), original)
         XCTAssertEqual(try Data(contentsOf: f.source.appendingPathComponent("._clip.mov")), metadata)
-        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record), .needsAttention)
-        XCTAssertFalse(TransferLibraryPresentation.safetyState(for: record).canEject)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .needsAttention)
+        XCTAssertFalse(TransferLibraryPresentation.safetyState(for: record, in: [record]).canEject)
         XCTAssertFalse(signals.contains(.safeToErase))
         XCTAssertTrue(record.results.contains { ResultOutcome(statusText: $0.status) == .excludedAppleDouble })
         if reportFails {
@@ -1935,7 +3033,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let next = try XCTUnwrap(journal.records.first { $0.id == nextID })
         XCTAssertEqual(try Data(contentsOf: f.source.appendingPathComponent("clip.mov")), original)
         XCTAssertEqual(try Data(contentsOf: f.source.appendingPathComponent("._clip.mov")), metadata)
-        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: first), .safeToErase)
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: first, in: [first]), .safeToErase)
         XCTAssertFalse(coordinator.queuePresentation.ejectableCardIDs.contains(first.id))
         if failure == nil {
             XCTAssertEqual(first.state, .issues)
@@ -1943,12 +3041,12 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             XCTAssertEqual(next.state, .completed)
             XCTAssertNil(coordinator.queuePausedRecordID)
             XCTAssertTrue(first.results.filter { ResultOutcome(statusText: $0.status) != .excludedAppleDouble }.allSatisfy(\.isVerifiedStatus))
-            let exported = try TransferHistoryDocument(record: first, asCSV: false)
+            let exported = try TransferHistoryDocument(record: first, history: [first], asCSV: false)
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: exported.data) as? [String: Any])
             XCTAssertEqual(object["savedSafeToErase"] as? Bool, false)
             XCTAssertTrue(first.results.contains { ResultOutcome(statusText: $0.status) == .excludedAppleDouble })
             XCTAssertTrue(FileManager.default.fileExists(atPath: output.appendingPathComponent("ascmhl/ascmhl_chain.xml").path))
-            let reportFiles = try FileManager.default.contentsOfDirectory(at: reports, includingPropertiesForKeys: nil)
+            let reportFiles = try FileManager.default.contentsOfDirectory(at: reports, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
             for suffix in ["pdf", "json", "csv"] {
                 let file = try XCTUnwrap(reportFiles.first { $0.pathExtension == suffix })
                 XCTAssertFalse(try Data(contentsOf: file).isEmpty, "Requested \(suffix) report must be written")
@@ -2375,6 +3473,25 @@ private actor QueueGate {
         waiters = []
         pending.forEach { $0.resume() }
     }
+}
+
+private actor RecoverySettlementGate {
+    private(set) var entered = false
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var released = false
+    func wait() async {
+        entered = true
+        guard !released else { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+    func release() { released = true; waiter?.resume(); waiter = nil }
+}
+
+private final class JournalFlushGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failure = false
+    var shouldFail: Bool { lock.lock(); defer { lock.unlock() }; return failure }
+    func setFailure(_ value: Bool) { lock.lock(); defer { lock.unlock() }; failure = value }
 }
 
 private actor EjectRecorder {

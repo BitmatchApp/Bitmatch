@@ -11,6 +11,9 @@ public enum ResultOutcome: CaseIterable, Equatable, Sendable {
     case copiedUnverified
     /// Intentionally omitted by the reviewed selection; never a success.
     case excludedAppleDouble
+    /// A Finder view file (`.DS_Store`) the classifier proved holds only
+    /// window and icon layout, skipped by the user's setting; never a success.
+    case skippedFinderMetadata
     case checksumMismatch
     case failed
 
@@ -19,6 +22,7 @@ public enum ResultOutcome: CaseIterable, Equatable, Sendable {
         case .verified: "✅ Verified"
         case .copiedUnverified: "✅ Copied"
         case .excludedAppleDouble: "⏭ Excluded AppleDouble (selected by user)"
+        case .skippedFinderMetadata: "⏭ Skipped Finder view file (.DS_Store)"
         case .checksumMismatch: "⚠️ Checksum Mismatch"
         case .failed: "❌ Failed"
         }
@@ -31,6 +35,74 @@ public enum ResultOutcome: CaseIterable, Equatable, Sendable {
         guard let match = Self.allCases.first(where: { $0.statusText == statusText }) else { return nil }
         self = match
     }
+}
+
+// MARK: - Failure Reason
+/// Why a copy or verification failed, bounded to tokens the app can word.
+public enum ResultFailureReason: String, Sendable, CaseIterable {
+    case outOfSpace
+    case companionConflict
+    case sourceUnstable
+    case sourceReadFailed
+    /// The attempt never read the card: it was not connected when the
+    /// queue reached it.
+    case sourceNotConnected
+    /// The attempt never started: a backup was refused by policy.
+    case backupRefused
+    /// The card holds an entry BitMatch does not copy: a symbolic link,
+    /// named pipe, socket, device or whiteout. Never opened or followed.
+    case unsupportedSourceEntry
+    /// The backup's file had a different identity (inode, size,
+    /// modification or change time) at the end of the run than when BitMatch checked it: something
+    /// else wrote to it, for example Finder saving a `.DS_Store`.
+    case destinationChangedAfterCheck
+    /// The backup's file was gone at the end of the run, after BitMatch had checked it.
+    case destinationMissingAfterCheck
+    /// The backup's file had a different size at the end of the run than when BitMatch checked it.
+    case destinationSizeChangedAfterCheck
+    /// A different file already sat at the final name on the backup; BitMatch
+    /// never overwrites it. (`._*` names use `companionConflict`.)
+    case existingDestinationConflict
+    /// A file of the same size already sat at the final name on the backup,
+    /// and its bytes or checksum differ from what BitMatch read from the
+    /// card. Either something rewrote the backup or the card returned
+    /// different bytes; nothing tells which, so the card is not proven
+    /// (`leavesCardUnproven`).
+    case existingDestinationContentDiffers
+    /// The end-of-run checks of a backup could not be completed: its files
+    /// could not be listed, its folder moved, its transfer status could not be
+    /// saved, or a fresh empty-file proof failed.
+    case destinationCheckFailed
+    case destinationReadbackFailed
+    /// NSError userInfo key the writer sets on the errors it classifies.
+    public static let userInfoKey = "BitMatchFailureReason"
+
+    public var rowNote: String {
+        switch self {
+        case .outOfSpace: "backup out of space"
+        case .companionConflict: "the backup keeps its own hidden companion file"
+        case .sourceUnstable: "the card changed or could not be read consistently"
+        case .sourceReadFailed: "the card could not be read"
+        case .sourceNotConnected: "the card was not connected"
+        case .backupRefused: "a backup was refused before copying started"
+        case .unsupportedSourceEntry: "the card holds an item BitMatch does not copy (a link, pipe, socket or device)"
+        case .destinationChangedAfterCheck: "the backup's copy changed after BitMatch checked it; something else wrote to it, for example Finder"
+        case .destinationMissingAfterCheck: "the backup's copy was gone when BitMatch checked it again"
+        case .destinationSizeChangedAfterCheck: "the backup's copy changed size after BitMatch checked it"
+        case .existingDestinationConflict: "a different file was already at that name on the backup; it was not overwritten"
+        case .existingDestinationContentDiffers: "a file already at that name on the backup has different contents; it was not overwritten, and the card is not proven"
+        case .destinationCheckFailed: "the backup could not be checked at the end of the run"
+        case .destinationReadbackFailed: "the backup file could not be read during verification"
+        }
+    }
+
+    /// Reasons that say something went wrong reading the card itself.
+    public var isSourceFault: Bool { self == .sourceUnstable || self == .sourceReadFailed }
+
+    /// A classified failure that still says nothing reliable about the
+    /// card. Retry lineage treats it like an unexplained failure, so a later
+    /// verified attempt cannot make the card safe to erase on its strength.
+    public var leavesCardUnproven: Bool { self == .existingDestinationContentDiffers }
 }
 
 // MARK: - Result Row
@@ -51,7 +123,17 @@ public struct ResultRow: Identifiable, Sendable {
     /// One-time re-copy outcome after a failed readback (`recovered` or
     /// `stillFailed`); nil when no re-copy ran.
     public let recopyOutcome: String?
-    
+    /// Canonical `ResultFailureReason` token for a failed file, when the
+    /// engine could classify the failure; nil otherwise. Never error text.
+    public let failureReason: String?
+    /// Specific error context recorded at the failing phase.
+    public let failureDetail: String?
+    /// The readback checksum this file had on this backup before an
+    /// end-of-run check failed it (it changed, vanished or changed size after
+    /// it verified). Evidence of what was verified, never a verified checksum:
+    /// `checksum` stays nil on such a row. Nil on every other row.
+    public let recordedChecksumBeforeFailure: String?
+
     public init(id: UUID = UUID(),
          path: String,
          status: String,
@@ -62,7 +144,10 @@ public struct ResultRow: Identifiable, Sendable {
          clipIntegrity: ClipIntegrityFinding? = nil,
          wasReused: Bool = false,
          failedOutputMarking: String? = nil,
-         recopyOutcome: String? = nil) {
+         recopyOutcome: String? = nil,
+         failureReason: String? = nil,
+         failureDetail: String? = nil,
+         recordedChecksumBeforeFailure: String? = nil) {
         self.id = id
         self.path = path
         self.status = status
@@ -74,8 +159,11 @@ public struct ResultRow: Identifiable, Sendable {
         self.wasReused = wasReused
         self.failedOutputMarking = failedOutputMarking
         self.recopyOutcome = recopyOutcome
+        self.failureReason = failureReason
+        self.failureDetail = failureDetail
+        self.recordedChecksumBeforeFailure = recordedChecksumBeforeFailure
     }
-    
+
     /// Canonical History/report suffix for the marking outcome, shared by
     /// every surface so the words cannot drift.
     public var markingNote: String? {
@@ -103,6 +191,35 @@ public struct ResultRow: Identifiable, Sendable {
 
     public var isSuccessStatus: Bool {
         Self.isSuccessStatus(status)
+    }
+
+    /// A card entry BitMatch does not copy (link, pipe, socket, device). It
+    /// is a failure for the verdict, and it is not a selected file.
+    public var isUnsupportedSourceEntry: Bool {
+        failureReason == ResultFailureReason.unsupportedSourceEntry.rawValue
+    }
+
+    /// A Finder view file (`.DS_Store`) skipped by the user's setting. Not a
+    /// success, not a failure, and not a selected file.
+    public var isSkippedFinderMetadata: Bool {
+        ResultOutcome(statusText: status) == .skippedFinderMetadata
+    }
+
+    /// Rows the saved selected-file plan counts: not a reviewed AppleDouble
+    /// exclusion, not a skipped Finder view file and not an entry that could
+    /// never be copied. All stay in History as evidence; none makes a
+    /// complete plan look long or short.
+    public var isInSelectedPlan: Bool {
+        !isOmittedBySelection && !isUnsupportedSourceEntry
+    }
+
+    /// A file BitMatch deliberately did not copy: a reviewed AppleDouble
+    /// exclusion or a skipped Finder view file. Neither is listed in a
+    /// checksum manifest; an unproven skip can count as an issue. Not a success either: the
+    /// verdict decides what each means (an exclusion is never safe to erase;
+    /// a skip only when `TransferCompletion.finderMetadataSkipsProven`).
+    public var isOmittedBySelection: Bool {
+        ResultOutcome(statusText: status) == .excludedAppleDouble || isSkippedFinderMetadata
     }
 
     /// Single source of truth for whether a result row represents a verified
@@ -157,6 +274,10 @@ public struct ReportPrefs: Codable, Sendable {
     public var autoPopulateSource: Bool = true
     public var showCameraDetectionNotifications: Bool = true
     public var checksumAlgorithm: ChecksumAlgorithm = .sha256
+    /// Run-only, like the per-run `verificationMode`: the run's Skip Finder
+    /// view files setting, for the report's verification scope. Not in
+    /// `CodingKeys`, so saved preferences never carry it.
+    public var skipFinderViewFiles: Bool? = nil
 
     public init(verificationMode: VerificationMode? = nil, includeThumbnails: Bool = false, clientName: String = "", projectName: String = "", production: String = "", company: String = "", notes: String = "", makeReport: Bool = true, verifyWithChecksum: Bool = true, enableAutoCameraDetection: Bool = true, autoPopulateSource: Bool = true, showCameraDetectionNotifications: Bool = true, checksumAlgorithm: ChecksumAlgorithm = .sha256, operatorName: String = "") {
         self.verificationMode = verificationMode
@@ -205,7 +326,7 @@ public struct ReportPrefs: Codable, Sendable {
 
 extension ResultRow: Codable {
     public enum CodingKeys: String, CodingKey, Sendable {
-        case id, path, status, size, checksum, destination, destinationPath, clipIntegrity, wasReused, failedOutputMarking, recopyOutcome
+        case id, path, status, size, checksum, destination, destinationPath, clipIntegrity, wasReused, failedOutputMarking, recopyOutcome, failureReason, failureDetail, recordedChecksumBeforeFailure
     }
 
     public init(from decoder: Decoder) throws {
@@ -230,8 +351,11 @@ extension ResultRow: Codable {
         let wasReused = try container.decodeIfPresent(Bool.self, forKey: .wasReused) ?? false
         let failedOutputMarking = try container.decodeIfPresent(String.self, forKey: .failedOutputMarking)
         let recopyOutcome = try container.decodeIfPresent(String.self, forKey: .recopyOutcome)
+        let failureReason = try container.decodeIfPresent(String.self, forKey: .failureReason)
+        let failureDetail = try container.decodeIfPresent(String.self, forKey: .failureDetail)
+        let recordedChecksumBeforeFailure = try container.decodeIfPresent(String.self, forKey: .recordedChecksumBeforeFailure)
 
-        self.init(id: id, path: path, status: status, size: size, checksum: checksum, destination: destination, destinationPath: destinationPath, clipIntegrity: clipIntegrity, wasReused: wasReused, failedOutputMarking: failedOutputMarking, recopyOutcome: recopyOutcome)
+        self.init(id: id, path: path, status: status, size: size, checksum: checksum, destination: destination, destinationPath: destinationPath, clipIntegrity: clipIntegrity, wasReused: wasReused, failedOutputMarking: failedOutputMarking, recopyOutcome: recopyOutcome, failureReason: failureReason, failureDetail: failureDetail, recordedChecksumBeforeFailure: recordedChecksumBeforeFailure)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -247,5 +371,8 @@ extension ResultRow: Codable {
         if wasReused { try container.encode(true, forKey: .wasReused) }
         try container.encodeIfPresent(failedOutputMarking, forKey: .failedOutputMarking)
         try container.encodeIfPresent(recopyOutcome, forKey: .recopyOutcome)
+        try container.encodeIfPresent(failureReason, forKey: .failureReason)
+        try container.encodeIfPresent(failureDetail, forKey: .failureDetail)
+        try container.encodeIfPresent(recordedChecksumBeforeFailure, forKey: .recordedChecksumBeforeFailure)
     }
 }

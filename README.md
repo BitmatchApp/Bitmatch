@@ -5,19 +5,24 @@
 <h1 align="center">BitMatch</h1>
 
 <p align="center">
-  <b>Free, open-source camera card offloading for Mac.</b><br>
+  <b>Free, open-source camera card offloading for Mac, now in alpha on iPhone and iPad.</b><br>
   Copy to several drives, verify the files you chose, and know when it’s safe to erase the card.
 </p>
 
 <p align="center">
   <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><img src="https://img.shields.io/github/v/release/BitmatchApp/Bitmatch?label=download&color=2ea44f" alt="Download the latest release"></a>
   <img src="https://img.shields.io/badge/macOS-15.5%2B-blue" alt="macOS 15.5 or newer">
-  <img src="https://img.shields.io/badge/iPadOS%20%26%20iOS-build%20from%20source-lightgrey" alt="iPad and iPhone: build from source">
+  <a href="https://testflight.apple.com/join/eYvCADyn"><img src="https://img.shields.io/badge/iPadOS%20%26%20iOS-TestFlight%20alpha-blue" alt="iPad and iPhone: TestFlight alpha"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><b>Download for Mac</b></a> ·
+  <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><img src="https://img.shields.io/badge/Download_for_Mac-1D2226?style=for-the-badge&logo=apple&logoColor=white" height="44" alt="Download for Mac"></a>
+  &nbsp;
+  <a href="https://testflight.apple.com/join/eYvCADyn"><img src="https://img.shields.io/badge/iPhone_and_iPad-TestFlight_alpha-2f9fc4?style=for-the-badge&logo=apple&logoColor=white" height="44" alt="Get BitMatch for iPhone and iPad: TestFlight alpha"></a>
+</p>
+
+<p align="center">
   <a href="https://bitmatchapp.github.io">Website</a> ·
   <a href="CHANGELOG.md">What's new</a> ·
   <a href="docs/GUIDE.md">Guide</a> ·
@@ -41,7 +46,13 @@ brew install --cask bitmatchapp/tap/bitmatch
 ```
 Supports Apple Silicon and Intel Macs.
 
-Requires **macOS 15.5 or newer**. For iPad and iPhone, build from source for now; they require **iPadOS/iOS 18.5 or newer**.
+Requires **macOS 15.5 or newer**.
+
+### iPhone and iPad (alpha)
+
+BitMatch for iPhone and iPad is on TestFlight: **[join the alpha](https://testflight.apple.com/join/eYvCADyn)**. Install Apple's free TestFlight app, then open that link on the device. It requires **iOS or iPadOS 18.5 or newer**.
+
+This is an alpha build with far less testing than the Mac app. Test with dummy footage or cards you have already backed up before using it on a shoot, and [tell me what breaks](https://github.com/BitmatchApp/Bitmatch/discussions/99).
 
 ## How It Works
 

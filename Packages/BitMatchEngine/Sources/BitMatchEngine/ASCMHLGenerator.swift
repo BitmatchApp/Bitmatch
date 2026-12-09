@@ -11,6 +11,10 @@ public enum ASCMHLGenerator: Sendable {
     /// record and verifies it against both ASC files before trusting them.
     static let publicationStatusName = "BITMATCH_HISTORY_STATUS.txt"
     static let fatManifestPrefix = "0001_BitMatch_FAT_"
+    /// Measured network shares (`DirectPublicationFilesystems`) cannot do an
+    /// exclusive directory rename either, so their histories are claimed the
+    /// FAT way and named so Check requires the same status record.
+    static let directClaimManifestPrefix = "0001_BitMatch_DIRECT_"
     static let publicationOpening = Data("BitMatch ASC MHL publication v1\nINCOMPLETE until a valid COMPLETE record follows. Keep the source.\n".utf8)
 
     static func publicationCompletion(name: String, manifest: Data, chain: Data) -> Data {
@@ -34,7 +38,7 @@ public enum ASCMHLGenerator: Sendable {
 
     private static func isGeneratedFATManifestName(_ name: String) -> Bool {
         let match = name.range(
-            of: #"^0001_BitMatch_FAT_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}Z\.mhl$"#,
+            of: #"^0001_BitMatch_(FAT|DIRECT)_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}Z\.mhl$"#,
             options: .regularExpression
         )
         return match == name.startIndex..<name.endIndex
@@ -306,8 +310,17 @@ public enum ASCMHLGenerator: Sendable {
         timestamp.locale = Locale(identifier: "en_US_POSIX")
         timestamp.timeZone = TimeZone(secondsFromGMT: 0)
         timestamp.dateFormat = "yyyy-MM-dd_HHmmss'Z'"
-        let fatFamily = ["exfat", "msdos"].contains(destinationFileSystemType?.lowercased() ?? "")
-        let name = "\(fatFamily ? fatManifestPrefix : "0001_BitMatch_")\(timestamp.string(from: Date())).mhl"
+        let fileSystemType = destinationFileSystemType?.lowercased() ?? ""
+        let fatFamily = DirectPublicationFilesystems.fatFamily.contains(fileSystemType)
+        // Deliberately name-based: every SMB volume claims the history
+        // folder directly, even one that says it can hard link, where the
+        // file writer (`PinnedDestinationDirectory.publishesDirectly`) would
+        // still link. Claiming the public name once and writing through its
+        // descriptor never needs a rename, so it is the stricter choice and
+        // is safe on any volume; it only gives up the staging rename.
+        let claimsDirectly = fatFamily || DirectPublicationFilesystems.measuredWithoutHardLinks.contains(fileSystemType)
+        let prefix = fatFamily ? fatManifestPrefix : (claimsDirectly ? directClaimManifestPrefix : "0001_BitMatch_")
+        let name = "\(prefix)\(timestamp.string(from: Date())).mhl"
         let chain = initialChain(name: name, manifest: Data(xml.utf8))
         try Task.checkCancellation()
         try rejectExistingHistory(root)
@@ -321,8 +334,8 @@ public enum ASCMHLGenerator: Sendable {
         // All writes and publication are relative to the pinned destination descriptor.
         // Neither replacing the destination URL nor a staging symlink can redirect writes.
         try rejectSourceOverlap(rootFD: rootFD, sourceFD: sourceFD, initialSourcePath: initialSourcePath)
-        if fatFamily {
-            // FAT cannot do an exclusive directory rename. Claim the public
+        if claimsDirectly {
+            // FAT and SMB cannot do an exclusive directory rename. Claim the public
             // name once, then write only through its pinned descriptor. No
             // staging name is created, renamed over, or deleted on this path.
             guard mkdirat(rootFD, "ascmhl", 0o700) == 0 else { throw posixError() }
@@ -336,7 +349,7 @@ public enum ASCMHLGenerator: Sendable {
             try Task.checkCancellation()
             try rejectSourceOverlap(rootFD: rootFD, sourceFD: sourceFD, initialSourcePath: initialSourcePath)
             try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
-            try requireHistoryEntries([], directoryFD: historyFD)
+            try requireHistoryEntries([], directoryFD: historyFD, allowFinderViewFile: true)
             try readHooks?.beforePublishingClaim?()
             try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
 
@@ -364,7 +377,7 @@ public enum ASCMHLGenerator: Sendable {
             try Task.checkCancellation()
             try synchronizeDirectory(historyFD)
             try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
-            try requireHistoryEntries([publicationStatusName, name, "ascmhl_chain.xml"], directoryFD: historyFD)
+            try requireHistoryEntries([publicationStatusName, name, "ascmhl_chain.xml"], directoryFD: historyFD, allowFinderViewFile: true)
             try requireWrittenFile(publicationOpening, name: publicationStatusName, directoryFD: historyFD)
             try requireWrittenFile(manifestData, name: name, directoryFD: historyFD)
             try requireWrittenFile(chainData, name: "ascmhl_chain.xml", directoryFD: historyFD)
@@ -381,7 +394,7 @@ public enum ASCMHLGenerator: Sendable {
             try readHooks?.afterPublishingCompletion?()
             try requireWrittenFile(publicationOpening + completion, name: publicationStatusName, directoryFD: historyFD)
             try requireCurrentStatus(directoryFD: historyFD, statusFD: statusFD)
-            try requireHistoryEntries([publicationStatusName, name, "ascmhl_chain.xml"], directoryFD: historyFD)
+            try requireHistoryEntries([publicationStatusName, name, "ascmhl_chain.xml"], directoryFD: historyFD, allowFinderViewFile: true)
             try requireWrittenFile(manifestData, name: name, directoryFD: historyFD)
             try requireWrittenFile(chainData, name: "ascmhl_chain.xml", directoryFD: historyFD)
             try requireCurrentRoot(root, expected: rootIdentity)
@@ -592,7 +605,7 @@ public enum ASCMHLGenerator: Sendable {
         return data
     }
 
-    private static func requireHistoryEntries(_ expected: Set<String>, directoryFD: Int32) throws {
+    private static func requireHistoryEntries(_ expected: Set<String>, directoryFD: Int32, allowFinderViewFile: Bool = false) throws {
         // A fresh open gives readdir its own offset; dup would share the
         // pinned descriptor's offset and later checks could see no entries.
         let scanFD = openat(directoryFD, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -621,6 +634,25 @@ public enum ASCMHLGenerator: Sendable {
         // descriptor opened relative to our pinned public history.
         guard expected.isSubset(of: actual) else { throw GenerationError.existingHistory }
         for companion in actual.subtracting(expected) {
+            if allowFinderViewFile && companion == ".DS_Store" {
+                let fd = openat(directoryFD, companion, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { throw GenerationError.existingHistory }
+                defer { close(fd) }
+                var info = stat()
+                guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+                    throw GenerationError.existingHistory
+                }
+                do {
+                    guard try FinderMetadataSelection.isFinderViewFile(fd: fd, size: Int64(info.st_size)) else {
+                        throw GenerationError.existingHistory
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw GenerationError.existingHistory
+                }
+                continue
+            }
             guard companion.hasPrefix("._"), expected.contains(String(companion.dropFirst(2))) else {
                 throw GenerationError.existingHistory
             }

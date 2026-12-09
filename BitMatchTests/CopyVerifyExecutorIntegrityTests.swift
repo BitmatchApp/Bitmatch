@@ -168,6 +168,22 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
         XCTAssertTrue(saved.contains { $0.pathExtension == "json" })
     }
 
+    func testInitialReportRejectsChangedDestinationIdentity() async throws {
+        let fixture = try reportFixture(blockReportsFolder: false)
+        var encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(LocalTransferResource(url: fixture.destination))) as? [String: Any])
+        encoded["volumeID"] = "replaced-volume"
+        let destination = try JSONDecoder().decode(LocalTransferResource.self, from: JSONSerialization.data(withJSONObject: encoded))
+        var record = LocalTransferRecord(id: UUID(), createdAt: Date(), source: try LocalTransferResource(url: fixture.source),
+            destinations: [destination], verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        record.runDestinationURLs = [fixture.destination]
+        let harness = ExecutorHarness(returnedResults: [fixture.result], emittedResults: [],
+            sourceURL: fixture.source, destinationURLs: [fixture.destination], makeReport: true, initialPublicationRecord: record)
+        _ = try await harness.execute()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.destination.appendingPathComponent("Reports").path))
+        XCTAssertEqual(harness.terminalInfo?.success, false)
+        XCTAssertTrue(harness.terminalInfo?.message.localizedCaseInsensitiveContains("report") == true)
+    }
+
     func testVerifiedDestinationPublishesASCMHLBeforeSuccessfulCompletion() async throws {
         let fixture = try ascFixture()
         let harness = ExecutorHarness(returnedResults: [fixture.result], emittedResults: [],
@@ -253,11 +269,11 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
             XCTAssertEqual(fm.fileExists(atPath: copied.appendingPathComponent("ascmhl/ascmhl_chain.xml").path),
                 includeMHL && (!failSecondDestination || index == 0))
         }
-        let reports = try fm.contentsOfDirectory(at: destinations[0].appendingPathComponent("Reports"), includingPropertiesForKeys: nil)
+        let reports = try fm.contentsOfDirectory(at: destinations[0].appendingPathComponent("Reports"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
         for ext in ["pdf", "csv", "json"] { XCTAssertTrue(reports.contains { $0.pathExtension == ext }) }
     }
 
-    func testHandoffFailurePreservesSuccessfulFileRowsAndPhotographerFinalization() async throws {
+    func testHandoffFailurePreservesSuccessfulFileRowsWithoutMarkingProjectSafe() async throws {
         let fixture = try ascFixture()
         try Data("corrupted".utf8).write(to: fixture.result.destinationURL)
         var finalizations = 0
@@ -266,7 +282,7 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
             return PhotographerFinalizationResult(context: nil, locallySafe: true)
         }, sourceURL: fixture.source, destinationURLs: [fixture.destination], generateASCMHL: true)
         _ = try await harness.execute()
-        XCTAssertEqual(finalizations, 1)
+        XCTAssertEqual(finalizations, 0)
         XCTAssertEqual(harness.terminalInfo?.success, false)
         XCTAssertTrue(harness.terminalInfo?.message.contains("ASC MHL") == true)
         XCTAssertEqual(harness.completedRows.count, 1)
@@ -657,7 +673,7 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
                                     let reportRoot = destination.appendingPathComponent("Reports")
                                     XCTAssertEqual(fm.fileExists(atPath: reportRoot.path), reports && backupIndex == 0, key)
                                     if reports && backupIndex == 0 {
-                                        let saved = try fm.contentsOfDirectory(at: reportRoot, includingPropertiesForKeys: nil)
+                                        let saved = try fm.contentsOfDirectory(at: reportRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
                                         for ext in ["pdf", "csv", "json"] { XCTAssertTrue(saved.contains { $0.pathExtension == ext }, "Missing \(ext): \(key)") }
                                     }
                                 }
@@ -914,7 +930,7 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
                                 XCTAssertTrue(fm.fileExists(atPath: copied.appendingPathComponent("ascmhl/ascmhl_chain.xml").path), key)
                             }
                             let reportRoot = destinations[0].appendingPathComponent("Reports")
-                            let files = try fm.contentsOfDirectory(at: reportRoot, includingPropertiesForKeys: nil)
+                            let files = try fm.contentsOfDirectory(at: reportRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
                             let pdf = try XCTUnwrap(files.first { $0.pathExtension == "pdf" }, key)
                             let document = try XCTUnwrap(PDFDocument(url: pdf), key)
                             XCTAssertGreaterThan(document.pageCount, 0)
@@ -1032,7 +1048,7 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
             XCTAssertTrue(operation?.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true } == true)
             XCTAssertEqual(harness.terminalInfo?.success, true)
             XCTAssertEqual(harness.publishedTerminalStates.count, 1)
-            let reports = try FileManager.default.contentsOfDirectory(at: destination.appendingPathComponent("Reports"), includingPropertiesForKeys: nil)
+            let reports = try FileManager.default.contentsOfDirectory(at: destination.appendingPathComponent("Reports"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
             XCTAssertTrue(reports.contains { $0.pathExtension == "csv" })
             XCTAssertTrue(reports.contains { $0.pathExtension == "json" })
             let copied = SafetyValidator.resolvedDestinationRoot(source: source, destination: destination, settings: CameraLabelSettings())
@@ -1045,6 +1061,174 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
             }
             print("ISSUE10 full_executor source=hfs_journaled destination=exfat files=12 bytes=272633856 mhl=\(mhl) reports=true success=\(harness.terminalInfo?.success == true) cancelled=\(Task.isCancelled) seconds=\(Date().timeIntervalSince(started))")
         }
+    }
+
+    func testAutomaticReportCountsBytesOnlyForSuccessfulSelectedRows() async throws {
+        let fixture = try ascFixture()
+        let failed = FileOperationResult(sourceURL: fixture.source.appendingPathComponent("failed.mov"),
+            destinationURL: fixture.result.destinationURL.deletingLastPathComponent().appendingPathComponent("failed.mov"),
+            success: false, error: NSError(domain: "CopyFailure", code: 1), fileSize: 8192,
+            verificationResult: nil, processingTime: 0)
+        let harness = ExecutorHarness(returnedResults: [fixture.result, failed], emittedResults: [],
+            sourceURL: fixture.source, destinationURLs: [fixture.destination], makeReport: true)
+        _ = try await harness.execute()
+        let reports = try FileManager.default.contentsOfDirectory(at: fixture.destination.appendingPathComponent("Reports"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let json = try XCTUnwrap(reports.first { $0.pathExtension == "json" })
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
+        let statistics = try XCTUnwrap(object["statistics"] as? [String: Any])
+        XCTAssertEqual(statistics["totalFiles"] as? Int, 2)
+        XCTAssertEqual((statistics["totalBytes"] as? NSNumber)?.int64Value, fixture.result.fileSize)
+        XCTAssertEqual(((object["source"] as? [String: Any])?["totalSize"] as? NSNumber)?.int64Value, fixture.result.fileSize + 8192)
+    }
+
+    /// The one Shared call of `finderMetadataSkipsProven`: the project
+    /// finalizer gets the skipped paths only when the run proved them.
+    func testFinalizerReceivesSkippedFinderViewFilesOnlyWhenProven() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("executor-finder-proof-\(UUID())")
+        addTeardownBlock { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("card")
+        let destination = root.appendingPathComponent("backup")
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        try Data("clip contents".utf8).write(to: source.appendingPathComponent("A001.mov"))
+        try Self.finderViewFile().write(to: source.appendingPathComponent(".DS_Store"))
+
+        var proven: [Set<String>] = []
+        let real = ExecutorHarness(returnedResults: [], emittedResults: [], sourceURL: source, destinationURLs: [destination],
+            makeReport: true,
+            realFileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared),
+            estimatedFiles: 2, estimatedBytes: 6161,
+            finalizerWithProvenSkips: { _, skipped in
+                proven.append(skipped)
+                return PhotographerFinalizationResult(context: nil, locallySafe: true)
+            })
+        let operation = try await real.execute()
+        XCTAssertEqual(operation?.results.filter(\.skippedFinderMetadata).count, 1)
+        XCTAssertEqual(proven.count, 1)
+        XCTAssertEqual(proven.first?.map { URL(fileURLWithPath: $0).lastPathComponent }, [".DS_Store"])
+        // The report states the run's setting and carries the summary line.
+        let reports = try fm.contentsOfDirectory(at: destination.appendingPathComponent("Reports"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let csv = try String(contentsOf: try XCTUnwrap(reports.first { $0.pathExtension == "csv" }), encoding: .utf8)
+        XCTAssertTrue(csv.contains("Finder View Files Setting,Finder view files (.DS_Store): skipped when proven"), csv)
+        XCTAssertTrue(csv.contains("1 Finder view file (.DS_Store) skipped: not card content; Finder recreates them"), csv)
+        // The totals count the copied file only, so the Master Report reads
+        // this safe run as verified.
+        XCTAssertTrue(csv.contains("Total Files,1"), csv)
+        let json = try XCTUnwrap(reports.first { $0.pathExtension == "json" })
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
+        let statistics = try XCTUnwrap(object["statistics"] as? [String: Any])
+        XCTAssertEqual(statistics["totalFiles"] as? Int, 1)
+        XCTAssertEqual(statistics["matches"] as? Int, 1)
+        XCTAssertEqual(statistics["successRate"] as? Double, 100)
+        XCTAssertEqual((object["source"] as? [String: Any])?["fileCount"] as? Int, 1)
+        XCTAssertEqual(object["safeToErase"] as? Bool, true)
+        let cards = await ReportScanner.scan(at: destination)
+        XCTAssertEqual(cards.count, 1)
+        XCTAssertEqual(cards.first?.verified, true)
+
+        // The same skipped row with no engine proof: nothing is handed over.
+        let fixture = try ascFixture()
+        var skipped = FileOperationResult(sourceURL: fixture.source.appendingPathComponent(".DS_Store"),
+            destinationURL: fixture.result.destinationURL.deletingLastPathComponent().appendingPathComponent(".DS_Store"),
+            success: false, error: nil, fileSize: 6148, verificationResult: nil, processingTime: 0)
+        skipped.skippedFinderMetadata = true
+        var unproven: [Set<String>] = []
+        let fake = ExecutorHarness(returnedResults: [fixture.result, skipped], emittedResults: [],
+            sourceURL: fixture.source, destinationURLs: [fixture.destination],
+            finalizerWithProvenSkips: { _, skipped in
+                unproven.append(skipped)
+                return PhotographerFinalizationResult(context: nil, locallySafe: true)
+            })
+        _ = try await fake.execute()
+        XCTAssertEqual(unproven, [[]])
+        XCTAssertEqual(fake.terminalInfo?.success, false)
+    }
+
+    /// A skipped Finder view file rewritten into ordinary bytes mid-run fails
+    /// at the final gate. Its failed row is not a planned file, so the
+    /// saved-plan gate lets the verdict say the card changed instead of
+    /// stopping with a plan-save alert.
+    func testAMidRunRewriteOfASkippedFinderFileReachesTheChangedCardVerdict() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("executor-finder-rewrite-\(UUID())")
+        addTeardownBlock { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("card")
+        let destination = root.appendingPathComponent("backup")
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        try Data("first clip".utf8).write(to: source.appendingPathComponent("A001.mov"))
+        let dsStore = source.appendingPathComponent(".DS_Store")
+        try Self.finderViewFile().write(to: dsStore)
+
+        let rewritten = OnceFlag()
+        let hooks = DestinationWriter.FanOutHooks(beforePublish: { _, _ in
+            guard rewritten.setOnce() else { return }
+            try? Data((0..<6148).map { UInt8(truncatingIfNeeded: $0 &* 31) }).write(to: dsStore)
+        })
+        var journalRecord = LocalTransferRecord(
+            id: UUID(), createdAt: Date(), source: try LocalTransferResource(url: source),
+            destinations: [try LocalTransferResource(url: destination)], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), generateASCMHL: false, projectID: nil)
+        journalRecord.state = .running
+        journalRecord.plannedFileCounts = [1]
+        let record = journalRecord
+        let harness = ExecutorHarness(returnedResults: [], emittedResults: [], sourceURL: source, destinationURLs: [destination],
+            makeReport: true,
+            realFileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared,
+                                                 fanOutHooks: hooks),
+            estimatedFiles: 1, estimatedBytes: 10)
+        harness.onAuthoritativeResults = { [unowned harness] in
+            try SavedTransferPlanGate.requireSavedPlan(record, destinationCount: 1,
+                authoritativeRows: harness.completedRows, skippedAtStartSourcePaths: harness.completedSkippedAtStart,
+                priorWriteError: nil)
+        }
+        let operation = try await harness.execute()
+        XCTAssertTrue(rewritten.isSet)
+        let rows = try XCTUnwrap(operation?.results.filter { $0.sourceURL.lastPathComponent == ".DS_Store" })
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.failureReason, ResultFailureReason.sourceUnstable.rawValue)
+        XCTAssertEqual(harness.completedSkippedAtStart.map { URL(fileURLWithPath: $0).lastPathComponent }, [".DS_Store"])
+        XCTAssertEqual(harness.terminalInfo?.success, false)
+        XCTAssertTrue(harness.terminalInfo?.message.contains("the card changed") == true,
+                      harness.terminalInfo?.message ?? "no verdict")
+        let reports = try fm.contentsOfDirectory(at: destination.appendingPathComponent("Reports"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let json = try XCTUnwrap(reports.first { $0.pathExtension == "json" })
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
+        let statistics = try XCTUnwrap(object["statistics"] as? [String: Any])
+        XCTAssertEqual(statistics["totalFiles"] as? Int, 1)
+        XCTAssertEqual(statistics["totalBytes"] as? Int, 10)
+        XCTAssertEqual(statistics["issues"] as? Int, 1)
+        XCTAssertEqual((object["source"] as? [String: Any])?["fileCount"] as? Int, 1)
+        XCTAssertEqual(object["safeToErase"] as? Bool, false)
+        let jsonRows = try XCTUnwrap(object["results"] as? [[String: Any]])
+        XCTAssertTrue(jsonRows.contains { ($0["path"] as? String)?.hasSuffix("/.DS_Store") == true })
+        let csv = try String(contentsOf: try XCTUnwrap(reports.first { $0.pathExtension == "csv" }), encoding: .utf8)
+        XCTAssertTrue(csv.contains("Total Files,1"), csv)
+        XCTAssertTrue(csv.contains(".DS_Store"), csv)
+        let pdf = try XCTUnwrap(PDFDocument(url: try XCTUnwrap(reports.first { $0.pathExtension == "pdf" })))
+        let pdfText = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: " ")
+        XCTAssertTrue(pdfText.contains("1 file"), pdfText)
+        XCTAssertTrue(pdfText.contains(".DS_Store"), pdfText)
+    }
+
+    /// A Finder view file: a buddy-allocator header whose root block holds
+    /// the `DSDB` directory entry.
+    static func finderViewFile(size: Int = 6148) -> Data {
+        var bytes: [UInt8] = [0, 0, 0, 1] + Array("Bud1".utf8)
+        for value: UInt32 in [0x800, 0x800, 0x800] {
+            for shift: UInt32 in [24, 16, 8, 0] { bytes.append(UInt8(truncatingIfNeeded: value >> shift)) }
+        }
+        bytes += [UInt8](repeating: 0, count: size - bytes.count)
+        let root = 0x804
+        bytes[root + 3] = 2 // two blocks; the next word is reserved
+        bytes.replaceSubrange(root + 8..<root + 12, with: [0, 0, 0x10, 0x05])
+        bytes.replaceSubrange(root + 12..<root + 16, with: [0, 0, 0x12, 0x05])
+        bytes.replaceSubrange(0x1004..<0x1014, with: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1])
+        let directory = root + 8 + 256 * 4
+        let entry: [UInt8] = [0, 0, 0, 1, 4] + Array("DSDB".utf8) + [0, 0, 0, 0]
+        bytes.replaceSubrange(directory..<directory + entry.count, with: entry)
+        return Data(bytes)
     }
 
     private func ascFixture() throws -> (source: URL, destination: URL, history: URL, result: FileOperationResult) {
@@ -1080,6 +1264,7 @@ private final class ExecutorHarness {
 
     private(set) var observedProgress: [OperationProgress] = []
     private(set) var completedRows: [ResultRow] = []
+    private(set) var completedSkippedAtStart: Set<String> = []
     private(set) var terminalInfo: OperationCompletionInfo?
     private(set) var publishedTerminalStates: [OperationState] = []
     var onAuthoritativeResults: (() throws -> Void)?
@@ -1108,7 +1293,9 @@ private final class ExecutorHarness {
         realFileOperations: FileOperationsService? = nil,
         estimatedFiles: Int? = nil,
         estimatedBytes: Int64? = nil,
-        sleepPreventer: TransferSleepPreventing = RecordingSleepPreventer()
+        sleepPreventer: TransferSleepPreventing = RecordingSleepPreventer(),
+        finalizerWithProvenSkips: PhotographerReportFinalizer? = nil,
+        initialPublicationRecord: LocalTransferRecord? = nil
     ) {
         let fileOperations = ExecutorFileOperationsService(
             returnedResults: returnedResults,
@@ -1128,6 +1315,10 @@ private final class ExecutorHarness {
             backgroundTaskService: IOSBackgroundTaskService.shared,
             sleepPreventer: sleepPreventer
         )
+        var finalizer: PhotographerReportFinalizer? = finalizerWithProvenSkips
+        if let lifecycleCompletion {
+            finalizer = { @MainActor rows, _ in try lifecycleCompletion(rows) }
+        }
         config = CopyVerifyConfig(
             operationId: UUID(),
             sourceURL: sourceURL,
@@ -1138,8 +1329,9 @@ private final class ExecutorHarness {
             estimatedFiles: estimatedFiles ?? returnedResults.count,
             estimatedBytes: estimatedBytes ?? returnedResults.reduce(0) { $0 + $1.fileSize },
             currentMode: .copyAndVerify,
-            photographerReportFinalizer: lifecycleCompletion,
-            generateASCMHL: generateASCMHL
+            photographerReportFinalizer: finalizer,
+            generateASCMHL: generateASCMHL,
+            initialPublicationRecord: initialPublicationRecord
         )
         stateService.$currentState
             .dropFirst()
@@ -1163,9 +1355,10 @@ private final class ExecutorHarness {
                     guard case .completed(let info) = state else { return }
                     self?.terminalInfo = info
                 },
-                onAuthoritativeResults: { [weak self] rows in
+                onAuthoritativeResultsAndSkips: { [weak self] rows, skippedAtStart in
                     guard let self else { return }
                     self.completedRows = rows
+                    self.completedSkippedAtStart = skippedAtStart
                     try self.onAuthoritativeResults?()
                 }
             )
@@ -1175,6 +1368,20 @@ private final class ExecutorHarness {
 
 private enum ExecutorFixtureError: Error {
     case persistence
+}
+
+/// True once, for the first caller of `setOnce()`.
+private final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func setOnce() -> Bool {
+        lock.withLock {
+            guard !value else { return false }
+            value = true
+            return true
+        }
+    }
 }
 
 private final class ExecutorFileOperationsService: FileOperationsService {

@@ -220,6 +220,57 @@ struct PhotographerJobViewModelTests {
         #expect(store.saveCount == 5)
     }
 
+    /// A project card is locally safe with a skipped Finder view file only when
+    /// the executor hands over the proven set; otherwise the skip stays an
+    /// unverified file and the card has issues.
+    @Test(arguments: [true, false])
+    func provenFinderViewFileSkipsLeaveTheCardsExpectedFiles(proven: Bool) throws {
+        let store = InMemoryPhotographerJobStore()
+        let viewModel = preparedViewModel(store: store, sourcePaths: ["/card/.DS_Store", "/card/A.ARW"])
+        viewModel.beginIngest(destinationCount: 2)
+        let skipped = ["Primary", "Secondary"].map { destination in
+            ResultRow(path: "/card/.DS_Store", status: ResultOutcome.skippedFinderMetadata.statusText,
+                      size: 6, checksum: nil, destination: destination,
+                      destinationPath: "/\(destination.lowercased())/\(renderedPackage)/.DS_Store")
+        }
+        let jobID = try #require(viewModel.activeJob?.id)
+        let cardID = try #require(viewModel.activeCardDraft?.id)
+        let analysis = try #require(viewModel.preliminaryAnalysis)
+        try viewModel.completeIngest(
+            jobID: jobID, cardID: cardID, analysis: analysis,
+            results: verifiedRows(destinationNames: ["Primary", "Secondary"]) + skipped,
+            provenSkippedSourcePaths: proven ? ["/card/.DS_Store"] : []
+        )
+        #expect(viewModel.activeCard?.localState == (proven ? .locallySafe : .issues))
+        #expect((viewModel.activeCard?.verifiedDestinationCount ?? 0) == (proven ? 2 : 0))
+        #expect(viewModel.activeCard?.skippedFinderMetadataPaths == (proven ? ["/card/.DS_Store"] : nil))
+        #expect(viewModel.activeCard?.countedSkippedFinderMetadataCount == (proven ? 1 : nil))
+    }
+
+    /// Finder wrote the `.DS_Store` after the card was analysed: it was never
+    /// in the card's file count, so the card records that no skip was counted.
+    @Test func aSkipFinderWroteAfterTheAnalysisIsNotCounted() throws {
+        let store = InMemoryPhotographerJobStore()
+        let viewModel = preparedViewModel(store: store, sourcePaths: ["/card/A.ARW"])
+        viewModel.beginIngest(destinationCount: 2)
+        let skipped = ["Primary", "Secondary"].map { destination in
+            ResultRow(path: "/card/.DS_Store", status: ResultOutcome.skippedFinderMetadata.statusText,
+                      size: 6, checksum: nil, destination: destination,
+                      destinationPath: "/\(destination.lowercased())/\(renderedPackage)/.DS_Store")
+        }
+        let jobID = try #require(viewModel.activeJob?.id)
+        let cardID = try #require(viewModel.activeCardDraft?.id)
+        let analysis = try #require(viewModel.preliminaryAnalysis)
+        try viewModel.completeIngest(
+            jobID: jobID, cardID: cardID, analysis: analysis,
+            results: verifiedRows(destinationNames: ["Primary", "Secondary"]) + skipped,
+            provenSkippedSourcePaths: ["/card/.DS_Store"]
+        )
+        #expect(viewModel.activeCard?.localState == .locallySafe)
+        #expect(viewModel.activeCard?.skippedFinderMetadataPaths == ["/card/.DS_Store"])
+        #expect(viewModel.activeCard?.countedSkippedFinderMetadataCount == 0)
+    }
+
     @Test func handoffFailurePreservesPersistedLocalVerificationEvidence() throws {
         let store = InMemoryPhotographerJobStore()
         let viewModel = preparedViewModel(store: store)
@@ -802,7 +853,7 @@ struct PhotographerJobViewModelTests {
         let viewModel = PhotographerJobViewModel(
             store: InMemoryPhotographerJobStore(),
             now: { self.now },
-            entryEnumerator: { source in
+            entryEnumerator: { source, _ in
                 [FileEntry(
                     url: source.appendingPathComponent("A.ARW"),
                     relativePath: "A.ARW",
@@ -853,6 +904,164 @@ struct PhotographerJobViewModelTests {
         #expect(PhotographerSessionPresentation.make(job: try #require(restored.activeJob)).rows.first?.verifiedCopyTitle == "3 of 2 verified")
     }
 
+    @Test func activeRunFailureDowngradesAnAlreadyFinalizedCard() throws {
+        let store = InMemoryPhotographerJobStore()
+        let viewModel = preparedViewModel(store: store)
+        _ = viewModel.beginIngest(destinationCount: 2)
+        try viewModel.completeIngest(results: verifiedRows(destinationNames: ["Primary", "Secondary"]))
+        let job = try #require(viewModel.activeJob)
+        let card = try #require(job.cardIngests.first)
+        viewModel.operationFailed(jobID: job.id, cardID: card.id)
+        let result = try #require(viewModel.activeJob?.cardIngests.first)
+        #expect(result.localState == .issues)
+        #expect(result.locallySafeAt == nil)
+        #expect(result.provenance.confirmedFingerprint == nil)
+        #expect(store.storedJobs.first?.cardIngests.first == result)
+    }
+
+    @Test func unconfirmedSafeCardWaitsForReadableHistoryAndThenSettles() throws {
+        let store = InMemoryPhotographerJobStore()
+        let original = preparedViewModel(store: store)
+        _ = original.beginIngest(destinationCount: 2)
+        try original.completeIngest(results: verifiedRows(destinationNames: ["Primary", "Secondary"]))
+        var job = try #require(original.activeJob)
+        job.cardIngests[0].historySettled = false
+        try store.save(job)
+        let card = job.cardIngests[0]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("unconfirmed-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let journal = LocalTransferJournal(fileURL: root.appendingPathComponent("journal.json"))
+        try journal.enqueue(sourceURL: root, destinationURLs: [root, root], verificationMode: .standard,
+                            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(),
+                            projectID: job.id, projectCardID: card.id)
+        var record = try #require(journal.records.first)
+        record.state = .completed
+        record.endedAt = now
+        record.results = verifiedRows(destinationNames: ["Primary", "Secondary"])
+        record.independentDestinationCount = 2
+        record.runDestinationURLs = [URL(fileURLWithPath: "/primary"), URL(fileURLWithPath: "/secondary")]
+        record.plannedFileCounts = [1, 1]
+        let unreadableURL = root.appendingPathComponent("unreadable.json")
+        try Data("not JSON".utf8).write(to: unreadableURL)
+        let unreadable = LocalTransferJournal(fileURL: unreadableURL)
+        #expect(!unreadable.historyAvailable)
+        // The Mac factory must pass availability before the view model loads
+        // its nonempty recovered records; otherwise construction persists a false issue.
+        let failedRecoveryURL = root.appendingPathComponent("failed-recovery.json")
+        var running = record
+        running.state = .running
+        try JSONEncoder().encode([running]).write(to: failedRecoveryURL)
+        let failedRecovery = LocalTransferJournal(fileURL: failedRecoveryURL,
+            beforeRecoveryPersist: { throw NSError(domain: "Recovery", code: 1) })
+        #expect(!failedRecovery.historyAvailable)
+        #expect(!failedRecovery.records.isEmpty)
+        let restored = MacAppEnvironment.makeProjectViewModel(store: store,
+            remoteBackupCoordinator: RemoteBackupCoordinator(store: store), journal: failedRecovery)
+        let unconfirmed = try #require(restored.activeJob?.cardIngests.first)
+        let row = PhotographerCardRowPresentation.make(card: unconfirmed, verifiedDestinationCount: 2)
+        #expect(row.statusTitle == "Unconfirmed")
+        #expect(row.status.tone == .neutral)
+        restored.recoverIncompleteTransfers([record], historyAvailable: true)
+        let confirmed = try #require(restored.activeJob?.cardIngests.first)
+        #expect(confirmed.historySettled == true)
+        #expect(PhotographerCardRowPresentation.make(card: confirmed, verifiedDestinationCount: 2).statusTitle == "Locally Safe")
+        #expect(store.storedJobs.first?.cardIngests.first?.historySettled == true)
+    }
+
+    @Test func missingHistoryDowngradesUnconfirmedCardButOldCardStillDecodes() throws {
+        let store = InMemoryPhotographerJobStore()
+        let original = preparedViewModel(store: store)
+        _ = original.beginIngest(destinationCount: 2)
+        try original.completeIngest(results: verifiedRows(destinationNames: ["Primary", "Secondary"]))
+        var job = try #require(original.activeJob)
+        var card = try #require(job.cardIngests.first)
+        var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(card)) as? [String: Any])
+        legacy.removeValue(forKey: "historySettled")
+        let oldCard = try JSONDecoder().decode(CardIngest.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(oldCard.historySettled == nil)
+        #expect(PhotographerCardRowPresentation.make(card: oldCard, verifiedDestinationCount: 2).statusTitle == "Locally Safe")
+        card.historySettled = false
+        job.cardIngests[0] = card
+        try store.save(job)
+        let restored = makeViewModel(store: store)
+        restored.recoverIncompleteTransfers([], historyAvailable: true)
+        #expect(restored.activeJob?.cardIngests.first?.localState == .issues)
+    }
+
+    @Test func recoveryCommitsCompletedHistoryForAnUnsettledCard() throws {
+        let store = InMemoryPhotographerJobStore()
+        let original = preparedViewModel(store: store)
+        _ = original.beginIngest(destinationCount: 2)
+        let job = try #require(original.activeJob)
+        let card = try #require(job.cardIngests.first)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-recovery-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let journal = LocalTransferJournal(fileURL: root.appendingPathComponent("journal.json"))
+        try journal.enqueue(sourceURL: root, destinationURLs: [root, root], verificationMode: .standard,
+                            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(),
+                            projectID: job.id, projectCardID: card.id)
+        var record = try #require(journal.records.first)
+        record.state = .completed
+        record.endedAt = now
+        record.results = verifiedRows(destinationNames: ["Primary", "Secondary"])
+        record.independentDestinationCount = 2
+        record.runDestinationURLs = [URL(fileURLWithPath: "/primary"), URL(fileURLWithPath: "/secondary")]
+        record.plannedFileCounts = [1, 1]
+        var prepared = card
+        prepared.localState = .locallySafe
+        prepared.locallySafeAt = now
+        prepared.verifiedDestinationCount = 2
+        prepared.provenance.confirmedFingerprint = "prepared-evidence"
+        record.projectCardSnapshot = try JSONEncoder().encode(prepared)
+        var unsafe = record
+        unsafe.state = .issues
+        let interrupted = PhotographerJobViewModel(store: store, now: { now },
+            workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography), recoveryRecords: [unsafe])
+        #expect(interrupted.activeJob?.cardIngests.first?.localState == .issues)
+        try store.save(job)
+        original.recoverIncompleteTransfers([record])
+        let result = try #require(original.activeJob?.cardIngests.first)
+        #expect(result.localState == .locallySafe)
+        #expect(result.locallySafeAt == now)
+        #expect(result.verifiedDestinationCount == 2)
+        #expect(result.provenance.confirmedFingerprint == "prepared-evidence")
+        #expect(store.storedJobs.first?.cardIngests.first == result)
+        try store.save(job)
+        let reopened = PhotographerJobViewModel(store: store, now: { now },
+            workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography), recoveryRecords: [record])
+        #expect(reopened.activeJob?.cardIngests.first == result)
+        #expect(store.storedJobs.first?.cardIngests.first == result)
+    }
+
+    @Test func recoveryDowngradesSafeCardWhenItsLatestTransferDidNotComplete() throws {
+        let store = InMemoryPhotographerJobStore()
+        let original = preparedViewModel(store: store)
+        _ = original.beginIngest(destinationCount: 2)
+        try original.completeIngest(results: verifiedRows(destinationNames: ["Primary", "Secondary"]))
+        let job = try #require(original.activeJob)
+        let card = try #require(job.cardIngests.first)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("project-recovery-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let journal = LocalTransferJournal(fileURL: root.appendingPathComponent("journal.json"))
+        try journal.enqueue(sourceURL: root, destinationURLs: [root], verificationMode: .standard,
+                            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(),
+                            projectID: job.id, projectCardID: card.id)
+        var record = try #require(journal.records.first)
+        let recovered = makeViewModel(store: store)
+        #expect(recovered.activeJob?.cardIngests.first?.localState == .locallySafe)
+        record.state = .interrupted
+        recovered.recoverIncompleteTransfers([record])
+        let result = try #require(recovered.activeJob?.cardIngests.first)
+        #expect(result.localState == .issues)
+        #expect(result.locallySafeAt == nil)
+        #expect(result.provenance.confirmedFingerprint == nil)
+        #expect(result.verifiedDestinationCount == 0)
+        #expect(store.storedJobs.first?.cardIngests.first == result)
+    }
+
     @Test func loadingInterruptedCardDurablyDowngradesItAndClearsSafetyEvidence() throws {
         let store = InMemoryPhotographerJobStore()
         let original = preparedViewModel(store: store)
@@ -887,7 +1096,7 @@ struct PhotographerJobViewModelTests {
 
     @Test func staleAsyncSetupCompletionAfterSourceChangeIsIgnored() async throws {
         let gate = AsyncSetupGate()
-        let viewModel = PhotographerJobViewModel(store: InMemoryPhotographerJobStore(), now: { self.now }, entryEnumerator: { url in
+        let viewModel = PhotographerJobViewModel(store: InMemoryPhotographerJobStore(), now: { self.now }, entryEnumerator: { url, _ in
             gate.wait()
             return [FileEntry(url: url.appendingPathComponent("A.ARW"), relativePath: "A.ARW", size: 100)]
         }, workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography))
@@ -905,9 +1114,9 @@ struct PhotographerJobViewModelTests {
 
     @Test func asyncSetupDoesNotBlockMainActorAndCancellationClearsPreparingState() async {
         let gate = AsyncSetupGate()
-        let viewModel = PhotographerJobViewModel(store: InMemoryPhotographerJobStore(), entryEnumerator: { url in
+        let viewModel = PhotographerJobViewModel(store: InMemoryPhotographerJobStore(), entryEnumerator: { url, check in
             gate.wait()
-            try Task.checkCancellation()
+            try check()
             return [FileEntry(url: url, relativePath: "A.ARW", size: 100)]
         }, workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography))
 
@@ -927,9 +1136,9 @@ struct PhotographerJobViewModelTests {
 
     @Test func userCancellationStopsPreparingDraftWithoutCreatingACard() async {
         let gate = AsyncSetupGate()
-        let viewModel = PhotographerJobViewModel(store: InMemoryPhotographerJobStore(), entryEnumerator: { url in
+        let viewModel = PhotographerJobViewModel(store: InMemoryPhotographerJobStore(), entryEnumerator: { url, check in
             gate.wait()
-            try Task.checkCancellation()
+            try check()
             return [FileEntry(url: url, relativePath: "A.ARW", size: 100)]
         }, workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography))
 
@@ -1390,6 +1599,13 @@ final class InMemoryPhotographerJobStore: PhotographerJobStore {
     }
 
     func presets() throws -> [PhotographerPreset] { storedPresets }
+
+    func addPresetsAtomically(_ additions: [PhotographerPreset]) throws {
+        if let errorOnSave { throw errorOnSave }
+        let ids = storedPresets.map(\.id) + additions.map(\.id)
+        guard Set(ids).count == ids.count else { throw PortableRecipeImportError.duplicateID }
+        storedPresets.append(contentsOf: additions)
+    }
 
     func save(_ preset: PhotographerPreset) throws {
         if let index = storedPresets.firstIndex(where: { $0.id == preset.id }) {

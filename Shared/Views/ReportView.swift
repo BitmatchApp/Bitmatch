@@ -42,7 +42,7 @@ struct ReportView: View {
     }
 
     private var reportStatistics: ReportResultStatistics {
-        ReportResultStatistics(rows: rows)
+        ReportResultStatistics(rows: rows.filter { !s.excludedFromFileCounts.contains($0.id) })
     }
     
     private var filesPerSecond: Double {
@@ -93,7 +93,22 @@ struct ReportView: View {
     }
 
     private var reportIssueRows: [ResultRow] {
-        rows.filter { !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble }
+        // The saved proof, not a row's status alone, makes a skip neutral.
+        rows.filter {
+            !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble
+                && !($0.isSkippedFinderMetadata && s.finderSkipsProven)
+        }
+    }
+
+    private var sourceIssueWarnings: [String] {
+        var warnings: [String] = []
+        if reportIssueRows.contains(where: { $0.failureReason == ResultFailureReason.sourceUnstable.rawValue }) {
+            warnings.append("The card changed or could not be read consistently. Keep the card.")
+        }
+        if reportIssueRows.contains(where: { $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue }) {
+            warnings.append("The card could not be read. Keep the card.")
+        }
+        return warnings
     }
 
     private var excludedResultCount: Int {
@@ -105,16 +120,31 @@ struct ReportView: View {
     }
 
     private var reportUnsafeReason: String {
-        let selected = rows.filter { ResultOutcome(statusText: $0.status) != .excludedAppleDouble }
-        if s.safetyState == .needsAttention, s.photographyJob == nil,
-           excludedResultCount > 0, reportIssueRows.isEmpty, !selected.isEmpty,
-           selected.allSatisfy(TransferOutcomePresentation.isVerified) {
-            if selectedQuickMode {
-                return "Quick mode did not verify file contents. AppleDouble metadata was intentionally excluded; the whole card was not backed up."
-            }
-            return "Recorded selected results are marked verified, but complete handoff evidence was not established. Review the report details before erasing the card."
+        Self.excludedSelectionReason(
+            safetyState: s.safetyState, hasPhotographyJob: s.photographyJob != nil, rows: rows,
+            reportIssueRows: reportIssueRows, selectedQuickMode: selectedQuickMode,
+            selectedFilesVerified: selectedFilesVerified
+        ) ?? Self.unsafeReportReason(safetyState: s.safetyState, photographyJob: s.photographyJob)
+    }
+
+    /// The reason for a run whose selected files verified while AppleDouble
+    /// files were excluded, or nil to use the general reason. Skipped Finder
+    /// view files are left out of "selected" only when this report's proof
+    /// (`selectedFilesVerified`) covers them; unproven, they are not verified.
+    static func excludedSelectionReason(
+        safetyState: CardSafetyState, hasPhotographyJob: Bool, rows: [ResultRow],
+        reportIssueRows: [ResultRow], selectedQuickMode: Bool, selectedFilesVerified: Bool
+    ) -> String? {
+        let selected = rows.filter { !$0.isOmittedBySelection }
+        let excludedCount = rows.filter { ResultOutcome(statusText: $0.status) == .excludedAppleDouble }.count
+        guard safetyState == .needsAttention, !hasPhotographyJob,
+              excludedCount > 0, reportIssueRows.isEmpty, !selected.isEmpty,
+              selected.allSatisfy(TransferOutcomePresentation.isVerified),
+              selectedFilesVerified || !rows.contains(where: \.isSkippedFinderMetadata) else { return nil }
+        if selectedQuickMode {
+            return "Quick mode did not verify file contents. AppleDouble metadata was intentionally excluded; the whole card was not backed up."
         }
-        return Self.unsafeReportReason(safetyState: s.safetyState, photographyJob: s.photographyJob)
+        return "Recorded selected results are marked verified, but complete handoff evidence was not established. Review the report details before erasing the card."
     }
 
     private var isFullyVerified: Bool { s.safetyState == .safeToErase }
@@ -297,6 +327,10 @@ struct ReportView: View {
         let issueCount = self.issueCount
         if issueCount > 0 {
             append { _ in Text("Issues Detail (\(issueCount))").font(.system(size: 14, weight: .semibold)) }
+            for warning in sourceIssueWarnings {
+                append { _ in Text(warning)
+                    .font(.system(size: 10)) }
+            }
             for group in ResultPresentation.issueGroups(reportIssueRows) {
                 let groupStatus = group.status
                 let groupCount = group.rows.count
@@ -568,6 +602,12 @@ struct ReportView: View {
                     Text("\(excludedResultCount) intentionally excluded \(excludedResultCount == 1 ? "result" : "results")").font(.system(size: 10))
                 }
             }
+            if let skipLine = TransferCompletion.finderMetadataSkipSummary(results: rows, skipsProven: s.finderSkipsProven) {
+                Text("\(skipLine).").font(.system(size: 9)).foregroundColor(.secondary)
+            }
+            if let setting = s.verificationScope?.finderViewFilesSettingLine {
+                Text(setting).font(.system(size: 9)).foregroundColor(.secondary)
+            }
             if let note = s.verificationScopeNote {
                 Text(note).font(.system(size: 9)).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -621,7 +661,7 @@ struct ReportView: View {
                         .font(.system(size: 11, weight: .medium))
                     
                     Text("Workers:").foregroundColor(.secondary).font(.system(size: 11))
-                    Text(s.workers.map { "\($0) parallel" } ?? "—")
+                    Text(s.workersDescription ?? "—")
                         .font(.system(size: 11, weight: .medium))
                 }
 
@@ -770,7 +810,7 @@ struct ReportView: View {
                 }
                 GridRow {
                     environmentLabel("Verification", value: s.verificationMethod)
-                    environmentLabel("Workers", value: s.workers.map { "\($0) parallel" } ?? "—")
+                    environmentLabel("Workers", value: s.workersDescription ?? "—")
                 }
             }
         }
@@ -819,7 +859,7 @@ struct ReportView: View {
                 StatBox(title: "Verified", value: "\(verifiedFileCount)", color: isFullyVerified ? .green : .orange)
                 StatBox(title: "Issues", value: "\(issueCount)", color: issueCount > 0 ? .orange : .gray)
                 StatBox(title: "Success Rate",
-                       value: String(format: "%.1f%%", rows.isEmpty ? 100 : (Double(verifiedFileCount) / Double(rows.count) * 100)),
+                       value: String(format: "%.1f%%", reportStatistics.totalFiles == 0 ? 100 : (Double(verifiedFileCount) / Double(reportStatistics.totalFiles) * 100)),
                        color: isFullyVerified ? .green : .orange)
             }
         }
@@ -934,6 +974,9 @@ struct ReportView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Issues Detail (\(issueCount))")
                 .font(.system(size: 14, weight: .semibold))
+            ForEach(sourceIssueWarnings, id: \.self) { warning in
+                Text(warning).font(.system(size: 10))
+            }
             
             let groups = ResultPresentation.issueGroups(reportIssueRows)
             
@@ -989,6 +1032,9 @@ struct ReportView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+            }
+            if let detail = row.failureDetail {
+                Text(detail).font(.system(size: 8)).foregroundColor(.secondary)
             }
             if let checksum = row.checksum, !checksum.isEmpty {
                 Text("Checksum: \(checksum.prefix(16))…")

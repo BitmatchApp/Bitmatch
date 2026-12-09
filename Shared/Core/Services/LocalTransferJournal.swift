@@ -1,6 +1,11 @@
 import Foundation
 import Combine
 import BitMatchEngine
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 struct PersistedQueueSession: Codable, Equatable, Sendable {
     var recordIDs: [UUID]
@@ -18,19 +23,89 @@ struct PersistedQueueSession: Codable, Equatable, Sendable {
 final class LocalTransferJournal: ObservableObject {
     @Published private(set) var records: [LocalTransferRecord] = []
     @Published private(set) var persistenceError: String?
+    private struct ReportHandlingKey: Equatable {
+        let pending: [String]
+        let reports: [String]
+        let staging: [String]
+        let destinations: [String]
+        let publicationID: UUID?
+        let revision: UInt64?
+        let retryGeneration: UInt64
+    }
+    @Published private var reportHandlingEligibility: [UUID: TransferJournal.ReportHandlingEligibility] = [:]
+    private var reportHandlingKeys: [UUID: ReportHandlingKey] = [:]
+    private var reportHandlingRetryGeneration: [UUID: UInt64] = [:]
+    private var recordsGeneration: UInt64 = 0
+    private var reportHandlingTokens: [UUID: UUID] = [:]
+    func canMarkReportsHandled(id: UUID) -> Bool {
+        if case .eligible = reportHandlingEligibility[id] { return true }
+        return false
+    }
+    func reportHandlingAccessUnavailable(id: UUID) -> Bool {
+        if case .inaccessible = reportHandlingEligibility[id] { return true }
+        return false
+    }
+
+    private func updateReportHandlingEligibility(_ records: [LocalTransferRecord]) {
+        let pending = records.filter { !($0.pendingWithdrawalPaths ?? []).isEmpty }
+        let ids = Set(pending.map(\.id))
+        reportHandlingKeys = reportHandlingKeys.filter { ids.contains($0.key) }
+        reportHandlingTokens = reportHandlingTokens.filter { ids.contains($0.key) }
+        reportHandlingEligibility = reportHandlingEligibility.filter { ids.contains($0.key) }
+        for record in pending {
+            let key = ReportHandlingKey(pending: record.pendingWithdrawalPaths ?? [], reports: record.pendingReportPaths ?? [],
+                staging: record.reportStagingPaths ?? [],
+                destinations: (record.runDestinationURLs ?? record.destinations.map(\.url)).map(\.path) + record.destinations.map { $0.volumeID ?? "" },
+                publicationID: record.reportPublicationID, revision: record.revision,
+                retryGeneration: reportHandlingRetryGeneration[record.id, default: 0])
+            guard reportHandlingKeys[record.id] != key else { continue }
+            reportHandlingKeys[record.id] = key
+            reportHandlingEligibility.removeValue(forKey: record.id)
+            let token = UUID()
+            reportHandlingTokens[record.id] = token
+            let beforeCheck = beforeReportHandlingCheck
+            Task { [weak self] in
+                let allowed = await Task.detached(priority: .utility) {
+                    beforeCheck?()
+                    return TransferJournal.reportHandlingEligibility(record)
+                }.value
+                guard let self, self.reportHandlingTokens[record.id] == token else { return }
+                self.reportHandlingEligibility[record.id] = allowed
+            }
+        }
+    }
+
     private let store: TransferJournal
+    var historyAvailable: Bool { store.historyAvailable }
     let fileURL: URL
     let queueSessionFileURL: URL
     private let beforeMarkRunning: ((UUID) throws -> Void)?
     private let beforeCancel: ((UUID) throws -> Void)?
     private let beforeRecordPlan: ((UUID) throws -> Void)?
+    private let beforeRecordReportPaths: ((UUID) throws -> Void)?
     private let beforeFinish: ((UUID) throws -> Void)?
+    private let beforeInterrupt: ((UUID) throws -> Void)?
+    private let beforeWithdrawalRetry: ((UUID) -> Void)?
+    private let beforeWithdrawalIO: (@Sendable () -> Void)?
+    private let beforeReportHandlingCheck: (@Sendable () -> Void)?
+    private let beforeReportFactsPromotion: (@Sendable (UUID) throws -> Void)?
     /// Cache only derived finish fields, with a stable newest-first admission
     /// window. Older rows bypass it instead of evicting every other row on a
     /// large queue's next render.
     static let completedQueueRowLimit = 64
     private var completedQueueRows: [UUID: QueueSessionRow] = [:]
+    /// The lineage each cached row was built with: a later change to an
+    /// earlier attempt (pruned, retried) must rebuild the row.
+    private var completedQueueRowLineage: [UUID: SourceFaultLineage.Assessment] = [:]
+    private var interruptedOverrides: [UUID: LocalTransferRecord] = [:]
+    private var persistencePending: Set<UUID> = []
+    private var overrideRevisions: [UUID: UInt64] = [:]
     private var isRefreshingRecords = false
+    @Published private var withdrawalRetriesInFlight: Set<UUID> = []
+    private var withdrawalRetriesRequested: Set<UUID> = []
+    private var withdrawalViewLastAttempt: [UUID: Date] = [:]
+    private var mountObserver: AnyCancellable?
+    private var foregroundObserver: AnyCancellable?
     /// Counts expensive derivations, so performance tests need no timing limit.
     private(set) var completedQueueRowBuildCount = 0
     var completedQueueRowCacheCount: Int { completedQueueRows.count }
@@ -40,7 +115,15 @@ final class LocalTransferJournal: ObservableObject {
         beforeMarkRunning: ((UUID) throws -> Void)? = nil,
         beforeCancel: ((UUID) throws -> Void)? = nil,
         beforeRecordPlan: ((UUID) throws -> Void)? = nil,
-        beforeFinish: ((UUID) throws -> Void)? = nil
+        beforeRecordReportPaths: ((UUID) throws -> Void)? = nil,
+        beforeFinish: ((UUID) throws -> Void)? = nil,
+        beforeInterrupt: ((UUID) throws -> Void)? = nil,
+        beforeWithdrawalRetry: ((UUID) -> Void)? = nil,
+        beforeWithdrawalIO: (@Sendable () -> Void)? = nil,
+        beforeReportHandlingCheck: (@Sendable () -> Void)? = nil,
+        beforeReportFactsPromotion: (@Sendable (UUID) throws -> Void)? = nil,
+        afterJournalRename: (@Sendable () throws -> Void)? = nil,
+        beforeRecoveryPersist: (@Sendable () throws -> Void)? = nil
     ) {
         let selectedURL = fileURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("BitMatch/transfer-history.json")
@@ -50,9 +133,30 @@ final class LocalTransferJournal: ObservableObject {
         self.beforeMarkRunning = beforeMarkRunning
         self.beforeCancel = beforeCancel
         self.beforeRecordPlan = beforeRecordPlan
+        self.beforeRecordReportPaths = beforeRecordReportPaths
         self.beforeFinish = beforeFinish
-        store = TransferJournal(fileURL: selectedURL)
+        self.beforeInterrupt = beforeInterrupt
+        self.beforeWithdrawalRetry = beforeWithdrawalRetry
+        self.beforeWithdrawalIO = beforeWithdrawalIO
+        self.beforeReportHandlingCheck = beforeReportHandlingCheck
+        self.beforeReportFactsPromotion = beforeReportFactsPromotion
+        store = TransferJournal(fileURL: selectedURL, recoverReportsOnInit: false, afterJournalRename: afterJournalRename,
+                                beforeRecoveryPersist: beforeRecoveryPersist)
         refresh()
+        retryAllPendingReportWithdrawals()
+        #if os(macOS)
+        mountObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.retryAllPendingReportWithdrawals() }
+            }
+        #elseif os(iOS)
+        foregroundObserver = NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.applicationWillEnterForeground() }
+            }
+        #endif
     }
 
     func loadQueueSession() -> PersistedQueueSession? {
@@ -74,14 +178,37 @@ final class LocalTransferJournal: ObservableObject {
         try FileManager.default.removeItem(at: queueSessionFileURL)
     }
 
-    private func refresh() {
+    private func refresh(persistOverrides: Bool = true) {
+        if persistOverrides {
+            for id in persistencePending {
+                guard let record = interruptedOverrides[id] else { continue }
+                do {
+                    try store.persistInterruptedOverride(record, expectedRevision: overrideRevisions[id] ?? record.revision ?? 0)
+                    overrideRevisions.removeValue(forKey: id)
+                    interruptedOverrides.removeValue(forKey: id)
+                    persistencePending.remove(id)
+                } catch {
+                    if let stored = store.records.first(where: { $0.id == id }),
+                       stored.state == .interrupted, stored.summary == record.summary,
+                       stored.endedAt == record.endedAt {
+                        overrideRevisions[id] = stored.revision ?? 0
+                    }
+                    break
+                }
+            }
+        }
+        recordsGeneration &+= 1
         // All record mutation goes through this owner, including failed calls.
         // Invalidate without comparing/hashing potentially huge result arrays.
         completedQueueRows.removeAll(keepingCapacity: true)
+        completedQueueRowLineage.removeAll(keepingCapacity: true)
         isRefreshingRecords = true
         defer { isRefreshingRecords = false }
-        records = store.records
+        records = store.records.map { stored in
+            interruptedOverrides[stored.id] ?? stored
+        }
         persistenceError = store.persistenceError
+        updateReportHandlingEligibility(records)
     }
 
     func queuePresentation(
@@ -90,6 +217,8 @@ final class LocalTransferJournal: ObservableObject {
         progress: OperationProgress?,
         mountedSourceIDs: Set<UUID>,
         ejectedSourceIDs: Set<UUID> = [],
+        ejectingSourceIDs: Set<UUID> = [],
+        removedSourceIDs: Set<UUID> = [],
         pausedRecordID: UUID? = nil,
         now: Date = Date()
     ) -> QueueSessionPresentation {
@@ -103,9 +232,13 @@ final class LocalTransferJournal: ObservableObject {
             let admittedIDs = Set(admitted.map(\.id))
             for id in completedQueueRows.keys where !admittedIDs.contains(id) {
                 completedQueueRows.removeValue(forKey: id)
+                completedQueueRowLineage.removeValue(forKey: id)
             }
-            for record in admitted where completedQueueRows[record.id] == nil {
-                completedQueueRows[record.id] = QueueSessionPresentation.completedRow(for: record)
+            for record in admitted {
+                let lineage = SourceFaultLineage.assess(for: record, in: records)
+                if completedQueueRows[record.id] != nil, completedQueueRowLineage[record.id] == lineage { continue }
+                completedQueueRows[record.id] = QueueSessionPresentation.completedRow(for: record, in: records)
+                completedQueueRowLineage[record.id] = lineage
                 completedQueueRowBuildCount += 1
             }
         }
@@ -116,6 +249,8 @@ final class LocalTransferJournal: ObservableObject {
             progress: progress,
             mountedSourceIDs: mountedSourceIDs,
             ejectedSourceIDs: ejectedSourceIDs,
+            ejectingSourceIDs: ejectingSourceIDs,
+            removedSourceIDs: removedSourceIDs,
             pausedRecordID: pausedRecordID,
             now: now,
             completedRows: isRefreshingRecords ? [:] : completedQueueRows,
@@ -294,7 +429,12 @@ final class LocalTransferJournal: ObservableObject {
     /// Indexes into `[source] + destinations` whose stored access no longer
     /// resolves to the original folder (stale bookmark, unplugged drive).
     func staleResourceIndexes(id: UUID) throws -> [Int] {
-        try store.staleResourceIndexes(id: id)
+        let stale = try store.staleResourceIndexes(id: id)
+        if let record = records.first(where: { $0.id == id }),
+           record.destinations.indices.contains(where: { !stale.contains($0 + 1) }) {
+            retryPendingReportWithdrawals(id: id)
+        }
+        return stale
     }
 
     func staleResourceIndexes(id: UUID, using worker: DriveAccessWorker, jobKey: String) async throws -> [Int] {
@@ -305,18 +445,23 @@ final class LocalTransferJournal: ObservableObject {
         let expectedResources = [record.source] + record.destinations
         let mountKeys = Set(([record.source.url] + record.destinations.map(\.url))
             .map { DriveAccessWorker.mountKey(for: $0) })
-        return try await worker.perform(
+        let stale = try await worker.perform(
             mountKeys: mountKeys,
             jobKey: jobKey
         ) {
             try store.staleResourceIndexes(id: id, expectedResources: expectedResources)
         }
+        if record.destinations.indices.contains(where: { !stale.contains($0 + 1) }) {
+            retryPendingReportWithdrawals(id: id)
+        }
+        return stale
     }
 
     /// Refreshes one stored location after access expired; see `TransferJournal.reauthorize`.
     func reauthorize(id: UUID, resourceIndex: Int, newURL: URL) throws {
         defer { refresh() }
         try store.reauthorize(id: id, resourceIndex: resourceIndex, newURL: newURL)
+        if resourceIndex > 0 { retryPendingReportWithdrawals(id: id) }
     }
 
     /// Reconnects an original resource and durably stores its refreshed
@@ -347,15 +492,16 @@ final class LocalTransferJournal: ObservableObject {
             }
         }
         try await commitTask.value
+        if resourceIndex > 0 { retryPendingReportWithdrawals(id: id) }
     }
 
     func markRunning(id: UUID, independentDestinationCount: Int? = nil,
                      sourceURL: URL? = nil, destinationURLs: [URL]? = nil,
-                     sessionRecordIDs: Set<UUID> = []) throws {
+                     sessionRecordIDs: Set<UUID> = [], operationID: UUID? = nil) throws {
         defer { refresh() }
         try beforeMarkRunning?(id)
         try store.markRunning(id: id, independentDestinationCount: independentDestinationCount,
-                              sourceURL: sourceURL, destinationURLs: destinationURLs, sessionRecordIDs: sessionRecordIDs)
+                              sourceURL: sourceURL, destinationURLs: destinationURLs, sessionRecordIDs: sessionRecordIDs, operationID: operationID)
     }
 
     func recordPlan(id: UUID, fileCounts: [Int], selectedSourceBytes: Int64? = nil) throws {
@@ -364,9 +510,9 @@ final class LocalTransferJournal: ObservableObject {
         try store.recordPlan(id: id, fileCounts: fileCounts, selectedSourceBytes: selectedSourceBytes)
     }
 
-    func fail(id: UUID, summary: String) throws {
+    func fail(id: UUID, summary: String, reason: ResultFailureReason? = nil) throws {
         defer { refresh() }
-        try store.fail(id: id, summary: summary)
+        try store.fail(id: id, summary: summary, reason: reason)
     }
 
     func removeQueued(id: UUID) throws {
@@ -407,6 +553,231 @@ final class LocalTransferJournal: ObservableObject {
         try store.reorderQueued(idsInRunOrder: orderedIDs)
     }
 
+    func reportPathRecorder(id: UUID) -> @Sendable ([String]) throws -> Void {
+        let store = self.store
+        return { paths in try store.recordPendingReportPaths(id: id, paths: paths, publicationID: id) }
+    }
+
+    func intendedReportFactRecorder(id: UUID) -> @Sendable ([ReportFileFact]) throws -> Void {
+        let store = self.store
+        return { facts in try store.recordIntendedReportFacts(id: id, facts: facts, publicationID: id) }
+    }
+
+    func publishedReportPathRecorder(id: UUID) -> @Sendable ([String], [String]) throws -> Void {
+        let store = self.store
+        let beforePromotion = beforeReportFactsPromotion
+        return { paths, staging in
+            try beforePromotion?(id)
+            try store.promoteIntendedReportFacts(id: id, paths: paths, stagingPaths: staging)
+        }
+    }
+
+    enum ReportHandlingError: LocalizedError {
+        case retrying, changed, inaccessible
+        var errorDescription: String? {
+            switch self {
+            case .retrying: "Reports are being withdrawn automatically or the backup could not be checked. Try again when it is reachable."
+            case .changed: "The pending reports changed. Review the current list before confirming."
+            case .inaccessible: "BitMatch could not look at the backup; try again when it is reachable."
+            }
+        }
+    }
+
+    func markReportsHandled(id: UUID, displayedPaths: [String], displayedRevision: UInt64?) async throws {
+        guard let record = records.first(where: { $0.id == id }) else { throw LocalTransferJournalError.invalidState }
+        guard (record.pendingWithdrawalPaths ?? []) == displayedPaths, record.revision == displayedRevision else {
+            throw ReportHandlingError.changed
+        }
+        if withdrawalRetriesInFlight.contains(id) {
+            retryPendingReportWithdrawals(id: id)
+            throw ReportHandlingError.retrying
+        }
+        let generation = recordsGeneration
+        let retryGeneration = reportHandlingRetryGeneration[id, default: 0]
+        let beforeCheck = beforeReportHandlingCheck
+        let allowed = await Task.detached(priority: .utility) {
+            beforeCheck?()
+            return TransferJournal.reportHandlingEligibility(record)
+        }.value
+        guard let current = records.first(where: { $0.id == id }),
+              (current.pendingWithdrawalPaths ?? []) == displayedPaths, current.revision == displayedRevision else {
+            throw ReportHandlingError.changed
+        }
+        if case .inaccessible = allowed { throw ReportHandlingError.inaccessible }
+        guard case .eligible = allowed else {
+            retryPendingReportWithdrawals(id: id)
+            throw ReportHandlingError.retrying
+        }
+        guard generation == recordsGeneration,
+              retryGeneration == reportHandlingRetryGeneration[id, default: 0],
+              !withdrawalRetriesInFlight.contains(id),
+              (store.records.first(where: { $0.id == id })?.revision ?? 0) == (record.revision ?? 0) else {
+            retryPendingReportWithdrawals(id: id)
+            throw ReportHandlingError.retrying
+        }
+        do {
+            if let override = interruptedOverrides[id] {
+                let handled = TransferJournal.markingReportsHandled(override)
+                guard try store.persistInterruptedOverride(handled, expectedRevision: overrideRevisions[id] ?? override.revision ?? 0) else {
+                    throw LocalTransferJournalError.invalidState
+                }
+                interruptedOverrides.removeValue(forKey: id)
+                overrideRevisions.removeValue(forKey: id)
+                persistencePending.remove(id)
+            } else {
+                try store.markReportsHandled(id: id, expectedRevision: record.revision ?? 0)
+            }
+        } catch LocalTransferJournalError.invalidState {
+            refresh()
+            if let current = records.first(where: { $0.id == id }),
+               (current.pendingWithdrawalPaths ?? []) != displayedPaths || current.revision != displayedRevision {
+                throw ReportHandlingError.changed
+            }
+            retryPendingReportWithdrawals(id: id)
+            throw ReportHandlingError.retrying
+        } catch {
+            refresh()
+            throw error
+        }
+        refresh()
+    }
+
+    private func invalidateReportHandling(id: UUID) {
+        reportHandlingRetryGeneration[id, default: 0] &+= 1
+        reportHandlingKeys.removeValue(forKey: id)
+        reportHandlingTokens.removeValue(forKey: id)
+        reportHandlingEligibility.removeValue(forKey: id)
+    }
+
+    func recordPendingReportPaths(id: UUID, paths: [String], publicationID: UUID? = nil) throws {
+        defer { refresh() }
+        try beforeRecordReportPaths?(id)
+        try store.recordPendingReportPaths(id: id, paths: paths, publicationID: publicationID)
+    }
+
+    func historyAppeared() {
+        refresh()
+        for record in records where record.hasPendingReportRecovery {
+            retryPendingReportWithdrawalsFromView(id: record.id)
+        }
+    }
+
+    func applicationWillEnterForeground() { retryAllPendingReportWithdrawals() }
+
+    func retryAllPendingReportWithdrawals() {
+        if !persistencePending.isEmpty { refresh() }
+        for record in records where record.hasPendingReportRecovery {
+            retryPendingReportWithdrawals(id: record.id)
+        }
+    }
+
+    func retryPendingReportWithdrawals(id: UUID) {
+        invalidateReportHandling(id: id)
+        guard records.contains(where: { $0.id == id && $0.hasPendingReportRecovery }) else { return }
+        guard withdrawalRetriesInFlight.insert(id).inserted else {
+            withdrawalRetriesRequested.insert(id)
+            return
+        }
+        let store = self.store
+        guard let snapshot = records.first(where: { $0.id == id }) else {
+            withdrawalRetriesInFlight.remove(id)
+            return
+        }
+        let beforeIO = beforeWithdrawalIO
+        let previousError = persistenceError
+        beforeWithdrawalRetry?(id)
+        Task { [weak self] in
+            let recovered = await TransferJournal.recoverPendingWithdrawals(snapshot, beforeIO: beforeIO)
+            let changed = snapshot.pendingWithdrawalPaths != recovered.pendingWithdrawalPaths
+                || snapshot.reportStagingPaths != recovered.reportStagingPaths
+                || snapshot.cleanupOnlyStagingPaths != recovered.cleanupOnlyStagingPaths
+                || snapshot.withdrawalReason != recovered.withdrawalReason || snapshot.summary != recovered.summary
+            guard let self else { return }
+            if changed, let current = self.interruptedOverrides[id] ?? store.records.first(where: { $0.id == id }) {
+                let merged = TransferJournal.mergeWithdrawalRecovery(current: current, snapshot: snapshot, recovered: recovered)
+                do {
+                    if self.interruptedOverrides[id] != nil {
+                        try store.persistInterruptedOverride(merged, expectedRevision: self.overrideRevisions[id] ?? snapshot.revision ?? 0)
+                    } else {
+                        try store.applyWithdrawalRecovery(id: id, snapshot: snapshot, recovered: recovered)
+                    }
+                    self.interruptedOverrides.removeValue(forKey: id)
+                    self.overrideRevisions.removeValue(forKey: id)
+                    self.persistencePending.remove(id)
+                } catch {
+                    if merged.state == .interrupted {
+                        if self.overrideRevisions[id] == nil { self.overrideRevisions[id] = current.revision ?? 0 }
+                        if let stored = store.records.first(where: { $0.id == id }),
+                           stored.state == .interrupted, stored.summary == merged.summary, stored.endedAt == merged.endedAt {
+                            self.overrideRevisions[id] = stored.revision ?? 0
+                        }
+                        self.interruptedOverrides[id] = merged
+                        self.persistencePending.insert(id)
+                    }
+                }
+            }
+            self.withdrawalRetriesInFlight.remove(id)
+            self.invalidateReportHandling(id: id)
+            if changed {
+                self.refresh()
+            } else {
+                self.updateReportHandlingEligibility(self.records)
+                if previousError != store.persistenceError { self.persistenceError = store.persistenceError }
+            }
+            if self.withdrawalRetriesRequested.remove(id) != nil,
+               self.records.contains(where: { $0.id == id && $0.hasPendingReportRecovery }) {
+                self.retryPendingReportWithdrawals(id: id)
+            }
+        }
+    }
+
+    func retryPendingReportWithdrawalsFromView(id: UUID, now: Date = Date()) {
+        invalidateReportHandling(id: id)
+        guard records.contains(where: { $0.id == id && $0.hasPendingReportRecovery }) else { return }
+        if let last = withdrawalViewLastAttempt[id], now.timeIntervalSince(last) < 30 { updateReportHandlingEligibility(records); return }
+        withdrawalViewLastAttempt[id] = now
+        guard !withdrawalRetriesInFlight.contains(id) else { return }
+        retryPendingReportWithdrawals(id: id)
+    }
+
+    func withdrawalRetryIsInFlight(id: UUID) -> Bool { withdrawalRetriesInFlight.contains(id) }
+
+    func retainInterruptedOverride(id: UUID, summary: String, results: [ResultRow],
+                                   pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil,
+                                   removedStagingPaths: [String] = [],
+                                   pendingCancellation: Bool = false) {
+        guard var record = records.first(where: { $0.id == id }) else { return }
+        record.state = .interrupted
+        record.summary = summary
+        record.results = results
+        record.endedAt = Date()
+        record.expectedExclusionQueueQualification = nil
+        let remainingStaging = (record.reportStagingPaths ?? []).filter { !removedStagingPaths.contains($0) }
+        record.reportStagingPaths = remainingStaging.isEmpty ? nil : remainingStaging
+        record.reportStagingPath = remainingStaging.last
+        let pendingWithdrawalPaths = pendingWithdrawalPaths?.filter { !removedStagingPaths.contains($0) }
+        record.pendingWithdrawalPaths = pendingWithdrawalPaths
+        if let pendingWithdrawalPaths, !pendingWithdrawalPaths.isEmpty {
+            record.pendingReportPaths = Array(Set((record.pendingReportPaths ?? []) + pendingWithdrawalPaths)).sorted()
+            record.relativeReportPaths = nil
+        }
+        record.withdrawalReason = pendingWithdrawalReason
+        if overrideRevisions[id] == nil { overrideRevisions[id] = store.records.first(where: { $0.id == id })?.revision ?? 0 }
+        interruptedOverrides[id] = record
+        invalidateReportHandling(id: id)
+        persistencePending.insert(id)
+        refresh(persistOverrides: false)
+    }
+
+    /// Exit settlement must check the stored record, not a presentation override.
+    func storedRecord(id: UUID) -> LocalTransferRecord? {
+        store.records.first { $0.id == id }
+    }
+
+    var hasStoredRunningRecord: Bool {
+        store.records.contains { $0.state == .running }
+    }
+
     func finish(
         id: UUID,
         results: [ResultRow],
@@ -417,7 +788,11 @@ final class LocalTransferJournal: ObservableObject {
         copyDurationSeconds: TimeInterval? = nil,
         verifyDurationSeconds: TimeInterval? = nil,
         performanceTelemetry: TransferPerformanceTelemetry? = nil,
-        sourceFingerprint: String? = nil
+        sourceFingerprint: String? = nil,
+        skippedFinderMetadataPaths: [String]? = nil,
+        projectCardSnapshot: Data? = nil,
+        cleanupOnlyStagingPaths: [String] = [],
+        pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []
     ) throws {
         defer { refresh() }
         try beforeFinish?(id)
@@ -431,22 +806,32 @@ final class LocalTransferJournal: ObservableObject {
             copyDurationSeconds: copyDurationSeconds,
             verifyDurationSeconds: verifyDurationSeconds,
             performanceTelemetry: performanceTelemetry,
-            sourceFingerprint: sourceFingerprint
+            sourceFingerprint: sourceFingerprint,
+            skippedFinderMetadataPaths: skippedFinderMetadataPaths,
+            projectCardSnapshot: projectCardSnapshot,
+            cleanupOnlyStagingPaths: cleanupOnlyStagingPaths,
+            pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths
         )
+    }
+
+    func recordReportPublicationFailure(id: UUID, summary: String, pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []) throws {
+        defer { refresh() }
+        try store.recordReportPublicationFailure(id: id, summary: summary, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths)
     }
 
     func matchingVerifiedRecord(sourceFingerprint: String) -> LocalTransferRecord? {
         store.matchingVerifiedRecord(sourceFingerprint: sourceFingerprint)
     }
 
-    func interrupt(id: UUID, summary: String, results: [ResultRow]? = nil) throws {
+    func interrupt(id: UUID, summary: String, results: [ResultRow]? = nil, reason: ResultFailureReason? = nil, pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []) throws {
         defer { refresh() }
-        try store.interrupt(id: id, summary: summary, results: results)
+        try beforeInterrupt?(id)
+        try store.interrupt(id: id, summary: summary, results: results, reason: reason, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths)
     }
 
-    func cancel(id: UUID, summary: String = "Cancelled", results: [ResultRow]? = nil) throws {
+    func cancel(id: UUID, summary: String = "Cancelled", results: [ResultRow]? = nil, pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []) throws {
         defer { refresh() }
         try beforeCancel?(id)
-        try store.cancel(id: id, summary: summary, results: results)
+        try store.cancel(id: id, summary: summary, results: results, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths)
     }
 }

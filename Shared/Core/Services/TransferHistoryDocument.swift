@@ -13,10 +13,11 @@ struct TransferHistoryDocument: FileDocument {
     init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 
-    init(record: LocalTransferRecord, asCSV: Bool) throws {
-        let scope = VerificationScopeEvidence(selectedMode: record.verificationMode,
-            results: record.results, includeModePlan: record.plannedFileCounts != nil)
-        let savedVerdict = TransferLibraryPresentation.safetyState(for: record)
+    /// `history` is the whole journal: an exported verdict must see the
+    /// record's lineage, like every other surface.
+    init(record: LocalTransferRecord, history: [LocalTransferRecord], asCSV: Bool) throws {
+        let scope = VerificationScopeEvidence(record: record)
+        let savedVerdict = TransferLibraryPresentation.safetyState(for: record, in: history)
         if asCSV {
             func quote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
             let header = "source,destination,status,bytes,checksum,verification,transfer_state,transfer_summary,project,asc_mhl,client,reused,recorded_status,saved_verdict,saved_safe_to_erase\n"
@@ -36,7 +37,14 @@ struct TransferHistoryDocument: FileDocument {
                 return "'" + value
             }
             let telemetry = record.performanceTelemetry
-            let timingSummary = [
+            // Skipped Finder view files keep their own rows above; one summary
+            // line names them, never as an exclusion. Absent with no skips.
+            let skipSummary = TransferCompletion.finderMetadataSkipSummary(results: record.results, skipsProven: TransferJournal.finderMetadataSkipsProven(record)).map {
+                [pair("recordedSkippedFinderViewFiles", String(scope.recordedSkippedFinderMetadata)),
+                 pair("finderViewFiles", $0)]
+            } ?? []
+            let settingSummary = scope.finderViewFilesSettingLine.map { [pair("finderViewFilesSetting", $0)] } ?? []
+            let timingSummary = ([
                 "\n# Summary",
                 pair("retryOf", record.retryOf?.uuidString ?? ""),
                 pair("plannedFileCounts", record.plannedFileCounts?.map(String.init).joined(separator: ";") ?? ""),
@@ -47,7 +55,8 @@ struct TransferHistoryDocument: FileDocument {
                 pair("recordedSelectedSourceFiles", String(scope.recordedSelectedSourceFiles)),
                 pair("recordedSelectedBackupResults", String(scope.recordedSelectedResults)),
                 pair("recordedVerifiedBackupResults", String(scope.recordedVerifiedResults)),
-                pair("recordedExcludedSourceFiles", String(scope.recordedExcludedSourceFiles)),
+                pair("recordedExcludedSourceFiles", String(scope.recordedExcludedSourceFiles))]
+                + skipSummary + settingSummary + [
                 pair("evidenceScope", record.plannedFileCounts == nil
                     ? "Original selected-file plan was not saved; export describes recorded results only and cannot establish whole-card safety"
                     : "Saved results only; selected mode does not prove every check finished"),
@@ -62,9 +71,15 @@ struct TransferHistoryDocument: FileDocument {
                 pair("mhlBytes", telemetry?.mhlBytes.map { String($0) } ?? ""),
                 pair("destinationRereadsAvoided", telemetry.map { String($0.destinationRereadsAvoided) } ?? ""),
                 pair("sourceRereadsAvoided", telemetry.map { String($0.sourceRereadsAvoided) } ?? "")
-            ].joined(separator: "\n")
+            ]).joined(separator: "\n")
             data = Data((header + rows.joined(separator: "\n") + timingSummary + "\n").utf8)
         } else {
+            // Recorded bytes describe successful selected backup results, not
+            // the source sizes attached to failed rows.
+            let recordedBytes = TransferJournal.plannedRows(record).filter(\.isSuccessStatus).reduce(into: Int64(0)) { total, row in
+                let sum = total.addingReportingOverflow(max(0, row.size))
+                total = sum.overflow ? Int64.max : sum.partialValue
+            }
             // Do not export security-scoped bookmarks or credentials from the journal.
             struct Report: Encodable {
                 let id: UUID
@@ -76,9 +91,12 @@ struct TransferHistoryDocument: FileDocument {
                 let summary: String
                 let createdAt: Date
                 let verificationMode: VerificationMode
+                let totalBytesProcessed: Int64
                 let savedVerdict: String
                 let savedSafeToErase: Bool
                 let verificationScope: VerificationScopeEvidence
+                /// Proof-aware skipped-row summary, omitted with no skips.
+                let finderViewFiles: String?
                 let selectedFilePlanRecorded: Bool
                 let projectName: String
                 let clientName: String
@@ -93,11 +111,12 @@ struct TransferHistoryDocument: FileDocument {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            data = try encoder.encode(Report(id: record.id, retryOf: record.retryOf, plannedFileCounts: record.plannedFileCounts, source: record.source.url.path,
-                destinations: record.destinations.map { $0.url.path }, state: record.state, summary: record.summary,
-                createdAt: record.createdAt, verificationMode: record.verificationMode,
+            data = try encoder.encode(Report(id: record.id, retryOf: record.retryOf, plannedFileCounts: record.plannedFileCounts, source: (record.runSourceURL ?? record.source.url).path,
+                destinations: record.resultDestinationURLs.map(\.path), state: record.state, summary: record.summary,
+                createdAt: record.createdAt, verificationMode: record.verificationMode, totalBytesProcessed: recordedBytes,
                 savedVerdict: savedVerdict.title, savedSafeToErase: savedVerdict.isSafe,
-                verificationScope: scope, selectedFilePlanRecorded: record.plannedFileCounts != nil,
+                verificationScope: scope, finderViewFiles: TransferCompletion.finderMetadataSkipSummary(results: record.results, skipsProven: TransferJournal.finderMetadataSkipsProven(record)),
+                selectedFilePlanRecorded: record.plannedFileCounts != nil,
                 projectName: record.reportSettings.projectName, clientName: record.reportSettings.clientName,
                 operatorName: EvidenceWriter.normalizedNotes(record.reportSettings.operatorName),
                 notes: EvidenceWriter.normalizedNotes(record.reportSettings.notes),
@@ -123,6 +142,9 @@ private struct HistoryResult: Encodable {
     let destinationPath: String?
     let clipIntegrity: ClipIntegrityFinding?
     let wasReused: Bool?
+    let failureReason: String?
+    let failureDetail: String?
+    let recordedChecksumBeforeFailure: String?
 
     init(row: ResultRow, mode: VerificationMode) {
         id = row.id
@@ -135,5 +157,8 @@ private struct HistoryResult: Encodable {
         destinationPath = row.destinationPath
         clipIntegrity = row.clipIntegrity
         wasReused = row.wasReused ? true : nil
+        failureReason = row.failureReason
+        failureDetail = row.failureDetail
+        recordedChecksumBeforeFailure = row.recordedChecksumBeforeFailure
     }
 }

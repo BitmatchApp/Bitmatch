@@ -25,6 +25,8 @@ struct CompareScreen: View {
     @Binding var verificationMode: VerificationMode
     @Binding var advancedExpanded: Bool
     let actions: CompareActions
+    /// False where a bottom bar owns the Check button (the Mac).
+    var showsInlineAction = true
 
     @State private var width: CGFloat = 0
 
@@ -76,9 +78,6 @@ struct CompareScreen: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(ComparePresentation.title)
-                .font(.title2.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
             Text(ComparePresentation.nonDestructiveMessage)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -97,6 +96,7 @@ struct CompareScreen: View {
                 side: ComparePresentation.folderToCheckLabel,
                 role: "The copy you want to confirm",
                 detail: "The folder or drive to check",
+                chooseTitle: "Choose folder or drive to check…",
                 slot: presentation.left,
                 isEditable: presentation.allowsEditing,
                 isNextStep: presentation.nextStep == .chooseLeft,
@@ -114,8 +114,9 @@ struct CompareScreen: View {
             if showsAnotherFolder {
                 CompareFolderSlotView(
                     side: ComparePresentation.anotherFolderLabel,
-                    role: "Compared with the folder to check",
-                    detail: "The folder to compare against",
+                    role: "The original, or another copy.",
+                    detail: "A folder to compare against",
+                    chooseTitle: "Choose another folder…",
                     slot: presentation.right,
                     isEditable: presentation.allowsEditing,
                     isNextStep: presentation.nextStep == .chooseRight,
@@ -125,7 +126,7 @@ struct CompareScreen: View {
                 )
             }
         }
-        .padding(14)
+        .padding(Spacing.container)
         .background(SetupLocationsPanelBackground())
     }
 
@@ -144,18 +145,20 @@ struct CompareScreen: View {
                     )
                 }
 
-                VStack(alignment: .center, spacing: 8) {
-                    compareButton
-                    if let message = presentation.blockMessage {
-                        Label(message, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(ResultStatusTone.warning.color)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
+                if showsInlineAction {
+                    VStack(alignment: .center, spacing: 8) {
+                        compareButton
+                        if let message = presentation.blockMessage {
+                            Label(message, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(ResultStatusTone.warning.color)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    .frame(maxWidth: 380)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .frame(maxWidth: 380)
-                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
     }
@@ -224,9 +227,6 @@ struct CompareScreen: View {
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.regular)
-        // Grey while waiting on a step, like Copy's Start button: a button
-        // that cannot be pressed should not look pressable.
-        .tint(presentation.readiness.canStart ? Color.accentColor : Color.gray)
         .disabled(!presentation.readiness.canStart)
     }
 
@@ -241,7 +241,7 @@ struct CompareScreen: View {
             CompareProgressSection(progress: progress, cancel: actions.cancel)
         case .finished(let outcome):
             switch outcome {
-            case .match, .sizesMatchNotVerified, .differ:
+            case .match, .sizesMatchNotVerified, .differ, .nothingCompared:
                 if let stats = presentation.stats {
                     CompareResultsView(
                         stats: stats,
@@ -312,6 +312,7 @@ private struct CompareFolderSlotView: View {
     let side: String
     let role: String
     let detail: String
+    let chooseTitle: String
     let slot: CompareFolderSlot
     let isEditable: Bool
     let isNextStep: Bool
@@ -326,7 +327,7 @@ private struct CompareFolderSlotView: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(side)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.headline)
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
                 Text(role)
@@ -351,14 +352,14 @@ private struct CompareFolderSlotView: View {
     private var emptyBox: some View {
         SetupLocationPicker(
             symbol: "folder.badge.plus",
-            title: "Choose \(side.lowercased())…",
+            title: chooseTitle,
             detail: drop == nil ? "\(detail), from Files" : "\(detail), or drag it here",
             isTargeted: isTargeted,
             isHighlighted: isNextStep,
             isEnabled: isEditable,
             action: pick
         )
-        .accessibilityLabel("Choose \(side.lowercased())…")
+        .accessibilityLabel(chooseTitle)
     }
 
     private func chosenBox(name: String) -> some View {

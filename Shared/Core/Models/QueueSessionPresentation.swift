@@ -5,6 +5,15 @@ enum QueueRowAction: Equatable, Sendable {
     case eject
     case review
     case ejected
+    case ejecting
+    case removed
+}
+
+/// The running row's second and third lines (queue polish plan, task 8).
+struct RunningRowDetail: Equatable, Sendable {
+    let metaLine: String
+    let currentFile: String?
+    let timeAndRate: String?
 }
 
 struct QueueSessionRow: Identifiable, Equatable, Sendable {
@@ -22,6 +31,116 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     let verificationModeName: String
     /// Progress estimate only; nil for old or unmeasured queue records.
     var estimatedWorkBytes: Double? = nil
+    /// When the transfer settled; nil while it is waiting or running.
+    var endedAt: Date? = nil
+    /// Earlier attempts of the same card, oldest first. Their journal records stay.
+    private(set) var earlierAttemptIDs: [UUID] = []
+    /// Which stage a failed transfer stopped in; nil unless `safetyState == .failed`.
+    var failureStage: FailureStage? = nil
+
+    enum FailureStage: Equatable, Sendable { case copy, verify }
+
+    /// Queue wording: says what to do with the card. History keeps `safetyState.title`.
+    var queueLabel: String {
+        if selectedFilesVerified { return "Selected files verified" }
+        switch safetyState {
+        case .waiting: return "Queued"
+        case .preparing, .copying, .finishing: return "Copying"
+        case .verifying: return "Verifying"
+        case .safeToErase: return "Safe to erase"
+        case .copiedNotVerified: return "Copied, not verified"
+        case .needsAttention, .interrupted: return "Keep the card"
+        case .failed: return failureStage == .verify ? "Didn't verify" : "Didn't copy"
+        }
+    }
+
+    var queueSymbol: String {
+        if selectedFilesVerified { return "checkmark.circle" }
+        return switch safetyState {
+        case .waiting: "clock"
+        case .preparing, .copying, .verifying, .finishing: "arrow.triangle.2.circlepath"
+        case .safeToErase: "checkmark.circle.fill"
+        case .copiedNotVerified: "circle.lefthalf.filled"
+        case .needsAttention, .interrupted: "exclamationmark.triangle.fill"
+        case .failed: "xmark.octagon.fill"
+        }
+    }
+
+    /// `<state word> <time> · <reason or backups> · <size>`; empty segments are dropped.
+    /// Running states keep the one-line status until the running row is reworked.
+    func metaLine(now: Date = Date(), calendar: Calendar = .current) -> String {
+        if isRunning { return oneLineStatus(timeRemaining: nil) }
+        let word: String
+        var needsReason = false
+        switch selectedFilesVerified ? CardSafetyState.safeToErase : safetyState {
+        case .safeToErase: word = "Verified"
+        case .copiedNotVerified: word = "Copied"
+        case .needsAttention, .interrupted: word = "Paused"; needsReason = true
+        case .failed: word = "Stopped"; needsReason = true
+        default: word = "Queued"
+        }
+        var lead = word
+        if safetyState != .waiting, let endedAt {
+            lead += " " + Self.timeText(endedAt, calendar: calendar)
+        }
+        let middle = needsReason
+            ? cause.map(QueueSessionPresentation.plainCause) ?? ""
+            : destinationNames.joined(separator: ", ")
+        let size = evidence.flatMap { text -> String? in
+            guard let range = text.range(of: " · ") else { return nil }
+            return String(text[range.upperBound...])
+        } ?? ""
+        return [lead, middle, size].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private static let timeFormatters = TimeFormatterCache()
+
+    private static func timeText(_ date: Date, calendar: Calendar) -> String {
+        timeFormatters.string(from: date, calendar: calendar)
+    }
+
+    /// Phase, backup index, file and pace for the one running row; nil otherwise.
+    /// `rate` is the averaged copy rate the expanded screen shows
+    /// (`TransferProgressPresentation.speed`); the raw sample is never used.
+    func runningDetail(
+        progress: OperationProgress?, timeRemaining: String?, rate: String? = nil
+    ) -> RunningRowDetail? {
+        guard isRunning else { return nil }
+        let size = progress?.totalBytes.map(ByteCountPresentation.fileSize)
+            ?? evidence.flatMap { text in text.range(of: " · ").map { String(text[$0.upperBound...]) } }
+        func joined(_ parts: [String?]) -> String { parts.compactMap { $0 }.joined(separator: " · ") }
+        let meta: String
+        switch safetyState {
+        case .copying:
+            meta = joined(["Copying to " + destinationNames.joined(separator: ", "), size])
+        case .verifying:
+            let fractions = progress?.perDestinationProgress ?? []
+            let index = fractions.firstIndex(where: { $0 < 1 }) ?? max(0, destinationNames.count - 1)
+            let name = destinationNames.indices.contains(index) ? destinationNames[index] : nil
+            let count = destinationNames.count
+            meta = joined([
+                name.map { "Verifying \($0)" } ?? "Verifying",
+                count > 1 ? "\(index + 1) of \(count) backups" : nil,
+                size
+            ])
+        case .finishing:
+            meta = joined(["Finishing", size])
+        default:
+            meta = "Preparing"
+        }
+        let file = progress?.currentFile
+            .map { ($0 as NSString).lastPathComponent }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let rate = rate == TransferProgressPresentation.estimating ? nil : rate
+        let timeAndRate: String?
+        if timeRemaining == TransferProgressPresentation.estimatingTimeLeft {
+            timeAndRate = "Estimating…"
+        } else {
+            let parts = [timeRemaining.map { "About \($0)" }, rate].compactMap { $0 }
+            timeAndRate = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+        return RunningRowDetail(metaLine: meta, currentFile: file, timeAndRate: timeAndRate)
+    }
 
     var isEditable: Bool { safetyState == .waiting }
     var isRunning: Bool { safetyState.isActiveQueueState }
@@ -72,12 +191,22 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         return "\(waitingText) · Waiting"
     }
 
+    fileprivate func withEarlierAttempts(_ ids: [UUID]) -> Self {
+        var row = self
+        row.earlierAttemptIDs = ids
+        return row
+    }
+
     /// A cached finish describes evidence, never whether the card is still
     /// connected. Reapply that live capability on every presentation.
-    fileprivate func showingSource(isMounted: Bool, isEjected: Bool) -> Self {
+    fileprivate func showingSource(
+        isMounted: Bool, isEjected: Bool, isEjecting: Bool = false, isRemoved: Bool = false
+    ) -> Self {
         var row = self
         if selectedFilesVerified { row.action = nil; return row }
-        if isEjected && safetyState.canEject { row.action = .ejected }
+        if isRemoved && isEjected && safetyState.canEject { row.action = .removed }
+        else if isEjecting && safetyState.canEject { row.action = .ejecting }
+        else if isEjected && safetyState.canEject { row.action = .ejected }
         else if safetyState.canEject && isMounted { row.action = .eject }
         else if safetyState == .copiedNotVerified || safetyState == .needsAttention
             || safetyState == .failed || safetyState == .interrupted { row.action = .review }
@@ -109,15 +238,27 @@ struct QueueTally: Equatable, Sendable {
     var interrupted = 0
     var notStarted = 0
 
+    /// Header words match the row labels; zero counts are omitted.
+    var queueHeaderText: String {
+        var parts: [String] = []
+        append(safeToErase, singular: "safe to erase", plural: "safe to erase", to: &parts)
+        append(selectedFilesVerified, singular: "selected files verified", plural: "selected files verified", to: &parts)
+        append(needsAttention + interrupted, singular: "keep the card", plural: "keep the card", to: &parts)
+        append(failed, singular: "didn't verify", plural: "didn't verify", to: &parts)
+        append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
+        append(notStarted, singular: "queued", plural: "queued", to: &parts)
+        return parts.joined(separator: " · ")
+    }
+
     var text: String {
         var parts: [String] = []
         append(safeToErase, singular: "safe to erase", plural: "safe to erase", to: &parts)
         append(selectedFilesVerified, singular: "selected transfer verified", plural: "selected transfers verified", to: &parts)
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
-        append(needsAttention, singular: "needs attention", plural: "need attention", to: &parts)
-        append(failed, singular: "failed", plural: "failed", to: &parts)
+        append(needsAttention, singular: "keep the card", plural: "keep the card", to: &parts)
+        append(failed, singular: "didn't verify", plural: "didn't verify", to: &parts)
         append(interrupted, singular: "interrupted", plural: "interrupted", to: &parts)
-        append(notStarted, singular: "not started", plural: "not started", to: &parts)
+        append(notStarted, singular: "queued", plural: "queued", to: &parts)
         return parts.joined(separator: " · ")
     }
 
@@ -139,6 +280,22 @@ struct QueueSessionPresentation: Equatable, Sendable {
     let pausedCardID: UUID?
     let pausedTitle: String?
     let pausedCause: String?
+    /// One line for the amber strip; the actions live on the paused row.
+    var pausedStripText: String? = nil
+
+    struct RemoveConfirmation: Equatable {
+        let title: String
+        let message: String
+    }
+
+    /// nil when the card is safe to erase, so removing it needs no question.
+    static func removeConfirmation(for row: QueueSessionRow) -> RemoveConfirmation? {
+        guard !row.safetyState.isSafe else { return nil }
+        return RemoveConfirmation(
+            title: "Remove \(row.cardName) from the queue?",
+            message: "It isn't safe to erase yet. Files already copied stay on the backups."
+        )
+    }
 
     var isMultiCard: Bool { rows.count >= 2 }
     var hasStarted: Bool { rows.contains { $0.safetyState != .waiting } }
@@ -154,6 +311,8 @@ struct QueueSessionPresentation: Equatable, Sendable {
         progress: OperationProgress?,
         mountedSourceIDs: Set<UUID>,
         ejectedSourceIDs: Set<UUID> = [],
+        ejectingSourceIDs: Set<UUID> = [],
+        removedSourceIDs: Set<UUID> = [],
         pausedRecordID: UUID? = nil,
         now: Date = Date(),
         /// Terminal rows derived from this exact journal snapshot. The journal
@@ -172,12 +331,29 @@ struct QueueSessionPresentation: Equatable, Sendable {
             session = records.reversed().filter { sessionIDs.contains($0.id) }
         }
         let runningID = session.first(where: { $0.state == .running })?.id
-        let rows = session.map { record in
+        // One row per card: a later attempt replaces an earlier one that ended
+        // without a clean finish, in the earlier attempt's place. Queued and
+        // running records are never collapsed. Journal records are untouched.
+        var attempts: [(record: LocalTransferRecord, earlier: [UUID])] = []
+        var lastAttempt: [String: Int] = [:]
+        for record in session {
+            let key = attemptKey(for: record)
+            if let index = lastAttempt[key], collapsesIntoLaterAttempt(attempts[index].record, in: records) {
+                attempts[index] = (record, attempts[index].earlier + [attempts[index].record.id])
+            } else {
+                attempts.append((record, []))
+                lastAttempt[key] = attempts.count - 1
+            }
+        }
+        let rows = attempts.map { attempt -> QueueSessionRow in
+            let record = attempt.record
             if record.state != .queued, record.state != .running,
                let completed = completedRows[record.id] {
-                return completed.showingSource(
+                return completed.withEarlierAttempts(attempt.earlier).showingSource(
                     isMounted: mountedSourceIDs.contains(record.id),
-                    isEjected: ejectedSourceIDs.contains(record.id)
+                    isEjected: ejectedSourceIDs.contains(record.id),
+                    isEjecting: ejectingSourceIDs.contains(record.id),
+                    isRemoved: removedSourceIDs.contains(record.id)
                 )
             }
             if record.state != .queued, record.state != .running {
@@ -185,9 +361,14 @@ struct QueueSessionPresentation: Equatable, Sendable {
             }
             return makeRow(
                 record: record,
+                history: records,
                 progress: record.id == runningID ? progress : nil,
                 isMounted: mountedSourceIDs.contains(record.id),
-                isEjected: ejectedSourceIDs.contains(record.id)
+                isEjected: ejectedSourceIDs.contains(record.id),
+                isEjecting: ejectingSourceIDs.contains(record.id),
+                isRemoved: removedSourceIDs.contains(record.id),
+                isPausedOnProblem: pausedRecordID == record.id,
+                earlierAttemptIDs: attempt.earlier
             )
         }
         var tally = QueueTally()
@@ -240,7 +421,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
             headerDetail: detail,
             summaryTitle: summaryTitle,
             copySummary: ([firstLine] + rows.map(\.copySummary)).joined(separator: "\n"),
-            ejectableCardIDs: rows.filter { $0.safetyState.canEject && mountedSourceIDs.contains($0.id) && !ejectedSourceIDs.contains($0.id) }.map(\.id),
+            ejectableCardIDs: rows.filter { $0.safetyState.canEject && mountedSourceIDs.contains($0.id) && !ejectedSourceIDs.contains($0.id) && !ejectingSourceIDs.contains($0.id) }.map(\.id),
             showsExportReport: session.contains {
                 $0.reportSettings.makeReport && $0.state != .queued && $0.state != .running
                     && !$0.summary.localizedCaseInsensitiveContains("report could not be saved")
@@ -255,25 +436,61 @@ struct QueueSessionPresentation: Equatable, Sendable {
                 }
                 return "Queue paused — \(row.cardName) \(state)"
             },
-            pausedCause: paused?.cause.map(deduplicatedCause)
+            pausedCause: paused?.cause.map(deduplicatedCause),
+            pausedStripText: paused.map { "Paused at \($0.cardName). Keep that card until you review it." }
         )
+    }
+
+    /// The card a record belongs to: its volume and folder identity when known,
+    /// else its source path. A volume ID alone would merge two folders of one disk.
+    /// A record with a device-free file identifier keys on it plus the folder's
+    /// birth time (full precision, so a reused identifier on a folder born in
+    /// the same second never merges two cards), which is why repeated attempts
+    /// at one card survive a remount as one row. Older records keep the
+    /// device-bearing form; the two forms can never alias.
+    static func attemptKey(for record: LocalTransferRecord) -> String {
+        guard let volumeID = record.source.volumeID else { return record.source.url.path }
+        if let fileID = record.source.fileID, let born = record.source.creationDate {
+            return "\(volumeID)/file:\(fileID)/\(born.timeIntervalSinceReferenceDate)"
+        }
+        guard let resourceID = record.source.resourceID else { return record.source.url.path }
+        return "\(volumeID)/\(resourceID)"
+    }
+
+    /// Judged by what the user sees, not the journal state: a completed run
+    /// that still needs attention is as unsettled as a failed one.
+    private static func collapsesIntoLaterAttempt(_ record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Bool {
+        guard record.state != .queued, record.state != .running else { return false }
+        switch TransferLibraryPresentation.safetyState(for: record, in: records) {
+        case .needsAttention, .failed, .interrupted, .copiedNotVerified: return true
+        default: return false
+        }
     }
 
     /// The cached value contains only presentation fields, not the source
     /// record or its potentially large result array.
-    static func completedRow(for record: LocalTransferRecord) -> QueueSessionRow? {
+    static func completedRow(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> QueueSessionRow? {
         guard record.state != .queued, record.state != .running else { return nil }
-        return makeRow(record: record, progress: nil, isMounted: false, isEjected: false)
+        return makeRow(record: record, history: records, progress: nil, isMounted: false, isEjected: false)
     }
 
     private static func makeRow(
         record: LocalTransferRecord,
+        history: [LocalTransferRecord],
         progress: OperationProgress?,
         isMounted: Bool,
-        isEjected: Bool
+        isEjected: Bool,
+        isEjecting: Bool = false,
+        isRemoved: Bool = false,
+        isPausedOnProblem: Bool = false,
+        earlierAttemptIDs: [UUID] = []
     ) -> QueueSessionRow {
         let state: CardSafetyState
-        if record.state == .running {
+        if record.state == .running && isPausedOnProblem {
+            // The queue paused on this card but the journal has not settled it yet.
+            // It needs the user, so it is not a running card.
+            state = .needsAttention
+        } else if record.state == .running {
             // A completed file-work stage is not a finished transfer. MHL,
             // report writing and journal settlement can still fail or stop.
             let activeFraction = progress.map {
@@ -287,12 +504,13 @@ struct QueueSessionPresentation: Equatable, Sendable {
             default: state = .preparing
             }
         } else {
-            state = TransferLibraryPresentation.safetyState(for: record)
+            state = TransferLibraryPresentation.safetyState(for: record, in: history)
         }
-        let qualifiedSelection = TransferOutcomePresentation.hasVerifiedSelectedFiles(record)
-        let countedRows = qualifiedSelection ? record.results.filter {
-            ResultOutcome(statusText: $0.status) != .excludedAppleDouble
-        } : record.results
+        let qualifiedSelection = TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history)
+        // Skipped Finder view files were never copied, so they are not counted.
+        let countedRows = qualifiedSelection
+            ? record.results.filter { !$0.isOmittedBySelection }
+            : record.results.filter { !$0.isSkippedFinderMetadata }
         let paths = Dictionary(grouping: countedRows, by: \.path)
         let recordedBytes = paths.values.compactMap { $0.first }.reduce(into: Int64(0)) { $0 += max(0, $1.size) }
         let count = paths.isEmpty ? max(0, progress?.totalFiles ?? 0) : paths.count
@@ -307,9 +525,9 @@ struct QueueSessionPresentation: Equatable, Sendable {
         } else {
             evidence = nil
         }
-        let destinationNames = record.destinations.map { TransferOutcomePresentation.destinationDriveName($0.url) }
-        let cause = qualifiedSelection ? nil : cause(for: record, state: state)
-        let outcome = finishedOutcome(for: record, state: state)
+        let destinationNames = record.resultDestinationURLs.map { TransferOutcomePresentation.destinationDriveName($0) }
+        let cause = qualifiedSelection ? nil : cause(for: record, state: state, history: history)
+        let outcome = finishedOutcome(for: record, state: state, history: history)
         let allFilesReused = state == .safeToErase
             && !record.results.isEmpty
             && record.results.allSatisfy { $0.isVerifiedStatus && $0.wasReused }
@@ -319,7 +537,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
             evidence: evidence,
             destinations: destinationSummary(destinationNames),
             safetyState: state,
-            progressFraction: record.state == .running ? progress.map {
+            progressFraction: record.state == .running && !isPausedOnProblem ? progress.map {
                 min(max($0.overallProgress, 0), 0.99)
             } : nil,
             action: nil,
@@ -337,8 +555,15 @@ struct QueueSessionPresentation: Equatable, Sendable {
             outcome: outcome,
             destinationNames: destinationNames,
             verificationModeName: record.verificationMode.rawValue,
-            estimatedWorkBytes: estimatedWorkBytes(for: record)
-        ).showingSource(isMounted: isMounted, isEjected: isEjected)
+            estimatedWorkBytes: estimatedWorkBytes(for: record),
+            endedAt: record.endedAt,
+            earlierAttemptIDs: earlierAttemptIDs,
+            failureStage: state == .failed
+                ? (record.results.contains { ResultOutcome(statusText: $0.status) == .checksumMismatch } ? .verify : .copy)
+                : nil
+        ).showingSource(
+            isMounted: isMounted, isEjected: isEjected, isEjecting: isEjecting, isRemoved: isRemoved
+        )
     }
 
     static func estimatedWorkBytes(for record: LocalTransferRecord) -> Double? {
@@ -352,7 +577,8 @@ struct QueueSessionPresentation: Equatable, Sendable {
 
     private static func finishedOutcome(
         for record: LocalTransferRecord,
-        state: CardSafetyState
+        state: CardSafetyState,
+        history: [LocalTransferRecord]
     ) -> TransferOutcomePresentation? {
         guard record.state != .queued, record.state != .running else { return nil }
         let displayedReason = TransferOutcomePresentation.recordedCompletionReason(for: record)
@@ -371,14 +597,18 @@ struct QueueSessionPresentation: Equatable, Sendable {
         case .waiting, .preparing, .copying, .verifying, .finishing:
             return nil
         }
-        let uniqueFiles = Dictionary(grouping: record.results, by: \.path).values.compactMap(\.first)
+        // The banner counts what the mode checked; skipped Finder view files
+        // are named on their own (`TransferOutcomePresentation`).
+        let uniqueFiles = Dictionary(grouping: record.results.filter { !$0.isSkippedFinderMetadata }, by: \.path)
+            .values.compactMap(\.first)
         let sourceBytes = uniqueFiles.reduce(into: Int64(0)) { $0 += max(0, $1.size) }
-        let issueCount = record.results.filter { !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble }.count
+        let issueCount = record.results.filter { !$0.isSuccessStatus && !$0.isOmittedBySelection }.count
         let duration = record.startedAt.flatMap { started in record.endedAt.map { $0.timeIntervalSince(started) } }
+        let lineage = SourceFaultLineage.assess(for: record, in: history)
         return TransferOutcomePresentation.make(
             state: operationState,
             rows: record.results,
-            destinations: record.destinations.map(\.url),
+            destinations: record.resultDestinationURLs,
             hasErrors: issueCount > 0,
             hasCriticalErrors: state == .failed,
             errorCount: issueCount,
@@ -396,16 +626,34 @@ struct QueueSessionPresentation: Equatable, Sendable {
             sourceName: record.title,
             completionReason: displayedReason,
             independentDestinationCount: record.independentDestinationCount,
-            selectedFileVerificationQualified: TransferOutcomePresentation.hasVerifiedSelectedFiles(record)
+            selectedFileVerificationQualified: TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history),
+            priorSourceFault: !lineage.faults.isEmpty,
+            lineageIncomplete: lineage.preventsSafeToEraseClaim && lineage.faults.isEmpty
         )
     }
 
-    private static func cause(for record: LocalTransferRecord, state: CardSafetyState) -> String? {
+    private static func cause(for record: LocalTransferRecord, state: CardSafetyState, history: [LocalTransferRecord]) -> String? {
         guard state == .needsAttention || state == .failed || state == .interrupted else { return nil }
         if state == .needsAttention {
+            // Downgraded by an earlier attempt, not by this one's rows.
+            if TransferLibraryPresentation.safetyStateIgnoringLineage(for: record) == .safeToErase {
+                let assessment = SourceFaultLineage.assess(for: record, in: history)
+                if !assessment.faults.isEmpty {
+                    return "An earlier attempt could not read this card reliably · Keep the card"
+                }
+                if assessment.preventsSafeToEraseClaim {
+                    return "The record of earlier attempts is incomplete · Keep the card"
+                }
+            }
+            if record.results.contains(where: { !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceUnstable.rawValue }) {
+                return "The card changed or could not be read consistently · Review all backups"
+            }
+            if record.results.contains(where: { !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue }) {
+                return "The card could not be read · Review all backups"
+            }
             let issues = DestinationResultSummary.make(
                 rows: record.results,
-                destinations: record.destinations.map(\.url)
+                destinations: record.resultDestinationURLs
             ).filter { $0.issueCount > 0 }
             if issues.count == 1, let issue = issues.first {
                 let count = issue.issueCount
@@ -413,6 +661,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
                 let drive = TransferOutcomePresentation.destinationDriveName(
                     URL(fileURLWithPath: issue.id, isDirectory: true)
                 )
+                if let reason = issue.sharedFailureReason { return "\(reason.backupLead(drive)) · \(files)" }
                 return "\(files) on \(drive)"
             }
         }
@@ -430,6 +679,29 @@ struct QueueSessionPresentation: Equatable, Sendable {
             return names.count == 1 ? "1 destination on \(first)" : "\(names.count) destinations on \(first)"
         }
         return "\(names.count) destinations: \(names.joined(separator: ", "))"
+    }
+
+    /// Engine wording to plain language for the queue meta line; first clause only.
+    static func plainCause(_ cause: String) -> String {
+        var text = deduplicatedCause(cause)
+        let replacements = [
+            ("Original selected-file plan was not saved", "can't confirm every file was copied"),
+            ("selected-file plan was not saved", "can't confirm every file was copied"),
+            ("whole-card coverage cannot be confirmed", "can't confirm every file was copied"),
+            ("Keep the source.", ""),
+        ]
+        for (from, to) in replacements {
+            text = text.replacingOccurrences(of: from, with: to, options: .caseInsensitive)
+        }
+        // Whole words only: drive and file names may contain "source" or "destination".
+        text = text.replacingOccurrences(
+            of: #"\bdestination(s?)\b"#, with: "backup$1", options: [.regularExpression, .caseInsensitive])
+        text = text.replacingOccurrences(
+            of: #"\bsource\b"#, with: "card", options: [.regularExpression, .caseInsensitive])
+        let first = text.split(separator: ";", omittingEmptySubsequences: true).first.map(String.init) ?? text
+        var result = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        while result.hasSuffix(".") { result.removeLast() }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func deduplicatedCause(_ cause: String) -> String {
@@ -568,5 +840,31 @@ enum QueueDockBadgePolicy {
     /// The Dock badge shows the unresolved count, or nothing when clean.
     static func badgeLabel(forCount count: Int) -> String? {
         count == 0 ? nil : String(count)
+    }
+}
+
+
+/// One formatter per calendar and locale: rows rebuild their meta line often.
+/// The "jmm" template gives each user's 12 or 24 hour clock.
+private final class TimeFormatterCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var formatters: [String: DateFormatter] = [:]
+
+    func string(from date: Date, calendar: Calendar) -> String {
+        let locale = calendar.locale ?? .current
+        let key = "\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)"
+        lock.lock(); defer { lock.unlock() }
+        let formatter: DateFormatter
+        if let cached = formatters[key] {
+            formatter = cached
+        } else {
+            formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.timeZone = calendar.timeZone
+            formatter.setLocalizedDateFormatFromTemplate("jmm")
+            formatters[key] = formatter
+        }
+        // Newer ICU puts a narrow no-break space before AM/PM; a plain space wraps and reads the same.
+        return formatter.string(from: date).replacingOccurrences(of: "\u{202F}", with: " ")
     }
 }
