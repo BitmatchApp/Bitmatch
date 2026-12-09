@@ -7,6 +7,8 @@
 > **Worth keeping:** Read-only, Mac as sole state owner, no accounts or relay, revocable devices: all consistent with the roadmapped fourth mode. The monitor screen must reuse the shared queue row grammar (card name, state label, meta line) landing in the transfer-row PR, not invent a second one.
 >
 > **Un-park when:** After the visual polish PRs merge: write a full spec with the transport fixed, then plan. This is the one with real product pull (glance from across the cart on a phone).
+>
+> **Update 2026-12-09:** Superseded. The visual polish work shipped in 0.2.11, and the full spec was written and approved on 2026-11-26: [BitMatch Remote design](../2026-11-26-bitmatch-remote-design.md), with the [protocol contract](../../../REMOTE_PROTOCOL_CONTRACT.md). That design is not read-only: the iPad and iPhone control the Mac's transfers. Nothing is implemented yet. Read the proposal below as history only.
 
 ---
 

@@ -8,6 +8,8 @@
 > **Worth keeping:** The benchmark gate is the keeper: measure on two real drives whether hashing or I/O is the bottleneck. This fits the engine-performance item in the feature-freeze list.
 >
 > **Un-park when:** The benchmark shows hashing, not I/O, bounds verify throughput on representative media.
+>
+> **Update 2026-12-09:** Still open. Opt-in real-drive benchmarks exist (see [hardware testing](../../../HARDWARE_TESTING.md)), but the representative two-drive measurement has not been run. The live item is "Verification default, hashes and scheduling" in [docs/TODO.md](../../../TODO.md).
 
 ---
 

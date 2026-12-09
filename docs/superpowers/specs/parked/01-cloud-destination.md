@@ -9,6 +9,8 @@
 > **Worth keeping:** The uploaded · unverified versus verified semantics are right and already exist for SFTP; reuse them when this returns.
 >
 > **Un-park when:** A named user asks for an off-site object-storage destination, and a staging + exclusive-publication design is written first.
+>
+> **Update 2026-12-09:** Still parked; no user has asked. A staging, exclusive-publication, recovery and readback contract now exists at [docs/CLOUD_DESTINATION_CONTRACT.md](../../../CLOUD_DESTINATION_CONTRACT.md) (2026-11-22). It is a design only; start from it, not from the proposal below.
 
 ---
 

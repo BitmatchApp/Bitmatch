@@ -7,6 +7,8 @@
 > **Worth keeping:** Receipt-last atomicity and independently toggleable artifacts are good design. A narrow version, zip the existing report artifacts plus a one-page receipt, is a half-day feature if asked for. No transcoding.
 >
 > **Un-park when:** A named user asks for a hand-off bundle; scope starts at reports + receipt only.
+>
+> **Update 2026-12-09:** Unchanged; no user has asked.
 
 ---
 
