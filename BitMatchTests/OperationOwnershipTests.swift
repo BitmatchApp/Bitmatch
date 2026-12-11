@@ -266,14 +266,22 @@ final class OperationOwnershipTests: XCTestCase {
         let fileOperations = BlockingFileOperationsService()
         let coordinator = SharedAppCoordinator(
             platformManager: OwnershipPlatformManager(fileOperations: fileOperations),
+            transferJournal: LocalTransferJournal(fileURL: fixture.root.appendingPathComponent("history.json")),
             defaults: fixture.defaults
         )
         coordinator.sourceURL = fixture.source
         coordinator.destinationURLs = fixture.destinations
 
         let first = Task { @MainActor in await coordinator.startOperation() }
-        let firstStartReachedService = await waitUntil { await fileOperations.startCount == 1 }
-        XCTAssertTrue(firstStartReachedService)
+        // Cancellation must hit the blocked operation, even when preflight
+        // takes longer than the default two-second polling window.
+        guard await waitUntil(timeout: .seconds(15), { await fileOperations.startCount == 1 }) else {
+            first.cancel()
+            await fileOperations.release()
+            await first.value
+            XCTFail("The first operation never reached the blocking file service")
+            return
+        }
 
         coordinator.cancelOperation()
         let second = Task { @MainActor in await coordinator.startOperation() }

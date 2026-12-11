@@ -2175,8 +2175,10 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let missing = f.root.appendingPathComponent("removed-card")
         try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: true)
         let failedID: UUID
+        weak var previousJournal: LocalTransferJournal?
         do {
             let journal = LocalTransferJournal(fileURL: f.journalURL)
+            previousJournal = journal
             failedID = try journal.enqueue(
                 sourceURL: missing, destinationURLs: [f.destination], verificationMode: .standard,
                 cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs()
@@ -2193,7 +2195,12 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             XCTAssertNotNil(journal.records.first(where: { $0.id == failedID })?.endedAt)
         }
 
+        // The pause is visible before the queue task necessarily returns.
+        // Model a clean exit by letting the previous journal release its lock.
+        let exited = await waitUntil(timeout: .seconds(10)) { previousJournal == nil }
+        XCTAssertTrue(exited, "The previous queue still owns the journal")
         let relaunchedJournal = LocalTransferJournal(fileURL: f.journalURL)
+        XCTAssertNil(relaunchedJournal.persistenceError)
         let relaunched = SharedAppCoordinator(
             platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
             transferJournal: relaunchedJournal,
