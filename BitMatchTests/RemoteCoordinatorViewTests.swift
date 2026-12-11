@@ -119,6 +119,8 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
             at: now)
         #expect(view.currentSafetyClaim(at: now) == nil)
 
+        #expect(view.connection == .disconnected)
+        #expect(view.snapshot?.revisions.state == 20)
         let fresh = claim(revision: 22)
         view.receive(.snapshot(snapshot(state: 22, claim: fresh)), at: now)
         #expect(view.currentSafetyClaim(at: now) == fresh)
@@ -175,6 +177,20 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
 
         #expect(view.applier.needsSnapshot)
         #expect(view.currentSafetyClaim(at: now) == nil)
+    }
+
+    @Test func aLateHeartbeatOrClockRollbackRequiresAFreshSnapshot() {
+        for offset in [10.5, -1.0] {
+            let view = RemoteCoordinatorView()
+            var closes = 0
+            view.useSender(FakeRemoteCommandSender(), onGap: { closes += 1 })
+            view.receive(.snapshot(snapshot(state: 20, claim: claim(revision: 20))), at: now)
+            let received = now.addingTimeInterval(offset)
+            view.receive(.heartbeat(RemoteHeartbeat(hostTime: received, stateRevision: 20)), at: received)
+            #expect(closes == 1)
+            #expect(view.connection == .stale(since: now))
+            #expect(view.currentSafetyClaim(at: received) == nil)
+        }
     }
 
     @Test func aNewSessionStartsAFreshLease() {

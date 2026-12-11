@@ -5,6 +5,15 @@ import XCTest
 
 @MainActor
 final class RemoteNetworkTests: XCTestCase {
+    #if DEBUG
+    func testPathDiagnosticPreservesAmbiguityDuringHandoff() {
+        XCTAssertEqual(RemotePathDiagnostic.interfaces { _ in false }, "unknown")
+        XCTAssertEqual(RemotePathDiagnostic.interfaces { $0 == .other }, "other")
+        XCTAssertEqual(RemotePathDiagnostic.interfaces { $0 == .wiredEthernet }, "ethernet")
+        XCTAssertEqual(RemotePathDiagnostic.interfaces { $0 == .wifi || $0 == .wiredEthernet }, "wifi,ethernet")
+    }
+    #endif
+
     /// Companion to the opt-in simulator UI test. The directory is created
     /// privately by the local runner and contains only a short-lived invitation.
     func testStationForMobileWalkthrough() async throws {

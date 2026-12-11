@@ -31,6 +31,7 @@ final class InMemoryRemoteLink: RemoteLink {
         var failNextSendAfterDelivery = false
         var isSilent = false
         var stallsSends = false
+        var sendIsStalled = false
         var delay: Duration = .zero
     }
 
@@ -101,12 +102,18 @@ final class InMemoryRemoteLink: RemoteLink {
         if notDelivered { throw RemoteLinkSendFailure.notDelivered }
         if drop || isSilent { return }
         // A stalled transport: the send returns only by being cancelled.
-        if stallsSends { try await Task.sleep(for: .seconds(86_400)) }
+        if stallsSends {
+            settings.withLock { $0.sendIsStalled = true }
+            defer { settings.withLock { $0.sendIsStalled = false } }
+            try await Task.sleep(for: .seconds(86_400))
+        }
         if delay > .zero { try await Task.sleep(for: delay) }
         let wire = try JSONEncoder().encode(envelope)
         outbox.deliver(try JSONDecoder().decode(RemoteEnvelope.self, from: wire))
         if failAfter { throw SendFailure() }
     }
+
+    var sendIsStalled: Bool { settings.withLock { $0.sendIsStalled } }
 
     /// Each send on this end waits until its task is cancelled.
     var stallsSends: Bool {
@@ -589,6 +596,63 @@ private func settle() async {
 
     /// The host also purges finished admissions on each heartbeat, keeping
     /// those of clients still attached.
+    @Test func aSilentAttachTimesOutAndTheNextLinkCanInstallASnapshot() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.hostEnd.isSilent = true
+        h.hostCore.attach(h.hostEnd, session: h.session, authenticatedClient: h.client)
+        h.clientCore.start()
+        h.scheduler.advance(by: 9)
+        #expect(!h.hostCore.attachedSessions.isEmpty)
+        h.scheduler.advance(by: 1)
+        #expect(await eventually { h.hostCore.attachedSessions.isEmpty })
+        #expect(h.view.snapshot == nil)
+        #expect(h.view.connection == .disconnected)
+
+        let session = SessionID()
+        h.clientCore.replaceLink(h.attachAnotherLink(session: session))
+        h.clientCore.start()
+        #expect(await eventually { h.view.connection == .live && h.view.snapshot?.session == session })
+        h.clientCore.stop()
+    }
+
+    @Test func replacingALinkCancelsItsFirstSnapshotDeadline() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.hostEnd.isSilent = true
+        h.hostCore.attach(h.hostEnd, session: h.session, authenticatedClient: h.client)
+        h.clientCore.start()
+        h.scheduler.advance(by: 9)
+        let session = SessionID()
+        h.clientCore.replaceLink(h.attachAnotherLink(session: session))
+        h.clientCore.start()
+        // The new link has a full lease, even before the receiver task runs.
+        h.scheduler.advance(by: 2)
+        #expect(await eventually { h.view.connection == .live && h.view.snapshot?.session == session })
+        h.clientCore.stop()
+    }
+
+    @Test func aStalledCommandWriteEndsTheWaitAndDoesNotAutoReplayOnReconnect() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        try await h.connect()
+        h.clientEnd.stallsSends = true
+        let waiting = Task { await h.view.startSetupTransfersPrepared() }
+        defer { waiting.cancel() }
+        try #require(await eventually { h.clientEnd.sendIsStalled })
+        h.scheduler.advance(by: 10)
+        try #require(await eventually { !h.clientEnd.sendIsStalled })
+        #expect(await waiting.value == .unknown(reason: RemoteClientCore.noReplyReason))
+        #expect(h.view.connection == .disconnected)
+        let request = try #require(h.clientCore.unansweredRequests.first)
+        h.clientCore.replaceLink(h.attachAnotherLink())
+        h.clientCore.start()
+        try #require(await eventually { h.view.connection == .live })
+        #expect(h.clientCore.unansweredRequests == [request])
+        #expect(h.surface.calls.isEmpty)
+        h.clientCore.stop()
+    }
+
     @Test func heartbeatsKeepTheClaimAndSilenceDropsIt() async throws {
         let h = try makeHarness(retention: 5) { card in [try savedRecord(from: card, endedAt: start)] }
         defer { try? FileManager.default.removeItem(at: h.directory) }
@@ -616,8 +680,8 @@ private func settle() async {
         h.scheduler.advance(by: 11)
 
         #expect(h.view.currentSafetyClaim(at: h.scheduler.now) == nil)
-        h.clientCore.stop()
         #expect(h.view.connection == .disconnected)
+        #expect(await eventually { h.hostCore.attachedSessions.isEmpty })
     }
 
     @Test func anUndecodableCommandIsRejectedWhenItsRequestCanBeRead() async throws {

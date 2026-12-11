@@ -1,6 +1,9 @@
 import CryptoKit
 import Foundation
 import Network
+#if DEBUG
+import OSLog
+#endif
 import Security
 import BitMatchEngine
 
@@ -147,6 +150,35 @@ enum RemoteWire {
     }
 }
 
+#if DEBUG
+/// The path can include several eligible interfaces or a tunnel. Record only
+/// the types at receipt, never an endpoint, interface name or pairing data.
+enum RemotePathDiagnostic {
+    private static let log = Logger(subsystem: "com.bitmatch.app", category: "RemotePath")
+
+    static func interfaces(using uses: (NWInterface.InterfaceType) -> Bool) -> String {
+        let types: [(NWInterface.InterfaceType, String)] = [
+            (.wifi, "wifi"), (.wiredEthernet, "ethernet"), (.cellular, "cellular"),
+            (.loopback, "loopback"), (.other, "other")
+        ]
+        let matches = types.compactMap { uses($0.0) ? $0.1 : nil }
+        return matches.isEmpty ? "unknown" : matches.joined(separator: ",")
+    }
+
+    static func received(_ envelope: RemoteEnvelope, on connection: NWConnection) {
+        let event: String
+        switch envelope.message {
+        case .snapshot: event = "snapshot"
+        case .command: event = "command"
+        case .outcome: event = "reply"
+        default: return
+        }
+        let types = connection.currentPath.map { interfaces(using: $0.usesInterfaceType) } ?? "unknown"
+        log.notice("received=\(event, privacy: .public) interfaces=\(types, privacy: .public)")
+    }
+}
+#endif
+
 final class NetworkRemoteLink: RemoteLink {
     let incoming: AsyncStream<RemoteEnvelope>
     private let output: AsyncStream<RemoteEnvelope>.Continuation
@@ -160,6 +192,9 @@ final class NetworkRemoteLink: RemoteLink {
             do {
                 while true {
                     let message = try await RemoteWire.read(RemoteEnvelope.self, on: connection)
+                    #if DEBUG
+                    RemotePathDiagnostic.received(message, on: connection)
+                    #endif
                     guard case .enqueued = output.yield(message) else { return }
                 }
             } catch { return }

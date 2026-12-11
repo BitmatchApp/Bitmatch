@@ -42,6 +42,7 @@ struct RemoteTaskScheduler: RemoteScheduler {
     func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void) -> RemoteScheduledAction {
         let task = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
             action()
         }
         return RemoteScheduledAction { task.cancel() }

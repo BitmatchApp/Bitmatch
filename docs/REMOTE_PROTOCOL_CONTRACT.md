@@ -18,7 +18,19 @@ Updates carry the host/session identity and revision. Coalesce progress updates 
 
 Host sleep, quit, disconnection, network changes, and client suspension mark information stale without changing Mac work. Networks that block Bonjour or peer traffic need a clear connection error; direct USB networking is not promised without public-API evidence.
 
+After TLS connects, a paired client allows ten seconds for the first usable snapshot. The client checks freshness while Remote is active, including when a sheet covers the controls. More than ten seconds without current state or a matching heartbeat, or a clock moving behind the last update, ends the link. A progress sample or an old patch cannot restore a verdict. The mobile client retries after three seconds and requires a fresh snapshot.
+
+A stalled command write also has a ten-second deadline. Disconnecting releases the wait and keeps the original request ID for an explicit retry. A command may already have reached the Mac. Reconnecting never sends that command again on its own.
+
 ## USB-C on the cart
+
+For physical tests, run Debug builds and filter Console on each device for subsystem `com.bitmatch.app` and category `RemotePath`. On the Mac, the equivalent command is
+
+```sh
+log stream --predicate 'subsystem == "com.bitmatch.app" AND category == "RemotePath"'
+```
+
+Look for `received=snapshot` on the controller, `received=command` on the Mac and `received=reply` on the controller. Use a disposable setup and confirm the expected change on the Mac. Each entry lists the interface types the [connection path may use](https://developer.apple.com/documentation/network/nwpath/usesinterfacetype%28_%3A%29). Multiple interfaces can appear together. Neither `ethernet` nor `other` proves USB. Disable wireless and isolate the cable before counting a wired pass. These entries omit addresses, credentials, interface names and command contents. Release builds omit them entirely.
 
 A plain USB data cable can carry traffic between Mac and iPad apps. OpenDisplay documents a Mac-initiated connection through the system USB multiplexing service to a listening iPad app. Once the channel opens, commands and replies can flow both ways. The Mac can still own the transfer, journal and verdict. BitMatch currently discovers its station through Bonjour and has no USB multiplexing transport. [OpenDisplay protocol, section 2.2](https://github.com/peetzweg/opendisplay/blob/main/PROTOCOL.md#22-usb-apple-devices)
 

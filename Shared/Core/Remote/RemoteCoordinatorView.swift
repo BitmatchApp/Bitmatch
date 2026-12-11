@@ -30,7 +30,7 @@ final class RemoteCoordinatorView: ObservableObject {
 
     private var sender: (any RemoteCommandSender)?
     private var onGap: (@MainActor () -> Void)?
-    private let leaseLength: TimeInterval
+    let leaseLength: TimeInterval
     private var lease: RemoteSafetyLease
     private var lastActivity: Date?
     /// When the installed state was last known current; set while a gap
@@ -96,6 +96,9 @@ final class RemoteCoordinatorView: ObservableObject {
             }
             noteInstalled(at: now, fromSnapshot: true)
         case .update(let update):
+            // A delayed patch cannot establish a new connection after sleep.
+            refreshConnection(at: now)
+            guard connection == .live else { return }
             switch applier.apply(update) {
             case .applied:
                 noteInstalled(at: now, fromSnapshot: false)
@@ -113,7 +116,9 @@ final class RemoteCoordinatorView: ObservableObject {
             guard connection == .live, snapshot?.operationID == sample.operationID else { return }
             latestProgress = sample
         case .heartbeat(let heartbeat):
-            guard let snapshot, connection != .disconnected else { return }
+            // A late heartbeat must not revive an expired lease between ticks.
+            refreshConnection(at: now)
+            guard let snapshot, connection == .live else { return }
             if heartbeat.stateRevision != snapshot.revisions.state {
                 if !applier.needsSnapshot {
                     lease.noteDisconnected()
@@ -152,8 +157,9 @@ final class RemoteCoordinatorView: ObservableObject {
 
     /// Marks the connection stale once nothing has arrived for a lease length.
     func refreshConnection(at now: Date) {
-        guard connection == .live, let lastActivity,
-              now.timeIntervalSince(lastActivity) > leaseLength else { return }
+        guard connection == .live, let lastActivity else { return }
+        let age = now.timeIntervalSince(lastActivity)
+        guard age < 0 || age > leaseLength else { return }
         connection = .stale(since: lastActivity)
         lease.noteDisconnected()
         onGap?()

@@ -270,12 +270,6 @@ private struct RemoteTransferControls: View {
                 if let id = cancelID { run { await remote.cancelOperation(ifCurrentTargetID: id) } }
             }
         }
-        .task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                remote.refreshConnection(at: Date())
-            }
-        }
     }
 
     private func connectionStatus(_ title: String, symbol: String) -> some View {
