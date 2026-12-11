@@ -222,7 +222,7 @@ private func settle() async {
 
         @MainActor
         func connect() async throws {
-            hostCore.attach(hostEnd, session: session)
+            hostCore.attach(hostEnd, session: session, authenticatedClient: client)
             clientCore.start()
             try #require(await eventually { view.snapshot != nil })
         }
@@ -231,7 +231,7 @@ private func settle() async {
         @MainActor
         func attachAnotherLink(session: SessionID = SessionID()) -> InMemoryRemoteLink {
             let (hostEnd, clientEnd) = InMemoryRemoteLink.pair()
-            hostCore.attach(hostEnd, session: session)
+            hostCore.attach(hostEnd, session: session, authenticatedClient: client)
             return clientEnd
         }
     }
@@ -472,7 +472,7 @@ private func settle() async {
         let (hostEnd, clientEnd) = InMemoryRemoteLink.pair()
         let reconnected = RemoteClientCore(view: h.view, link: clientEnd, client: h.client,
                                            scheduler: h.scheduler, now: { [scheduler = h.scheduler] in scheduler.now })
-        h.hostCore.attach(hostEnd, session: h.session)
+        h.hostCore.attach(hostEnd, session: h.session, authenticatedClient: h.client)
         reconnected.start()
         #expect(await eventually { h.view.connection == .live })
         #expect(try #require(h.view.snapshot).revisions.state == revision)
@@ -556,7 +556,7 @@ private func settle() async {
         h.hostCore.reconcilePendingAtLaunch { _, request in request == proved ? provedOutcome : nil }
 
         // The iPad asks again about both over the link.
-        h.hostCore.attach(h.hostEnd, session: h.session)
+        h.hostCore.attach(h.hostEnd, session: h.session, authenticatedClient: client)
         for (request, body) in [(proved, provedBody), (unproved, unprovedBody)] {
             let command = RemoteCommand(client: client, request: request, session: h.session, body: body)
             try await h.clientEnd.send(RemoteEnvelope(message: .command(command)))
@@ -623,7 +623,7 @@ private func settle() async {
     @Test func anUndecodableCommandIsRejectedWhenItsRequestCanBeRead() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }
-        h.hostCore.attach(h.hostEnd, session: h.session)
+        h.hostCore.attach(h.hostEnd, session: h.session, authenticatedClient: h.client)
         let newerVersion = RequestID(), tampered = RequestID()
 
         h.hostCore.receive(encoded: try encodedCommand(newerVersion, session: h.session, client: h.client) {
@@ -777,10 +777,11 @@ private func settle() async {
         try await h.connect()
         let (secondHostEnd, secondClientEnd) = InMemoryRemoteLink.pair()
         let secondView = RemoteCoordinatorView()
-        let secondCore = RemoteClientCore(view: secondView, link: secondClientEnd, client: ClientID(),
+        let secondClient = ClientID()
+        let secondCore = RemoteClientCore(view: secondView, link: secondClientEnd, client: secondClient,
                                           scheduler: h.scheduler, now: { [scheduler = h.scheduler] in scheduler.now })
         let secondSession = SessionID()
-        h.hostCore.attach(secondHostEnd, session: secondSession)
+        h.hostCore.attach(secondHostEnd, session: secondSession, authenticatedClient: secondClient)
         secondCore.start()
         #expect(await eventually { secondView.snapshot != nil })
 
@@ -925,7 +926,7 @@ private func settle() async {
     @Test func aCommandRoutedBeforeASurfaceChangeInTheSameTurnIsRejectedAsStale() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }
-        h.hostCore.attach(h.hostEnd, session: h.session)
+        h.hostCore.attach(h.hostEnd, session: h.session, authenticatedClient: h.client)
         let seen = h.host.revisions.selection
         let request = RequestID()
         let command = RemoteCommand(client: h.client, request: request, session: h.session,

@@ -226,6 +226,12 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     public var destinations: [LocalTransferResource]
     public let verificationMode: VerificationMode
     public let cameraSettings: CameraLabelSettings
+    public fileprivate(set) var outputReservation: OffloadFolderReservation?
+    public var runCameraSettings: CameraLabelSettings {
+        var settings = cameraSettings
+        settings.outputReservation = outputReservation
+        return settings
+    }
     public let reportSettings: ReportPrefs
     public let generateASCMHL: Bool
     public let projectID: UUID?
@@ -336,7 +342,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings
+        case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings, outputReservation
         case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt, revision
         case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, summary, results, sourceFingerprint
         case independentDestinationCount, retryOf, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
@@ -351,6 +357,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         destinations = try c.decode([LocalTransferResource].self, forKey: .destinations)
         verificationMode = try c.decode(VerificationMode.self, forKey: .verificationMode)
         cameraSettings = try c.decode(CameraLabelSettings.self, forKey: .cameraSettings)
+        outputReservation = try c.decodeIfPresent(OffloadFolderReservation.self, forKey: .outputReservation)
         reportSettings = try c.decode(ReportPrefs.self, forKey: .reportSettings)
         generateASCMHL = try c.decodeIfPresent(Bool.self, forKey: .generateASCMHL) ?? true
         projectID = try c.decodeIfPresent(UUID.self, forKey: .projectID)
@@ -1763,6 +1770,7 @@ public final class TransferJournal: Sendable {
                                         cameraSettings: original.cameraSettings, reportSettings: original.reportSettings,
                                         generateASCMHL: generateASCMHL ?? original.generateASCMHL,
                                         projectID: original.projectID, projectCardID: original.projectCardID, retryOf: original.id)
+        retry.outputReservation = original.outputReservation
         retry.estimatedSourceBytes = original.estimatedSourceBytes
         try commit { [retry] + $0 }
         return retry.id
@@ -1963,7 +1971,8 @@ public final class TransferJournal: Sendable {
 
     public func markRunning(id: UUID, independentDestinationCount: Int? = nil,
                             sourceURL: URL? = nil, destinationURLs: [URL]? = nil,
-                            sessionRecordIDs: Set<UUID> = [], operationID: UUID? = nil) throws {
+                            sessionRecordIDs: Set<UUID> = [], operationID: UUID? = nil,
+                            reserveOutputFolders: Bool = false, projectRetryID: UUID? = nil) throws {
         try commit { records in
             guard !records.contains(where: { $0.state == .running }) else { throw LocalTransferJournalError.invalidState }
             return try Self.updated(records, id: id) { record in
@@ -1978,6 +1987,38 @@ public final class TransferJournal: Sendable {
                 try record.source.validateIdentity(at: source)
                 for (resource, url) in zip(record.destinations, destinations) {
                     try resource.validateIdentity(at: url)
+                }
+                if reserveOutputFolders {
+                    if let cardID = record.projectCardID, record.outputReservation == nil,
+                       let previous = records.first(where: {
+                           $0.id == projectRetryID && $0.projectCardID == cardID && $0.projectID == record.projectID
+                               && $0.outputReservation != nil
+                       }), previous.source.namesSameFolder(as: record.source),
+                       previous.destinations.count == record.destinations.count,
+                       zip(previous.destinations, record.destinations).allSatisfy({ $0.namesSameFolder(as: $1) }),
+                       previous.outputReservation?.components == SafetyValidator.destinationRootComponents(source: source, settings: record.cameraSettings) {
+                        record.outputReservation = previous.outputReservation
+                    }
+                    if let reservation = record.outputReservation {
+                        guard reservation.directories.count == destinations.count else { throw LocalTransferJournalError.invalidState }
+                        try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: record.runCameraSettings)
+                        for (index, destination) in destinations.enumerated() {
+                            let pinned = try PinnedDestinationDirectory.open(destination: destination, rootComponents: reservation.components,
+                                                                            createMissing: false)
+                            try reservation.verify(pinned, at: index)
+                        }
+                    } else {
+                        let requested = record
+                        record.outputReservation = try OffloadFolderReservation.reserve(
+                            source: source, destinations: destinations, settings: requested.cameraSettings, exact: requested.projectID != nil
+                        ) { components in
+                            var candidate = requested
+                            candidate.outputReservation = OffloadFolderReservation(components: components, directories: [])
+                            try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: candidate.runCameraSettings)
+                            try Self.validateQueueOutputs(record: candidate, source: source, destinations: destinations,
+                                                          records: records, sessionRecordIDs: sessionRecordIDs)
+                        }
+                    }
                 }
                 try Self.validateQueueOutputs(record: record, source: source, destinations: destinations, records: records, sessionRecordIDs: sessionRecordIDs)
                 record.state = .running
@@ -2035,7 +2076,7 @@ public final class TransferJournal: Sendable {
                     .precomposedStringWithCanonicalMapping.lowercased()
             }
         }
-        let outputs = try roots(source: source, destinations: destinations, settings: record.cameraSettings)
+        let outputs = try roots(source: source, destinations: destinations, settings: record.runCameraSettings)
         for other in records where other.id != record.id && (other.state == .queued || other.state == .running
             || (sessionRecordIDs.contains(other.id) && other.startedAt != nil)) {
             // Rechecking the same original card is an intentional supported operation.
@@ -2044,9 +2085,12 @@ public final class TransferJournal: Sendable {
             let urls = resources.map { (try? $0.resolve()) ?? $0.url }
             let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
             defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-            let otherOutputs = try roots(source: urls[0], destinations: Array(urls.dropFirst()), settings: other.cameraSettings)
+            let otherOutputs = try roots(source: urls[0], destinations: Array(urls.dropFirst()), settings: other.runCameraSettings)
             if outputs.contains(where: { a in otherOutputs.contains { b in
-                PathContainment.isWithin(a, root: b) || PathContainment.isWithin(b, root: a)
+                // A fresh waiting card can choose its own suffix when it starts.
+                if a == b && record.outputReservation != nil && other.state == .queued
+                    && other.outputReservation == nil && other.projectID == nil { return false }
+                return PathContainment.isWithin(a, root: b) || PathContainment.isWithin(b, root: a)
             } }) {
                 throw FileOperationError.unsafeOperation(
                     "Two cards in this queue use the same or nested output folders. Change a card’s folder name or backup location before starting. Nothing was copied for this attempt."
@@ -2294,7 +2338,7 @@ public final class TransferJournal: Sendable {
         }
         return TransferCompletion.exactExpectedExclusionRows(
             rows: record.results, source: rowSourceURL(record),
-            destinations: record.resultDestinationURLs, settings: record.cameraSettings,
+            destinations: record.resultDestinationURLs, settings: record.runCameraSettings,
             plannedFileCounts: counts,
             rootSource: record.runSourceURL ?? rowSourceURL(record),
             finderMetadataSkipsProven: finderMetadataSkipsProven(record)
@@ -2329,7 +2373,7 @@ public final class TransferJournal: Sendable {
         return TransferCompletion.finderMetadataSkipsProven(
             rows: record.results, provenPaths: record.skippedFinderMetadataPaths, sourceFiles: manifest,
             destinations: record.resultDestinationURLs, source: record.runSourceURL ?? rowSourceURL(record),
-            settings: record.cameraSettings, savedRowSource: rowSourceURL(record)
+            settings: record.runCameraSettings, savedRowSource: rowSourceURL(record)
         )
     }
 

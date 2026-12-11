@@ -504,6 +504,28 @@ final class LocalTransferJournal: ObservableObject {
                               sourceURL: sourceURL, destinationURLs: destinationURLs, sessionRecordIDs: sessionRecordIDs, operationID: operationID)
     }
 
+    func reserveAndStart(id: UUID, independentDestinationCount: Int, source: URL, destinations: [URL],
+                         sessionIDs: Set<UUID>, operationID: UUID, projectRetryID: UUID?, using worker: DriveAccessWorker,
+                         jobKey: String) async throws -> LocalTransferRecord {
+        defer { refresh() }
+        try Task.checkCancellation()
+        try beforeMarkRunning?(id)
+        let store = self.store
+        let keys = Set(([source] + destinations).map { DriveAccessWorker.mountKey(for: $0) })
+        let commit = Task {
+            try await worker.perform(mountKeys: keys, jobKey: jobKey) {
+                try store.markRunning(id: id, independentDestinationCount: independentDestinationCount,
+                                      sourceURL: source, destinationURLs: destinations, sessionRecordIDs: sessionIDs,
+                                      operationID: operationID, reserveOutputFolders: true, projectRetryID: projectRetryID)
+                guard let admitted = store.records.first(where: { $0.id == id }) else {
+                    throw LocalTransferJournalError.invalidState
+                }
+                return admitted
+            }
+        }
+        return try await commit.value
+    }
+
     func recordPlan(id: UUID, fileCounts: [Int], selectedSourceBytes: Int64? = nil) throws {
         defer { refresh() }
         try beforeRecordPlan?(id)

@@ -20,6 +20,21 @@ final class CompareUnseenEntriesTests: XCTestCase {
             .compare(left: left, right: right, verificationMode: .standard, progress: { _ in })
     }
 
+    func testCanonicalFilenameCollisionCannotSilentlyReplaceAnEntry() async throws {
+        final class AliasListing: FakeFileAccess, @unchecked Sendable {
+            override func getFileList(from folderURL: URL) async throws -> [URL] {
+                ["caf\u{e9}.mov", "cafe\u{301}.mov"].map { folderURL.appendingPathComponent($0) }
+            }
+        }
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        do {
+            _ = try await FolderComparer(fileAccess: AliasListing(), checksum: ChecksumEngine.shared)
+                .compare(left: folders.left, right: folders.right, verificationMode: .quick) { _ in }
+            XCTFail("An ambiguous list cannot be compared.")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("same filename")) }
+    }
+
     func testTwoEmptyFoldersCompareNothing() async throws {
         let folders = try makeFolders()
         defer { try? FileManager.default.removeItem(at: folders.root) }

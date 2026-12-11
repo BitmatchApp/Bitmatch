@@ -115,6 +115,8 @@ public struct RemoteQueueRow: Codable, Hashable, Sendable {
     public let summary: String
     /// `LocalTransferState.rawValue`; only `queued` rows can be reordered.
     public let stateRaw: String
+    public var canRetry: Bool?
+    public var canExport: Bool?
     public init(recordID: UUID, title: String, stateLabel: String, summary: String, stateRaw: String) {
         self.recordID = recordID
         self.title = title
@@ -173,12 +175,33 @@ public struct RemoteSettings: Codable, Hashable, Sendable {
 
 // MARK: - Snapshot
 
+public struct RemoteTransferControlsState: Codable, Hashable, Sendable {
+    public var paused: Bool
+    public var runningQueue: Bool
+    public var pausedCard: UUID?
+    public var message: String?
+    public var project: RemoteProjectState?
+    public var appleDoubleEnabled: Bool?
+    public var appleDoubleSummary: String?
+    public var appleDoublePaths: [String]?
+    public var cameraLabel: String?
+    public var selectedSourceName: String?
+    public init(paused: Bool, runningQueue: Bool, pausedCard: UUID?, message: String?, selectedSourceName: String?) {
+        self.paused = paused
+        self.runningQueue = runningQueue
+        self.pausedCard = pausedCard
+        self.message = message
+        self.selectedSourceName = selectedSourceName
+    }
+}
+
 public struct RemoteSnapshot: Codable, Hashable, Sendable {
     public var host: HostID
     public var hostName: String
     public var session: SessionID
     public var takenAt: Date
     public var revisions: ResourceRevisions
+    public var controls: RemoteTransferControlsState?
     public var mode: String
     public var verificationMode: VerificationMode
     public var cards: [RemoteCardSummary]
@@ -241,6 +264,7 @@ public struct RemoteSnapshotPatch: Codable, Hashable, Sendable {
     public var session: SessionID
     public var takenAt: Date
     public var revisions: ResourceRevisions
+    public var controls: RemoteTransferControlsState?
     public var hostName: String?
     public var mode: String?
     public var verificationMode: VerificationMode?
@@ -299,7 +323,7 @@ public struct RemoteSnapshotPatch: Codable, Hashable, Sendable {
         case host, session, takenAt, revisions, hostName, mode, verificationMode, cards, backups
         case selectedCardID, selectedBackupIDs, readinessWording, readinessStatus, queue
         case outcome, safetyClaim, appleDoubleReview, settings, operationID, cancellationTargetID
-        case unmanagedDestinationCount
+        case unmanagedDestinationCount, controls
     }
 
     public init(from decoder: Decoder) throws {
@@ -308,6 +332,7 @@ public struct RemoteSnapshotPatch: Codable, Hashable, Sendable {
         session = try c.decode(SessionID.self, forKey: .session)
         takenAt = try c.decode(Date.self, forKey: .takenAt)
         revisions = try c.decode(ResourceRevisions.self, forKey: .revisions)
+        controls = try c.decodeIfPresent(RemoteTransferControlsState.self, forKey: .controls)
         hostName = try c.decodeIfPresent(String.self, forKey: .hostName)
         mode = try c.decodeIfPresent(String.self, forKey: .mode)
         verificationMode = try c.decodeIfPresent(VerificationMode.self, forKey: .verificationMode)
@@ -333,6 +358,7 @@ public struct RemoteSnapshotPatch: Codable, Hashable, Sendable {
         try c.encode(session, forKey: .session)
         try c.encode(takenAt, forKey: .takenAt)
         try c.encode(revisions, forKey: .revisions)
+        try c.encodeIfPresent(controls, forKey: .controls)
         try c.encodeIfPresent(hostName, forKey: .hostName)
         try c.encodeIfPresent(mode, forKey: .mode)
         try c.encodeIfPresent(verificationMode, forKey: .verificationMode)
@@ -384,10 +410,31 @@ public struct RemoteStateUpdate: Codable, Hashable, Sendable {
     }
 }
 
+/// Labels from the Mac's progress presentation, scoped to the running operation.
+public struct RemoteProgressDisplay: Codable, Hashable, Sendable {
+    public let title: String
+    public let fraction: Double?
+    public let speed: String?
+    public let timeRemaining: String?
+    public let issue: String?
+    public let destinations: [String]
+
+    public init(title: String, fraction: Double?, speed: String?, timeRemaining: String?,
+                issue: String?, destinations: [String]) {
+        self.title = title
+        self.fraction = fraction
+        self.speed = speed
+        self.timeRemaining = timeRemaining
+        self.issue = issue
+        self.destinations = destinations
+    }
+}
+
 public struct RemoteProgressSample: Codable, Hashable, Sendable {
     public let operationID: UUID
     public let hostTime: Date
     public let progress: OperationProgress
+    public var display: RemoteProgressDisplay?
     public init(operationID: UUID, hostTime: Date, progress: OperationProgress) {
         self.operationID = operationID
         self.hostTime = hostTime

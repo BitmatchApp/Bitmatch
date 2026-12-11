@@ -14,13 +14,20 @@ final class RemoteHostCore {
 
     private final class Attachment {
         let link: any RemoteLink
+        let authenticatedClient: ClientID
         let outbox: AsyncStream<RemoteEnvelope>.Continuation
         /// Clients that sent a command on this link; their admissions are kept.
         var clients: Set<ClientID> = []
+        var commands: [UUID: Task<Void, Never>] = [:]
         var sending: Task<Void, Never>?
         var receiving: Task<Void, Never>?
 
-        init(link: any RemoteLink, outbox: AsyncStream<RemoteEnvelope>.Continuation) {
+        func enqueue(_ envelope: RemoteEnvelope) {
+            if case .dropped = outbox.yield(envelope) { link.close(); outbox.finish() }
+        }
+
+        init(link: any RemoteLink, authenticatedClient: ClientID, outbox: AsyncStream<RemoteEnvelope>.Continuation) {
+            self.authenticatedClient = authenticatedClient
             self.link = link
             self.outbox = outbox
         }
@@ -46,6 +53,7 @@ final class RemoteHostCore {
     /// before a disconnect is stale after it.
     private var published: RemoteSnapshot
     /// `host.registrationGeneration` when `published` was built.
+    private var publishedSelectionGeneration: Int?
     private var publishedGeneration: Int
     private var changes: AnyCancellable?
     private var flushScheduled = false
@@ -68,13 +76,20 @@ final class RemoteHostCore {
         // Each update names its own session, so the session here is only a placeholder.
         published = RemoteSnapshotBuilder(surface: surface, host: host, hostName: hostName, session: SessionID())
             .snapshot(now: now())
+        publishedSelectionGeneration = surface.projectStation?.remoteSelectionGeneration
         publishedGeneration = host.registrationGeneration
         // A card or backup registered in `host` changes the snapshot as a
         // surface change does. Both are main-actor isolated, so their
         // `objectWillChange` is sent on the main actor; this traps if that
         // ever stops being true.
-        changes = Self.willChange(surface)
-            .merge(with: host.objectWillChange)
+        var observed = Self.willChange(surface)
+        if let coordinator = surface.projectStation {
+            observed = observed.merge(with: coordinator.photographerJobViewModel.objectWillChange,
+                coordinator.appleDoubleSelection.objectWillChange, coordinator.cameraLabels.objectWillChange).eraseToAnyPublisher()
+        }
+        changes = observed
+            .merge(with: host.objectWillChange, surface.transferJournal.objectWillChange,
+                   surface.stateService.objectWillChange, surface.generalSettings.objectWillChange)
             .sink { [weak self] in
                 MainActor.assumeIsolated { self?.stateWillChange() }
             }
@@ -89,14 +104,14 @@ final class RemoteHostCore {
     /// Sessions with an attached link.
     var attachedSessions: Set<SessionID> { Set(attachments.keys) }
 
-    func attach(_ link: any RemoteLink, session: SessionID) {
+    func attach(_ link: any RemoteLink, session: SessionID, authenticatedClient: ClientID) {
         detach(session: session)
         // A change made earlier in this turn moves the revisions first, so
         // the snapshot never pairs new values with the old revisions. Its
         // update goes only to the links already attached.
         flushPendingChanges()
-        let (outgoing, outbox) = AsyncStream<RemoteEnvelope>.makeStream()
-        let attachment = Attachment(link: link, outbox: outbox)
+        let (outgoing, outbox) = AsyncStream<RemoteEnvelope>.makeStream(bufferingPolicy: .bufferingOldest(32))
+        let attachment = Attachment(link: link, authenticatedClient: authenticatedClient, outbox: outbox)
         attachments[session] = attachment
         outbox.yield(RemoteEnvelope(message: .snapshot(builder(for: session).snapshot(now: now()))))
         // One sender per link, so envelopes arrive in the order they were made.
@@ -125,11 +140,12 @@ final class RemoteHostCore {
     /// Stops reading and sending at once, even a send that is stalled, and
     /// closes the link so the client knows it is no longer heard. Called too
     /// when a send fails or the client's side of the link ends.
-    func detach(session: SessionID) {
+    func detach(session: SessionID, revoked: Bool = false) {
         guard let attachment = attachments.removeValue(forKey: session) else { return }
         attachment.outbox.finish()
         attachment.sending?.cancel()
         attachment.receiving?.cancel()
+        if revoked { attachment.commands.values.forEach { $0.cancel() } }
         attachment.link.close()
         if attachments.isEmpty {
             heartbeat?.cancel()
@@ -157,7 +173,7 @@ final class RemoteHostCore {
             } else {
                 .contentMismatch
             }
-            attachments[session]?.outbox.yield(RemoteEnvelope(message: .outcome(request: request, .rejected(rejection))))
+            attachments[session]?.enqueue(RemoteEnvelope(message: .outcome(request: request, .rejected(rejection))))
             return
         }
         route(envelope, from: session)
@@ -172,16 +188,28 @@ final class RemoteHostCore {
         // Clients hear about a change made earlier in this turn before this
         // command's outcome, which is sent after it on the same link.
         flushPendingChanges()
+        if command.client != attachment.authenticatedClient {
+            detach(session: session)
+            return
+        }
         if command.session != session,
            admission.existing(client: command.client, request: command.request,
                               contentHash: command.contentHash) == nil {
-            attachment.outbox.yield(RemoteEnvelope(message: .outcome(request: command.request, .rejected(.unauthorized))))
+            attachment.enqueue(RemoteEnvelope(message: .outcome(request: command.request, .rejected(.unauthorized))))
             return
         }
         attachment.clients.insert(command.client)
-        Task { [executor] in
+        guard attachment.commands.count < 12 else {
+            attachment.enqueue(RemoteEnvelope(message: .outcome(request: command.request,
+                .rejected(.hostRefused(wording: "The station is busy.")))))
+            return
+        }
+        let taskID = UUID()
+        attachment.commands[taskID] = Task { [weak self, executor] in
+            defer { attachment.commands[taskID] = nil }
+            guard !Task.isCancelled, self?.attachments[session] === attachment else { return }
             let outcome = await executor.execute(command)
-            attachment.outbox.yield(RemoteEnvelope(message: .outcome(request: command.request, outcome)))
+            attachment.enqueue(RemoteEnvelope(message: .outcome(request: command.request, outcome)))
         }
     }
 
@@ -230,20 +258,29 @@ final class RemoteHostCore {
         let builder = builder(for: published.session)
         let now = now()
         let generation = host.registrationGeneration
-        guard let update = builder.patch(from: published, registrationsChanged: generation != publishedGeneration,
+        guard let update = builder.patch(from: published, registrationsChanged: generation != publishedGeneration ||
+            publishedSelectionGeneration != surface.projectStation?.remoteSelectionGeneration,
                                          now: now) else { return }
         self.published = builder.snapshot(now: now)
+        publishedSelectionGeneration = surface.projectStation?.remoteSelectionGeneration
         publishedGeneration = generation
         for (session, attachment) in attachments {
             var patch = update.snapshotPatch
             patch.session = session
-            attachment.outbox.yield(RemoteEnvelope(message: .update(RemoteStateUpdate(
+            attachment.enqueue(RemoteEnvelope(message: .update(RemoteStateUpdate(
                 baseRevision: update.baseRevision, newRevision: update.newRevision, snapshotPatch: patch))))
         }
     }
 
     private func builder(for session: SessionID) -> RemoteSnapshotBuilder {
         RemoteSnapshotBuilder(surface: surface, host: host, hostName: hostName, session: session)
+    }
+
+    func publishProgress(_ sample: RemoteProgressSample) {
+        flushPendingChanges()
+        for attachment in attachments.values {
+            attachment.enqueue(RemoteEnvelope(message: .progress(sample)))
+        }
     }
 
     // MARK: - Heartbeat
@@ -256,7 +293,7 @@ final class RemoteHostCore {
         flushPendingChanges() // the heartbeat names the latest state revision
         let message = RemoteEnvelope(message: .heartbeat(
             RemoteHeartbeat(hostTime: now(), stateRevision: host.revisions.state)))
-        for attachment in attachments.values { attachment.outbox.yield(message) }
+        for attachment in attachments.values { attachment.enqueue(message) }
         do {
             try admission.purgeExpired(keepingClients: attachments.values.reduce(into: []) { $0.formUnion($1.clients) })
         } catch {

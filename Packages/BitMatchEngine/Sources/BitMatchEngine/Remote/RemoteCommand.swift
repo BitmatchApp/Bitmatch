@@ -11,8 +11,9 @@ public struct RemoteSettingsPatch: Codable, Hashable, Sendable {
     public var queueNewCardsAutomatically: Bool?
     public var autoEjectWhenSafe: Bool?
     public var reportSettingsJSON: Data?
-    /// Not applied yet: the Mac rejects `.setSettings` as a whole in this
-    /// slice (`RemoteCommandExecutor`), so no field here changes a setting.
+    public var appleDoubleEnabled: Bool?
+    public var cameraLabel: String?
+    public var settingsRevision: Int?
     public var skipFinderViewFiles: Bool?
     public init(generateASCMHL: Bool? = nil, copyWorkers: Int? = nil, verifyWorkers: Int? = nil,
                 verifyWhileCopying: Bool? = nil, queueNewCardsAutomatically: Bool? = nil,
@@ -30,6 +31,7 @@ public struct RemoteSettingsPatch: Codable, Hashable, Sendable {
 }
 
 public enum RemoteCommandBody: Codable, Hashable, Sendable {
+    case project(RemoteProjectAction, selectionRevision: Int)
     case selectSource(cardID: String, selectionRevision: Int)
     case setDestinations(backupIDs: [String], selectionRevision: Int)
     case setVerificationMode(VerificationMode, settingsRevision: Int)
@@ -42,6 +44,8 @@ public enum RemoteCommandBody: Codable, Hashable, Sendable {
     case cancel(operationID: UUID)
     case retry(recordID: UUID, queueRevision: Int)
     case removeQueued(recordID: UUID, queueRevision: Int)
+    case reviewPaused(recordID: UUID, queueRevision: Int)
+    case skipPaused(recordID: UUID, queueRevision: Int)
     case reorderQueue(recordIDs: [UUID], queueRevision: Int)
     case eject(cardID: String, media: MediaIncarnation, recordID: UUID)
     case answerAppleDoubleReview(reviewID: UUID, paths: [String])

@@ -11,9 +11,11 @@ struct MacMenuBarCompanion: View {
     @ObservedObject private var liveProgress: LiveProgressFeed
     @ObservedObject private var journal: LocalTransferJournal
     @Environment(\.openWindow) private var openWindow
+    @ObservedObject var station: MacRemoteStation
     private let appDelegate: AppDelegate
 
-    init(coordinator: SharedAppCoordinator, appDelegate: AppDelegate) {
+    init(coordinator: SharedAppCoordinator, station: MacRemoteStation, appDelegate: AppDelegate) {
+        self.station = station
         self.coordinator = coordinator
         self.stateService = coordinator.stateService
         self.liveProgress = coordinator.liveProgress
@@ -34,6 +36,12 @@ struct MacMenuBarCompanion: View {
             } else {
                 Text("No transfer running")
                     .foregroundStyle(.secondary)
+            }
+
+            if station.enabled {
+                let count = station.connected.count
+                Label(count == 1 ? "Remote · 1 device connected" : "Remote · \(count) devices connected", systemImage: "ipad.and.iphone")
+                    .font(.caption)
             }
 
             if let recent = MenuBarRecentTransfer.latest(in: journal.records) {
@@ -61,6 +69,7 @@ struct MacMenuBarCompanion: View {
                 }
                 .keyboardShortcut(.return, modifiers: [])
                 Spacer()
+                SettingsLink { Image(systemName: "gearshape").accessibilityLabel("Settings") }
                 Button("Quit") { NSApplication.shared.terminate(nil) }
             }
         }

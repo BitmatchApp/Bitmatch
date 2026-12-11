@@ -138,6 +138,11 @@ struct TransferLibraryView: View {
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 12)
+            } else if let message = coordinator.activeOutputFolderMessage {
+                Label(message, systemImage: "folder")
+                    .font(.callout)
+                    .padding(.horizontal)
+                    .padding(.vertical, 12)
             }
 
             if let placeholder = searchPlaceholder(matches: matches, historyCount: historyCount) {

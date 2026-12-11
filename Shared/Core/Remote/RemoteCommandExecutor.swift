@@ -43,6 +43,13 @@ final class RemoteCommandExecutor {
     }
 
     func execute(_ command: RemoteCommand) async -> RemoteCommandOutcome {
+        // A report or history page has no side effect. Keep report bytes out
+        // of the durable command journal, which otherwise rewrites every entry.
+        switch command.body {
+        case .pageHistory(let cursor): return history(after: cursor, request: command.request)
+        case .requestExport(let id, let format): return await export(id, format: format, request: command.request)
+        default: break
+        }
         let admitted: RemoteAdmissionStore.Admission
         do {
             admitted = try admission.admit(client: command.client, request: command.request,
@@ -77,7 +84,14 @@ final class RemoteCommandExecutor {
     // MARK: - Bodies
 
     private func run(_ body: RemoteCommandBody, request: RequestID) async -> RemoteCommandOutcome {
+        guard surface.currentMode == .copyAndVerify else { return refused("Choose Copy & Verify on the Mac.") }
         switch body {
+        case .project(let action, let revision):
+            guard revision == revisions.selection else { return stale() }
+            guard let coordinator = surface.projectStation else { return refused("Project setup is unavailable.") }
+            do { try coordinator.configureRemoteProject(action); return done(request) }
+            catch { return refused(error.localizedDescription) }
+
         case .selectSource(let cardID, let revision):
             guard revision == revisions.selection else { return stale() }
             guard let url = host.url(forCard: cardID) else { return refused("unknown card/backup") }
@@ -89,12 +103,17 @@ final class RemoteCommandExecutor {
 
         case .setVerificationMode(let mode, let revision):
             guard revision == revisions.settings else { return stale() }
+            guard !surface.isOperationInProgress, !surface.queueIsRunning else { return refused("A transfer is running.") }
             surface.verificationMode = mode
             surface.saveVerificationMode()
             return done(request)
 
         case .start(let revision):
             guard revision == revisions.selection else { return stale() }
+            if let coordinator = surface.projectStation, coordinator.usesProjectWorkflow {
+                guard await coordinator.startRemoteProject() else { return refused(coordinator.queueMessage ?? "Review the project setup on the Mac.") }
+                return done(request)
+            }
             let enqueued: UUID?
             do {
                 enqueued = try await surface.startSetupTransfersPrepared()
@@ -150,9 +169,9 @@ final class RemoteCommandExecutor {
             guard let record = surface.transferJournal.records.first(where: { $0.id == recordID }) else {
                 return refused("no such record")
             }
-            // A project retry rewrites the selection without queuing an
-            // attempt, so its effect could not be reported as done or refused.
-            guard record.projectID == nil else { return .rejected(.unsupported(wording: "project retry is a later slice")) }
+            guard TransferLibraryPresentation.actions(for: record).retry else {
+                return refused(record.projectID == nil ? "This transfer cannot be retried." : "Review this card in its project on the Mac.")
+            }
             let attemptsBefore = retryAttempts(of: recordID)
             await surface.retryTransferPrepared(recordID, generateASCMHL: nil)
             guard retryAttempts(of: recordID) > attemptsBefore else {
@@ -190,9 +209,84 @@ final class RemoteCommandExecutor {
         case .eject(let cardID, let media, let recordID):
             return await eject(cardID: cardID, media: media, recordID: recordID, request: request)
 
-        case .setSettings, .answerAppleDoubleReview, .requestExport, .pageHistory:
-            return .rejected(.unsupported(wording: "later slice"))
+        case .setSettings(let patch):
+            guard patch.settingsRevision == revisions.settings else { return stale() }
+            guard !surface.isOperationInProgress, !surface.queueIsRunning else { return refused("A transfer is running.") }
+            guard [patch.copyWorkers, patch.verifyWorkers].compactMap({ $0 }).allSatisfy({
+                (0...TransferConcurrencyPlan.maximumWorkers).contains($0)
+            }) else { return refused("Unsupported worker count.") }
+            if patch.generateASCMHL == true, !TransferOptionsPresentation.ascMHLEnabled(for: surface.verificationMode) {
+                return refused("Choose a checksum verification mode for ASC MHL.")
+            }
+            var reports = surface.reportSettings
+            if let data = patch.reportSettingsJSON {
+                guard let incoming = try? JSONDecoder().decode(ReportPrefs.self, from: data) else { return refused("Invalid report settings.") }
+                reports.makeReport = incoming.makeReport
+                reports.includeThumbnails = incoming.includeThumbnails
+                surface.reportSettings = reports
+            }
+            if let value = patch.appleDoubleEnabled { surface.projectStation?.appleDoubleSelection.enabled = value }
+            if let value = patch.cameraLabel { surface.projectStation?.cameraLabels.settings.label = String(value.prefix(200)) }
+            let general = surface.generalSettings
+            if let value = patch.generateASCMHL { surface.generateASCMHL = value }
+            if let value = patch.copyWorkers { general.copyWorkers = value }
+            if let value = patch.verifyWorkers { general.verifyWorkers = value }
+            if let value = patch.verifyWhileCopying { general.verifyWhileCopying = value }
+            if let value = patch.autoEjectWhenSafe { general.autoEjectWhenSafe = value }
+            if let value = patch.queueNewCardsAutomatically { general.queueNewCardsAutomatically = value }
+            if let value = patch.skipFinderViewFiles { general.skipFinderViewFiles = value }
+            return done(request)
+        case .reviewPaused(let id, let revision), .skipPaused(let id, let revision):
+            guard revision == revisions.queue, surface.queuePausedRecordID == id else { return stale() }
+            if case .skipPaused = body {
+                surface.skipPausedCardAndContinue(id)
+                guard surface.queuePausedRecordID != id else { return refused("The card still needs review.") }
+            } else { surface.markQueueTransferReviewed(id) }
+            return done(request)
+        case .answerAppleDoubleReview:
+            return refused("BitMatch reviews recognized AppleDouble files automatically. Change the preference under Mac transfer settings.")
+        case .requestExport, .pageHistory:
+            return .rejected(.unsupported(wording: "This action is unavailable."))
         }
+    }
+
+    private func history(after cursor: String?, request: RequestID) -> RemoteCommandOutcome {
+        let records = surface.transferJournal.records.sorted {
+            ($0.createdAt, $0.id.uuidString) > ($1.createdAt, $1.id.uuidString)
+        }
+        var start = 0
+        if let cursor {
+            guard let id = UUID(uuidString: cursor), let index = records.firstIndex(where: { $0.id == id }) else {
+                return refused("History changed. Reload the first page.")
+            }
+            start = index + 1
+        }
+        let rows = records.dropFirst(start).prefix(25).map {
+            RemoteSnapshotBuilder.row($0, history: records)
+        }
+        do { return payload(try JSONEncoder().encode(rows), request: request) }
+        catch { return refused(error.localizedDescription) }
+    }
+
+    private func export(_ id: UUID, format: String, request: RequestID) async -> RemoteCommandOutcome {
+        let history = surface.transferJournal.records
+        guard let record = history.first(where: { $0.id == id }) else { return refused("Transfer no longer in History.") }
+        guard TransferLibraryPresentation.actions(for: record).export else { return refused("The transfer is still in progress.") }
+        do {
+            let data = try await Task.detached {
+                switch format {
+                case "pdf": return try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: false)
+                case "csv", "json": return try TransferHistoryDocument(record: record, history: history, asCSV: format == "csv").data
+                default: throw CocoaError(.fileReadUnsupportedScheme)
+                }
+            }.value
+            return payload(data, request: request)
+        } catch { return refused(error.localizedDescription) }
+    }
+
+    private func payload(_ data: Data, request: RequestID) -> RemoteCommandOutcome {
+        guard data.count <= RemoteWire.maximumFrame / 2 else { return refused("This report is too large for Remote. Export it on the Mac.") }
+        return .done(RemoteCommandResult(request: request, revisions: revisions, payload: data))
     }
 
     static let selectionChangedWording = "the selection changed on the Mac"
@@ -280,7 +374,14 @@ final class RemoteCommandExecutor {
         // same as success. Checked in the same turn as the call, so nil below
         // means this call did the eject.
         guard !surface.ejectingQueueSourceIDs.contains(recordID) else { return refused("eject already in progress") }
-        if let failure = await surface.ejectQueueSource(recordID, using: { await CardEjectService.eject($0) }) {
+        if let failure = await surface.ejectQueueSource(recordID, using: { [weak self] url in
+            let stillEligible = await MainActor.run {
+                guard let self else { return false }
+                return self.host.media(forCard: cardID) == media && self.safeToErase(recordID, media)
+            }
+            guard stillEligible else { return "The card changed before ejection." }
+            return await CardEjectService.eject(url)
+        }) {
             return refused(failure)
         }
         return done(request)

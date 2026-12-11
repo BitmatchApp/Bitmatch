@@ -36,6 +36,7 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     // MARK: - Private State
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var previousIdleTimerSetting: Bool?
     private var previousBrightness: CGFloat?
     private var warnedLowBackgroundTime = false
     private var backgroundTimer: Timer?
@@ -93,6 +94,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     /// Call when starting a long-running operation
     func beginOperation(estimatedFiles: Int) {
         if isKeepAwakeEnabled() {
+            if previousIdleTimerSetting == nil { previousIdleTimerSetting = UIApplication.shared.isIdleTimerDisabled }
             setIdleTimerDisabled(true)
             maybeDimScreen(true)
         }
@@ -112,9 +114,10 @@ final class IOSBackgroundTaskService: ObservableObject {
     func endOperation(_ end: BackgroundCopyEnd = .notFinished) {
         lastOperationEnd = end
         endBackgroundTask()
-        if isKeepAwakeEnabled() {
-            maybeDimScreen(false)
-            setIdleTimerDisabled(false)
+        maybeDimScreen(false)
+        if let previousIdleTimerSetting {
+            setIdleTimerDisabled(previousIdleTimerSetting)
+            self.previousIdleTimerSetting = nil
         }
 
         #if canImport(ActivityKit)
@@ -271,7 +274,7 @@ final class IOSBackgroundTaskService: ObservableObject {
         guard #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask,
               identifier == continuedTaskIdentifier else {
             // The copy this was requested for has already ended.
-            task.setTaskCompleted(success: true)
+            task.setTaskCompleted(success: false)
             return
         }
         task.progress.totalUnitCount = Self.continuedProgressUnits
@@ -368,8 +371,8 @@ final class IOSBackgroundTaskService: ObservableObject {
     }
 
     private func maybeDimScreen(_ enable: Bool) {
-        guard isDimScreenEnabled() else { return }
         if enable {
+            guard isDimScreenEnabled() else { return }
             if previousBrightness == nil {
                 previousBrightness = UIScreen.main.brightness
             }

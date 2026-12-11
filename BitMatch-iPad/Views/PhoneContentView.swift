@@ -2,6 +2,7 @@
 import SwiftUI
 
 struct PhoneContentView: View {
+    @State private var showingRemote = false
     @ObservedObject var coordinator: SharedAppCoordinator
     @State private var showSettings = false
     @Binding var showingTransfers: Bool
@@ -69,12 +70,17 @@ struct PhoneContentView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button("Remote", systemImage: "desktopcomputer") { showingRemote = true }
+                        .disabled(coordinator.isOperationInProgress || coordinator.queueIsRunning)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: {
                         Image(systemName: "gear")
                     }
                     .accessibilityLabel("Settings")
                 }
             }
+            .fullScreenCover(isPresented: $showingRemote) { MobileRemoteView() }
             .sheet(isPresented: $showSettings) {
                 SettingsSheetView(coordinator: coordinator)
             }

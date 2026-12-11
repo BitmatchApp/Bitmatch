@@ -1165,18 +1165,20 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             defer { f.cleanup() }
             let secondBackup = f.root.appendingPathComponent("Backup B")
             let output = f.destination.appendingPathComponent(f.source.lastPathComponent)
-            for url in [secondBackup, output] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+            try FileManager.default.createDirectory(at: secondBackup, withIntermediateDirectories: true)
             let existing = try Data(contentsOf: f.source.appendingPathComponent("clip.mov"))
-            try existing.write(to: output.appendingPathComponent("clip.mov"))
             try Data("new file".utf8).write(to: f.source.appendingPathComponent("new.bin"))
             try Data("original source contents".utf8).write(to: f.source.appendingPathComponent("conflict.bin"))
             let conflict = Data("pre-existing contents must survive".utf8)
-            try conflict.write(to: output.appendingPathComponent("conflict.bin"))
             let journal = LocalTransferJournal(fileURL: f.journalURL)
             let original = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination, secondBackup],
                 verificationMode: mode, cameraSettings: CameraLabelSettings(),
                 reportSettings: ReportPrefs(makeReport: false), generateASCMHL: false)
-            try journal.markRunning(id: original)
+            _ = try await journal.reserveAndStart(id: original, independentDestinationCount: 1, source: f.source,
+                destinations: [f.destination, secondBackup], sessionIDs: [], operationID: UUID(), projectRetryID: nil,
+                using: DriveAccessWorker(), jobKey: "recovery-fixture")
+            try existing.write(to: output.appendingPathComponent("clip.mov"))
+            try conflict.write(to: output.appendingPathComponent("conflict.bin"))
             try journal.recordPlan(id: original, fileCounts: [3, 3])
             try journal.interrupt(id: original, summary: "Previous interrupted attempt", results: [])
             let retry = try journal.requeue(id: original)
@@ -2393,7 +2395,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNil(journal.loadQueueSession())
     }
 
-    func testResolvedRootPreflightFailurePausesWithSameTerminalState() async throws {
+    func testUnsafeOutputFailsBeforeReservationAndPausesTheQueue() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
         let nested = f.source.appendingPathComponent("nested-backup")
@@ -2408,7 +2410,11 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         coordinator.startQueue()
         let paused = await waitUntil { @MainActor in coordinator.queuePausedRecordID == id }
         XCTAssertTrue(paused)
-        XCTAssertEqual(journal.records.first(where: { $0.id == id })?.state, .interrupted)
+        let refused = try XCTUnwrap(journal.records.first(where: { $0.id == id }))
+        XCTAssertEqual(refused.state, .failed)
+        XCTAssertNil(refused.startedAt)
+        XCTAssertNil(refused.outputReservation)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: nested.path), [])
         XCTAssertFalse(coordinator.queueIsRunning)
         XCTAssertNotNil(coordinator.queueMessage)
         XCTAssertEqual(coordinator.queuePresentation.pausedCardID, id)
@@ -2995,21 +3001,21 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { id in
             if failure == "journal" && id == firstID { throw NSError(domain: "ExpectedExclusionJournalFailure", code: 1) }
         })
-        let coordinator = SharedAppCoordinator(
-            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
-            transferJournal: journal, defaults: f.defaults
-        )
         let output = SafetyValidator.resolvedDestinationRoot(source: f.source, destination: f.destination, settings: settings)
         let reports = f.destination.appendingPathComponent("Reports")
-        if failure == "mhl" {
-            try FileManager.default.createDirectory(at: output.appendingPathComponent("ascmhl"), withIntermediateDirectories: true)
-            try Data("preserved history".utf8).write(to: output.appendingPathComponent("ascmhl/existing.txt"))
-        } else if failure == "report" {
-            try Data("preserved conflict".utf8).write(to: reports)
-        } else if failure == "selected" {
-            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-            try Data("preserved conflict".utf8).write(to: output.appendingPathComponent("clip.mov"))
-        }
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared,
+            destinationSetupHook: { _ in
+                // Model a conflict inside the assigned folder after admission.
+                if failure == "mhl" {
+                    try FileManager.default.createDirectory(at: output.appendingPathComponent("ascmhl"), withIntermediateDirectories: false)
+                    try Data("preserved history".utf8).write(to: output.appendingPathComponent("ascmhl/existing.txt"))
+                } else if failure == "selected" {
+                    try Data("preserved conflict".utf8).write(to: output.appendingPathComponent("clip.mov"))
+                }
+            })
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: operations),
+            transferJournal: journal, defaults: f.defaults)
+        if failure == "report" { try Data("preserved conflict".utf8).write(to: reports) }
         firstID = try coordinator.enqueue(source: f.source, destinations: [f.destination], verificationMode: .standard,
             cameraSettings: settings, generateASCMHL: failure == nil || failure == "mhl", reportSettings: ReportPrefs(makeReport: failure == nil || failure == "report"))
         let nextID = try coordinator.enqueue(source: second, destinations: [f.destination], verificationMode: .standard,

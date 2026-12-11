@@ -110,8 +110,18 @@ final class RemoteCoordinatorView: ObservableObject {
                 break
             }
         case .progress(let sample):
+            guard connection == .live, snapshot?.operationID == sample.operationID else { return }
             latestProgress = sample
         case .heartbeat(let heartbeat):
+            guard let snapshot, connection != .disconnected else { return }
+            if heartbeat.stateRevision != snapshot.revisions.state {
+                if !applier.needsSnapshot {
+                    lease.noteDisconnected()
+                    connection = .stale(since: lastActivity ?? now)
+                    onGap?()
+                }
+                return
+            }
             lease.noteHeartbeat(heartbeat, at: now)
             noteActivity(at: now)
         case .outcome(let request, let outcome):
@@ -123,6 +133,7 @@ final class RemoteCoordinatorView: ObservableObject {
 
     func noteDisconnected() {
         lease.noteDisconnected()
+        latestProgress = nil
         connection = .disconnected
         pendingOutcomes.failAll(reason: Self.disconnectedReason)
     }
@@ -135,6 +146,7 @@ final class RemoteCoordinatorView: ObservableObject {
     /// Open waits end `unknown`; their commands stay retryable.
     func noteBackgrounded() {
         lease.noteBackgrounded()
+        connection = .disconnected
         onGap?()
     }
 
@@ -143,6 +155,8 @@ final class RemoteCoordinatorView: ObservableObject {
         guard connection == .live, let lastActivity,
               now.timeIntervalSince(lastActivity) > leaseLength else { return }
         connection = .stale(since: lastActivity)
+        lease.noteDisconnected()
+        onGap?()
     }
 
     /// Only a snapshot lifts the backgrounding latch: an update that arrives
@@ -206,6 +220,31 @@ final class RemoteCoordinatorView: ObservableObject {
         await send { .enqueue(selectionRevision: $0.revisions.selection) }
     }
 
+    func project(_ action: RemoteProjectAction) async -> RemoteCommandOutcome {
+        await send { .project(action, selectionRevision: $0.revisions.selection) }
+    }
+
+    func changeSettings(_ patch: RemoteSettingsPatch) async -> RemoteCommandOutcome {
+        await send { snapshot in
+            var change = patch
+            change.settingsRevision = snapshot.revisions.settings
+            return .setSettings(change)
+        }
+    }
+
+    func reviewPaused(_ id: UUID, skip: Bool) async -> RemoteCommandOutcome {
+        await send { skip ? .skipPaused(recordID: id, queueRevision: $0.revisions.queue)
+                          : .reviewPaused(recordID: id, queueRevision: $0.revisions.queue) }
+    }
+
+    func history(after cursor: String?) async -> RemoteCommandOutcome {
+        await send { _ in .pageHistory(cursor: cursor) }
+    }
+
+    func export(_ record: UUID, format: String) async -> RemoteCommandOutcome {
+        await send { _ in .requestExport(recordID: record, format: format) }
+    }
+
     func startQueue() async -> RemoteCommandOutcome {
         await send { .startQueue(queueRevision: $0.revisions.queue) }
     }
@@ -263,7 +302,7 @@ final class RemoteCoordinatorView: ObservableObject {
     /// Registers the request before transmitting it, so a reply that beats
     /// the await is kept, then waits for the host's `.outcome`.
     private func transmit(_ body: RemoteCommandBody) async -> RemoteCommandOutcome {
-        guard let sender else { return notConnected() }
+        guard connection == .live, let sender else { return notConnected() }
         let request = RequestID()
         let pending = pendingOutcomes.register(request)
         do {

@@ -61,6 +61,18 @@ import BitMatchEngine
         return (directory, LocalTransferJournal(fileURL: file))
     }
 
+    @Test func offloadingOnlyASubfolderCannotClaimTheWholeCard() throws {
+        let (directory, journal) = try journal { card in
+            let clips = card.appendingPathComponent("Clips", isDirectory: true)
+            try FileManager.default.createDirectory(at: clips, withIntermediateDirectories: true)
+            return [try savedRecord(from: clips, volumeID: media.volumeIdentity, endedAt: now)]
+        }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (surface, _, builder) = arranged(journal: journal, cardURL: directory.appendingPathComponent("A001"))
+        surface.queueSessionRecordIDs = Set(journal.records.map(\.id))
+        #expect(builder.snapshot(now: now).safetyClaim == nil)
+    }
+
     @Test func aSnapshotCarriesTheSkipFinderViewFilesSetting() throws {
         let (surface, _, builder) = arranged()
         #expect(builder.snapshot(now: now).settings.skipFinderViewFiles == true)

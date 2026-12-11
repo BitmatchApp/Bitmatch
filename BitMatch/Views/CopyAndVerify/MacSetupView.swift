@@ -70,7 +70,7 @@ private struct MacCameraLabelSlot: View {
     var body: some View {
         CameraLabelView(
             settings: $cameraLabels.settings,
-            sourceURL: coordinator.sourceURL
+            sourceURL: coordinator.sourceURL, proposedFolder: coordinator.outputFolderPreview
         )
     }
 }

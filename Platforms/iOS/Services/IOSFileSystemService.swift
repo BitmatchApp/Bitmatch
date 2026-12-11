@@ -4,13 +4,9 @@ import UIKit
 import UniformTypeIdentifiers
 import BitMatchEngine
 
-/// `@unchecked Sendable`: its only mutable state is `currentDelegate`, which
-/// only the `@MainActor` picker methods touch.
+/// Stateless adapter. UIKit presentation runs on the main actor.
 final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendable {
     static let shared = IOSFileSystemService()
-    
-    // Keep reference to delegate to prevent deallocation
-    private var currentDelegate: DocumentPickerDelegate?
     
     private override init() {
         super.init()
@@ -40,10 +36,8 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
     
     func validateFileAccess(url: URL) async -> Bool {
         let canAccess = url.startAccessingSecurityScopedResource()
-        if canAccess {
-            url.stopAccessingSecurityScopedResource()
-        }
-        return canAccess
+        defer { if canAccess { url.stopAccessingSecurityScopedResource() } }
+        return FileManager.default.isReadableFile(atPath: url.path)
     }
 
     func startAccessing(url: URL) -> Bool {
@@ -56,12 +50,8 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
     
     func getUnsupportedEntries(from folderURL: URL) async throws -> [String] {
         try await BoundedBlockingExecutor.transfer.performCancellable { check in
-            guard folderURL.startAccessingSecurityScopedResource() else {
-                throw NSError(domain: "IOSFileSystemService", code: -1, userInfo: [
-                    NSLocalizedDescriptionKey: "Cannot access security-scoped folder"
-                ])
-            }
-            defer { folderURL.stopAccessingSecurityScopedResource() }
+            let scoped = folderURL.startAccessingSecurityScopedResource()
+            defer { if scoped { folderURL.stopAccessingSecurityScopedResource() } }
             return try CardSource.enumerateSource(base: folderURL, checkCancellation: check)
         }.unsupported.map(\.relativePath)
     }
@@ -77,12 +67,8 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
         // caller returns at once while the enumeration may still be running,
         // and it must keep its access until it actually finishes.
         let fileURLs = try await BoundedBlockingExecutor.transfer.performCancellable { check in
-            guard folderURL.startAccessingSecurityScopedResource() else {
-                throw NSError(domain: "IOSFileSystemService", code: -1, userInfo: [
-                    NSLocalizedDescriptionKey: "Cannot access security-scoped folder"
-                ])
-            }
-            defer { folderURL.stopAccessingSecurityScopedResource() }
+            let scoped = folderURL.startAccessingSecurityScopedResource()
+            defer { if scoped { folderURL.stopAccessingSecurityScopedResource() } }
             return try CardSource.enumerateRegularFiles(base: folderURL, checkCancellation: check)
         }.map(\.url)
 
@@ -98,15 +84,14 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
     // The previous implementation was dangerous: it deleted destination before copy, risking data loss
 
     nonisolated func getFileSize(for url: URL) throws -> Int64 {
-        guard url.startAccessingSecurityScopedResource() else {
-            throw NSError(domain: "IOSFileSystemService", code: -4, userInfo: [
-                NSLocalizedDescriptionKey: "Cannot access file for size: \(url.lastPathComponent)"
-            ])
-        }
-        defer { url.stopAccessingSecurityScopedResource() }
+        // Compare holds the picked root's grant. Descendants and app-owned
+        // files can already be readable without an individual extension.
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        return attributes[.size] as? Int64 ?? 0
+        guard let size = attributes[.size] as? Int64 else { throw CocoaError(.fileReadUnknown) }
+        return size
     }
     
     nonisolated func createDirectory(at url: URL) throws {
@@ -149,51 +134,8 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
         }
     }
     
-    // MARK: - Private iOS-specific Implementation
-    
     @MainActor
     private func selectFolder(allowMultiple: Bool) async -> [URL] {
-        // Wait for the popover that asked for the picker to finish closing.
-        let presenter = await IOSDriverScanner.settledPresenter()
-        return await withCheckedContinuation { continuation in
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-            picker.allowsMultipleSelection = allowMultiple
-            
-            // Create and retain the delegate
-            let delegate = DocumentPickerDelegate { urls in
-                // Clear the delegate reference after completion
-                self.currentDelegate = nil
-                continuation.resume(returning: urls)
-            }
-            
-            // Retain the delegate
-            self.currentDelegate = delegate
-            picker.delegate = delegate
-            
-            if let presenter {
-                presenter.present(picker, animated: true)
-            } else {
-                // Clear delegate if we can't present
-                self.currentDelegate = nil
-                continuation.resume(returning: [])
-            }
-        }
-    }
-}
-
-// MARK: - Document Picker Delegate
-private class DocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
-    let completion: ([URL]) -> Void
-    
-    init(completion: @escaping ([URL]) -> Void) {
-        self.completion = completion
-    }
-    
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        completion(urls)
-    }
-    
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        completion([])
+        await IOSDriverScanner.chooseFolders(allowMultiple: allowMultiple)
     }
 }

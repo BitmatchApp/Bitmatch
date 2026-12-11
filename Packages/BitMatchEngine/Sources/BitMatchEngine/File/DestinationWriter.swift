@@ -56,6 +56,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     public static func open(
         destination: URL,
         rootComponents: [String],
+        createMissing: Bool = true,
         forceDirectFinalPublication: Bool = false,
         beforeDirectorySync: (@Sendable () throws -> Void)? = nil
     ) throws -> PinnedDestinationDirectory {
@@ -81,10 +82,16 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
             }
             for component in rootComponents {
                 try validate(component: component)
-                let childFD = try openOrCreateDirectory(
-                    named: component, relativeTo: currentFD,
-                    syncCreatedParent: direct, beforeDirectorySync: beforeDirectorySync
-                )
+                let childFD: Int32
+                if createMissing {
+                    childFD = try openOrCreateDirectory(
+                        named: component, relativeTo: currentFD,
+                        syncCreatedParent: direct, beforeDirectorySync: beforeDirectorySync
+                    )
+                } else {
+                    childFD = openat(currentFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    guard childFD >= 0 else { throw FileOperationError.unsafeOperation("The reserved backup folder is unavailable.") }
+                }
                 _ = Darwin.close(currentFD)
                 currentFD = childFD
                 logicalRoot.appendPathComponent(component, isDirectory: true)
@@ -135,6 +142,31 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
             _ = Darwin.close(currentFD)
             throw error
         }
+    }
+
+    func containsEntry(named name: String) throws -> Bool {
+        try Self.validate(component: name)
+        var info = stat()
+        if fstatat(directoryFD, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { return true }
+        if errno == ENOENT { return false }
+        throw Self.posixError("Could not inspect the destination folder")
+    }
+
+    func reserveChild(named name: String) throws -> OffloadFolderReservation.DirectoryIdentity? {
+        try Self.validate(component: name)
+        guard mkdirat(directoryFD, name, 0o755) == 0 else {
+            if errno == EEXIST { return nil }
+            throw Self.posixError("Could not reserve the destination folder")
+        }
+        let fd = openat(directoryFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw Self.posixError("Could not open the reserved folder") }
+        defer { _ = Darwin.close(fd) }
+        if durableDirectDirectories { try Self.synchronizeDirectory(directoryFD) }
+        return try OffloadFolderReservation.DirectoryIdentity(fd: fd)
+    }
+
+    func reservationIdentity() throws -> OffloadFolderReservation.DirectoryIdentity {
+        try OffloadFolderReservation.DirectoryIdentity(fd: directoryFD)
     }
 
     public func destinationURL(for relativePath: String) -> URL {
@@ -652,7 +684,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         guard !component.isEmpty,
               component != ".",
               component != "..",
-              !component.contains("/") else {
+              !component.contains("/"), !component.utf8.contains(0) else {
             throw FileOperationError.unsafeOperation("Invalid destination path component")
         }
     }

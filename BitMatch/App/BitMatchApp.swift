@@ -194,6 +194,7 @@ struct BitMatchApp: App {
         MenuBarExtra(isInserted: $menuBarExtraIsInserted) {
             MacMenuBarCompanion(
                 coordinator: environment.coordinator,
+                station: environment.remoteStation,
                 appDelegate: appDelegate
             )
         } label: {
@@ -208,6 +209,7 @@ struct BitMatchApp: App {
                 remoteBackups: environment.remoteBackups,
                 updater: updater
             )
+            .environmentObject(environment.remoteStation)
             .macCompanions(environment)
         }
     }

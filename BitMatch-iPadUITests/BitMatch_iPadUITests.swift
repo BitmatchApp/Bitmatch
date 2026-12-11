@@ -23,6 +23,64 @@ final class BitMatch_iPadUITests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteOpensAndReturnsToLocalSetup() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let remote = app.buttons["Remote"]
+        XCTAssertTrue(remote.waitForExistence(timeout: 10))
+        remote.tap()
+        XCTAssertTrue(app.navigationBars["BitMatch Remote"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields["Invitation from the Mac"].exists)
+        app.buttons["Close"].tap()
+        XCTAssertTrue(remote.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testPairedMacCopy() throws {
+        guard let invitation = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_INVITATION"] else {
+            throw XCTSkip("Requires the companion Mac station walkthrough.")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["Remote"].tap()
+        let code = app.secureTextFields["Invitation from the Mac"]
+        XCTAssertTrue(code.waitForExistence(timeout: 5))
+        code.tap()
+        code.typeText(invitation)
+        app.buttons["Pair"].tap()
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if system.alerts.buttons["Allow"].waitForExistence(timeout: 3) { system.alerts.buttons["Allow"].tap() }
+        if app.alerts.buttons["Allow"].exists { app.alerts.buttons["Allow"].tap() }
+        let start = app.buttons["Start copy on Mac"]
+        XCTAssertTrue(start.waitForExistence(timeout: 20), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " · "))
+        let status = app.descendants(matching: .any)["remoteConnectionStatus"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.label, "Connected to Cart walkthrough")
+        app.buttons["Close"].tap()
+        app.buttons["Remote"].tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 15), "The saved pair should reconnect without a new invitation.")
+        XCTAssertEqual(status.label, "Connected to Cart walkthrough")
+        let folderPreview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "New backup folder card-02")).firstMatch
+        XCTAssertTrue(folderPreview.waitForExistence(timeout: 12))
+        start.tap()
+        let reconnecting = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label == %@", "remoteConnectionStatus", "Reconnecting to Cart walkthrough…")
+        ).firstMatch
+        XCTAssertTrue(reconnecting.waitForExistence(timeout: 15))
+        XCTAssertFalse(start.exists)
+        let history = app.buttons["Mac transfer history"]
+        XCTAssertTrue(history.waitForExistence(timeout: 40))
+        XCTAssertEqual(status.label, "Connected to Cart walkthrough")
+        history.tap()
+        XCTAssertTrue(app.buttons["Export report"].waitForExistence(timeout: 15))
+        app.buttons["Done"].tap()
+        let forget = app.buttons["Forget this Mac"]
+        for _ in 0..<6 where !forget.isHittable { app.swipeUp() }
+        forget.tap()
+        XCTAssertTrue(code.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testExample() throws {
         // UI tests must launch the application that they test.
         let app = XCUIApplication()

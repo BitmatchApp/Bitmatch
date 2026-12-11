@@ -292,6 +292,10 @@ struct CoordinatorSetupLocations: View {
             coordinator.selectionWorker.cancel(jobKey: sourceSelectionJobKey)
             coordinator.selectionWorker.cancel(jobKey: backupSelectionJobKey)
         }
+        if let preview = coordinator.outputFolderPreview {
+            LabeledContent("New backup folder", value: preview)
+                .font(.subheadline)
+        }
     }
 
     private var eligibleConnectedSources: [SetupConnectedVolume] {

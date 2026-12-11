@@ -225,6 +225,11 @@ public struct FolderComparer: Sendable {
             // asymmetric rule (destination-only is ignored, source-only is a
             // difference, present-on-both is never content-compared).
             let key = try resolver.resolve(fileURL)
+            // Swift dictionary keys compare canonically equivalent Unicode
+            // spellings as equal. A provider can enumerate both independently.
+            guard map[key] == nil else {
+                throw FileOperationError.unsafeOperation("Multiple entries compare as the same filename: " + key)
+            }
             let size = try fileAccess.getFileSize(for: fileURL)
             map[key] = (fileURL, size)
         }

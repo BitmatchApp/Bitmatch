@@ -18,6 +18,9 @@ public struct CameraLabelSettings: Codable, Sendable {
     /// saved before this existed decode as on.
     public var skipFinderViewFiles: Bool = true
 
+    // Only the journal owns reservations. Never encode one in a preset or preference.
+    var outputReservation: OffloadFolderReservation? = nil
+
     private enum CodingKeys: String, CodingKey {
         case label, position, separator, autoNumber, groupByCamera, generateUniqueName
         case destinationPathComponents, excludedAppleDoublePaths, skipFinderViewFiles

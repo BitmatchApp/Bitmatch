@@ -42,6 +42,7 @@ struct PreferencesWindow: View {
         case verification = "Verification"
         case backups = "Backups"
         case reports = "Reports"
+        case remote = "Remote"
         case cameras = "Cameras"
 
         var icon: String {
@@ -50,6 +51,7 @@ struct PreferencesWindow: View {
             case .verification: return "checkmark.shield"
             case .backups: return "externaldrive.badge.plus"
             case .reports: return "doc.text"
+            case .remote: return "ipad.and.iphone"
             case .cameras: return "camera"
             }
         }
@@ -76,6 +78,9 @@ struct PreferencesWindow: View {
             settingsPane(camerasPreferences, pane: .cameras)
                 .tabItem { Label(PreferencesPane.cameras.title, systemImage: PreferencesPane.cameras.icon) }
                 .tag(PreferencesPane.cameras)
+            settingsPane(MacRemoteSettings(), pane: .remote)
+                .tabItem { Label("Remote", systemImage: PreferencesPane.remote.icon) }
+                .tag(PreferencesPane.remote)
         }
         .frame(width: 680, height: preferredHeight)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selectedPane)
@@ -419,7 +424,7 @@ struct PreferencesWindow_Previews: PreviewProvider {
             cameraAutoSource: environment.cameraAutoSource,
             remoteBackups: environment.remoteBackups,
             updater: UpdaterController(coordinator: environment.coordinator)
-        )
+        ).environmentObject(environment.remoteStation)
     }
 }
 #endif

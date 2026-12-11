@@ -44,6 +44,7 @@ enum MacUnitTestHost {
 final class MacAppEnvironment: ObservableObject {
     let coordinator: SharedAppCoordinator
     let remoteBackups: MacRemoteBackupController
+    let remoteStation: MacRemoteStation
     let volumeAccess: MacVolumeAccessModel
     let cameraAutoSource: MacCameraAutoSourceController
     /// Progress and the verdict on the Dock icon; the real app only.
@@ -59,6 +60,7 @@ final class MacAppEnvironment: ObservableObject {
         self.remoteBackups = remoteBackups
         let volumeAccess = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: monitorsVolumes)
         self.volumeAccess = volumeAccess
+        self.remoteStation = MacRemoteStation(coordinator: coordinator, volumes: volumeAccess)
         self.cameraAutoSource = MacCameraAutoSourceController(
             shared: coordinator,
             volumeAccess: volumeAccess,
@@ -82,6 +84,9 @@ final class MacAppEnvironment: ObservableObject {
             results: { [weak coordinator] in coordinator?.results ?? [] }
         )
         let environment = MacAppEnvironment(coordinator: coordinator, remoteBackups: remoteBackups)
+        if coordinator.defaults.bool(forKey: "BitMatchRemoteEnabled") {
+            environment.remoteStation.enable(alias: coordinator.defaults.string(forKey: "BitMatchStationAlias") ?? "DIT cart")
+        }
         environment.dockTile = DockTileController(coordinator: coordinator)
         environment.transferSignals = MacTransferSignalController(coordinator: coordinator)
         return environment
