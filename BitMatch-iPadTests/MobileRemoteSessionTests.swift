@@ -1,0 +1,137 @@
+import BitMatchEngine
+import Foundation
+import Network
+import Testing
+@testable import BitMatch_iPad
+
+@MainActor
+struct MobileRemoteSessionTests {
+    @MainActor
+    private final class Fixture: RemoteScheduler {
+        final class Deadline {
+            let delay: TimeInterval
+            let fire: @MainActor () -> Void
+            var cancelled = false
+            init(_ delay: TimeInterval, _ fire: @escaping @MainActor () -> Void) {
+                self.delay = delay
+                self.fire = fire
+            }
+        }
+
+        var deadlines: [Deadline] = []
+        var sockets: [NWConnection] = []
+        var endings: [@MainActor (String) -> Void] = []
+        let code = RemoteNetworkKey().code
+
+        func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void) -> RemoteScheduledAction {
+            let deadline = Deadline(delay, action)
+            deadlines.append(deadline)
+            return RemoteScheduledAction { deadline.cancelled = true }
+        }
+
+        func session() -> MobileRemoteSession {
+            // Keep the transport silent and never touch the device's Keychain.
+            let session = MobileRemoteSession(scheduler: self, loadPairs: { [] }) { socket, _, end in
+                self.sockets.append(socket)
+                self.endings.append(end)
+            }
+            session.resume()
+            return session
+        }
+    }
+
+    @Test func unansweredPairingExpiresAndAllowsAFreshInvitation() throws {
+        let f = Fixture()
+        let session = f.session()
+        session.pair(code: f.code, name: "Cart")
+        let deadline = try #require(f.deadlines.first)
+        #expect(deadline.delay == 120)
+        #expect(session.pairing)
+        deadline.fire()
+        #expect(!session.pairing)
+        #expect(session.saved == nil)
+        #expect(session.message.contains("timed out"))
+        f.endings[0]("Old socket ended")
+        #expect(session.message.contains("timed out"))
+        session.pair(code: RemoteNetworkKey().code, name: "Cart")
+        #expect(f.sockets.count == 2)
+        #expect(session.pairing)
+        session.suspend()
+    }
+
+    @Test func cancelAndDuplicateScansCannotReplaceANewerAttempt() throws {
+        let f = Fixture()
+        let session = f.session()
+        session.pair(code: f.code, name: "Cart")
+        session.pair(code: f.code, name: "Cart")
+        #expect(f.sockets.count == 1)
+        let old = try #require(f.deadlines.first)
+        session.cancelPairing()
+        #expect(old.cancelled)
+        #expect(!session.pairing)
+        session.pair(code: RemoteNetworkKey().code, name: "Other")
+        let current = session.message
+        // Simulate both callbacks already being queued before cancellation.
+        old.fire()
+        f.endings[0]("Old socket ended")
+        #expect(session.message == current)
+        #expect(session.pairing)
+        f.endings[1]("Unavailable")
+        #expect(!session.pairing)
+        #expect(session.message.contains("Unavailable"))
+        #expect(f.deadlines.allSatisfy { $0.cancelled })
+    }
+
+    @Test func backgroundingEndsPairingAndClearsApprovalInstructions() {
+        let f = Fixture()
+        let session = f.session()
+        session.pair(code: f.code, name: "Cart")
+        session.suspend()
+        f.endings[0]("Late failure")
+        session.resume()
+        #expect(!session.pairing)
+        #expect(session.message.contains("stopped"))
+        #expect(f.deadlines.allSatisfy { $0.cancelled })
+        #expect(f.sockets.count == 1)
+    }
+
+    #if DEBUG
+    @Test func aPreviousReplyCannotPassAfterReconnecting() throws {
+        let time = ContinuousClock.now
+        var check = RemoteConnectionCheck()
+        check.observe(SessionID(), at: time)
+        check.begin(interfaces: "wifi", at: time)
+        let old = try #require(check.attempt)
+        check.observe(nil, at: time + .seconds(1))
+        check.begin(interfaces: "other")
+        #expect(check.attempt == nil)
+        check.observe(SessionID(), at: time + .seconds(4))
+        #expect(check.recovery == .seconds(3))
+        check.begin(interfaces: "ethernet", at: time + .seconds(4))
+        let latest = try #require(check.attempt)
+        check.finish(old, success: true, interfaces: "wifi")
+        #expect(check.attempt == latest)
+        #expect(check.result == .idle)
+        check.finish(latest, success: true, interfaces: "ethernet", at: time + .milliseconds(4050))
+        #expect(check.result == .replied(elapsed: .milliseconds(50), interfaces: "ethernet", changed: false))
+        check.observe(nil)
+        #expect(check.result == .idle)
+        #expect(check.recovery == nil)
+    }
+
+    @Test func aChangedInterfaceAndAMissingReplyDoNotLookLikeASteadyLink() throws {
+        let time = ContinuousClock.now
+        var check = RemoteConnectionCheck()
+        check.observe(SessionID(), at: time)
+        check.begin(interfaces: "wifi", at: time)
+        let first = try #require(check.attempt)
+        check.begin(interfaces: "ethernet")
+        #expect(check.attempt == first)
+        check.finish(first, success: true, interfaces: "wifi,ethernet", at: time + .milliseconds(5))
+        #expect(check.result == .replied(elapsed: .milliseconds(5), interfaces: "wifi,ethernet", changed: true))
+        check.begin(interfaces: "ethernet")
+        check.finish(try #require(check.attempt), success: false, interfaces: "ethernet")
+        #expect(check.result == .noReply)
+    }
+    #endif
+}

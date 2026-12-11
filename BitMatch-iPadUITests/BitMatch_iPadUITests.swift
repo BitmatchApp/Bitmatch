@@ -35,9 +35,26 @@ final class BitMatch_iPadUITests: XCTestCase {
         XCTAssertTrue(remote.waitForExistence(timeout: 5))
     }
 
+    #if DEBUG
     @MainActor
-    func testPairedMacCopy() throws {
-        guard let invitation = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_INVITATION"] else {
+    private func checkLiveConnection(_ app: XCUIApplication) {
+        let open = app.buttons["remoteConnectionTest"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        let check = app.buttons["Check connection"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        let reply = app.descendants(matching: .any)["remoteCheckReply"].firstMatch
+        XCTAssertFalse(reply.exists)
+        check.tap()
+        XCTAssertTrue(reply.waitForExistence(timeout: 12))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(check.waitForNonExistence(timeout: 5))
+    }
+    #endif
+
+    @MainActor
+    func testPairedMacCopy() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_INVITATION_FILE"], !path.isEmpty else {
             throw XCTSkip("Requires the companion Mac station walkthrough.")
         }
         let app = XCUIApplication()
@@ -46,6 +63,16 @@ final class BitMatch_iPadUITests: XCTestCase {
         let code = app.secureTextFields["Invitation from the Mac"]
         XCTAssertTrue(code.waitForExistence(timeout: 5))
         code.tap()
+        // The simulator and Mac test share a private temporary directory.
+        // Signal only once the secure field is ready for the timed code.
+        let file = URL(fileURLWithPath: path)
+        try Data().write(to: file.appendingPathExtension("ready"), options: .withoutOverwriting)
+        let deadline = ContinuousClock.now + .seconds(60)
+        while !FileManager.default.fileExists(atPath: path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let invitation = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertEqual(invitation.utf8.count, 32)
         code.typeText(invitation)
         app.buttons["Pair"].tap()
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -56,6 +83,11 @@ final class BitMatch_iPadUITests: XCTestCase {
         let status = app.descendants(matching: .any)["remoteConnectionStatus"].firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 5))
         XCTAssertEqual(status.label, "Connected to Cart walkthrough")
+        let lostReply = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_DROP_START_REPLY"] == "1"
+        #if DEBUG
+        // The loss fixture needs its first command to be Start.
+        if !lostReply { checkLiveConnection(app) }
+        #endif
         app.buttons["Close"].tap()
         app.buttons["Remote"].tap()
         XCTAssertTrue(start.waitForExistence(timeout: 15), "The saved pair should reconnect without a new invitation.")
@@ -71,7 +103,9 @@ final class BitMatch_iPadUITests: XCTestCase {
         let history = app.buttons["Mac transfer history"]
         XCTAssertTrue(history.waitForExistence(timeout: 40))
         XCTAssertEqual(status.label, "Connected to Cart walkthrough")
-        let lostReply = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_DROP_START_REPLY"] == "1"
+        #if DEBUG
+        checkLiveConnection(app)
+        #endif
         let warning = app.staticTexts["remoteStartUnconfirmed"]
         if lostReply {
             XCTAssertTrue(warning.waitForExistence(timeout: 10))

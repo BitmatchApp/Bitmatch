@@ -193,7 +193,21 @@ final class MacRemoteStation: ObservableObject {
             guard enrollment == nil else { connection.cancel(); return }
             enrollment = connection
             requestedName = name
-        } catch { connection.cancel(); status = "Pairing did not finish. " + error.localizedDescription }
+            // After the name, the controller only waits for approval. Keep a
+            // read outstanding so a cancelled controller's EOF withdraws its
+            // request. Extra client data is also invalid at this stage.
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self, weak connection] _, _, _, _ in
+                MainActor.assumeIsolated {
+                    guard let self, let connection, self.invitation == key,
+                          self.enrollment === connection else { return }
+                    self.endInvitation()
+                }
+            }
+        } catch {
+            connection.cancel()
+            guard invitation == key else { return }
+            status = "Pairing did not finish. " + error.localizedDescription
+        }
     }
 
     func approve() {

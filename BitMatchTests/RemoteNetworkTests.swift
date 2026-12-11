@@ -66,9 +66,12 @@ final class RemoteNetworkTests: XCTestCase {
         coordinator.sourceURL = folders.source
         coordinator.destinationURLs = [folders.primary]
         coordinator.generateASCMHL = false
+        // Slow simulator launches must not consume the real invitation lifetime.
+        let ready = invitationFile.appendingPathExtension("ready")
+        try await waitFor(seconds: 210) { FileManager.default.fileExists(atPath: ready.path) }
         station.invite()
         let key = try XCTUnwrap(station.invitation)
-        try Data(key.code.utf8).write(to: invitationFile, options: .withoutOverwriting)
+        try Data(key.code.utf8).write(to: invitationFile, options: .atomic)
         defer { try? FileManager.default.removeItem(at: invitationFile) }
         try await waitFor(seconds: 117) { station.requestedName != nil }
         station.approve()
@@ -91,6 +94,52 @@ final class RemoteNetworkTests: XCTestCase {
     private func XCTUnwrapOrSkip(_ value: String?) throws -> String {
         guard let value, !value.isEmpty else { throw XCTSkip("Requires the companion simulator walkthrough.") }
         return value
+    }
+
+    func testCancellingPairingWithdrawsTheRequestBeforeMacApproval() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        var stored: [RemotePair] = []
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes,
+            loadPairs: { stored }, savePairs: { stored = $0 })
+        station.enable(alias: "Pairing fixture")
+        defer { station.disable() }
+        station.invite()
+        let invitation = try XCTUnwrap(station.invitation)
+        let socket = NWConnection(to: invitation.endpoint, using: invitation.parameters())
+        socket.start(queue: .main)
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(15))
+            socket.cancel()
+        }
+        defer { deadline.cancel(); socket.cancel() }
+        try await RemoteWire.write("Cart iPad", on: socket)
+        try await waitFor { station.requestedName == "Cart iPad" }
+        socket.cancel()
+        try await waitFor(seconds: 5) { station.requestedName == nil && station.invitation == nil }
+        station.approve()
+        XCTAssertTrue(stored.isEmpty)
+        XCTAssertTrue(station.connected.isEmpty)
+        station.invite()
+        let next = try XCTUnwrap(station.invitation)
+        XCTAssertNotEqual(next, invitation)
+        let replacement = NWConnection(to: next.endpoint, using: next.parameters())
+        replacement.start(queue: .main)
+        let nextDeadline = Task {
+            try await Task.sleep(for: .seconds(15))
+            replacement.cancel()
+        }
+        defer { nextDeadline.cancel(); replacement.cancel() }
+        try await RemoteWire.write("New iPad", on: replacement)
+        try await waitFor { station.requestedName == "New iPad" }
+        station.approve()
+        let pair = try await RemoteWire.read(RemotePair.self, on: replacement)
+        XCTAssertEqual(stored, [pair])
+        XCTAssertEqual(pair.name, "New iPad")
     }
 
     func testApprovedPairControlsARealCopyAndLosesAccessOnRevocation() async throws {

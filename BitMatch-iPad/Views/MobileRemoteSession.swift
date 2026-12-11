@@ -10,16 +10,31 @@ final class MobileRemoteSession: ObservableObject {
     @Published private(set) var saved: RemotePair?
     @Published private(set) var message = ""
     @Published private(set) var pairing = false
+    typealias StartSocket = @MainActor (NWConnection, @escaping @MainActor (NWConnection) -> Void,
+                                        @escaping @MainActor (String) -> Void) -> Void
+
+    private let scheduler: any RemoteScheduler
+    private let loadPairs: () throws -> [RemotePair]
+    private let startSocket: StartSocket
+    private var pairingDeadline: RemoteScheduledAction?
     private var connection: NWConnection?
     private var retry: Task<Void, Never>?
     private var core: RemoteClientCore?
     private var active = false
 
+    init(scheduler: any RemoteScheduler = RemoteTaskScheduler(),
+         loadPairs: @escaping () throws -> [RemotePair] = RemotePairStore.load,
+         startSocket: @escaping StartSocket = RemoteSocket.start) {
+        self.scheduler = scheduler
+        self.loadPairs = loadPairs
+        self.startSocket = startSocket
+    }
+
     func resume() {
         guard !active else { return }
         active = true
         do {
-            let restored = try RemotePairStore.load().first
+            let restored = try loadPairs().first
             if restored != saved {
                 core = nil
                 view = RemoteCoordinatorView()
@@ -31,11 +46,14 @@ final class MobileRemoteSession: ObservableObject {
 
     func suspend() {
         active = false
+        if pairing { message = "Pairing stopped. Request a new invitation on the Mac." }
         resetConnection()
         view.noteBackgrounded()
     }
 
     private func resetConnection() {
+        pairingDeadline?.cancel()
+        pairingDeadline = nil
         retry?.cancel()
         retry = nil
         let previous = connection
@@ -46,8 +64,15 @@ final class MobileRemoteSession: ObservableObject {
         pairing = false
     }
 
+    func cancelPairing() {
+        guard pairing else { return }
+        resetConnection()
+        message = "Pairing cancelled. Request a new invitation on the Mac."
+    }
+
     func pair(code: String, name: String) {
-        guard active, let key = RemoteNetworkKey(code: code) else {
+        guard active, saved == nil, !pairing else { return }
+        guard let key = RemoteNetworkKey(code: code) else {
             message = "Enter the 32 characters shown on the Mac."
             return
         }
@@ -58,11 +83,19 @@ final class MobileRemoteSession: ObservableObject {
         message = "Pairing with the Mac…"
         let socket = NWConnection(to: key.endpoint, using: key.parameters())
         connection = socket
-        RemoteSocket.start(socket) { [weak self] socket in
+        // RemoteSocket stops its timer after TLS. Bound the name write and
+        // approval read as well, even if a half-open Mac never closes the link.
+        pairingDeadline = scheduler.schedule(after: 120) { [weak self, weak socket] in
+            guard let self, let socket, self.connection === socket, self.pairing else { return }
+            self.resetConnection()
+            self.message = "Pairing timed out. Request a new invitation on the Mac and try again."
+        }
+        startSocket(socket, { [weak self] socket in
             Task { @MainActor in
                 guard let self, self.connection === socket else { return }
                 do {
                     try await RemoteWire.write(name, on: socket)
+                    guard self.connection === socket, self.active else { return }
                     self.message = "Approve this device in BitMatch Settings on the Mac."
                     let pair = try await RemoteWire.read(RemotePair.self, on: socket)
                     guard self.connection === socket, self.active, pair.key.bytes.count == 16 else { return }
@@ -77,12 +110,19 @@ final class MobileRemoteSession: ObservableObject {
                     SharedLogger.warning("Remote enrollment failed: " + String(describing: (error as NSError).domain) + " " + String((error as NSError).code))
                 }
             }
-        } onEnd: { [weak self, weak socket] error in
+        }, { [weak self, weak socket] error in
             guard let self, let socket, self.connection === socket else { return }
-            self.pairing = false
-            self.message = error
-        }
+            self.resetConnection()
+            self.message = "Pairing did not finish. " + error
+        })
     }
+
+    #if DEBUG
+    var connectionInterfaces: String {
+        guard let path = connection?.currentPath else { return "unknown" }
+        return RemotePathDiagnostic.interfaces(using: path.usesInterfaceType)
+    }
+    #endif
 
     func forget() {
         do {
@@ -100,13 +140,13 @@ final class MobileRemoteSession: ObservableObject {
         message = ""
         let socket = NWConnection(to: pair.key.endpoint, using: pair.key.parameters())
         connection = socket
-        RemoteSocket.start(socket) { [weak self] socket in
+        startSocket(socket, { [weak self] socket in
             guard let self, self.connection === socket, self.active else { socket.cancel(); return }
             let link = NetworkRemoteLink(socket)
             if let core = self.core { core.replaceLink(link) }
             else { self.core = RemoteClientCore(view: self.view, link: link, client: pair.client) }
             self.core?.start()
-        } onEnd: { [weak self, weak socket] error in
+        }, { [weak self, weak socket] error in
             guard let self, let socket, self.connection === socket else { return }
             self.view.noteDisconnected()
             self.message = error
@@ -115,6 +155,6 @@ final class MobileRemoteSession: ObservableObject {
                 guard self.active, self.connection === socket, self.saved == pair else { return }
                 self.connect(pair)
             }
-        }
+        })
     }
 }

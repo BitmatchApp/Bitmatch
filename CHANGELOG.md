@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Saving a queue edit now waits for refreshed folder checks. If you switch folders during Save, the selection still requires review.
+
+- Pairing can be cancelled on iPad and iPhone. Cancelling withdraws the pending approval on the Mac. A stalled pairing times out after two minutes.
+- Debug builds include a read-only Remote connection test with reply time, network interface types and reconnection time.
+
 - If a Remote Start reply goes missing, both Start buttons wait for the Mac’s answer or your review. Reconnecting can restore the answer without starting a second copy.
 
 - Remote reconnects if a paired Mac stops responding before the first update or during a command. A reconnect never repeats Start automatically.

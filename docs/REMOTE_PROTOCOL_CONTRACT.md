@@ -30,6 +30,17 @@ The Mac remembers the latest Start request for each authenticated client while t
 
 The mobile session keeps the request across sleep and reopening Remote in the same presenting screen. Forgetting the pairing or quitting the mobile app clears this in-memory state. If the Mac restarts or has no matching answer, check progress and History before selecting **I’ve checked the Mac**. This action only clears the warning. Starting work afterward takes a separate tap.
 
+## First device check
+
+Install the current Debug build on the iPad and run the matching Mac app. Use a data-capable USB-C cable and leave all camera cards disconnected. This test needs no project, source media or backup drive.
+
+1. On the Mac, enable Remote and choose **Pair a device**. Open Remote on the iPad, scan the invitation and approve the device name on the Mac. If you cancel or the approval times out, start with a new invitation.
+2. With Wi-Fi on and the cable unplugged, open **Connection test** from the waveform button on the iPad. Tap **Check connection**. Record the reply time and the interfaces shown. The button reads and discards the first page of Mac history. It does not start or modify a transfer.
+3. Keep the test sheet open. Connect the cable and approve any system trust prompts. Turn off Wi-Fi on both ends and isolate the cable from any other network route. If the session drops, wait for a fresh connection. Tap **Check connection** again. Record whether the Mac answered and the interfaces shown. If the app stays disconnected, record that result and restore wireless. Do not forget the pairing.
+4. For a reverse test, unplug the cable with wireless still off. Restore Wi-Fi and wait for the station to reappear without a new invitation. Check again. The recovery time starts when the controller detects the disconnect, so it excludes the time spent detecting a silent connection.
+
+A reply confirms that the Mac answered a read-only request. It establishes no transfer verdict. The test sheet only appears in Debug builds. If the interface list changes during a check, repeat it once the connection settles.
+
 ## USB-C on the cart
 
 For physical tests, run Debug builds and filter Console on each device for subsystem `com.bitmatch.app` and category `RemotePath`. On the Mac, the equivalent command is
