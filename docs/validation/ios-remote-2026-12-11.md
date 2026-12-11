@@ -101,6 +101,32 @@ The dropped-reply walkthrough passed with the iPad and iPhone 17 Pro simulators.
 
 The first iPhone run outlasted the invitation during simulator launch. A warm run reached the warning but the Start button was below the visible rows. The test now scrolls to the button and verifies its disabled state. The retry passed without changing the two-minute invitation lifetime. The walkthrough restarts Remote inside the Mac app. It does not reboot the Mac, terminate the controller app or test a physical network transition.
 
+## Pairing, connection checks and queue edits
+
+This pass started from `ba0c2eb4`. With a local network connection, the Mac used to keep a controller’s name in Settings after it left during approval. The regression failed before the fix. The Mac now withdraws the pending request when the connection closes. The test confirms that a late approval saves nothing and a new invitation can pair a different controller. A mobile test clock covers a silent attempt, cancellation, duplicate scans and callbacks from an older socket.
+
+The [first device check](../REMOTE_PROTOCOL_CONTRACT.md#first-device-check) uses an existing read-only history request. The Debug sheet counts a fresh reply for the current attempt and session only. Its timer covers the entire history request, including work on the Mac. No media is required. Tests cover a delayed reply after reconnecting, missing replies and a change in the reported interface list.
+
+The first Mac suite run also exposed two setup failures. The AppleDouble preview missed its readiness deadline and passed three isolated reruns with no changes. The queue edit failed twice in three isolated runs. A trace showed that the selected folders were unchanged while a new readiness check superseded the one Save awaited. A separate regression held the drive worker and published another folder update. The original code failed the unchanged-selection case. Both cases and the original edit passed three repetitions after the fix. Switching destinations mid-save leaves the journal empty.
+
+The initial iPad walkthrough lost its invitation during simulator startup, even after a separate launch to warm up the simulator. The runner now starts each test once. The simulator signals when the code field is ready using the private temporary directory it shares with the Mac test. Only then does the Mac issue its two-minute invitation. A separate runner check exercised success, controller failure and cleanup of a stalled child after a Mac failure.
+
+The normal iPad walkthrough received replies before the copy and after reconnecting. On an iPhone 17 Pro simulator the dropped-Start-reply walkthrough received a successful connection check after reconnecting. Start remained disabled until review. Each Mac test verified one transfer and the original clip’s bytes, then the controller opened History and forgot the pairing. The Mac logged loopback for the connection checks. Neither simulator exercises a cable or a wireless handoff.
+
+The final local runs used the focused Remote engine command and both app suite commands from the previous section. Totals include skips. The paired walkthroughs ran separately.
+
+| Suite | XCTest total | XCTest skipped | Swift Testing total | Swift Testing skipped | Failures on final run |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Engine Remote filter | — | — | 38 | 0 | 0 |
+| Mac app | 401 | 38 | 1,419 | 3 | 0 |
+| Mobile app on iPad simulator | 27 | 24 | 106 | 6 | 0 |
+
+The unsigned iOS device Release build succeeded with compiler warnings in existing engine, media and interface code. The Debug simulator binary contained `RemoteConnectionTestView`, `remoteConnectionTest`, `remoteCheckReply` and the reply-time label. The Release device binary contained none of those markers. Both contained the new cancellation and timeout messages. The short button label alone was inconclusive in the optimized binary. This was a build and binary check. The build was not installed or tested on a physical device.
+
+```sh
+nice -n 10 xcodebuild -jobs 3 -project BitMatch.xcodeproj -derivedDataPath "/private/tmp/bitmatch-local-tests-$(id -u)/$(printf '%s' "$PWD" | shasum -a 256 | cut -c1-16)/ios-device-release" CODE_SIGNING_ALLOWED=NO build -scheme BitMatch-iPad -configuration Release -sdk iphoneos -destination 'generic/platform=iOS'
+```
+
 ## What still needs the cart
 
 - **Standalone offload.** Use backed-up footage on a physical iPad with exFAT and APFS destinations. Offload two cards both named `A001`, each with different bytes under the same clip name. Confirm identical folder numbering across backups and independently hash each clip against its own source. Disconnect a drive during copying and again during readback. Relaunch, restore file access, and compare the backup, journal, on-screen verdict and exported report.
