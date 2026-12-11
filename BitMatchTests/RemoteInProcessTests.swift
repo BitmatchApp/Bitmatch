@@ -519,6 +519,104 @@ private func settle() async {
         #expect(h.clientCore.unansweredRequests == [request])
     }
 
+    @Test func aLostStartReplyDoesNotTurnTheNextTapIntoAnotherStart() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        try await h.connect()
+        h.hostEnd.dropNextReply = true
+        let first = Task { await h.view.startSetupTransfersPrepared() }
+        try #require(await eventually { h.surface.calls.contains(.start) && !h.hostEnd.dropNextReply })
+        h.scheduler.advance(by: 10)
+        #expect(await first.value == .unknown(reason: RemoteClientCore.noReplyReason))
+        let request = try #require(h.clientCore.unansweredRequests.first)
+
+        #expect(h.view.startConfirmation == .unconfirmed(request))
+        // A new tap must not manufacture a second request for the same work.
+        _ = await h.view.startSetupTransfersPrepared()
+        _ = await h.view.startQueue()
+        #expect(h.surface.calls == [.start])
+        #expect(kinds(h.hostEnd).filter { $0 == "command" }.count == 1)
+
+        let next = h.attachAnotherLink()
+        h.clientCore.replaceLink(next)
+        h.clientCore.start()
+        try #require(await eventually { h.view.connection == .live })
+        #expect(await eventually { h.clientCore.unansweredRequests.isEmpty })
+        #expect(outcomes(next)[request] != nil)
+        #expect(h.view.startConfirmation == .accepted)
+        #expect(h.view.currentSafetyClaim(at: h.scheduler.now) == nil)
+        #expect(h.surface.calls == [.start])
+        h.clientCore.stop()
+    }
+
+    @Test func reconnectDuringStartReceivesTheAnswerOnlyOnThePairedController() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        try await h.connect()
+        let gate = Gate()
+        defer { gate.open() }
+        h.surface.startHook = { await gate.wait() }
+        let starting = Task { await h.view.startSetupTransfersPrepared() }
+        try #require(await eventually { h.surface.calls.contains(.start) })
+        h.view.acknowledgeStart()
+        #expect(h.view.startBlocked)
+        h.hostCore.detach(session: h.session)
+        #expect(await starting.value == .unknown(reason: RemoteCoordinatorView.disconnectedReason))
+        let request = try #require(h.clientCore.unansweredRequests.first)
+
+        let other = InMemoryRemoteLink.pair()
+        h.hostCore.attach(other.host, session: SessionID(), authenticatedClient: ClientID())
+        h.clientCore.replaceLink(h.attachAnotherLink())
+        h.clientCore.start()
+        try #require(await eventually { h.view.connection == .live })
+        #expect(h.view.startConfirmation == .unconfirmed(request))
+        #expect(await h.view.startQueue() == .pending)
+        gate.open()
+        #expect(await eventually { h.view.startConfirmation == .accepted })
+        #expect(h.surface.calls == [.start])
+        #expect(outcomes(other.client).isEmpty)
+        #expect(!h.view.startBlocked)
+        h.clientCore.stop()
+    }
+
+    @Test func manualReviewNeverResendsAndAnOlderAnswerCannotUnlockANewerStart() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        try await h.connect()
+        h.clientEnd.failNextSend = true
+        _ = await h.view.startQueue()
+        let old = try #require(h.view.startConfirmation?.request)
+        h.view.acknowledgeStart()
+        #expect(!h.view.startBlocked)
+        #expect(h.surface.calls.isEmpty)
+        #expect(!kinds(h.hostEnd).contains("command"))
+
+        h.clientEnd.failNextSend = true
+        _ = await h.view.startSetupTransfersPrepared()
+        let current = try #require(h.view.startConfirmation?.request)
+        #expect(current != old)
+        h.view.receive(.outcome(request: old, .rejected(.unauthorized)), at: h.scheduler.now)
+        #expect(h.view.startConfirmation == .unconfirmed(current))
+        h.view.receive(.outcome(request: current, .rejected(.unauthorized)), at: h.scheduler.now)
+        #expect(h.view.startConfirmation == .refused)
+        #expect(!h.view.startBlocked)
+        h.clientCore.stop()
+    }
+
+    @Test func undeliveredStartDoesNotRequireReview() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        try await h.connect()
+        h.clientEnd.failNextSendAsNotDelivered = true
+        _ = await h.view.startSetupTransfersPrepared()
+        #expect(h.view.startConfirmation == nil)
+        #expect(h.surface.calls.isEmpty)
+        _ = await h.view.startSetupTransfersPrepared()
+        #expect(h.surface.calls == [.start])
+        #expect(h.view.startConfirmation == nil)
+        h.clientCore.stop()
+    }
+
     @Test func aDuplicateInFlightCommandOverTheLinkSeesPending() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }

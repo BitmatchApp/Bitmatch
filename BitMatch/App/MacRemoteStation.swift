@@ -14,6 +14,7 @@ final class MacRemoteStation: ObservableObject {
     private let volumes: MacVolumeAccessModel
     private let loadPairs: () throws -> [RemotePair]
     private let savePairs: ([RemotePair]) throws -> Void
+    private let makeLink: (NWConnection) -> any RemoteLink
     private var state = RemoteHostState()
     private var core: RemoteHostCore?
     private var listeners: [String: NWListener] = [:]
@@ -30,7 +31,9 @@ final class MacRemoteStation: ObservableObject {
 
     init(coordinator: SharedAppCoordinator, volumes: MacVolumeAccessModel,
          loadPairs: @escaping () throws -> [RemotePair] = RemotePairStore.load,
-         savePairs: @escaping ([RemotePair]) throws -> Void = RemotePairStore.save) {
+         savePairs: @escaping ([RemotePair]) throws -> Void = RemotePairStore.save,
+         makeLink: @escaping (NWConnection) -> any RemoteLink = NetworkRemoteLink.init) {
+        self.makeLink = makeLink
         self.loadPairs = loadPairs
         self.savePairs = savePairs
         self.coordinator = coordinator
@@ -166,7 +169,7 @@ final class MacRemoteStation: ObservableObject {
                 if let old = self.sessions[paired.client] { self.core?.detach(session: old) }
                 self.sessions[paired.client] = session
                 self.connected.insert(paired.client)
-                self.core?.attach(NetworkRemoteLink(connection), session: session, authenticatedClient: paired.client)
+                self.core?.attach(self.makeLink(connection), session: session, authenticatedClient: paired.client)
             } else if paired == nil, self.invitation == key {
                 Task { await self.enroll(connection, key: key) }
             } else { connection.cancel() }

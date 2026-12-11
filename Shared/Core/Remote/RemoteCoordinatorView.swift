@@ -7,6 +7,31 @@ enum RemoteConnectionFreshness: Hashable, Sendable {
     case disconnected
 }
 
+extension RemoteCommandBody {
+    var startsTransfer: Bool {
+        switch self {
+        case .start, .startQueue: true
+        default: false
+        }
+    }
+}
+
+/// Both Start buttons share one request. A receipt confirms admission only.
+/// Only the Mac's transfer result can say whether the copy verified.
+enum RemoteStartConfirmation: Equatable {
+    case sending(RequestID)
+    case unconfirmed(RequestID)
+    case accepted
+    case refused
+
+    var request: RequestID? {
+        switch self {
+        case .sending(let id), .unconfirmed(let id): id
+        case .accepted, .refused: nil
+        }
+    }
+}
+
 /// The client's mirror of a Mac's coordinator: what the installed snapshot
 /// says, and intents that become commands at the revisions it carries. It
 /// decides no verdict; a safety claim is shown only while the lease says the
@@ -20,6 +45,25 @@ final class RemoteCoordinatorView: ObservableObject {
     static let notWaitingWording = "Only waiting cards can be reordered."
     static let disconnectedReason = "disconnected; check the Mac"
     static let sessionChangedReason = "the Mac session changed; check the Mac"
+
+    @Published private(set) var startConfirmation: RemoteStartConfirmation?
+    var startBlocked: Bool { startConfirmation?.request != nil }
+
+    /// Reviewing the Mac lets the operator make a new decision. It never sends a command.
+    func acknowledgeStart() {
+        if case .sending = startConfirmation { return }
+        startConfirmation = nil
+    }
+
+    private func noteStartOutcome(_ outcome: RemoteCommandOutcome, for request: RequestID) {
+        guard startConfirmation?.request == request else { return }
+        let late = startConfirmation == .unconfirmed(request)
+        switch outcome {
+        case .pending, .unknown: startConfirmation = .unconfirmed(request)
+        case .done: startConfirmation = late ? .accepted : nil
+        case .rejected: startConfirmation = late ? .refused : nil
+        }
+    }
 
     @Published private(set) var applier = RemoteStateApplier()
     @Published private(set) var latestProgress: RemoteProgressSample?
@@ -130,6 +174,8 @@ final class RemoteCoordinatorView: ObservableObject {
             lease.noteHeartbeat(heartbeat, at: now)
             noteActivity(at: now)
         case .outcome(let request, let outcome):
+            // The original waiter may have ended while the Mac kept working.
+            noteStartOutcome(outcome, for: request)
             pendingOutcomes.resolve(request, outcome)
         case .command:
             break // Commands flow from client to host only.
@@ -140,6 +186,9 @@ final class RemoteCoordinatorView: ObservableObject {
         lease.noteDisconnected()
         latestProgress = nil
         connection = .disconnected
+        if case .sending(let request) = startConfirmation {
+            startConfirmation = .unconfirmed(request)
+        }
         pendingOutcomes.failAll(reason: Self.disconnectedReason)
     }
 
@@ -310,13 +359,27 @@ final class RemoteCoordinatorView: ObservableObject {
     private func transmit(_ body: RemoteCommandBody) async -> RemoteCommandOutcome {
         guard connection == .live, let sender else { return notConnected() }
         let request = RequestID()
+        if body.startsTransfer {
+            guard !startBlocked else { return .pending }
+            startConfirmation = .sending(request)
+        }
         let pending = pendingOutcomes.register(request)
         do {
             try await sender.send(body, request: request)
         } catch {
+            if startConfirmation?.request == request {
+                switch error {
+                case RemoteLinkSendFailure.notDelivered, is RemoteClientCore.NothingInstalled:
+                    startConfirmation = nil
+                default: break
+                }
+            }
             pendingOutcomes.resolve(request, .unknown(reason: RemoteClientCore.sendFailureReason(error)))
         }
-        return await pending.value()
+        let outcome = await pending.value()
+        // Timeouts and cancellation can resolve a waiter without a wire reply.
+        if startConfirmation == .sending(request) { noteStartOutcome(outcome, for: request) }
+        return outcome
     }
 
     private func notConnected() -> RemoteCommandOutcome {

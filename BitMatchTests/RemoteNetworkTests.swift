@@ -1,7 +1,28 @@
 import BitMatchEngine
 import Network
+import Synchronization
 import XCTest
 @testable import BitMatch
+
+/// The cart walkthrough's first command is Start. Lose its reply after the
+/// Mac has accepted it, leaving snapshots and subsequent history replies intact.
+private final class LostStartReplyLink: RemoteLink {
+    private let link: NetworkRemoteLink
+    private let dropped = Mutex(false)
+    var didDrop: Bool { dropped.withLock { $0 } }
+
+    init(_ connection: NWConnection) { link = NetworkRemoteLink(connection) }
+    var incoming: AsyncStream<RemoteEnvelope> { link.incoming }
+    func close() { link.close() }
+
+    func send(_ envelope: RemoteEnvelope) async throws {
+        if case .outcome(_, .done) = envelope.message, !didDrop {
+            dropped.withLock { $0 = true }
+            return
+        }
+        try await link.send(envelope)
+    }
+}
 
 @MainActor
 final class RemoteNetworkTests: XCTestCase {
@@ -27,8 +48,15 @@ final class RemoteNetworkTests: XCTestCase {
             transferJournal: journal, defaults: folders.defaults)
         let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
         var savedPairs: [RemotePair] = []
+        let loseReply = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_DROP_START_REPLY"] == "1"
+        var lossyLink: LostStartReplyLink?
         let station = MacRemoteStation(coordinator: coordinator, volumes: volumes,
-            loadPairs: { savedPairs }, savePairs: { savedPairs = $0 })
+            loadPairs: { savedPairs }, savePairs: { savedPairs = $0 }, makeLink: { socket in
+                guard loseReply, lossyLink?.didDrop != true else { return NetworkRemoteLink(socket) }
+                let link = LostStartReplyLink(socket)
+                lossyLink = link
+                return link
+            })
         station.enable(alias: "Cart walkthrough")
         defer { station.disable() }
         let previousFolder = folders.primary.appendingPathComponent(folders.source.lastPathComponent)
@@ -50,6 +78,7 @@ final class RemoteNetworkTests: XCTestCase {
         XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: journal.records), .safeToErase)
         XCTAssertEqual(record.outputReservation?.components, [folders.source.lastPathComponent + "-02"])
         XCTAssertEqual(try Data(contentsOf: original), Data("first card".utf8))
+        if loseReply { try await waitFor { lossyLink?.didDrop == true } }
         // Keep the station offline long enough for the controller to render the loss.
         station.disable()
         try await Task.sleep(for: .seconds(8))

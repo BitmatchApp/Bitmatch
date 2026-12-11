@@ -75,6 +75,32 @@ Two Mac startup waits timed out during the concurrent run with the disk fixtures
 
 The paired walkthrough passed on both the BitMatch iPad simulator and a fresh iPhone 17 Pro simulator. Each Mac fixture verified the original clip was intact, the second clip matched and only one transfer was recorded. Both clients reconnected and opened History. On both runs the Mac logged `received=command interfaces=wifi,loopback`. This demonstrates that the diagnostic preserves multiple interface types. It provides no evidence about a physical cable. These follow-up runs used Debug builds. The Release builds described above predate this pass.
 
+## Start confirmation after a lost reply
+
+This pass started at `2b9ee3a7`. The first regression dropped the Mac’s answer after it accepted Start, then issued Start copy and Start queue again from the same controller. Before the fix, the Mac received all three requests. Reconnecting did not recover the first answer. The same test now sees one request, one Mac start and the original answer after reconnect. The answer carries no erase verdict.
+
+Other in-process tests hold Start open during a reconnect, attach an unrelated controller, check that only the original controller receives the reply, and verify that acknowledging a warning sends nothing. An older answer cannot clear a newer warning. A definite failure before sending leaves Start available.
+
+Run the paired test with a simulator that has no saved pairing and disposable Mac folders. The optional switch drops the first successful reply, then the test restarts the station so it cannot automatically provide the in-memory Start reference. The app must keep Start disabled while it shows the review prompt. Opening History and acknowledging the prompt must leave one transfer in the Mac journal.
+
+```sh
+python3 Scripts/test-remote-cart.py --destination 'platform=iOS Simulator,name=BitMatch iPad' --drop-start-reply
+```
+
+The focused engine run used `arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --no-parallel --disable-xctest --filter Remote`. The app suites used `./test.sh mac-test` and `IOS_SIMULATOR_DESTINATION='platform=iOS Simulator,name=BitMatch iPad' ./test.sh ipad-test`.
+
+| Suite | XCTest total | XCTest skipped | Swift Testing total | Swift Testing skipped | Failures on final run |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Engine Remote tests only | — | — | 38 | 0 | 0 |
+| Mac app | 400 | 38 | 1,418 | 3 | 0 |
+| Mobile app on iPad simulator | 27 | 24 | 101 | 6 | 0 |
+
+Two unrelated Mac tests failed on the first full run. The clean-relaunch fixture now waits for the previous journal to deallocate and checks the reopened journal for a persistence error. The cancellation fixture now uses its own journal and allows up to 15 seconds for preflight to reach the blocking service. The cancellation overlap window and single-start assertions are unchanged. The full Mac rerun passed.
+
+The dropped-reply walkthrough passed with the iPad and iPhone 17 Pro simulators. Each controller reconnected to the restarted station, displayed the unconfirmed Start message, kept Start disabled and opened the Mac’s report history. Acknowledging the warning left the Mac journal at one verified transfer. The iPad opened history from the connection section. The iPhone opened it from the warning. A separate iPhone run without reply loss passed and showed no warning or extra review step.
+
+The first iPhone run outlasted the invitation during simulator launch. A warm run reached the warning but the Start button was below the visible rows. The test now scrolls to the button and verifies its disabled state. The retry passed without changing the two-minute invitation lifetime. The walkthrough restarts Remote inside the Mac app. It does not reboot the Mac, terminate the controller app or test a physical network transition.
+
 ## What still needs the cart
 
 - **Standalone offload.** Use backed-up footage on a physical iPad with exFAT and APFS destinations. Offload two cards both named `A001`, each with different bytes under the same clip name. Confirm identical folder numbering across backups and independently hash each clip against its own source. Disconnect a drive during copying and again during readback. Relaunch, restore file access, and compare the backup, journal, on-screen verdict and exported report.

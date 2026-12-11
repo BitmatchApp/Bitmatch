@@ -6,7 +6,7 @@ import BitMatchEngine
 /// updates, heartbeats and command outcomes, in the order they were made.
 /// Surface changes are coalesced into one update per main-actor turn and sent
 /// to every attached link. Commands run through `RemoteCommandExecutor`, and
-/// each outcome goes back on the link the command came in on.
+/// a reconnecting controller can recover its own last Start outcome.
 @MainActor
 final class RemoteHostCore {
     static let restartedReason = "the Mac restarted before this command finished; check the Mac"
@@ -47,6 +47,8 @@ final class RemoteHostCore {
     private let scheduler: any RemoteScheduler
     private let now: @Sendable () -> Date
     private var attachments: [SessionID: Attachment] = [:]
+    // One lookup key per controller. The admission store owns the answer.
+    private var lastStart: [ClientID: RemoteCommand] = [:]
     /// The surface as last diffed, at the host's revisions; the next update
     /// is the difference from it. It is kept while no client is attached, so
     /// a change made offline still moves the revisions and a command from
@@ -114,6 +116,12 @@ final class RemoteHostCore {
         let attachment = Attachment(link: link, authenticatedClient: authenticatedClient, outbox: outbox)
         attachments[session] = attachment
         outbox.yield(RemoteEnvelope(message: .snapshot(builder(for: session).snapshot(now: now()))))
+        // A reply can be lost after the Mac commits it. Restore just that
+        // controller's receipt after its snapshot, without running a command.
+        if let start = lastStart[authenticatedClient],
+           case .duplicateDone(let outcome) = existing(start) {
+            attachment.enqueue(RemoteEnvelope(message: .outcome(request: start.request, outcome)))
+        }
         // One sender per link, so envelopes arrive in the order they were made.
         attachment.sending = Task { [weak self] in
             for await envelope in outgoing {
@@ -145,7 +153,10 @@ final class RemoteHostCore {
         attachment.outbox.finish()
         attachment.sending?.cancel()
         attachment.receiving?.cancel()
-        if revoked { attachment.commands.values.forEach { $0.cancel() } }
+        if revoked {
+            lastStart[attachment.authenticatedClient] = nil
+            attachment.commands.values.forEach { $0.cancel() }
+        }
         attachment.link.close()
         if attachments.isEmpty {
             heartbeat?.cancel()
@@ -179,6 +190,10 @@ final class RemoteHostCore {
         route(envelope, from: session)
     }
 
+    private func existing(_ command: RemoteCommand) -> RemoteAdmissionStore.Admission? {
+        admission.existing(client: command.client, request: command.request, contentHash: command.contentHash)
+    }
+
     /// Commands run concurrently, so a duplicate of one still running is
     /// answered `pending` by admission instead of waiting behind it. A
     /// command naming another session is refused unless the store already
@@ -192,10 +207,17 @@ final class RemoteHostCore {
             detach(session: session)
             return
         }
-        if command.session != session,
-           admission.existing(client: command.client, request: command.request,
-                              contentHash: command.contentHash) == nil {
-            attachment.enqueue(RemoteEnvelope(message: .outcome(request: command.request, .rejected(.unauthorized))))
+        if command.session != session {
+            // An old session can only ask what happened. Never hand a stale
+            // command to the executor, even if its entry expires after lookup.
+            let answer: RemoteCommandOutcome
+            switch existing(command) {
+            case .duplicateDone(let outcome): answer = outcome
+            case .duplicatePending: answer = .pending
+            case .contentMismatch: answer = .rejected(.contentMismatch)
+            case nil, .admitted: answer = .rejected(.unauthorized)
+            }
+            attachment.enqueue(RemoteEnvelope(message: .outcome(request: command.request, answer)))
             return
         }
         attachment.clients.insert(command.client)
@@ -208,8 +230,17 @@ final class RemoteHostCore {
         attachment.commands[taskID] = Task { [weak self, executor] in
             defer { attachment.commands[taskID] = nil }
             guard !Task.isCancelled, self?.attachments[session] === attachment else { return }
+            if command.body.startsTransfer { self?.lastStart[command.client] = command }
             let outcome = await executor.execute(command)
-            attachment.enqueue(RemoteEnvelope(message: .outcome(request: command.request, outcome)))
+            let reply = RemoteEnvelope(message: .outcome(request: command.request, outcome))
+            if self?.attachments[session] === attachment {
+                attachment.enqueue(reply)
+            } else if let self, self.lastStart[command.client] == command {
+                // The controller reattached while Start was still in progress.
+                for current in self.attachments.values where current.authenticatedClient == command.client {
+                    current.enqueue(reply)
+                }
+            }
         }
     }
 
@@ -296,6 +327,7 @@ final class RemoteHostCore {
         for attachment in attachments.values { attachment.enqueue(message) }
         do {
             try admission.purgeExpired(keepingClients: attachments.values.reduce(into: []) { $0.formUnion($1.clients) })
+            lastStart = lastStart.filter { existing($0.value) != nil }
         } catch {
             SharedLogger.warning("Remote admissions were not purged: \(error)")
         }

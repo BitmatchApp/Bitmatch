@@ -71,9 +71,29 @@ final class BitMatch_iPadUITests: XCTestCase {
         let history = app.buttons["Mac transfer history"]
         XCTAssertTrue(history.waitForExistence(timeout: 40))
         XCTAssertEqual(status.label, "Connected to Cart walkthrough")
-        history.tap()
+        let lostReply = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_DROP_START_REPLY"] == "1"
+        let warning = app.staticTexts["remoteStartUnconfirmed"]
+        if lostReply {
+            XCTAssertTrue(warning.waitForExistence(timeout: 10))
+            // The review rows push Start below the iPhone's lazy form viewport.
+            for _ in 0..<4 where !start.exists { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(start.waitForExistence(timeout: 5))
+            XCTAssertFalse(start.isEnabled)
+            let review = app.buttons["Review Mac history"]
+            XCTAssertTrue(review.waitForExistence(timeout: 5))
+            review.tap()
+        } else {
+            XCTAssertFalse(warning.exists)
+            history.tap()
+        }
         XCTAssertTrue(app.buttons["Export report"].waitForExistence(timeout: 15))
         app.buttons["Done"].tap()
+        if lostReply {
+            let reviewed = app.buttons["I’ve checked the Mac"]
+            for _ in 0..<4 where !reviewed.isHittable { app.swipeUp() }
+            reviewed.tap()
+            XCTAssertTrue(warning.waitForNonExistence(timeout: 5))
+        }
         let forget = app.buttons["Forget this Mac"]
         for _ in 0..<6 where !forget.isHittable { app.swipeUp() }
         forget.tap()

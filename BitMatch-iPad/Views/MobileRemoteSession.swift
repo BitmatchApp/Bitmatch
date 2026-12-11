@@ -4,7 +4,9 @@ import Network
 
 @MainActor
 final class MobileRemoteSession: ObservableObject {
-    let view = RemoteCoordinatorView()
+    // The presenting screen keeps this session across closing and reopening
+    // Remote. Pending Start requests belong only to the original pairing.
+    private(set) var view = RemoteCoordinatorView()
     @Published private(set) var saved: RemotePair?
     @Published private(set) var message = ""
     @Published private(set) var pairing = false
@@ -17,7 +19,12 @@ final class MobileRemoteSession: ObservableObject {
         guard !active else { return }
         active = true
         do {
-            saved = try RemotePairStore.load().first
+            let restored = try RemotePairStore.load().first
+            if restored != saved {
+                core = nil
+                view = RemoteCoordinatorView()
+                saved = restored
+            }
             if let saved { connect(saved) }
         } catch { message = error.localizedDescription }
     }
@@ -83,6 +90,7 @@ final class MobileRemoteSession: ObservableObject {
             resetConnection()
             saved = nil
             core = nil
+            view = RemoteCoordinatorView()
             message = ""
         } catch { message = error.localizedDescription }
     }

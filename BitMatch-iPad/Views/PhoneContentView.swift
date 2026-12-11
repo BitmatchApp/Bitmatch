@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PhoneContentView: View {
     @State private var showingRemote = false
+    @StateObject private var remoteSession = MobileRemoteSession()
     @ObservedObject var coordinator: SharedAppCoordinator
     @State private var showSettings = false
     @Binding var showingTransfers: Bool
@@ -80,7 +81,7 @@ struct PhoneContentView: View {
                     .accessibilityLabel("Settings")
                 }
             }
-            .fullScreenCover(isPresented: $showingRemote) { MobileRemoteView() }
+            .fullScreenCover(isPresented: $showingRemote) { MobileRemoteView(session: remoteSession) }
             .sheet(isPresented: $showSettings) {
                 SettingsSheetView(coordinator: coordinator)
             }

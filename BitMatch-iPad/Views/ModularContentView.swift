@@ -137,6 +137,7 @@ struct HeaderSectionView: View {
     @Binding var showingTransfers: Bool
     @Binding var showingQueueInspector: Bool
     @State private var showingRemote = false
+    @StateObject private var remoteSession = MobileRemoteSession()
     
     var body: some View {
         HStack {
@@ -148,7 +149,7 @@ struct HeaderSectionView: View {
 
             Button("Remote", systemImage: "desktopcomputer") { showingRemote = true }
                 .disabled(coordinator.isOperationInProgress || coordinator.queueIsRunning)
-                .fullScreenCover(isPresented: $showingRemote) { MobileRemoteView() }
+                .fullScreenCover(isPresented: $showingRemote) { MobileRemoteView(session: remoteSession) }
             QueueInspectorToolbarButton(
                 coordinator: coordinator,
                 isInspectorPresented: showingQueueInspector,

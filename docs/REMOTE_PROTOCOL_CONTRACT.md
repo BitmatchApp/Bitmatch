@@ -22,6 +22,14 @@ After TLS connects, a paired client allows ten seconds for the first usable snap
 
 A stalled command write also has a ten-second deadline. Disconnecting releases the wait and keeps the original request ID for an explicit retry. A command may already have reached the Mac. Reconnecting never sends that command again on its own.
 
+### When Start has no answer
+
+Start copy and Start queue share one outstanding request on each controller. A second tap cannot create a new request while the previous one is waiting or unconfirmed. A definite failure before transmission allows another attempt. A lost reply, pending answer or uncertain delivery keeps both Start actions paused while leaving transfer progress and history available.
+
+The Mac remembers the latest Start request for each authenticated client while the station runs. After sending a fresh snapshot, the Mac can send that client the existing journal answer for its request ID and content hash. If Start finishes during reconnection, the answer follows it to the replacement link. Old-session commands can only read an existing answer. They never enter the executor. The controller ignores receipts for other requests. Acceptance means the Mac accepted Start. Only the transfer result can establish verification.
+
+The mobile session keeps the request across sleep and reopening Remote in the same presenting screen. Forgetting the pairing or quitting the mobile app clears this in-memory state. If the Mac restarts or has no matching answer, check progress and History before selecting **I’ve checked the Mac**. This action only clears the warning. Starting work afterward takes a separate tap.
+
 ## USB-C on the cart
 
 For physical tests, run Debug builds and filter Console on each device for subsystem `com.bitmatch.app` and category `RemotePath`. On the Mac, the equivalent command is

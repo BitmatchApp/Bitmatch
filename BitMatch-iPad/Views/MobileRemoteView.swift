@@ -4,7 +4,7 @@ import SwiftUI
 import VisionKit
 
 struct MobileRemoteView: View {
-    @StateObject private var session = MobileRemoteSession()
+    @ObservedObject var session: MobileRemoteSession
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var code = ""
@@ -147,6 +147,7 @@ private struct RemoteTransferControls: View {
                     }
                 }
                 Section("Transfer") {
+                    startConfirmation
                     if snapshot.operationID != nil {
                         if snapshot.controls?.paused == true {
                             Button("Resume") { run { await remote.resumeOperation() } }
@@ -157,10 +158,11 @@ private struct RemoteTransferControls: View {
                         })) {
                             ForEach(VerificationMode.allCases) { Text($0.rawValue).tag($0) }
                         }
-                        Button("Start copy on Mac") { run { await remote.startSetupTransfersPrepared() } }
-                            .disabled(snapshot.readinessStatus != "ready" || (snapshot.controls?.project?.enabled == true && snapshot.controls?.project?.prepared != true))
+                        Button("Start copy on Mac") { run(starting: true) { await remote.startSetupTransfersPrepared() } }
+                            .disabled(remote.startBlocked || snapshot.readinessStatus != "ready" || (snapshot.controls?.project?.enabled == true && snapshot.controls?.project?.prepared != true))
                         if snapshot.queue.contains(where: { $0.stateRaw == "queued" }) {
-                            Button("Start queue") { run { await remote.startQueue() } }
+                            Button("Start queue") { run(starting: true) { await remote.startQueue() } }
+                                .disabled(remote.startBlocked)
                         }
                     }
                     Button("Add to queue") { run { await remote.enqueueSelectionPrepared() } }
@@ -272,6 +274,28 @@ private struct RemoteTransferControls: View {
         }
     }
 
+    @ViewBuilder
+    private var startConfirmation: some View {
+        switch remote.startConfirmation {
+        case .sending:
+            ProgressView("Waiting for the Mac to confirm Start…")
+        case .unconfirmed:
+            Text("Start may have reached the Mac. Check progress or transfer history before starting again.")
+                .accessibilityIdentifier("remoteStartUnconfirmed")
+            Button("Review Mac history") { showHistory = true }
+            Button("I’ve checked the Mac") { remote.acknowledgeStart() }
+                .accessibilityHint("Enables Start again without sending a command.")
+        case .accepted:
+            Text("The Mac accepted the earlier Start request. Check progress or history for the result.")
+            Button("Dismiss") { remote.acknowledgeStart() }
+        case .refused:
+            Text("The Mac declined the earlier Start request. Review the setup before trying again.")
+            Button("Dismiss") { remote.acknowledgeStart() }
+        case nil:
+            EmptyView()
+        }
+    }
+
     private func connectionStatus(_ title: String, symbol: String) -> some View {
         Label(title, systemImage: symbol)
             .accessibilityElement(children: .ignore)
@@ -305,13 +329,16 @@ private struct RemoteTransferControls: View {
         }.accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func run(_ intent: @escaping @MainActor () async -> RemoteCommandOutcome) {
+    private func run(starting: Bool = false, _ intent: @escaping @MainActor () async -> RemoteCommandOutcome) {
         guard !waiting else { return }
         waiting = true
         feedback = ""
         Task {
             defer { waiting = false }
-            switch await intent() {
+            let outcome = await intent()
+            // A late Start reply can replace this notice while Remote stays open.
+            if starting, remote.startConfirmation != nil { return }
+            switch outcome {
             case .done: break
             case .pending: feedback = "The Mac is still handling this request."
             case .unknown(let reason): feedback = "Check the Mac before trying again. " + reason

@@ -12,6 +12,8 @@ import time
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--destination", required=True, help="An iOS Simulator destination with no paired Mac in BitMatch")
+    parser.add_argument("--drop-start-reply", action="store_true",
+                        help="Lose the Mac's first Start reply and check the controller's review step")
     args = parser.parse_args()
     if not args.destination.startswith("platform=iOS Simulator,"):
         parser.error("Select an iOS simulator.")
@@ -32,7 +34,8 @@ def main():
         subprocess.run(command(*target, "build-for-testing", test), check=True)
     with tempfile.TemporaryDirectory(prefix="bitmatch-cart-") as directory:
         invitation = Path(directory) / "invitation"
-        env = dict(os.environ, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION_FILE=str(invitation))
+        env = dict(os.environ, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION_FILE=str(invitation),
+                   TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY="1" if args.drop_start_reply else "0")
         station = subprocess.Popen(command(*host, "test-without-building", host_test), env=env)
         try:
             deadline = time.monotonic() + 60
@@ -40,7 +43,8 @@ def main():
                 if station.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError("The fixture station did not open pairing.")
                 time.sleep(0.1)
-            client_env = dict(os.environ, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION=invitation.read_text())
+            client_env = dict(os.environ, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION=invitation.read_text(),
+                              TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY=env["TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY"])
             subprocess.run(command(*mobile, "test-without-building", mobile_test), env=client_env, check=True)
             if station.wait(timeout=60) != 0:
                 raise RuntimeError("Mac transfer verification failed.")

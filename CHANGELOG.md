@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- If a Remote Start reply goes missing, both Start buttons wait for the Mac’s answer or your review. Reconnecting can restore the answer without starting a second copy.
+
 - Remote reconnects if a paired Mac stops responding before the first update or during a command. A reconnect never repeats Start automatically.
 - If a file becomes a named pipe during a transfer or check, BitMatch refuses the read instead of waiting for a writer.
 
