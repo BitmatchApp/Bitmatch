@@ -130,6 +130,10 @@ final class BitMatch_iPadUITests: XCTestCase {
         }
         let forget = app.buttons["Forget this Mac"]
         for _ in 0..<6 where !forget.isHittable { app.swipeUp() }
+        if ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_PARASHOOT"] == "1" {
+            let notice = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Request sent to ParaShoot")).firstMatch
+            XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        }
         forget.tap()
         XCTAssertTrue(code.waitForExistence(timeout: 5))
     }

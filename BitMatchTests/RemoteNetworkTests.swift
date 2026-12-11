@@ -63,9 +63,23 @@ final class RemoteNetworkTests: XCTestCase {
         try FileManager.default.createDirectory(at: previousFolder, withIntermediateDirectories: false)
         let original = previousFolder.appendingPathComponent("A.ARW")
         try Data("first card".utf8).write(to: original)
-        coordinator.sourceURL = folders.source
+        let source = try folders.physicalCardRoot()
+        coordinator.sourceURL = source
         coordinator.destinationURLs = [folders.primary]
         coordinator.generateASCMHL = false
+        // Use an in-memory receiver only. Never connect a simulator
+        // walkthrough to ParaShoot or any mounted test or camera volume.
+        let simulate = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_PARASHOOT"] == "1"
+        var requests: [URL] = []
+        if simulate {
+            let card = ParaShootHandoff.Card(
+                url: source, name: "card", capacity: 1024, available: 1000, type: .cameraCard,
+                cameraInfo: "Simulated", devicePath: "test", volumeUUID: try LocalTransferResource(url: source).volumeID)
+            coordinator.generalSettings.verifiedCardAction = .paraShoot
+            coordinator.paraShoot = ParaShootHandoff(cards: { [card] }) { _, root in
+                { requests.append(root) }
+            }
+        }
         // Slow simulator launches must not consume the real invitation lifetime.
         let ready = invitationFile.appendingPathExtension("ready")
         try await waitFor(seconds: 210) { FileManager.default.fileExists(atPath: ready.path) }
@@ -79,7 +93,7 @@ final class RemoteNetworkTests: XCTestCase {
         XCTAssertEqual(journal.records.count, 1)
         let record = try XCTUnwrap(journal.records.first)
         XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: journal.records), .safeToErase)
-        XCTAssertEqual(record.outputReservation?.components, [folders.source.lastPathComponent + "-02"])
+        XCTAssertEqual(record.outputReservation?.components, [source.lastPathComponent + "-02"])
         XCTAssertEqual(try Data(contentsOf: original), Data("first card".utf8))
         if loseReply { try await waitFor { lossyLink?.didDrop == true } }
         // Keep the station offline long enough for the controller to render the loss.
@@ -89,6 +103,7 @@ final class RemoteNetworkTests: XCTestCase {
         try await waitFor(seconds: 45) { !station.connected.isEmpty }
         try await waitFor(seconds: 45) { station.connected.isEmpty }
         XCTAssertEqual(journal.records.count, 1)
+        XCTAssertEqual(requests, simulate ? [source] : [])
     }
 
     private func XCTUnwrapOrSkip(_ value: String?) throws -> String {

@@ -87,6 +87,7 @@ final class MacAppEnvironment: ObservableObject {
         if coordinator.defaults.bool(forKey: "BitMatchRemoteEnabled") {
             environment.remoteStation.enable(alias: coordinator.defaults.string(forKey: "BitMatchStationAlias") ?? "DIT cart")
         }
+        coordinator.paraShoot = .live(volumes: environment.volumeAccess, worker: coordinator.selectionWorker)
         environment.dockTile = DockTileController(coordinator: coordinator)
         environment.transferSignals = MacTransferSignalController(coordinator: coordinator)
         return environment

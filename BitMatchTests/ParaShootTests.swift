@@ -1,0 +1,170 @@
+import BitMatchEngine
+import Darwin
+import Foundation
+import Testing
+@testable import BitMatch
+
+extension CoordinatorFolders {
+    // Bookmark resolution changes /var into /private/var. Simulate a
+    // real mount by using the physical path throughout the fixture.
+    func physicalDirectory(_ root: URL) throws -> String {
+        let path = try #require(realpath(root.path, nil))
+        defer { free(path) }
+        return String(cString: path)
+    }
+
+    func physicalCardRoot() throws -> URL {
+        URL(fileURLWithPath: try physicalDirectory(source), isDirectory: true)
+    }
+}
+
+@MainActor
+@Suite(.serialized)
+struct ParaShootTests {
+    @Test func existingEjectChoiceSurvivesAndParaShootIsLocalOptIn() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let defaults = folders.defaults
+        #expect(GeneralSettings(defaults: defaults).verifiedCardAction == .none)
+        defaults.set(true, forKey: GeneralSettings.autoEjectKey)
+        let settings = GeneralSettings(defaults: defaults)
+        #expect(settings.verifiedCardAction == .eject)
+        settings.verifiedCardAction = .paraShoot
+        settings.autoEjectWhenSafe = true
+        #expect(!settings.autoEjectWhenSafe)
+        #expect(!defaults.bool(forKey: GeneralSettings.autoEjectKey))
+        #expect(GeneralSettings(defaults: defaults).verifiedCardAction == .paraShoot)
+        settings.verifiedCardAction = .none
+        #expect(GeneralSettings(defaults: defaults).verifiedCardAction == .none)
+    }
+
+    @Test func protocolAllowsOnlyASingleUnambiguousMount() throws {
+        let path = "/Volumes/Caméra A"
+        #expect(try ParaShootPipe.request(for: path) == Data((path + "\n").utf8))
+        for invalid in ["/", "/Volumes/", "/Volumes/..", "/Volumes/.", "/tmp/Card", "/Volumes/A/DCIM",
+                        "/Volumes/A|{}", "/Volumes/A\n/Volumes/B", "/Volumes/A\r", "/Volumes/A\0B",
+                        "/Volumes/ A", "/Volumes/A ", "/Volumes/" + String(repeating: "A", count: 513)] {
+            #expect(throws: ParaShootPipe.Failure.self) { try ParaShootPipe.request(for: invalid) }
+        }
+    }
+
+    @Test func pipeRequiresAnExistingListenerAndDoesNotFollowOrCreateFiles() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let base = try folders.physicalDirectory(folders.root)
+        let path = base + "/test-pipe"
+        func openPipe(_ name: String) throws -> ParaShootPipe {
+            try ParaShootPipe(path: name, mount: "/Volumes/Demo")
+        }
+        #expect(throws: ParaShootPipe.Failure.self) { try openPipe(path) }
+        #expect(!FileManager.default.fileExists(atPath: path))
+        let regular = folders.source.appendingPathComponent("A.ARW")
+        #expect(throws: ParaShootPipe.Failure.self) { try openPipe(regular.path) }
+        #expect(try Data(contentsOf: regular) == Data("card".utf8))
+        try #require(mkfifo(path, 0o600) == 0)
+        #expect(throws: ParaShootPipe.Failure.self) { try openPipe(path) }
+        let reader = open(path, O_RDONLY | O_NONBLOCK)
+        try #require(reader >= 0)
+        defer { close(reader) }
+        try #require(symlink(path, base + "/alias") == 0)
+        #expect(throws: ParaShootPipe.Failure.self) { try openPipe(base + "/alias") }
+        try #require(symlink(base, base + "/parent") == 0)
+        #expect(throws: ParaShootPipe.Failure.self) { try openPipe(base + "/parent/test-pipe") }
+        let pipe = try openPipe(path)
+        try pipe.send()
+        var received = [UInt8](repeating: 0, count: 512)
+        let count = read(reader, &received, received.count)
+        try #require(count > 0)
+        #expect(Data(received.prefix(count)) == Data("/Volumes/Demo\n".utf8))
+    }
+
+    @Test func losingTheReaderCannotTerminateBitMatch() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let path = try folders.physicalDirectory(folders.root) + "/receiver"
+        try #require(mkfifo(path, 0o600) == 0)
+        let reader = open(path, O_RDONLY | O_NONBLOCK)
+        try #require(reader >= 0)
+        let pipe = try ParaShootPipe(path: path, mount: "/Volumes/Test")
+        close(reader)
+        #expect(throws: ParaShootPipe.Failure.self) { try pipe.send() }
+    }
+
+    @Test func rejectsAnUnrelatedRunningProcessAndAnOrdinaryFolder() throws {
+        #expect(throws: ParaShootPipe.Failure.self) { try ParaShootPipe.verifyReceiver(pid: getpid()) }
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let resource = try LocalTransferResource(url: folders.source)
+        #expect(throws: (any Error).self) { try ParaShootHandoff.validateMount(resource, at: folders.source) }
+    }
+
+    enum Scenario: CaseIterable {
+        case verified, queued, disabled, quick, folder, replaced, preferenceChanged, noListener, wrongVolume, stillQueued
+    }
+
+    @Test(arguments: Scenario.allCases)
+    func onlyTheOriginalVerifiedWholeCardIsHandedOff(_ scenario: Scenario) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let source = try folders.physicalCardRoot()
+        let volumeID = try #require(LocalTransferResource(url: source).volumeID)
+        func card() -> ParaShootHandoff.Card {
+            .init(url: scenario == .folder ? folders.root : source, name: "Test", capacity: 1_000,
+                  available: 500, type: .cameraCard, cameraInfo: "Test", devicePath: "mock",
+                  volumeUUID: scenario == .wrongVolume ? "Other" : volumeID)
+        }
+        var detected = card()
+        var preparations = 0
+        var sent: [URL] = []
+        coordinator.paraShoot = ParaShootHandoff(cards: { [detected] }) { [weak coordinator] _, url in
+            preparations += 1
+            let record = try #require(coordinator?.transferJournal.records.first)
+            #expect(record.state == .completed)
+            if scenario == .noListener { throw ParaShootPipe.Failure.unavailable }
+            if scenario == .stillQueued {
+                _ = try coordinator?.transferJournal.enqueue(
+                    sourceURL: source, destinationURLs: [folders.secondary],
+                    verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            }
+            if scenario == .replaced { detected = card() }
+            if scenario == .preferenceChanged { coordinator?.generalSettings.verifiedCardAction = .none }
+            return { sent.append(url) }
+        }
+        coordinator.generalSettings.verifiedCardAction = scenario == .disabled ? .none : .paraShoot
+        coordinator.sourceURL = source
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.verificationMode = scenario == .quick ? .quick : .standard
+        coordinator.generateASCMHL = false
+        try #require(await waitUntil(timeout: .seconds(20)) {
+            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
+        })
+        if scenario == .queued {
+            _ = try await coordinator.startSetupTransfersPrepared()
+            try #require(await waitUntil(timeout: .seconds(20)) {
+                !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+                    && coordinator.transferJournal.records.first?.endedAt != nil
+            })
+        } else {
+            await coordinator.startOperation()
+        }
+        let record = try #require(coordinator.transferJournal.records.first { $0.endedAt != nil })
+        let verdict = TransferLibraryPresentation.safetyState(for: record, in: coordinator.transferJournal.records)
+        #expect(verdict == (scenario == .quick ? .copiedNotVerified : .safeToErase))
+        #expect(sent == ([.verified, .queued].contains(scenario) ? [source] : []))
+        #expect(preparations == ([.verified, .queued, .replaced, .preferenceChanged, .noListener, .stillQueued].contains(scenario) ? 1 : 0))
+        let message = coordinator.paraShootNotices[record.id]
+        if scenario == .quick || scenario == .disabled { #expect(message == nil) }
+        else { #expect(message != nil) }
+        #expect(try Data(contentsOf: source.appendingPathComponent("A.ARW")) == Data("card".utf8))
+        #expect(coordinator.ejectedQueueSourceIDs.isEmpty)
+        if scenario == .verified {
+            // A history refresh, reconnect or late callback cannot replay a settled attempt.
+            _ = await coordinator.paraShoot?.finish(record.id, original: detected, coordinator: coordinator)
+            #expect(preparations == 1)
+            #expect(sent == [source])
+        }
+    }
+}

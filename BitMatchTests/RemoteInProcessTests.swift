@@ -344,6 +344,19 @@ private func settle() async {
 
     // MARK: - State
 
+    @Test func remoteCannotOverrideParaShootEvenWithAnOlderSettingsPanel() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.surface.generalSettings.verifiedCardAction = .paraShoot
+        try await h.connect()
+        #expect(h.view.snapshot?.settings.paraShootEnabled == true)
+        let previous = h.surface.generalSettings.copyWorkers
+        let reply = await h.view.changeSettings(.init(copyWorkers: previous == 1 ? 2 : 1, autoEjectWhenSafe: true))
+        guard case .rejected(.hostRefused) = reply else { Issue.record("Expected refusal of competing auto-eject"); return }
+        #expect(h.surface.generalSettings.verifiedCardAction == .paraShoot)
+        #expect(h.surface.generalSettings.copyWorkers == previous)
+    }
+
     @Test func attachingSendsASnapshotAndTheViewMirrorsTheSurface() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }

@@ -158,7 +158,19 @@ struct PreferencesWindow: View {
 
             Section(GeneralSettingsPresentation.queueSection) {
                 Toggle(GeneralSettingsPresentation.queueCardsAutomatically, isOn: $generalSettings.queueNewCardsAutomatically)
-                Toggle(GeneralSettingsPresentation.autoEject, isOn: $generalSettings.autoEjectWhenSafe)
+                Picker("After card verification", selection: $generalSettings.verifiedCardAction) {
+                    Text("Do nothing").tag(GeneralSettings.VerifiedCardAction.none)
+                    Text("Eject automatically").tag(GeneralSettings.VerifiedCardAction.eject)
+                    Text("Send to ParaShoot").tag(GeneralSettings.VerifiedCardAction.paraShoot)
+                }
+                .disabled(coordinator.isOperationInProgress || coordinator.queueIsRunning)
+                if generalSettings.verifiedCardAction == .paraShoot {
+                    Text("Keep ParaShoot running. After a whole camera card verifies, review the erase request in ParaShoot on this Mac. BitMatch leaves the card mounted.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Link("Get ParaShoot", destination: URL(string: "https://ottomatic.io/o/parashoot/")!)
+                }
             }
 
             Section(GeneralSettingsPresentation.soundsSection) {

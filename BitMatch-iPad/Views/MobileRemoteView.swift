@@ -220,7 +220,11 @@ private struct RemoteTransferControls: View {
                         toggle("Generate ASC MHL", settings.generateASCMHL) { RemoteSettingsPatch(generateASCMHL: $0) }
                             .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: snapshot.verificationMode))
                         toggle("Queue new cards automatically", settings.queueNewCardsAutomatically) { RemoteSettingsPatch(queueNewCardsAutomatically: $0) }
-                        toggle("Auto-eject verified cards", settings.autoEjectWhenSafe) { RemoteSettingsPatch(autoEjectWhenSafe: $0) }
+                        if settings.paraShootEnabled == true {
+                            LabeledContent("Verified cards", value: "ParaShoot on Mac")
+                        } else {
+                            toggle("Auto-eject verified cards", settings.autoEjectWhenSafe) { RemoteSettingsPatch(autoEjectWhenSafe: $0) }
+                        }
                         toggle("Skip proven Finder view files", settings.skipFinderViewFiles ?? false) { RemoteSettingsPatch(skipFinderViewFiles: $0) }
                         toggle("Verify while copying", settings.verifyWhileCopying) { RemoteSettingsPatch(verifyWhileCopying: $0) }
                         workers("Copy workers", settings.copyWorkers) { RemoteSettingsPatch(copyWorkers: $0) }

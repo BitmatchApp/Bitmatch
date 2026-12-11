@@ -186,7 +186,11 @@ struct RemoteSnapshotBuilder {
             surface.queueSessionRecordIDs.contains($0.id) && $0.endedAt != nil
         }
         guard let record = ended.max(by: { $0.endedAt! < $1.endedAt! }) else { return nil }
-        return RemoteOutcome(recordID: record.id, title: record.title, message: record.summary,
+        var message = record.summary
+        #if os(macOS)
+        if let notice = surface.projectStation?.paraShootNotices[record.id] { message += " " + notice }
+        #endif
+        return RemoteOutcome(recordID: record.id, title: record.title, message: message,
                              isSuccess: record.state == .completed)
     }
 
@@ -220,7 +224,7 @@ struct RemoteSnapshotBuilder {
         let general = surface.generalSettings
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        return RemoteSettings(
+        var settings = RemoteSettings(
             generateASCMHL: surface.generateASCMHL,
             copyWorkers: general.copyWorkers,
             verifyWorkers: general.verifyWorkers,
@@ -229,6 +233,8 @@ struct RemoteSnapshotBuilder {
             autoEjectWhenSafe: general.autoEjectWhenSafe,
             reportSettingsJSON: (try? encoder.encode(surface.reportSettings)) ?? Data(),
             skipFinderViewFiles: general.skipFinderViewFiles)
+        if general.verifiedCardAction == .paraShoot { settings.paraShootEnabled = true }
+        return settings
     }
 
     private static func same(_ a: URL, _ b: URL) -> Bool {

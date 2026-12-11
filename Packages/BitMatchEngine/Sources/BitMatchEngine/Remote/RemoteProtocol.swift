@@ -155,6 +155,8 @@ public struct RemoteSettings: Codable, Hashable, Sendable {
     public var verifyWhileCopying: Bool
     public var queueNewCardsAutomatically: Bool
     public var autoEjectWhenSafe: Bool
+    /// Informational only. Only the Mac can enable or disable this handoff.
+    public var paraShootEnabled: Bool?
     public var reportSettingsJSON: Data
     /// Skip Finder view files (`.DS_Store`). Optional on the wire: a host
     /// that predates the setting sends none, which means its default (on).

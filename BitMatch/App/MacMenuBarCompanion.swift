@@ -52,6 +52,9 @@ struct MacMenuBarCompanion: View {
                         .foregroundStyle(.secondary)
                     Text(recent.cardName)
                         .lineLimit(1)
+                    if let notice = coordinator.paraShootNotices[recent.recordID] {
+                        Text(notice).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(recent.status)
                         .font(.caption)
                         .foregroundStyle(recent.needsAttention ? Color.orange : Color.secondary)
@@ -264,6 +267,7 @@ enum MenuBarDestinationLabel {
 }
 
 struct MenuBarRecentTransfer: Equatable {
+    let recordID: UUID
     let cardName: String
     let status: String
     let needsAttention: Bool
@@ -275,7 +279,7 @@ struct MenuBarRecentTransfer: Equatable {
             return nil
         }
         guard let result = status(for: record, history: records) else { return nil }
-        return Self(cardName: record.title, status: result.text, needsAttention: result.needsAttention)
+        return Self(recordID: record.id, cardName: record.title, status: result.text, needsAttention: result.needsAttention)
     }
 
     static func status(for record: LocalTransferRecord, history: [LocalTransferRecord]) -> (text: String, needsAttention: Bool)? {

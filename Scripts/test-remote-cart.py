@@ -41,6 +41,8 @@ def main():
     parser.add_argument("--destination", required=True, help="An iOS Simulator destination with no paired Mac in BitMatch")
     parser.add_argument("--drop-start-reply", action="store_true",
                         help="Lose the Mac's first Start reply and check the controller's review step")
+    parser.add_argument("--parashoot", action="store_true",
+                        help="Check a single simulated ParaShoot request after the Mac verifies the card")
     args = parser.parse_args()
     if not args.destination.startswith("platform=iOS Simulator,"):
         parser.error("Select an iOS simulator.")
@@ -64,6 +66,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bitmatch-cart-") as directory:
         invitation = Path(directory) / "invitation"
         env = dict(os.environ, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION_FILE=str(invitation),
+                   TEST_RUNNER_BITMATCH_REMOTE_UI_PARASHOOT="1" if args.parashoot else "0",
                    TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY="1" if args.drop_start_reply else "0")
         station = subprocess.Popen(command(*host, "test-without-building", host_test), env=env)
         try:

@@ -129,6 +129,11 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             name: "mac-transfer-settings", expected: ["notifications", "notify when a card needs attention"],
             scrolledExpected: ["transfer settings", "import settings", "export settings", "updates", "check now"],
             exactHeading: "notifications")
+        app.generalSettings.verifiedCardAction = .paraShoot
+        try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
+            remoteBackups: companions.remoteBackups, updater: updater), size: CGSize(width: 680, height: 720),
+            name: "mac-parashoot-settings", expected: ["after card verification", "parashoot", "erase request"],
+            scrolledExpected: ["import settings", "export settings", "check now"])
         UserDefaults.standard.set("Reports", forKey: "BitMatchSelectedSettingsPane")
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
             remoteBackups: companions.remoteBackups, updater: updater), size: CGSize(width: 680, height: 720),

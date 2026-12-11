@@ -304,6 +304,16 @@ struct TransferQueueSection: View {
     private func transferRow(_ row: QueueSessionRow) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             collapsedRow(row)
+            #if os(macOS)
+            if let notice = coordinator.paraShootNotices[row.id] {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+            #endif
             if row.isFinished {
                 FinishedQueueRowExpansion(
                     isExpanded: expandedIDs.contains(row.id),

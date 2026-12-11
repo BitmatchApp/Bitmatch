@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Mac users can choose Send to ParaShoot after whole-card verification. The handoff is off by default. ParaShoot handles confirmation on the Mac. Remote shows the result of the handoff request.
+
 - Saving a queue edit now waits for refreshed folder checks. If you switch folders during Save, the selection still requires review.
 
 - Pairing can be cancelled on iPad and iPhone. Cancelling withdraws the pending approval on the Mac. A stalled pairing times out after two minutes.

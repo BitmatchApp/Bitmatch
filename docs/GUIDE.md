@@ -12,6 +12,16 @@ On Mac, the menu bar shows a running transfer's stage and destination status. Cl
 
 Expand a running transfer to see how much each backup has written and read back. Its live rates measure active file I/O, so use them to spot which part of the work is taking time; they aren't a drive-health test or the final verification result.
 
+## ParaShoot on Mac · development builds
+
+To use the [optional ParaShoot workflow](https://github.com/BitmatchApp/Bitmatch/discussions/101), install and open [ParaShoot](https://ottomatic.io/o/parashoot/) on the Mac. Set its [backup destinations](https://help.ottomatic.io/en/articles/15156312-backup-destinations) and leave Prep Mode off. Try the workflow with a spare card and disposable files first.
+
+In BitMatch on the Mac, choose **Settings → General → After card verification → Send to ParaShoot**. This replaces automatic ejection. Choose **Do nothing** to turn it off and keep cards mounted. Existing automatic eject preferences carry over. The ParaShoot choice stays on this Mac and is excluded from portable settings.
+
+BitMatch sends a request when a whole, detected camera card finishes with a safe-to-erase verdict and the same card is still mounted. Quick copies, subfolders, failed transfers and cards still in use by the queue do not qualify. A card without a reliable volume ID may need manual review. Start from the Mac or a paired controller. Check the queue row, menu bar or Remote’s last transfer for the request status.
+
+**Always check the card in ParaShoot before confirming.** Confirmation there changes the card. BitMatch sends the mount path once through [ParaShoot’s interactive interface](https://help.ottomatic.io/en/articles/9934225-advanced-integrate-o-parashoot-using-the-api-and-cli). A sent request only means the interface accepted the bytes. ParaShoot makes its own checks and does not report the operator’s decision back to BitMatch. If no prompt appears, review the transfer and the card manually. Reopening History or reconnecting Remote will not send the request again.
+
 ## How Verification Works
 
 Copying a new file and checking it are separate jobs. In the verified modes, BitMatch reads the card, writes each backup, then reads the destination bytes back. A matching checksum is evidence that those bytes matched when they were checked; a copy finishing or a filename appearing isn't enough.

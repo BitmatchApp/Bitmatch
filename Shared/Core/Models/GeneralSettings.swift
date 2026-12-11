@@ -37,8 +37,24 @@ final class GeneralSettings: ObservableObject {
     @Published var queueNewCardsAutomatically: Bool {
         didSet { defaults.set(queueNewCardsAutomatically, forKey: Self.queueCardsAutomaticallyKey) }
     }
-    @Published var autoEjectWhenSafe: Bool {
-        didSet { defaults.set(autoEjectWhenSafe, forKey: Self.autoEjectKey) }
+    enum VerifiedCardAction: Hashable {
+        case none, eject, paraShoot
+    }
+
+    private static let paraShootKey = "BitMatchParaShootWhenSafe"
+    @Published var verifiedCardAction: VerifiedCardAction {
+        didSet {
+            defaults.set(verifiedCardAction == .paraShoot, forKey: Self.paraShootKey)
+            defaults.set(verifiedCardAction == .eject, forKey: Self.autoEjectKey)
+        }
+    }
+
+    var autoEjectWhenSafe: Bool {
+        get { verifiedCardAction == .eject }
+        set {
+            guard verifiedCardAction != .paraShoot else { return }
+            verifiedCardAction = newValue ? .eject : .none
+        }
     }
     @Published var playSounds: Bool {
         didSet { defaults.set(playSounds, forKey: Self.playSoundsKey) }
@@ -85,7 +101,13 @@ final class GeneralSettings: ObservableObject {
         }
         notifyForEachCardInQueue = Self.bool(defaults, key: Self.notifyEachQueuedCardKey, default: false)
         queueNewCardsAutomatically = Self.bool(defaults, key: Self.queueCardsAutomaticallyKey, default: false)
-        autoEjectWhenSafe = Self.bool(defaults, key: Self.autoEjectKey, default: false)
+        let eject = Self.bool(defaults, key: Self.autoEjectKey, default: false)
+        #if os(macOS)
+        let handoff = Self.bool(defaults, key: Self.paraShootKey, default: false)
+        verifiedCardAction = handoff ? (eject ? .none : .paraShoot) : (eject ? .eject : .none)
+        #else
+        verifiedCardAction = eject ? .eject : .none
+        #endif
         playSounds = Self.bool(defaults, key: Self.playSoundsKey, default: false)
         collectLocalCrashEvidence = Self.bool(defaults, key: Self.localCrashEvidenceKey, default: false)
         copyWorkers = Self.explicitWorkers(defaults.integer(forKey: Self.copyWorkersKey)) ?? 0

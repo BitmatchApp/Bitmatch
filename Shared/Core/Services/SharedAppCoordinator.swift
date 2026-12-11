@@ -371,6 +371,14 @@ class SharedAppCoordinator: ObservableObject {
     let progressPresentation = ProgressPresentationModel()
     /// General workflow choices, shared by Mac, iPad and iPhone.
     let generalSettings: GeneralSettings
+    #if os(macOS)
+    var paraShoot: ParaShootHandoff?
+    func isCurrentParaShootAttempt(_ id: UUID) -> Bool {
+        activeStartID != nil && !startCancellationRequested && activeJournalRecordID == id
+            && queueSessionRecordIDs.contains(id) && generalSettings.verifiedCardAction == .paraShoot
+    }
+    @Published private(set) var paraShootNotices: [UUID: String] = [:]
+    #endif
     /// Background transfer notifications, filtered by `generalSettings`.
     let transferNotifier: TransferNotifier
     let transferSignals = PassthroughSubject<TransferSignal, Never>()
@@ -2021,6 +2029,9 @@ class SharedAppCoordinator: ObservableObject {
         ejectedQueueSourceIDs.subtract(ids)
         ejectingQueueSourceIDs.subtract(ids)
         removedQueueSourceIDs.subtract(ids)
+        #if os(macOS)
+        for id in ids { paraShootNotices[id] = nil }
+        #endif
         if let paused = queuePausedRecordID, ids.contains(paused) {
             queuePausedRecordID = nil
             queueMessage = nil
@@ -2572,6 +2583,10 @@ class SharedAppCoordinator: ObservableObject {
         }
 
         let sourceURL = initialContext.sourceURL
+        #if os(macOS)
+        let handoff = generalSettings.verifiedCardAction == .paraShoot ? paraShoot : nil
+        let originalCard = handoff?.card(at: sourceURL)
+        #endif
         let destinationURLs = initialContext.destinationURLs
         let preparedSource = selectedSourceIdentity
         let preparedDestinations = destinationURLs.compactMap { selectedDestinationIdentities[$0] }
@@ -3064,6 +3079,12 @@ class SharedAppCoordinator: ObservableObject {
                 copyVerifyExecutor.forgetSettledReport()
                 SharedLogger.transferEvent(.journalFinished, run: startID)
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
+                #if os(macOS)
+                if publicationFailure == nil, !startCancellationRequested, let handoff {
+                    let notice = await handoff.finish(recordID, original: originalCard, coordinator: self)
+                    if let notice { paraShootNotices[recordID] = notice }
+                }
+                #endif
             } else {
                 try transferJournal.interrupt(id: recordID, summary: "Transfer did not reach verified completion.", results: runResults.rows, removedStagingPaths: removedStagingPaths())
                 SharedLogger.transferEvent(.journalInterrupted, run: startID)
@@ -3187,6 +3208,9 @@ class SharedAppCoordinator: ObservableObject {
         ejectedQueueSourceIDs.removeAll()
         ejectingQueueSourceIDs.removeAll()
         removedQueueSourceIDs.removeAll()
+        #if os(macOS)
+        paraShootNotices.removeAll()
+        #endif
         queueSessionSourceVolumeIDs.removeAll()
         queuePausedRecordID = nil
         reviewedQueueRecordID = nil

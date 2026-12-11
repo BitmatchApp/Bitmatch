@@ -212,6 +212,9 @@ final class RemoteCommandExecutor {
         case .setSettings(let patch):
             guard patch.settingsRevision == revisions.settings else { return stale() }
             guard !surface.isOperationInProgress, !surface.queueIsRunning else { return refused("A transfer is running.") }
+            if patch.autoEjectWhenSafe != nil, surface.generalSettings.verifiedCardAction == .paraShoot {
+                return refused("ParaShoot handles verified cards. Change this setting on the Mac.")
+            }
             guard [patch.copyWorkers, patch.verifyWorkers].compactMap({ $0 }).allSatisfy({
                 (0...TransferConcurrencyPlan.maximumWorkers).contains($0)
             }) else { return refused("Unsupported worker count.") }
