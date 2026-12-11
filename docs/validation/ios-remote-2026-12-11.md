@@ -129,6 +129,8 @@ nice -n 10 xcodebuild -jobs 3 -project BitMatch.xcodeproj -derivedDataPath "/pri
 
 ## What still needs the cart
 
+Run Remote and ParaShoot together using the [one-day cart checklist](remote-parashoot-cart.md). Standalone iPad offload remains a separate check.
+
 - **Standalone offload.** Use backed-up footage on a physical iPad with exFAT and APFS destinations. Offload two cards both named `A001`, each with different bytes under the same clip name. Confirm identical folder numbering across backups and independently hash each clip against its own source. Disconnect a drive during copying and again during readback. Relaunch, restore file access, and compare the backup, journal, on-screen verdict and exported report.
 - **Remote operation.** Keep another Mac app in front with the BitMatch window closed. Pair via QR, lock and unlock the iPad during a copy, change networks, replace a same-named card, and revoke a connected client. Confirm which device requires each permission and that a fresh verdict appears only for the correct card.
 - **Transport and trust.** Exercise shared Wi-Fi and peer-to-peer Wi-Fi without a router on physical devices. With Wi-Fi disabled on both devices, check a plain data cable and then the Ethernet-connected Mac’s Content Caching → Share Internet connection configuration. For each, record whether BitMatch discovers the station and completes a command and reply over the cable. Also check a network that blocks Bonjour. Have the implemented pairing, Keychain storage and revocation reviewed before distribution.

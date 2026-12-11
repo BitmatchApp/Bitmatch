@@ -18,6 +18,8 @@ The [vendor installer](https://ottomatic.io/o/parashoot/download/) reported a tr
 
 ## Physical Mac check
 
+Use the [one-day cart checklist](remote-parashoot-cart.md) to record results alongside Remote. These steps give the detailed Mac expectations.
+
 Use a spare card containing disposable clips, a separate verified copy of those clips, and two expendable backup locations. Keep working media disconnected. Use the sandboxed candidate app. Configure ParaShoot’s destinations in normal mode and leave Prep Mode off.
 
 1. Choose **Send to ParaShoot** in BitMatch. With ParaShoot closed, verify a whole card. Expect one verified transfer, a manual-review message and no automatic ejection. Launching ParaShoot afterward must not replay anything.

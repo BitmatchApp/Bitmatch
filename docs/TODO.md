@@ -94,6 +94,8 @@ Independent classic-MHL coverage now includes the padded-path fixture plus MD5-o
 
 ## BitMatch Remote and iOS distribution
 
+**December 11 release decision.** Ship Remote and the optional Mac ParaShoot handoff together. Use [one day on the cart](validation/remote-parashoot-cart.md) for both features and record the combined result before release. [ParaShoot implementation and validation](validation/parashoot-2026-12-11.md)
+
 The development build pairs an iPad or iPhone with a Mac that runs BitMatch in the menu bar. It supports Copy & Verify setup, queue and transfer controls, project card preparation, history and report export. The Mac verifies the files and owns the verdict. [Protocol and pairing](REMOTE_PROTOCOL_CONTRACT.md) · [Review and validation](validation/ios-remote-2026-12-11.md).
 
 - [ ] Exercise a signed build on the cart with a physical iPad, card reader and backup drives. Cover lock, network changes, Mac sleep, remounts and the Mac’s file permissions. Check direct peer-to-peer Wi-Fi and wired Ethernet separately.

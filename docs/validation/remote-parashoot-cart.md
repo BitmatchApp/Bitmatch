@@ -1,0 +1,45 @@
+# Remote and ParaShoot · one day on the cart
+
+**Planned together. Physical testing pending.** Test the signed Mac build and matching iPad and iPhone builds from the same revision. The Mac owns the backups. Remote controls the Mac. ParaShoot stays opt-in and confirmation stays on the Mac.
+
+Date ______ · Commit ______ · Mac build / macOS ______ · Mobile build / iPadOS / iOS ______ · ParaShoot version ______
+
+Reader ______ · Cards A / B ______ · Backup drives and filesystems ______ · Network / cable ______
+
+## Before starting
+
+- [ ] Use an external reader, two disposable camera cards both named `A001`, and two separate scratch backup drives. Physically label the cards A and B. Use the same clip name with different contents. Save independent SHA-256 hashes. Follow the [hardware precautions](../HARDWARE_TESTING.md#before-each-run), including two verified offline copies before any drive removal. Disconnect production media.
+- [ ] Verify the installed ParaShoot signature and the [candidate build](parashoot-2026-12-11.md#limits-to-verify-before-distribution). Configure both backup destinations, leave Prep Mode off, then quit ParaShoot. **Cancel every ParaShoot prompt. Never confirm an erase.**
+
+## Morning · connection and control
+
+- [ ] **Without media**, start both Debug builds and pair the iPad over Wi-Fi. Cancel once during approval and check the request disappears. Pair again by QR and approve on the Mac. Disconnect the debugger and run the [connection test](../REMOTE_PROTOCOL_CONTRACT.md#first-device-check). Record actual replies below.
+- [ ] **Isolate each route.** Try nearby Wi-Fi with neither device joined to a router, then Ethernet. For USB-C, turn wireless off on both ends and remove other paths to the Mac. Test a plain data cable separately from configured USB networking. A cable pass requires a fresh BitMatch reply with the cable as the only route.
+- [ ] **Switch to the signed candidates.** Pair as needed. Leave the Mac’s main window closed with another app in front. Start a Standard copy from the iPad to both drives with ParaShoot disabled. Grant file access on the Mac. Pause, resume, lock and unlock the iPad. Check that the Mac keeps working, Remote waits for fresh state, and History and the exported report agree. Expect no ParaShoot prompt.
+
+| Route | Mac replied? | Reconnection time / intervention |
+| --- | --- | --- |
+| Shared Wi-Fi | | |
+| Nearby Wi-Fi without router | | |
+| Wired Ethernet | | |
+| Plain USB-C | | |
+| Configured USB network | | |
+
+## Afternoon · verified handoff and recovery
+
+Use a fresh job for each test. Cancel each prompt and finish reviewing the card before moving on.
+
+- [ ] **Closed receiver.** On the Mac choose **Settings → General → After card verification → Send to ParaShoot**. Verify a whole card with ParaShoot closed. Expect manual review and a mounted card. Open ParaShoot. No delayed prompt should appear.
+- [ ] **iPad + card A.** Start one whole-card Standard transfer to both drives. Change networks mid-copy. If a wired route worked, switch to wireless and back. Record recovery time in both directions. Expect automatic reconnection without re-pairing. If Start is uncertain, inspect Mac History before doing anything else.
+- [ ] **Check the handoff.** Expect one Mac attempt, one verified result and one prompt for the correct card after both backups verify. Check the queue, menu bar and Remote request status. Cancel in ParaShoot. Reconnect Remote, reopen History and relaunch BitMatch when idle. Expect zero repeat prompts.
+- [ ] **iPhone + card B.** Safely eject A. Mount B and confirm it inherits no current verdict. Pair the phone and repeat the successful transfer. Expect a fresh matching folder name on both drives, one prompt for B and unchanged copies of A. Cancel the prompt. Compare both cards and every successful backup with the original hashes.
+- [ ] **No handoff.** Try Quick, a subfolder, cancellation, an interrupted backup, and a queue with another pending job using that volume. Check each ineligible attempt produces zero requests. Retain failed attempts and any partial files for review. Follow the [physical Mac checks](parashoot-2026-12-11.md#physical-mac-check) for replacement media and auto-eject.
+- [ ] **Recovery and trust.** Sleep and wake the Mac, then check for fresh state. Revoke one connected controller. Confirm that it loses access and the other paired device still works. Restore the original settings.
+
+## End of day
+
+Record **pass, fail or untested** for each item. Attach [hardware notes](../HARDWARE_REPORT_TEMPLATE.md), hashes and redacted evidence. Keep Debug route observations separate from release-build results. Claim USB-C support only for configurations with a confirmed command and reply on the shipping build.
+
+Hold the combined release for a wrong or duplicate request, stale verdict, unauthorized control, changed source, overwritten file, hash mismatch or missing end-to-end handoff. Carry unresolved results into the [release checklist](../TODO.md#bitmatch-remote-and-ios-distribution).
+
+Remote ______ · ParaShoot ______ · Combined workflow ______ · Follow-up ______ · Release decision ______
