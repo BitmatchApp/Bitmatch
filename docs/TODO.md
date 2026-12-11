@@ -63,7 +63,7 @@ Tests to add:
 
 - [ ] Failed-readback marking and the one-shot re-copy on mounted exFAT/FAT32 (and opt-in SMB), where the inode can change across a rename.
 - [ ] Retry and reconnect to an SMB share after it remounts.
-- [ ] One file reused on an existing backup while a newly added backup fails mid-file.
+- [x] One file reused on an existing backup while a newly added backup fails mid-file. The existing clip stays verified and the overall result fails. [Validation](validation/ios-remote-2026-12-11.md)
 - [ ] Always-on schema validation of generated ASC MHL and its chain file, plus parse tests for inventories from other writers.
 - [ ] FAT32 source across a time-zone change between attempts.
 - [ ] Cache-bypass proof on mounted exFAT and SMB; align the flush fallback error list with the journal's.
@@ -79,7 +79,7 @@ Recovery and design:
 - [ ] **Check: read xxh128, xxh3, sha1 and c4 file hashes**, so a history extended with another tool's defaults stays checkable.
 - [ ] Sweep leftover temporary files recorded by an interrupted attempt.
 - [ ] iPhone/iPad: resume after the drive is replugged; detect two folders on one drive.
-- [ ] Open source and read-back files without blocking on a non-regular file.
+- [x] Open source and read-back files without waiting for a named pipe writer. [Validation](validation/ios-remote-2026-12-11.md)
 
 ## Evidence and History
 

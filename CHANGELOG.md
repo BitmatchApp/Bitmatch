@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Remote reconnects if a paired Mac stops responding before the first update or during a command. A reconnect never repeats Start automatically.
+- If a file becomes a named pipe during a transfer or check, BitMatch refuses the read instead of waiting for a writer.
+
 - New card transfers reserve the same available folder name on every backup. A second card named A001 gets a fresh folder, and a retry checks the identity of its original folders.
 - Pair an iPad or iPhone in Mac Settings → Remote to operate the Mac’s transfers from the cart. The Mac can keep copying and verifying with its window closed. The mobile Remote screen includes queue controls, project setup, progress, history and report export.
 - Folder Check can read files through a parent folder’s iOS access grant. It reports ambiguous filenames when two directory entries would otherwise collapse into one comparison.

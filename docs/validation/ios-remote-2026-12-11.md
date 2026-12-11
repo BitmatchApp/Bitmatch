@@ -53,6 +53,28 @@ The paired UI walkthrough passed separately on an 11-inch iPad Pro simulator and
 
 Six folder-reservation regressions cover a shared suffix across two backups and SHA-256 verification, a retry after relaunch and a replaced directory, two queued cards and a fixed project collision, a legacy attempt without recorded folder identities, a competing writer, and a retry after remounting an exFAT disk image. All six passed. The image test used a disposable filesystem on the Mac.
 
+## Follow-up on silent connections and interrupted reads
+
+This pass started from `a239e7e9`. The client now closes a paired link after ten seconds without its first usable snapshot. Once live, the client checks freshness independently of the visible SwiftUI controls. A delayed heartbeat cannot revive expired state. A stalled socket write ends the command wait even when the transport has not returned. Reattaching needs fresh state and does not automatically replay an uncertain command. The [USB-C test procedure](../REMOTE_PROTOCOL_CONTRACT.md#usb-c-on-the-cart) describes the Debug-only interface diagnostics and their limits.
+
+The file tests use disposable local folders. One replaces a scanned clip with a named pipe immediately before opening it. Both backups report a source read failure, then the final scan marks the card as changed. A separate test checks that destination read-back and checksum reads reject a pipe without waiting for a writer. This only covers opening the file. A normal drive can still stall during an actual read or write.
+
+Another test preloads one backup with a matching clip and fails the other backup after its first 4 MiB. The existing clip retains its file identity and bytes and verifies successfully. The failing destination publishes no final file on the local temporary-file path. The overall verdict fails and the source stays intact. Direct publication on exFAT, FAT and SMB has different partial-file behavior and still needs recovery testing.
+
+The follow-up runs used the same local commands as above for the engine and app suites. The totals include skips.
+
+| Suite | XCTest total | XCTest skipped | Swift Testing total | Swift Testing skipped | Failures on final run |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shared engine | 501 | 93 | 571 | 7 | 0 |
+| Mac app | 400 | 38 | 1,414 | 3 | 0 |
+| Mobile app on iPad simulator | 27 | 24 | 101 | 6 | 0 |
+
+The first engine run passed XCTest. One new Swift test initially expected the read failure as the final verdict. After tracing the final scan, the test now checks both the per-backup callback and the final source-change verdict. The complete Swift Testing rerun passed with `arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --no-parallel --disable-xctest`.
+
+Two Mac startup waits timed out during the concurrent run with the disk fixtures. The full Mac rerun in isolation passed both the cancellation and paused-card tests with unchanged timeouts. The network test recorded a snapshot, command and reply on loopback. The six mobile Swift Testing skips reported no ProRes decoder in the simulator process.
+
+The paired walkthrough passed on both the BitMatch iPad simulator and a fresh iPhone 17 Pro simulator. Each Mac fixture verified the original clip was intact, the second clip matched and only one transfer was recorded. Both clients reconnected and opened History. On both runs the Mac logged `received=command interfaces=wifi,loopback`. This demonstrates that the diagnostic preserves multiple interface types. It provides no evidence about a physical cable. These follow-up runs used Debug builds. The Release builds described above predate this pass.
+
 ## What still needs the cart
 
 - **Standalone offload.** Use backed-up footage on a physical iPad with exFAT and APFS destinations. Offload two cards both named `A001`, each with different bytes under the same clip name. Confirm identical folder numbering across backups and independently hash each clip against its own source. Disconnect a drive during copying and again during readback. Relaunch, restore file access, and compare the backup, journal, on-screen verdict and exported report.
