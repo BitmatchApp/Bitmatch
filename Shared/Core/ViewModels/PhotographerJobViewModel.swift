@@ -1121,6 +1121,18 @@ final class PhotographerJobViewModel: ObservableObject {
         return remaining.isEmpty
     }
 
+    func useSavedProject(_ job: PhotographerJob) {
+        guard !isPreparing, !hasPreparedIngestAwaitingStart, activeJob?.id != job.id else { return }
+        activeJob = job
+        selectedWorkflow = job.workflow
+        draftRecipe = job.recipe
+        activeCardDraft = nil
+        renderedRecipe = nil
+        preliminaryAnalysis = nil
+        selectedPhotographerID = nil
+        dashboardJobID = job.id
+    }
+
     func selectPreset(id: UUID) {
         if let builtInRecipe = FolderRecipe.builtInRecipe(id: id) {
             draftRecipe = builtInRecipe

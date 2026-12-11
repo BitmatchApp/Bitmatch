@@ -139,6 +139,7 @@ final class VolumeMonitorService: ObservableObject {
         let type: VolumeType
         let cameraInfo: String?
         let devicePath: String
+        var volumeUUID: String? = nil
         
         enum VolumeType: Sendable {
             case cameraCard
@@ -1128,6 +1129,7 @@ nonisolated enum VolumeAnalysis {
             guard let resourceValues = try? url.resourceValues(forKeys: [
                 .volumeTotalCapacityKey,
                 .volumeAvailableCapacityKey,
+                .volumeUUIDStringKey,
                 .volumeIsRemovableKey,
                 .volumeIsLocalKey
             ]) else { 
@@ -1173,7 +1175,7 @@ nonisolated enum VolumeAnalysis {
                     available: available,
                     type: .backupDrive,
                     cameraInfo: nil,
-                    devicePath: devicePath
+                    devicePath: devicePath, volumeUUID: resourceValues.volumeUUIDString
                 )
             } else if capacity <= sourceThreshold {
                 if let camera = cameraInfo {
@@ -1185,7 +1187,7 @@ nonisolated enum VolumeAnalysis {
                         available: available,
                         type: .cameraCard,
                         cameraInfo: camera,
-                        devicePath: devicePath
+                        devicePath: devicePath, volumeUUID: resourceValues.volumeUUIDString
                     )
                 } else {
                     vlog("❔ Ambiguous small volume without camera — skipping auto-classification")
@@ -1202,7 +1204,7 @@ nonisolated enum VolumeAnalysis {
                         available: available,
                         type: .cameraCard,
                         cameraInfo: camera,
-                        devicePath: devicePath
+                        devicePath: devicePath, volumeUUID: resourceValues.volumeUUIDString
                     )
                 } else {
                     if let backupRefusal {
@@ -1217,7 +1219,7 @@ nonisolated enum VolumeAnalysis {
                         available: available,
                         type: .backupDrive,
                         cameraInfo: nil,
-                        devicePath: devicePath
+                        devicePath: devicePath, volumeUUID: resourceValues.volumeUUIDString
                     )
                 }
             }

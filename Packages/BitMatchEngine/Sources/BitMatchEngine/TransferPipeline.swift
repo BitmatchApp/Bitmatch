@@ -1191,12 +1191,15 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     try Task.checkCancellation()
                     try destinationSetupHook?(destinationURL)
                     let forceDirect = fanOutHooks?.forceDirectFinalPublication?(destIndex) == true
-                    pinnedDestinations[destIndex] = try PinnedDestinationDirectory.open(
+                    let directory = try PinnedDestinationDirectory.open(
                         destination: destinationURL,
                         rootComponents: rootComponents,
+                        createMissing: operation.settings.outputReservation == nil,
                         forceDirectFinalPublication: forceDirect,
                         beforeDirectorySync: { try self.fanOutHooks?.beforeDirectorySync?(destIndex) }
                     )
+                    try operation.settings.outputReservation?.verify(directory, at: destIndex)
+                    pinnedDestinations[destIndex] = directory
                 } catch let error as FileOperationError {
                     // A safety-policy rejection (e.g. a symlink substituted into
                     // the destination path) is a fail-closed signal, not a

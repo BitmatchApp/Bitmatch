@@ -302,7 +302,18 @@ struct RemoteCommandExecutorTests {
         #expect(h.surface.calls == [.pause])
     }
 
-    @Test func aProjectRecordRetryIsRefusedBeforeAnyEffect() async throws {
+    @Test func queuedTransferCannotExportFinishedEvidence() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let id = try h.surface.transferJournal.enqueue(
+            sourceURL: try makeFolder("Card", in: h), destinationURLs: [try makeFolder("Backup", in: h)],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(), generateASCMHL: false)
+        let result = await h.executor.execute(command(.requestExport(recordID: id, format: "json")))
+        #expect(result == .rejected(.hostRefused(wording: "The transfer is still in progress.")))
+    }
+
+    @Test func aProjectRetryUsesTheSameReviewPolicyAsTheMac() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }
         let recordID = try h.surface.transferJournal.enqueue(
@@ -313,7 +324,7 @@ struct RemoteCommandExecutorTests {
 
         let outcome = await h.executor.execute(command(.retry(recordID: recordID, queueRevision: 2)))
 
-        #expect(outcome == .rejected(.unsupported(wording: "project retry is a later slice")))
+        #expect(outcome == .rejected(.hostRefused(wording: "Review this card in its project on the Mac.")))
         #expect(h.surface.calls.isEmpty)
     }
 

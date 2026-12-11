@@ -71,6 +71,7 @@ public struct RemoteStateApplier: Sendable {
 
         snapshot.takenAt = patch.takenAt
         snapshot.revisions = patch.revisions
+        if let value = patch.controls { snapshot.controls = value }
         if let value = patch.hostName { snapshot.hostName = value }
         if let value = patch.mode { snapshot.mode = value }
         if let value = patch.verificationMode { snapshot.verificationMode = value }

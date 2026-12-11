@@ -58,6 +58,18 @@ struct RemoteSnapshotBuilder {
             patch.unmanagedDestinationCount = current.unmanagedDestinationCount; selection = true
         }
 
+        if current.controls != previous.controls {
+            patch.controls = current.controls
+            if current.controls?.project != previous.controls?.project { selection = true }
+            if current.controls?.cameraLabel != previous.controls?.cameraLabel ||
+                current.controls?.appleDoubleEnabled != previous.controls?.appleDoubleEnabled ||
+                current.controls?.appleDoubleSummary != previous.controls?.appleDoubleSummary { selection = true; settings = true }
+            if current.controls?.paused != previous.controls?.paused { operation = true }
+            if current.controls?.selectedSourceName != previous.controls?.selectedSourceName { selection = true }
+            if current.controls?.pausedCard != previous.controls?.pausedCard ||
+                current.controls?.runningQueue != previous.controls?.runningQueue ||
+                current.controls?.message != previous.controls?.message { queue = true }
+        }
         if current.queue != previous.queue { patch.queue = current.queue; queue = true }
 
         if current.operationID != previous.operationID {
@@ -106,30 +118,43 @@ struct RemoteSnapshotBuilder {
     private func make(revisions: ResourceRevisions, now: Date) -> RemoteSnapshot {
         let cards = host.cards.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
         let backups = host.backups.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
-        // The executor's containment rule: a source folder on a card selects that card.
+        // Selection display uses the registered lexical path. Avoid resolving a slow mount on the UI thread.
         let selectedCardID = surface.sourceURL.flatMap { source in
-            cards.first { host.url(forCard: $0.id).map { RemoteCommandExecutor.isInside(source, $0) } ?? false }?.id
+            cards.first { host.url(forCard: $0.id).map { source.standardizedFileURL.pathComponents.starts(with: $0.standardizedFileURL.pathComponents) } ?? false }?.id
         }
         let selectedBackupIDs = surface.destinationURLs.compactMap { destination in
             backups.first { host.url(forBackup: $0.id).map { Self.same($0, destination) } ?? false }?.id
         }
         let readiness = surface.transferReadiness
         let assessment = OperationReadinessAssessment(readiness, hasDestinations: !surface.destinationURLs.isEmpty)
-        return RemoteSnapshot(
+        var snapshot = RemoteSnapshot(
             host: host.id, hostName: hostName, session: session, takenAt: now,
             revisions: revisions, mode: surface.currentMode.rawValue,
             verificationMode: surface.verificationMode,
             cards: cards, backups: backups,
             selectedCardID: selectedCardID, selectedBackupIDs: selectedBackupIDs,
-            readinessWording: assessment.statusMessage,
+            readinessWording: surface.projectStation?.outputFolderPreview.map { assessment.statusMessage + " · New backup folder " + $0 } ?? assessment.statusMessage,
             readinessStatus: String(describing: readiness.status),
             queue: queueRows(), outcome: outcome(),
             safetyClaim: safetyClaim(cardID: selectedCardID, revision: revisions.state),
-            appleDoubleReview: nil, // later slice
+            appleDoubleReview: nil, // The current Mac workflow inventories exclusions automatically.
             settings: settings(),
             operationID: surface.stateService.currentOperationId,
             cancellationTargetID: surface.cancellationTargetID,
             unmanagedDestinationCount: surface.destinationURLs.count - selectedBackupIDs.count)
+        snapshot.controls = RemoteTransferControlsState(paused: surface.stateService.currentState.isPaused,
+            runningQueue: surface.queueIsRunning, pausedCard: surface.queuePausedRecordID,
+            message: surface.queueMessage ?? surface.projectStation?.activeOutputFolderMessage, selectedSourceName: surface.sourceURL?.lastPathComponent)
+        if let coordinator = surface.projectStation {
+            snapshot.controls?.project = coordinator.remoteProjectState
+            snapshot.controls?.appleDoubleEnabled = coordinator.appleDoubleSelection.enabled
+            snapshot.controls?.appleDoubleSummary = coordinator.appleDoubleSelection.summaryLine
+            if coordinator.appleDoubleSelection.enabled, let paths = coordinator.appleDoubleSelection.paths {
+                snapshot.controls?.appleDoublePaths = Array(paths.prefix(25))
+            }
+            snapshot.controls?.cameraLabel = coordinator.cameraLabels.settings.label
+        }
+        return snapshot
     }
 
     /// The queue session's records in the Mac's run order
@@ -142,11 +167,17 @@ struct RemoteSnapshotBuilder {
         let byID = Dictionary(session.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let ordered = order.compactMap { byID[$0] }
         let ranked = Set(order)
-        return (ordered + session.filter { !ranked.contains($0.id) }).map {
-            RemoteQueueRow(recordID: $0.id, title: $0.title,
-                           stateLabel: TransferLibraryPresentation.stateLabel(for: $0, in: records).title,
-                           summary: $0.summary, stateRaw: $0.state.rawValue)
-        }
+        return (ordered + session.filter { !ranked.contains($0.id) }).map { Self.row($0, history: records) }
+    }
+
+    static func row(_ record: LocalTransferRecord, history: [LocalTransferRecord]) -> RemoteQueueRow {
+        var row = RemoteQueueRow(recordID: record.id, title: record.title,
+            stateLabel: TransferLibraryPresentation.stateLabel(for: record, in: history).title,
+            summary: record.summary, stateRaw: record.state.rawValue)
+        let actions = TransferLibraryPresentation.actions(for: record)
+        row.canRetry = actions.retry
+        row.canExport = actions.export
+        return row
     }
 
     /// The queue session's most recently ended record, as its saved summary.
@@ -166,9 +197,7 @@ struct RemoteSnapshotBuilder {
     /// registered (volume identity survives eject and re-insert, so an older
     /// record says nothing about what is on the card now). While any attempt
     /// for the card is queued or running in the session, the Mac has no
-    /// settled verdict for it and there is no claim. A record whose source is
-    /// a folder on the card counts as the card's, as on the Mac, whose queue
-    /// rows and eject treat it so. The verdict is the eject's own check.
+    /// settled verdict for it. A folder-only offload cannot clear the whole card.
     private func safetyClaim(cardID: String?, revision: Int) -> RemoteSafetyClaim? {
         guard let cardID, let media = host.media(forCard: cardID),
               let registeredAt = host.registeredAt(card: cardID) else { return nil }
@@ -178,7 +207,9 @@ struct RemoteSnapshotBuilder {
         }
         guard !attempts.contains(where: { $0.state == .queued || $0.state == .running }) else { return nil }
         let current = attempts.filter { $0.endedAt != nil && $0.createdAt >= registeredAt }
-        guard let record = current.max(by: { $0.endedAt! < $1.endedAt! }) else { return nil }
+        guard let record = current.max(by: { $0.endedAt! < $1.endedAt! }),
+              let cardRoot = host.url(forCard: cardID),
+              Self.same(record.source.url, cardRoot), surface.sourceURL.map({ Self.same($0, cardRoot) }) == true else { return nil }
         let verdict = TransferLibraryPresentation.safetyState(for: record, in: records)
         return RemoteSafetyClaim(recordID: record.id, media: media, isSafeToErase: verdict == .safeToErase,
                                  wording: verdict.title, revision: revision)

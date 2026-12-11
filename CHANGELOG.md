@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- New card transfers reserve the same available folder name on every backup. A second card named A001 gets a fresh folder, and a retry checks the identity of its original folders.
+- Pair an iPad or iPhone in Mac Settings → Remote to operate the Mac’s transfers from the cart. The Mac can keep copying and verifying with its window closed. The mobile Remote screen includes queue controls, project setup, progress, history and report export.
+- Folder Check can read files through a parent folder’s iOS access grant. It reports ambiguous filenames when two directory entries would otherwise collapse into one comparison.
+- The iOS folder picker handles overlapping requests and swipe-to-dismiss. Finishing a transfer restores the prior display and auto-lock settings even if preferences changed during the run.
+
 ## [0.2.19] - 2026-12-08
 
 - iPhone and iPad: Setup puts Verification, with a line saying what the chosen level does, and Transfer details in one panel above the card. The task menu is a plain title and the One-time / Project switch no longer carries a second "Mode" label.

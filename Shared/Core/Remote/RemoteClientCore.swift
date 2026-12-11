@@ -9,9 +9,6 @@ import BitMatchEngine
 /// running it again. A final reply that arrives after its wait ended is kept
 /// too, and `retry` returns it without resending.
 ///
-/// Carry-forward (transport slice): the link is fixed for this core's life,
-/// so a retry after a reconnect needs a way to hand the core the replacement
-/// link while it keeps its unanswered commands.
 @MainActor
 final class RemoteClientCore: RemoteCommandSender {
     static let noReplyReason = "no reply"
@@ -38,7 +35,7 @@ final class RemoteClientCore: RemoteCommandSender {
 
     /// The view owns this core as its sender; the core does not keep it alive.
     private weak var view: RemoteCoordinatorView?
-    private let link: any RemoteLink
+    private var link: any RemoteLink
     private let client: ClientID
     private let replyTimeout: TimeInterval
     private let scheduler: any RemoteScheduler
@@ -69,10 +66,19 @@ final class RemoteClientCore: RemoteCommandSender {
         sendOrder.filter { timeouts[$0] == nil }
     }
 
+    /// Reuse unanswered request IDs only for the same authenticated peer.
+    func replaceLink(_ replacement: any RemoteLink) {
+        stop()
+        link = replacement
+    }
+
     func start() {
         guard receiving == nil else { return }
         receiving = Task { [weak self, link] in
-            for await envelope in link.incoming { self?.receive(envelope) }
+            for await envelope in link.incoming {
+                guard !Task.isCancelled else { return }
+                self?.receive(envelope)
+            }
             // The connection ended; `stop()` cancels first and disconnects itself.
             guard !Task.isCancelled else { return }
             self?.receiving = nil
@@ -84,7 +90,6 @@ final class RemoteClientCore: RemoteCommandSender {
         receiving?.cancel()
         receiving = nil
         link.close()
-        lateOutcomes.removeAll()
         disconnect()
     }
 

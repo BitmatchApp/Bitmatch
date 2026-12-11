@@ -65,12 +65,12 @@ struct TransferRunContext {
         return ProjectRunIdentity(jobID: projectID, cardID: projectCardID)
     }
 
-    func recording(in journalRecordID: UUID) -> Self {
+    func recording(in journalRecordID: UUID, settings: CameraLabelSettings) -> Self {
         Self(
             sourceURL: sourceURL,
             destinationURLs: destinationURLs,
             verificationMode: verificationMode,
-            cameraLabelSettings: cameraLabelSettings,
+            cameraLabelSettings: settings,
             reportSettings: reportSettings,
             generateASCMHL: generateASCMHL,
             projectID: projectID,
@@ -241,6 +241,7 @@ class SharedAppCoordinator: ObservableObject {
     /// `cameraLabelSettings` and cleared when that run starts. A prepared
     /// project card puts its job's folder recipe here, so the recipe never
     /// becomes the saved label.
+    private var projectRetryRecordID: UUID?
     var projectRunCameraSettings: CameraLabelSettings?
     /// Saved across launches with the Mac's keys (decision: iPad and iPhone
     /// remember report settings too). A queued transfer's replay uses its
@@ -259,6 +260,7 @@ class SharedAppCoordinator: ObservableObject {
     let transferJournal: LocalTransferJournal
     @Published private(set) var queueIsRunning = false
     @Published private(set) var queueMessage: String?
+    @Published private(set) var activeOutputFolderMessage: String?
     /// Set when a portable-settings import could not be finished or its
     /// pending record could not be read, so the failure is visible in
     /// Settings instead of silently retrying or discarding on each launch.
@@ -523,7 +525,11 @@ class SharedAppCoordinator: ObservableObject {
 
     /// Rendering reads only a snapshot. The full readiness rule, including
     /// resolved paths, writability and free space, runs on the bounded worker.
+    private var oneTimeFolderPreview: String?
+    var outputFolderPreview: String? { usesProjectWorkflow ? nil : oneTimeFolderPreview }
+
     private func scheduleReadinessAssessment() {
+        oneTimeFolderPreview = nil
         readinessGeneration &+= 1
         let generation = readinessGeneration
         readinessTask?.cancel()
@@ -554,17 +560,25 @@ class SharedAppCoordinator: ObservableObject {
                     jobKey: jobKey
                 ) {
                     try Task.checkCancellation()
-                    return TransferReadiness.assess(
+                    let readiness = TransferReadiness.assess(
                         source: source, sourceFileCount: count, sourceBytes: bytes,
                         isAnalysingSource: analysing, destinations: destinations,
                         settings: settings, verificationMode: mode, sourceIssue: issue,
                         destinationWarnings: warnings,
                         availableBytes: Self.driveCapacity, isWritable: TransferReadiness.isWritableFolder
                     )
+                    var preview: String?
+                    if let source, readiness.isReady, !destinations.isEmpty,
+                       let components = try? OffloadFolderReservation.preview(source: source, destinations: destinations, settings: settings),
+                       components != SafetyValidator.destinationRootComponents(source: source, settings: settings) {
+                        preview = components.joined(separator: "/")
+                    }
+                    return (readiness, preview)
                 }
                 guard !Task.isCancelled, self.readinessGeneration == generation else { return }
                 self.objectWillChange.send()
-                self.cachedReadiness = result
+                self.cachedReadiness = result.0
+                self.oneTimeFolderPreview = result.1
                 self.readinessTask = nil
             } catch {
                 guard !Task.isCancelled, self.readinessGeneration == generation else { return }
@@ -2148,6 +2162,7 @@ class SharedAppCoordinator: ObservableObject {
                     jobID: projectID,
                     cardID: projectCardID
                 )
+                projectRetryRecordID = record.id
                 usesProjectWorkflow = true
                 isReplayingQueuedTransfer = true
                 defer { isReplayingQueuedTransfer = false }
@@ -2422,7 +2437,8 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func startOperation(
-        preResolvedIndependence: BackupIndependenceAssessment? = nil
+        preResolvedIndependence: BackupIndependenceAssessment? = nil,
+        onJournalStart: ((UUID) -> Void)? = nil
     ) async {
         // Capture every mutable composer input before execution can suspend.
         var runCameraSettings = projectRunCameraSettings ?? cameraLabelSettings
@@ -2509,7 +2525,7 @@ class SharedAppCoordinator: ObservableObject {
             independentDestinationCount: independence.independentCopyCount,
             photographerReportFinalizer: selectedReportFinalizer
         )
-        await executeOperation(context)
+        await executeOperation(context, onJournalStart: onJournalStart)
     }
 
     /// One live row from the engine while a transfer runs: replaces the row
@@ -2521,7 +2537,8 @@ class SharedAppCoordinator: ObservableObject {
         liveResults.upsert(row)
     }
 
-    private func executeOperation(_ initialContext: TransferRunContext, queuedInvocationID: UUID? = nil) async {
+    private func executeOperation(_ initialContext: TransferRunContext, queuedInvocationID: UUID? = nil,
+                                  onJournalStart: ((UUID) -> Void)? = nil) async {
         guard !Task.isCancelled, activeStartID == nil, !isOperationInProgress else { return }
         if let queuedInvocationID {
             guard queueInvocationID == queuedInvocationID,
@@ -2558,6 +2575,7 @@ class SharedAppCoordinator: ObservableObject {
         activeJournalRecordID = nil
         defer {
             if activeStartID == startID {
+                activeOutputFolderMessage = nil
                 activeStartID = nil
                 startCancellationRequested = false
                 isOperationInProgress = false
@@ -2587,6 +2605,7 @@ class SharedAppCoordinator: ObservableObject {
         // Commit the immutable selection before copying. Failed persistence must
         // never leave a transfer running without a recoverable record.
         let context: TransferRunContext
+        var admittingID = initialContext.journalRecordID
         do {
             let recordID: UUID
             if let existingID = initialContext.journalRecordID {
@@ -2609,17 +2628,22 @@ class SharedAppCoordinator: ObservableObject {
                     using: driveAccessWorker, jobKey: driveJobNamespace + ".start-commit"
                 )
             }
-            try transferJournal.markRunning(
-                id: recordID,
-                independentDestinationCount: initialContext.independentDestinationCount,
-                sourceURL: initialContext.sourceURL,
-                destinationURLs: initialContext.destinationURLs,
-                sessionRecordIDs: Set(queueSessionRecordIDs),
-                operationID: startID
+            admittingID = recordID
+            let retryID = initialContext.projectCardID == nil ? nil : projectRetryRecordID
+            if initialContext.projectCardID != nil { projectRetryRecordID = nil }
+            let admitted = try await transferJournal.reserveAndStart(
+                id: recordID, independentDestinationCount: initialContext.independentDestinationCount,
+                source: sourceURL, destinations: destinationURLs, sessionIDs: Set(queueSessionRecordIDs),
+                operationID: startID, projectRetryID: retryID, using: driveAccessWorker, jobKey: driveJobNamespace + ".reserve-output"
             )
-            context = initialContext.recording(in: recordID)
+            context = initialContext.recording(in: recordID, settings: admitted.runCameraSettings)
+            if let components = admitted.outputReservation?.components,
+               components != SafetyValidator.destinationRootComponents(source: sourceURL, settings: initialContext.cameraLabelSettings) {
+                activeOutputFolderMessage = "Copying into " + components.joined(separator: "/")
+            }
             activeJournalRecordID = recordID
             activeRunContext = context
+            onJournalStart?(recordID)
             // Every directly started transfer is a row in the always-visible
             // transfer session. Project cards also keep their dashboard entry.
             if initialContext.journalRecordID == nil {
@@ -2634,11 +2658,10 @@ class SharedAppCoordinator: ObservableObject {
             queueIsRunning = false
             let startError = error
             queueMessage = startError.localizedDescription
-            if let journalRecordID = initialContext.journalRecordID,
-               queueSessionRecordIDs.contains(journalRecordID) {
+            if let journalRecordID = admittingID {
                 do {
                     try transferJournal.fail(id: journalRecordID, summary: startError.localizedDescription)
-                    handleAttemptTerminal(recordID: journalRecordID, belongsToQueueSession: true)
+                    handleAttemptTerminal(recordID: journalRecordID, belongsToQueueSession: queueSessionRecordIDs.contains(journalRecordID))
                 } catch {
                     pauseQueueAttempt(
                         recordID: journalRecordID,
@@ -3345,7 +3368,10 @@ class SharedAppCoordinator: ObservableObject {
     /// verification, so completion retains its local evidence on every
     /// platform, and the run uses the job's folder recipe.
     @discardableResult
-    func startProjectOperation() async -> Bool {
+    func startProjectOperation(onJournalStart: ((UUID) -> Void)? = nil) async -> Bool {
+        let generation = selectionGeneration
+        let expectedCard = photographerJobViewModel.activeCard?.id
+        let expectedMode = verificationMode
         let selectedDestinations = destinationURLs
         let independence = await resolveDestinationIndependence(
             destinations: selectedDestinations,
@@ -3354,6 +3380,8 @@ class SharedAppCoordinator: ObservableObject {
         )
         guard destinationURLs == selectedDestinations else { return false }
         await readinessTask?.value
+        guard generation == selectionGeneration, expectedMode == verificationMode,
+              expectedCard == photographerJobViewModel.activeCard?.id else { return false }
         destinationIndependence = independence
         guard activeStartID == nil, !isOperationInProgress,
               operationReadinessAssessment.isReady,
@@ -3409,7 +3437,7 @@ class SharedAppCoordinator: ObservableObject {
                 renderedRecipe: renderedRecipe
             )
         }
-        await startOperation(preResolvedIndependence: independence)
+        await startOperation(preResolvedIndependence: independence, onJournalStart: onJournalStart)
         // Every terminal state clears `activeProjectCardID`. A start that
         // returned without one must not leave the card copying.
         if activeProjectCardID == cardID, !isOperationInProgress {
@@ -4149,6 +4177,8 @@ extension OperationReadinessAssessment {
 }
 
 extension SharedAppCoordinator: RemoteSurface {
+    var projectStation: SharedAppCoordinator? { self }
+    var remoteSelectionGeneration: Int { selectionGeneration }
     /// The Setup screen's prepared selection, so a remote choice gets the
     /// same staged check, policy, project lock and worker. Discovery
     /// bookkeeping is a platform view's concern and is not repeated here.

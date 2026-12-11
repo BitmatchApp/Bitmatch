@@ -1,0 +1,204 @@
+import BitMatchEngine
+import Network
+import XCTest
+@testable import BitMatch
+
+@MainActor
+final class RemoteNetworkTests: XCTestCase {
+    /// Companion to the opt-in simulator UI test. The directory is created
+    /// privately by the local runner and contains only a short-lived invitation.
+    func testStationForMobileWalkthrough() async throws {
+        let path = try XCTUnwrapOrSkip(ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_INVITATION_FILE"])
+        let invitationFile = URL(fileURLWithPath: path)
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        var savedPairs: [RemotePair] = []
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes,
+            loadPairs: { savedPairs }, savePairs: { savedPairs = $0 })
+        station.enable(alias: "Cart walkthrough")
+        defer { station.disable() }
+        let previousFolder = folders.primary.appendingPathComponent(folders.source.lastPathComponent)
+        try FileManager.default.createDirectory(at: previousFolder, withIntermediateDirectories: false)
+        let original = previousFolder.appendingPathComponent("A.ARW")
+        try Data("first card".utf8).write(to: original)
+        coordinator.sourceURL = folders.source
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.generateASCMHL = false
+        station.invite()
+        let key = try XCTUnwrap(station.invitation)
+        try Data(key.code.utf8).write(to: invitationFile, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: invitationFile) }
+        try await waitFor(seconds: 117) { station.requestedName != nil }
+        station.approve()
+        try await waitFor(seconds: 60) { journal.records.first?.state == .completed }
+        XCTAssertEqual(journal.records.count, 1)
+        let record = try XCTUnwrap(journal.records.first)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: journal.records), .safeToErase)
+        XCTAssertEqual(record.outputReservation?.components, [folders.source.lastPathComponent + "-02"])
+        XCTAssertEqual(try Data(contentsOf: original), Data("first card".utf8))
+        // Keep the station offline long enough for the controller to render the loss.
+        station.disable()
+        try await Task.sleep(for: .seconds(8))
+        station.enable(alias: "Cart walkthrough")
+        try await waitFor(seconds: 45) { !station.connected.isEmpty }
+        try await waitFor(seconds: 45) { station.connected.isEmpty }
+        XCTAssertEqual(journal.records.count, 1)
+    }
+
+    private func XCTUnwrapOrSkip(_ value: String?) throws -> String {
+        guard let value, !value.isEmpty else { throw XCTSkip("Requires the companion simulator walkthrough.") }
+        return value
+    }
+
+    func testApprovedPairControlsARealCopyAndLosesAccessOnRevocation() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        var stored: [RemotePair] = []
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes,
+            loadPairs: { stored }, savePairs: { stored = $0 })
+        station.enable(alias: "Fixture cart")
+        defer { station.disable() }
+        station.invite()
+        let invitation = try XCTUnwrap(station.invitation)
+        let enrollment = NWConnection(to: invitation.endpoint, using: invitation.parameters())
+        enrollment.start(queue: .main)
+        defer { enrollment.cancel() }
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(15))
+            enrollment.cancel()
+        }
+        defer { deadline.cancel() }
+        try await RemoteWire.write("Fixture iPad", on: enrollment)
+        try await waitFor { station.requestedName == "Fixture iPad" }
+        XCTAssertTrue(stored.isEmpty)
+        station.approve()
+        let pair = try await RemoteWire.read(RemotePair.self, on: enrollment)
+        XCTAssertEqual(stored, [pair])
+        XCTAssertNil(station.invitation)
+        let socket = NWConnection(to: pair.key.endpoint, using: pair.key.parameters())
+        let mirror = RemoteCoordinatorView()
+        var client: RemoteClientCore?
+        RemoteSocket.start(socket) { socket in
+            client = RemoteClientCore(view: mirror, link: NetworkRemoteLink(socket), client: pair.client)
+            client?.start()
+        } onEnd: { _ in }
+        defer { client?.stop(); socket.cancel() }
+        let occupied = folders.primary.appendingPathComponent(folders.source.lastPathComponent)
+        try FileManager.default.createDirectory(at: occupied, withIntermediateDirectories: false)
+        let earlier = occupied.appendingPathComponent("A.ARW")
+        try Data("earlier card".utf8).write(to: earlier)
+        coordinator.sourceURL = folders.source
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.generateASCMHL = false
+        let expectedFolder = folders.source.lastPathComponent + "-02"
+        try await waitFor { mirror.snapshot?.readinessStatus == "ready" && mirror.snapshot?.readinessWording.contains(expectedFolder) == true }
+        guard case .done = await mirror.startSetupTransfersPrepared() else { return XCTFail("Remote Start refused") }
+        try await waitFor { journal.records.first?.state == .completed }
+        let record = try XCTUnwrap(journal.records.first)
+        XCTAssertEqual(journal.records.count, 1)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: journal.records), .safeToErase)
+        let output = try XCTUnwrap(record.results.first?.destinationPath)
+        let copied = URL(fileURLWithPath: output)
+        let outputURL = copied.lastPathComponent == "A.ARW" ? copied : copied.appendingPathComponent("A.ARW")
+        XCTAssertEqual(record.outputReservation?.components, [expectedFolder])
+        XCTAssertEqual(try Data(contentsOf: earlier), Data("earlier card".utf8))
+        XCTAssertEqual(try Data(contentsOf: outputURL), try Data(contentsOf: folders.source.appendingPathComponent("A.ARW")))
+        guard case .done(let result) = await mirror.export(record.id, format: "json") else { return XCTFail("Export refused") }
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(result.payload)) as? [String: Any])
+        XCTAssertEqual(report["savedSafeToErase"] as? Bool, true)
+        station.revoke(pair)
+        try await waitFor { mirror.connection == .disconnected }
+        XCTAssertTrue(stored.isEmpty)
+        XCTAssertTrue(station.connected.isEmpty)
+    }
+
+    private func waitFor(seconds: Int = 12, _ predicate: @MainActor () -> Bool) async throws {
+        let until = ContinuousClock.now + .seconds(seconds)
+        while !predicate(), ContinuousClock.now < until { try await Task.sleep(for: .milliseconds(30)) }
+        _ = try XCTUnwrap(predicate() ? true : nil, "Timed out waiting for the station")
+    }
+
+    func testRemoteProjectStartReturnsAtJournalAdmission() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let station = fixture.coordinator
+        try station.configureRemoteProject(.enable(true))
+        try station.configureRemoteProject(.prepare(job: nil, client: "Fixture", title: "Cart",
+            date: Date(), contributor: "Operator", camera: "Camera A", preset: FolderRecipe.wedding.id))
+        await fixture.jobs.waitForSetupForTesting()
+        XCTAssertTrue(station.remoteProjectState.prepared, station.remoteProjectState.setupMessage ?? "")
+        let accepted = expectation(description: "Remote Start answers before the copy finishes")
+        var started = false
+        Task { @MainActor in
+            started = await station.startRemoteProject()
+            accepted.fulfill()
+        }
+        await fulfillment(of: [accepted], timeout: 10)
+        XCTAssertTrue(started)
+        XCTAssertEqual(station.transferJournal.records.first?.state, .running)
+        await fixture.cleanup()
+    }
+
+    func testTLSConnectionDeliversSnapshotAndExecutesCommand() async throws {
+        let key = RemoteNetworkKey()
+        XCTAssertEqual(RemoteNetworkKey(code: key.code), key)
+        XCTAssertNotEqual(key.name, key.code)
+        let parameters = key.parameters()
+        parameters.requiredInterfaceType = .loopback
+        let listener = try NWListener(using: parameters)
+        let listening = expectation(description: "Loopback listener ready")
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { listening.fulfill() }
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let surface = FakeRemoteSurface()
+        let host = RemoteHostCore(surface: surface, host: RemoteHostState(),
+            admission: try RemoteAdmissionStore(fileURL: directory.appendingPathComponent("admission.json")),
+            hostName: "Test cart", safeToErase: { _, _ in false })
+        let client = ClientID()
+        let session = SessionID()
+        listener.newConnectionHandler = { connection in
+            MainActor.assumeIsolated {
+                RemoteSocket.start(connection) { connection in
+                    host.attach(NetworkRemoteLink(connection), session: session, authenticatedClient: client)
+                } onEnd: { _ in }
+            }
+        }
+        listener.start(queue: .main)
+        defer { listener.cancel(); host.detach(session: session) }
+        await fulfillment(of: [listening], timeout: 5)
+        let port = try XCTUnwrap(listener.port)
+        let socket = NWConnection(host: "127.0.0.1", port: port, using: key.parameters())
+        let mirror = RemoteCoordinatorView()
+        var remote: RemoteClientCore?
+        RemoteSocket.start(socket) { connection in
+            remote = RemoteClientCore(view: mirror, link: NetworkRemoteLink(connection), client: client)
+            remote?.start()
+        } onEnd: { _ in }
+        defer { remote?.stop(); socket.cancel() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(6)
+        while mirror.snapshot == nil, clock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+        let snapshot = try XCTUnwrap(mirror.snapshot)
+        XCTAssertEqual(snapshot.hostName, "Test cart")
+        guard case .done = await mirror.saveVerificationMode(.paranoid) else { return XCTFail("Command refused") }
+        XCTAssertEqual(surface.verificationMode, .paranoid)
+        host.detach(session: session)
+        let disconnectDeadline = clock.now + .seconds(2)
+        while mirror.connection == .live, clock.now < disconnectDeadline { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(mirror.connection, .disconnected)
+        guard case .rejected = await mirror.startSetupTransfersPrepared() else { return XCTFail("Offline command accepted") }
+    }
+}

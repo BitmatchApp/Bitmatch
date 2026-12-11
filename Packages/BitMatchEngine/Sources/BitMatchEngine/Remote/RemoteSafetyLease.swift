@@ -31,7 +31,7 @@ public struct RemoteSafetyLease: Sendable {
     }
 
     public mutating func noteHeartbeat(_ h: RemoteHeartbeat, at: Date) {
-        if let lastActivity, at.timeIntervalSince(lastActivity) > leaseLength {
+        if let lastActivity, !(0...leaseLength).contains(at.timeIntervalSince(lastActivity)) {
             isInterrupted = true
         }
         lastActivity = at
@@ -55,7 +55,7 @@ public struct RemoteSafetyLease: Sendable {
 
     public func currentClaim(at: Date) -> RemoteSafetyClaim? {
         guard let claim, let lastActivity, !isInterrupted,
-              at.timeIntervalSince(lastActivity) <= leaseLength,
+              (0...leaseLength).contains(at.timeIntervalSince(lastActivity)),
               claim.revision == stateRevision,
               media == claim.media else { return nil }
         return claim

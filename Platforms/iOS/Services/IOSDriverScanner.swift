@@ -15,20 +15,20 @@ class IOSDriverScanner: NSObject {
     /// Returns the picked folder, or nil when the person cancelled or the
     /// picker could not be shown.
     static func chooseFolder() async -> URL? {
-        let presenter = await settledPresenter()
+        await chooseFolders(allowMultiple: false).first
+    }
+
+    static func chooseFolders(allowMultiple: Bool) async -> [URL] {
+        guard currentDrivePickerDelegate == nil, let presenter = await settledPresenter(),
+              currentDrivePickerDelegate == nil, !Task.isCancelled, presenter.viewIfLoaded?.window != nil,
+              !(presenter is UIDocumentPickerViewController) else { return [] }
         return await withCheckedContinuation { continuation in
-            let picker = makeDrivePicker { url in
-                continuation.resume(returning: url)
+            let picker = makeDrivePicker(allowMultiple: allowMultiple) { urls in
+                continuation.resume(returning: urls)
             }
-            guard let presenter else {
-                currentDrivePickerDelegate = nil
-                continuation.resume(returning: nil)
-                return
-            }
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                picker.modalPresentationStyle = .formSheet
-            }
+            if UIDevice.current.userInterfaceIdiom == .pad { picker.modalPresentationStyle = .formSheet }
             presenter.present(picker, animated: true)
+            picker.presentationController?.delegate = currentDrivePickerDelegate
         }
     }
 
@@ -42,7 +42,7 @@ class IOSDriverScanner: NSObject {
             if !isLeaving(top), top.presentedViewController == nil { return top }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        return topViewController()
+        return nil
     }
 
     private static func isLeaving(_ controller: UIViewController) -> Bool {
@@ -55,6 +55,7 @@ class IOSDriverScanner: NSObject {
     static func topViewController() -> UIViewController? {
         let windows = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
             .flatMap(\.windows)
         guard var current = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController else {
             return nil
@@ -65,9 +66,9 @@ class IOSDriverScanner: NSObject {
         return current
     }
 
-    private static func makeDrivePicker(completion: @escaping (URL?) -> Void) -> UIDocumentPickerViewController {
+    private static func makeDrivePicker(allowMultiple: Bool, completion: @escaping ([URL]) -> Void) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = allowMultiple
         picker.shouldShowFileExtensions = true
 
         let delegate = DrivePickerDelegate { url in
@@ -89,25 +90,26 @@ class IOSDriverScanner: NSObject {
     }
 
     static func makeDrivePickerForTesting(completion: @escaping (URL?) -> Void) -> UIDocumentPickerViewController {
-        makeDrivePicker(completion: completion)
+        makeDrivePicker(allowMultiple: false) { completion($0.first) }
     }
     #endif
 }
 
 // MARK: - Document Picker Delegate for Drive Selection
 
-private class DrivePickerDelegate: NSObject, UIDocumentPickerDelegate {
-    let completion: (URL?) -> Void
+@MainActor
+private final class DrivePickerDelegate: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    private var completion: (([URL]) -> Void)?
 
-    init(completion: @escaping (URL?) -> Void) {
-        self.completion = completion
+    init(completion: @escaping ([URL]) -> Void) { self.completion = completion }
+
+    private func finish(_ urls: [URL]) {
+        let action = completion
+        completion = nil
+        action?(urls)
     }
 
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        completion(urls.first)
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        completion(nil)
-    }
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish(urls) }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish([]) }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish([]) }
 }

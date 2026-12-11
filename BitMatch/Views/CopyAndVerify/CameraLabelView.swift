@@ -5,8 +5,9 @@ import BitMatchEngine
 struct CameraLabelView: View {
     @Binding var settings: CameraLabelSettings
     var sourceURL: URL? = nil
+    var proposedFolder: String? = nil
     
     var body: some View {
-        CameraLabelEditor(settings: $settings, sourceURL: sourceURL)
+        CameraLabelEditor(settings: $settings, sourceURL: sourceURL, proposedFolder: proposedFolder)
     }
 }

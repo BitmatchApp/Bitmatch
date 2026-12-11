@@ -9,6 +9,7 @@ import BitMatchEngine
 @MainActor
 protocol RemoteSurface: AnyObject, ObservableObject {
     // MARK: Read side
+    var projectStation: SharedAppCoordinator? { get }
     var currentMode: AppMode { get }
     var verificationMode: VerificationMode { get set }
     var sourceURL: URL? { get }
@@ -22,8 +23,8 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     /// The queue session's run order; `moveQueuedTransfer` indexes its waiting cards.
     var queueSessionRecordOrder: [UUID] { get }
     var queuePausedRecordID: UUID? { get }
-    var reportSettings: ReportPrefs { get }
-    var generateASCMHL: Bool { get }
+    var reportSettings: ReportPrefs { get set }
+    var generateASCMHL: Bool { get set }
     var usesProjectWorkflow: Bool { get }
     var transferJournal: LocalTransferJournal { get }
     var stateService: OperationStateService { get }
@@ -75,4 +76,8 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     func markQueueTransferReviewed(_ id: UUID)
     func removeDestinationFolder(_ url: URL)
     func saveVerificationMode()
+}
+
+extension RemoteSurface {
+    var projectStation: SharedAppCoordinator? { nil }
 }

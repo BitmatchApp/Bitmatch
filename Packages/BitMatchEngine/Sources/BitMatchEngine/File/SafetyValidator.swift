@@ -249,6 +249,7 @@ public final class SafetyValidator {
     /// this separate from URL resolution lets descriptor-pinned writes preserve
     /// legacy camera-grouping behavior without re-resolving a pathname later.
     public static func destinationRootComponents(source: URL, settings: CameraLabelSettings) -> [String] {
+        if let reserved = settings.outputReservation { return reserved.components }
         if let components = settings.destinationPathComponents {
             return components.map(CameraLabelSettings.sanitizePathComponent)
         }
@@ -269,7 +270,7 @@ public final class SafetyValidator {
         destination: URL,
         settings: CameraLabelSettings
     ) throws -> URL {
-        guard let components = settings.destinationPathComponents else {
+        guard let components = settings.outputReservation?.components ?? settings.destinationPathComponents else {
             return resolvedDestinationRoot(source: source, destination: destination, settings: settings)
         }
 
@@ -280,13 +281,14 @@ public final class SafetyValidator {
         var root = destination
         var firstSymbolicLink: URL?
         for (index, component) in components.enumerated() {
-            guard !containsTraversalComponent(component) else {
+            guard !containsTraversalComponent(component),
+                  settings.outputReservation == nil || (!component.isEmpty && !component.contains("/") && !component.utf8.contains(0)) else {
                 throw FileOperationError.unsafeOperation(
                     "Invalid destination path component at index \(index)"
                 )
             }
 
-            let sanitized = CameraLabelSettings.sanitizePathComponent(component)
+            let sanitized = settings.outputReservation == nil ? CameraLabelSettings.sanitizePathComponent(component) : component
             guard sanitized != "untitled" || component == "untitled" else {
                 throw FileOperationError.unsafeOperation(
                     "Invalid destination path component at index \(index)"

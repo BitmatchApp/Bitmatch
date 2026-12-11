@@ -3,11 +3,11 @@ import BitMatchEngine
 import Foundation
 
 /// The compact camera-label control shown last in Setup's Advanced section.
-/// Folder naming is delegated to `SafetyValidator`, the same code that
-/// chooses the copy destination, so this preview cannot drift from the copy.
+/// Shows the proposed shared folder when the default name is occupied.
 struct CameraLabelEditor: View {
     @Binding var settings: CameraLabelSettings
     let sourceURL: URL?
+    var proposedFolder: String? = nil
     #if !os(macOS)
     // Wide enough for the longest preset on one line, and it grows with
     // Dynamic Type: a 62 pt column broke "A-Cam" and "None" mid-word.
@@ -23,7 +23,7 @@ struct CameraLabelEditor: View {
     }
 
     private var folderPreview: String {
-        SafetyValidator.destinationRootComponents(source: sourceForPreview, settings: settings)
+        proposedFolder ?? SafetyValidator.destinationRootComponents(source: sourceForPreview, settings: settings)
             .joined(separator: "/")
     }
 

@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the pairing invitation shown on your Mac.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect paired devices to control transfers on your Mac.</string>
+	<key>NSBonjourServices</key>
+	<array><string>_bitmatch._tcp</string></array>
 	<!-- Background copying on iPhone and iPad (IOSBackgroundTaskService).
 	     Xcode's generated Info.plist has no build setting for these, so
 	     they live here and are merged with the generated keys. -->

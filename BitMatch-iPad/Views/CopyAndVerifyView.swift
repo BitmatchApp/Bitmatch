@@ -34,7 +34,7 @@ struct CopyAndVerifyView: View {
                     get: { coordinator.cameraLabelSettings },
                     set: { coordinator.cameraLabelSettings = $0 }
                 ),
-                sourceURL: coordinator.sourceURL
+                sourceURL: coordinator.sourceURL, proposedFolder: coordinator.outputFolderPreview
             )
         } projectEvidence: {
             if let job = coordinator.photographerJobViewModel.dashboardJob {
