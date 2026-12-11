@@ -436,6 +436,43 @@ struct MainScreenQueueTests {
         #expect(start.skipFinderViewFiles)
     }
 
+    @Test(arguments: [false, true])
+    func saveWaitsForRefreshedReadinessOnlyForTheSameSelection(changeSelection: Bool) async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        let worker = coordinator.selectionWorker
+        let gate = DriveWorkerGate()
+        let mount = DriveAccessWorker.mountKey(for: fixture.folders.source)
+        let blocker = Task {
+            try await worker.perform(mountKey: mount, jobKey: "test.holdReadiness") { gate.wait() }
+        }
+        defer { gate.release() }
+        try #require(await waitUntil(timeout: .seconds(10)) { gate.didEnter })
+
+        // Hold the filesystem check, then publish a second folder update
+        // while the Save action is waiting for the first one.
+        coordinator.folderInfoService.objectWillChange.send()
+        let save = Task { try await coordinator.enqueueSelectionPrepared() }
+        try #require(await waitUntil(timeout: .seconds(10)) {
+            coordinator.isCommittingSelection && worker.queuedCount > 0
+        })
+        if changeSelection {
+            coordinator.destinationURLs = [fixture.folders.secondary]
+        } else {
+            coordinator.folderInfoService.objectWillChange.send()
+        }
+        gate.release()
+        try await blocker.value
+        if changeSelection {
+            await #expect(throws: (any Error).self) { try await save.value }
+            #expect(coordinator.transferJournal.records.isEmpty)
+        } else {
+            let id = try await save.value
+            #expect(coordinator.stagedSetupTransfers.map(\.id) == [id])
+        }
+    }
+
     @Test func editCancelRestoresComposerAndUpdateReplacesSnapshotInPlace() async throws {
         let fixture = try await SharedProjectFixture.make(prepareCard: false)
         defer { fixture.folders.cleanup() }

@@ -661,6 +661,18 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
+    /// A folder update can supersede an in-flight check without changing
+    /// the selected folders. Only follow replacements for the original selection.
+    private func waitForReadiness(ofSelection generation: Int) async {
+        while !Task.isCancelled, generation == selectionGeneration, let task = readinessTask {
+            let assessment = readinessGeneration
+            await task.value
+            // A check can finish early while folder identities are still
+            // being prepared. Leave the normal readiness guard in charge.
+            if assessment == readinessGeneration { return }
+        }
+    }
+
     private func preparedComposer() async throws -> TransferSelectionPreparation.Prepared {
         let generation = selectionGeneration
         await selectionTask?.value
@@ -686,7 +698,11 @@ class SharedAppCoordinator: ObservableObject {
         defer { isCommittingSelection = false }
         let generation = selectionGeneration
         let prepared = try await preparedComposer()
-        await readinessTask?.value
+        await waitForReadiness(ofSelection: generation)
+        try Task.checkCancellation()
+        guard generation == selectionGeneration else {
+            throw FileOperationError.unsafeOperation("The selection changed. Review the folders and try again.")
+        }
         guard cachedReadiness.isReady, !usesProjectWorkflow,
               !photographerJobViewModel.hasPreparedIngestAwaitingStart,
               let source = prepared.sourceIdentity else {
@@ -3379,8 +3395,8 @@ class SharedAppCoordinator: ObservableObject {
             provider: physicalDiskIdentityProvider
         )
         guard destinationURLs == selectedDestinations else { return false }
-        await readinessTask?.value
-        guard generation == selectionGeneration, expectedMode == verificationMode,
+        await waitForReadiness(ofSelection: generation)
+        guard !Task.isCancelled, generation == selectionGeneration, expectedMode == verificationMode,
               expectedCard == photographerJobViewModel.activeCard?.id else { return false }
         destinationIndependence = independence
         guard activeStartID == nil, !isOperationInProgress,

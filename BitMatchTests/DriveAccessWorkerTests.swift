@@ -3,7 +3,7 @@ import Synchronization
 import Testing
 @testable import BitMatch
 
-private final class DriveWorkerGate: @unchecked Sendable {
+final class DriveWorkerGate: @unchecked Sendable {
     private let lock = NSLock()
     private let semaphore = DispatchSemaphore(value: 0)
     private var entered = false
