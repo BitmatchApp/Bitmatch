@@ -118,7 +118,7 @@ final class TransferStatusMarker: @unchecked Sendable {
         guard opened.st_size >= 0, opened.st_size <= Int64(Self.maximumLength) else {
             throw FileOperationError.unsafeOperation("Transfer status file is damaged; keep the source")
         }
-        let reader = name.withCString { openat(rootFD, $0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
+        let reader = name.withCString { openat(rootFD, $0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK) }
         guard reader >= 0 else { throw Self.failure("Unable to read transfer status file") }
         defer { _ = Darwin.close(reader) }
         var readerInfo = stat()
@@ -151,7 +151,7 @@ final class TransferStatusMarker: @unchecked Sendable {
     /// BitMatch metadata by Compare or Check. A source-side twin remains data.
     static func validatedStatus(at url: URL, relativePath: String) -> Status? {
         guard !relativePath.contains("/"), let markerID = markerID(in: relativePath) else { return nil }
-        let fd = url.path.withCString { Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
+        let fd = url.path.withCString { Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK) }
         guard fd >= 0 else { return nil }
         defer { _ = Darwin.close(fd) }
         var info = stat()

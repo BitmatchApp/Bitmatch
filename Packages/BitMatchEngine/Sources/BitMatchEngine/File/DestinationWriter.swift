@@ -779,7 +779,7 @@ public final class PinnedDestinationFile: @unchecked Sendable {
     }
 
     private static func openRegularFile(named name: String, relativeTo parentFD: Int32) throws -> Int32 {
-        let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC
+        let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
         let fd = name.withCString { openat(parentFD, $0, flags) }
         guard fd >= 0 else {
             if errno == ELOOP {
@@ -1604,7 +1604,7 @@ public final class DestinationWriter {
     }
 
     private static func uncachedSourceHandle(for source: URL) throws -> FileHandle {
-        let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC
+        let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
         let fd = source.path.withCString { Darwin.open($0, flags) }
         guard fd >= 0 else {
             throw sourceReadError(NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Unable to open source file"]))

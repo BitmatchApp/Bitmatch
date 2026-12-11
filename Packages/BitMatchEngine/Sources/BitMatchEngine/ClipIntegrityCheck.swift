@@ -35,7 +35,7 @@ public enum ClipIntegrityCheck: Sendable {
     /// point reads media payloads or changes the descriptor's current offset.
     public static func inspect(url: URL) throws -> ClipIntegrityFinding? {
         guard supports(url) else { return nil }
-        let handle = try FileHandle(forReadingFrom: url)
+        let handle = try FileHandle.openRegularFile(at: url)
         defer { try? handle.close() }
         var info = stat()
         guard fstat(handle.fileDescriptor, &info) == 0 else {

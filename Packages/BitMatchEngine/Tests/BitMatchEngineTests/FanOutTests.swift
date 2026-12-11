@@ -227,6 +227,110 @@ struct FanOutTests {
         }
     }
 
+    #if os(macOS)
+    @Test func reusedBackupStaysVerifiedWhenNewBackupFailsMidClip() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "reuse-partial-write")
+            defer { fixture.cleanup() }
+            let bytes = Data(repeating: 0x77, count: 4 * 1024 * 1024 + 1)
+            try fixture.write(bytes, to: "clip.bin")
+            let settings = CameraLabelSettings()
+            let roots = fixture.destinations.map {
+                SafetyValidator.resolvedDestinationRoot(source: fixture.source, destination: $0, settings: settings)
+            }
+            let existing = roots[0].appendingPathComponent("clip.bin")
+            try FileManager.default.createDirectory(at: roots[0], withIntermediateDirectories: true)
+            try bytes.write(to: existing)
+            let original = try existing.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            let failedMidClip = Mutex(false)
+            let hooks = DestinationWriter.FanOutHooks(beforeWrite: { destination, _, chunk in
+                if destination == 1 && chunk == 1 {
+                    failedMidClip.withLock { $0 = true }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+                }
+            })
+            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations,
+                verificationMode: .standard, settings: settings,
+                progressCallback: { _ in }, onFileResult: nil)
+            #expect(failedMidClip.withLock { $0 })
+            #expect(operation.results.count == 2)
+            let reused = try #require(operation.results.first { $0.wasReused })
+            #expect(reused.success && reused.verificationResult?.isValid == true)
+            #expect(operation.results.contains { !$0.wasReused && !$0.success })
+            #expect(!fixture.verdict(for: operation, settings: settings).success)
+            #expect(try Data(contentsOf: existing) == bytes)
+            let current = try existing.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            #expect(try #require(original).isEqual(current))
+            #expect(!FileManager.default.fileExists(atPath: roots[1].appendingPathComponent("clip.bin").path))
+            #expect(try Data(contentsOf: fixture.source.appendingPathComponent("clip.bin")) == bytes)
+        }
+    }
+
+    @Test func sourceReplacedByPipeAfterScanFailsWithoutWaitingForAWriter() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "source-fifo")
+            defer { fixture.cleanup() }
+            try fixture.write(Data([1, 2, 3]), to: "clip.bin")
+            let source = fixture.source.appendingPathComponent("clip.bin")
+            let readFailures = Mutex(0)
+            let rescue = Self.unblockOnRegression(source)
+            defer { rescue.cancel() }
+            let hooks = DestinationWriter.FanOutHooks(beforeSourceOpen: { url in
+                try FileManager.default.moveItem(at: url, to: fixture.root.appendingPathComponent("original"))
+                try #require(mkfifo(url.path, 0o600) == 0)
+            })
+            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations,
+                verificationMode: .standard, settings: CameraLabelSettings(),
+                progressCallback: { _ in }, onFileResult: { row in
+                    if !row.success && row.failureReason == ResultFailureReason.sourceReadFailed.rawValue {
+                        readFailures.withLock { $0 += 1 }
+                    }
+                })
+            // Opening fails for both destinations. The final scan also sees
+            // the changed entry type and records the card as unstable.
+            #expect(readFailures.withLock { $0 } == 2)
+            #expect(operation.results.count == 2)
+            #expect(operation.results.allSatisfy { !$0.success })
+            #expect(operation.results.compactMap { $0.failureReason } ==
+                    Array(repeating: ResultFailureReason.sourceUnstable.rawValue, count: 2))
+            #expect(!fixture.verdict(for: operation, settings: CameraLabelSettings()).success)
+        }
+    }
+
+    @Test func readbackAndChecksumRejectAPipeWithoutWaitingForAWriter() async throws {
+        let fixture = try FanOutFixture(name: "backup-fifo")
+        defer { fixture.cleanup() }
+        let root = fixture.destinations[0]
+        let directory = try PinnedDestinationDirectory.open(destination: root, rootComponents: [])
+        let pipe = root.appendingPathComponent("clip.bin")
+        try #require(mkfifo(pipe.path, 0o600) == 0)
+        let rescue = Self.unblockOnRegression(pipe)
+        defer { rescue.cancel() }
+        #expect(throws: (any Error).self) { _ = try directory.openRegularFile(at: ["clip.bin"]) }
+        await #expect(throws: (any Error).self) {
+            _ = try await ChecksumEngine.shared.generateChecksum(for: pipe, type: .sha256)
+        }
+    }
+
+    /// A regression should fail the test rather than hang the whole suite.
+    private static func unblockOnRegression(_ pipe: URL) -> Task<Void, Never> {
+        Task.detached {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                var info = stat()
+                guard lstat(pipe.path, &info) == 0, info.st_mode & S_IFMT == S_IFIFO else { continue }
+                let writer = Darwin.open(pipe.path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+                if writer >= 0 {
+                    _ = Darwin.close(writer)
+                    Issue.record("A regular-file read waited for a FIFO writer")
+                }
+            }
+        }
+    }
+    #endif
+
     @Test
     func destinationFaultsStayIsolatedAndFailCoverage() async throws {
         try await FileOperationsTestLock.shared.run {

@@ -23,7 +23,7 @@ public enum AppleDoubleSelection {
             var companionInfo = stat()
             guard lstat(companion.path, &companionInfo) == 0,
                   (companionInfo.st_mode & S_IFMT) == S_IFREG || (companionInfo.st_mode & S_IFMT) == S_IFDIR else { return false }
-            let fd = open(entry.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            let fd = open(entry.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
             guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
             defer { close(fd) }
             return try isMetadataOnlyCompanion(fd: fd, size: entry.size, checkCancellation: checkCancellation)

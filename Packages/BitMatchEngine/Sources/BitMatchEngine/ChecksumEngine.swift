@@ -371,6 +371,13 @@ public final class ChecksumEngine: ChecksumService, Sendable {
 
     private func mapFileOpenError(_ error: Error, for url: URL) -> Error {
         let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain {
+            switch nsError.code {
+            case Int(ENOENT): return BitMatchError.fileNotFound(url)
+            case Int(EACCES), Int(EPERM): return BitMatchError.fileAccessDenied(url)
+            default: return error
+            }
+        }
         if nsError.domain == NSCocoaErrorDomain {
             if nsError.code == NSFileReadNoSuchFileError {
                 return BitMatchError.fileNotFound(url)
@@ -393,7 +400,7 @@ public final class ChecksumEngine: ChecksumService, Sendable {
     private func uncachedReadHandle(for url: URL) throws -> FileHandle {
         let handle: FileHandle
         do {
-            handle = try FileHandle(forReadingFrom: url)
+            handle = try FileHandle.openRegularFile(at: url)
         } catch {
             throw mapFileOpenError(error, for: url)
         }

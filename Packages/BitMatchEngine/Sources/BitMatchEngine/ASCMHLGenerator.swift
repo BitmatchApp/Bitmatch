@@ -656,7 +656,7 @@ public enum ASCMHLGenerator: Sendable {
             guard companion.hasPrefix("._"), expected.contains(String(companion.dropFirst(2))) else {
                 throw GenerationError.existingHistory
             }
-            let fd = openat(directoryFD, companion, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            let fd = openat(directoryFD, companion, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
             guard fd >= 0 else { throw GenerationError.existingHistory }
             defer { close(fd) }
             var info = stat()

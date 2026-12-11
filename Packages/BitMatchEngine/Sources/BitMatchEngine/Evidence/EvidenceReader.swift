@@ -18,7 +18,7 @@ public enum EvidenceReader: Sendable {
         guard maxBytes >= 0 else { throw BoundedReadError.tooLarge }
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
         guard let size, size <= maxBytes else { throw BoundedReadError.tooLarge }
-        let handle = try FileHandle(forReadingFrom: url)
+        let handle = try FileHandle.openRegularFile(at: url)
         defer { try? handle.close() }
         var data = Data()
         while true {

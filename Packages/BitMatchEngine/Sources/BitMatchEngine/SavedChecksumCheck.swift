@@ -1061,7 +1061,7 @@ private enum XXH64 {
 
     static func checksum(of url: URL) async throws -> String {
         let initial = try snapshot(url)
-        let handle = try FileHandle(forReadingFrom: url)
+        let handle = try FileHandle.openRegularFile(at: url)
         defer { try? handle.close() }
         #if canImport(Darwin)
         guard fcntl(handle.fileDescriptor, F_NOCACHE, 1) != -1 else {
