@@ -370,7 +370,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
             checksum = row.checksum
             destination = row.destination
             destinationPath = row.destinationPath
-            successful = row.isSuccessStatus
+            successful = row.isVerifiedStatus ? row.hasVerifiedCopyEvidence : row.isSuccessStatus
         }
     }
 
@@ -509,10 +509,9 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         guard var card = context.job.cardIngests.first(where: { $0.id == context.cardIngestID }) else {
             throw PhotographerReportError.cardNotFound
         }
-        let (copiedRows, skipped) = withoutSkippedRows(results, provenSkippedSourcePaths)
-
-        if let evidence = finalEvidence(context: context, card: card, results: copiedRows,
-                                        excludingSourcePaths: skipped) {
+        let skipped = provenSkippedSourcePaths
+        if let evidence = finalEvidence(context: context, card: card, results: results,
+                                        provenSkippedSourcePaths: skipped) {
             card.localState = .locallySafe
             card.locallySafeAt = card.locallySafeAt ?? finishedAt ?? context.job.updatedAt
             card.provenance.confirmedFingerprint = try confirmedFingerprint(evidence.canonicalRows)
@@ -539,15 +538,16 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         // Only the skips the card recorded when it was finalized locally safe
         // (which required them to be proven); the evidence and fingerprint
         // below must still match exactly.
-        let skippedPaths = card.localState == .locallySafe
-            ? Set(card.skippedFinderMetadataPaths ?? []) : []
-        let (copiedRows, skipped) = withoutSkippedRows(results, skippedPaths)
-        let evidence = finalEvidence(context: context, card: card, results: copiedRows,
-                                     excludingSourcePaths: skipped)
+        let savedSkips = card.skippedFinderMetadataPaths ?? []
+        let skipped = Set(savedSkips)
+        let counted = card.countedSkippedFinderMetadataCount ?? savedSkips.count
         guard card.localState == .locallySafe, card.historySettled != false,
               card.locallySafeAt != nil,
               let fingerprint = nonblank(card.provenance.confirmedFingerprint),
-              let evidence,
+              skipped.count == savedSkips.count,
+              skipped.intersection(context.analysis.sourcePaths).count == counted,
+              let evidence = finalEvidence(context: context, card: card, results: results,
+                                           provenSkippedSourcePaths: skipped),
               card.verifiedDestinationCount == evidence.destinationCount,
               (try? PhotographerCardAnalyzer.confirmedFingerprint(results: evidence.canonicalRows)) == fingerprint else {
             return unsafeFinalizedCard(card)
@@ -556,18 +556,6 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
             card: card,
             verifiedDestinationCount: evidence.destinationCount
         )
-    }
-
-    /// The rows left once the given skipped Finder view files are set aside,
-    /// and the paths actually set aside. A skipped row outside `proven`
-    /// stays in, where it fails the all-verified check.
-    private static func withoutSkippedRows(
-        _ results: [ResultRow], _ proven: Set<String>
-    ) -> (rows: [ResultRow], skipped: Set<String>) {
-        guard !proven.isEmpty else { return (results, []) }
-        let setAside = results.filter { $0.isSkippedFinderMetadata && proven.contains($0.path) }
-        return (results.filter { !($0.isSkippedFinderMetadata && proven.contains($0.path)) },
-                Set(setAside.map(\.path)))
     }
 
     private static func unsafeFinalizedCard(_ card: CardIngest) -> FinalizedCard {
@@ -590,8 +578,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         excludedSourcePaths: Set<String>,
         provenSkippedSourcePaths: Set<String> = []
     ) -> Bool {
-        let (results, skipped) = withoutSkippedRows(results, provenSkippedSourcePaths)
-        guard !excludedSourcePaths.isEmpty, skipped.isDisjoint(with: excludedSourcePaths),
+        guard !excludedSourcePaths.isEmpty, provenSkippedSourcePaths.isDisjoint(with: excludedSourcePaths),
               let card = context.job.cardIngests.first(where: { $0.id == context.cardIngestID }),
               card.localState == .copying || card.localState == .verifying,
               context.job.requiredLocalCopyCount > 0,
@@ -608,10 +595,9 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         let excludedRows = results.filter { ResultOutcome(statusText: $0.status) == .excludedAppleDouble }
         guard Set(excludedRows.map(\.path)) == excludedSourcePaths else { return false }
         let selectedRows = results.filter { ResultOutcome(statusText: $0.status) != .excludedAppleDouble }
-        guard !selectedRows.isEmpty, selectedRows.allSatisfy(\.isVerifiedStatus) else { return false }
         return finalEvidence(
             context: context, card: card, results: selectedRows,
-            excludingSourcePaths: excludedSourcePaths.union(skipped)
+            provenSkippedSourcePaths: provenSkippedSourcePaths, excludingSourcePaths: excludedSourcePaths
         ) != nil
     }
 
@@ -619,64 +605,72 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         context: PhotographerReportContext,
         card: CardIngest,
         results: [ResultRow],
+        provenSkippedSourcePaths skipped: Set<String>,
         excludingSourcePaths: Set<String> = []
     ) -> FinalEvidence? {
         let originalPaths = context.analysis.sourcePaths
-        let expectedPaths = originalPaths.filter { !excludingSourcePaths.contains($0) }
-        let expectedSet = Set(expectedPaths)
-        let identifiedRows = results.compactMap { row -> (String, ResultRow)? in
-            guard let identity = destinationIdentity(for: row, packagePath: card.renderedRelativePath) else {
-                return nil
+        let originalSet = Set(originalPaths)
+        let expectedSet = originalSet.subtracting(excludingSourcePaths).subtracting(skipped)
+        guard !expectedSet.isEmpty, originalPaths.count == originalSet.count,
+              originalPaths.count == card.fileCount, originalPaths.count == context.analysis.fileCount,
+              context.job.requiredLocalCopyCount > 0, !context.priorSourceFault,
+              let packageComponents = normalizedRelativePathComponents(card.renderedRelativePath),
+              TransferCompletion.verifiedEvidenceAgrees(results) else { return nil }
+
+        // One output cannot prove two source files. Compare the recorded
+        // paths lexically, even when the original drive is no longer mounted.
+        var outputs = Set<String>()
+        var groups: [String: [ResultRow]] = [:]
+        var checksums: [String: String] = [:]
+        var skippedByRoot: [String: Set<String>] = [:]
+        var skipTargets: [String: String] = [:]
+        for row in results {
+            guard let identity = destinationIdentity(for: row, packageComponents: packageComponents),
+                  outputs.insert(identity.output).inserted else { return nil }
+            // A persisted list records what the executor proved at the time.
+            // Every backup must still account for exactly those Finder files.
+            if row.isSkippedFinderMetadata {
+                let relative = String(identity.output.dropFirst(identity.root.count))
+                guard skipped.contains(row.path), row.path.hasPrefix("/"),
+                      relative.hasSuffix("/.DS_Store"),
+                      PathContainment.comparablePath(row.path).hasSuffix(relative),
+                      row.size >= 0, row.failureReason == nil, row.recordedChecksumBeforeFailure == nil,
+                      row.recopyOutcome == nil, row.checksum == nil,
+                      skippedByRoot[identity.root, default: []].insert(row.path).inserted else { return nil }
+                if let first = skipTargets[row.path], first != relative { return nil }
+                skipTargets[row.path] = relative
+                continue
             }
-            return (identity, row)
-        }
-        let groups = Dictionary(grouping: identifiedRows, by: \.0).mapValues { $0.map(\.1) }
-        let manifests = groups.mapValues { rows in
-            rows.reduce(into: [String: String]()) { manifest, row in
-                manifest[row.path] = row.checksum ?? ""
-            }
+            guard row.isVerifiedStatus, nonblank(row.path) != nil, let checksum = row.checksum else { return nil }
+            // Reports bind the fingerprint to the exact recorded digest.
+            if let first = checksums[row.path], first != checksum { return nil }
+            checksums[row.path] = checksum
+            groups[identity.root, default: []].append(row)
         }
         let independentCount = min(
             groups.count,
             max(0, context.independentDestinationCount ?? groups.count)
         )
-        let hasExactEvidence = !expectedPaths.isEmpty
-            && expectedSet.count == expectedPaths.count
-            && originalPaths.count == card.fileCount
-            && identifiedRows.count == results.count
-            && independentCount >= context.job.requiredLocalCopyCount
-            && !context.priorSourceFault
-            && groups.values.allSatisfy { rows in
-                rows.count == expectedPaths.count
-                    && Set(rows.map(\.path)) == expectedSet
-                    && rows.allSatisfy(isVerified)
-            }
-        let checksumsAgree = expectedPaths.allSatisfy { path in
-            let checksums = Set(manifests.values.compactMap { $0[path] })
-            return checksums.count == 1 && checksums.first?.isEmpty == false
-        }
-        guard hasExactEvidence, checksumsAgree,
-              let canonicalRows = groups.sorted(by: { $0.key < $1.key }).first?.value.sorted(by: { $0.path < $1.path }) else {
-            return nil
-        }
-        return FinalEvidence(destinationCount: independentCount, canonicalRows: canonicalRows)
+        guard independentCount >= context.job.requiredLocalCopyCount,
+              skippedByRoot.count == (skipped.isEmpty ? 0 : groups.count),
+              groups.allSatisfy({ root, rows in
+                  rows.count == expectedSet.count && Set(rows.map(\.path)) == expectedSet
+                      && (skipped.isEmpty || skippedByRoot[root] == skipped)
+              }),
+              let first = groups.keys.min(), let canonicalRows = groups[first] else { return nil }
+        return FinalEvidence(destinationCount: independentCount, canonicalRows: canonicalRows.sorted { $0.path < $1.path })
     }
 
-    private static func destinationIdentity(for row: ResultRow, packagePath: String) -> String? {
-        guard let destinationPath = nonblank(row.destinationPath),
-              destinationPath.hasPrefix("/"),
-              let packageComponents = normalizedRelativePathComponents(packagePath) else {
-            return nil
-        }
-        let pathComponents = URL(fileURLWithPath: destinationPath).standardizedFileURL.pathComponents
-        guard let packageStart = pathComponents.firstSubsequenceIndex(of: packageComponents) else {
-            return nil
-        }
+    private static func destinationIdentity(
+        for row: ResultRow, packageComponents: [String]
+    ) -> (root: String, output: String)? {
+        guard let destinationPath = nonblank(row.destinationPath), destinationPath.hasPrefix("/") else { return nil }
+        let pathComponents = PathContainment.comparableComponents(destinationPath)
+        guard let packageStart = pathComponents.firstSubsequenceIndex(of: packageComponents) else { return nil }
         let packageEnd = packageStart + packageComponents.count
-        guard packageEnd < pathComponents.count else {
-            return nil
-        }
-        return NSString.path(withComponents: Array(pathComponents[..<packageEnd]))
+        guard packageEnd < pathComponents.count else { return nil }
+        return (NSString.path(withComponents: Array(pathComponents[..<packageEnd])),
+                NSString.path(withComponents: pathComponents))
     }
 
     private static func normalizedRelativePathComponents(_ path: String) -> [String]? {
@@ -694,13 +688,6 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
             }
         }
         return components.isEmpty ? nil : components
-    }
-
-    private static func isVerified(_ row: ResultRow) -> Bool {
-        row.isVerifiedStatus
-            && nonblank(row.path) != nil
-            && nonblank(row.checksum) != nil
-            && nonblank(row.destinationPath) != nil
     }
 
     private static func nonblank(_ value: String?) -> String? {

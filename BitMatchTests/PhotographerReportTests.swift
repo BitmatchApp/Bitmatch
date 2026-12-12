@@ -215,6 +215,90 @@ struct PhotographerReportTests {
         #expect(payload.results.count == 4)
     }
 
+    enum BackupEvidence: CaseIterable {
+        case wrongSize, negativeSize, sourceReadFailed, staleChecksum, failedRetry, duplicateOutput, aliasedOutput, recovered
+    }
+
+    // Plant: compare only the status, source paths and checksums. The
+    // second backup can then claim a verified file it never accounted for.
+    @Test(arguments: BackupEvidence.allCases)
+    func liveAndExportedProjectCardsRequireTheSameBackupProof(_ change: BackupEvidence) throws {
+        var rows = exactTwoDestinationResults()
+        let fingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(results: Array(rows.prefix(2)))
+        let context = persistedSafeContext(startedAt: eventDate, safeAt: locallySafeAt, fingerprint: fingerprint)
+        let raw = rows[2]
+        let sidecar = try #require(rows[3].destinationPath)
+        let output: String?
+        switch change {
+        case .duplicateOutput: output = sidecar
+        case .aliasedOutput: output = sidecar.replacingOccurrences(of: "/DSC0001.XMP", with: "/./DSC0001.XMP")
+        default: output = raw.destinationPath
+        }
+        rows[2] = ResultRow(id: raw.id, path: raw.path, status: raw.status,
+            size: change == .negativeSize ? -1 : (change == .wrongSize ? raw.size + 1 : raw.size),
+            checksum: raw.checksum, destination: raw.destination, destinationPath: output,
+            recopyOutcome: change == .failedRetry ? "stillFailed" : (change == .recovered ? "recovered" : nil),
+            failureReason: change == .sourceReadFailed ? ResultFailureReason.sourceReadFailed.rawValue : nil,
+            recordedChecksumBeforeFailure: change == .staleChecksum ? raw.checksum : nil)
+        let live = try PhotographerReportPayload.finalizedCard(context: context, results: rows, finishedAt: locallySafeAt)
+        let saved = try PhotographerReportPayload.make(context: context, results: rows, finishedAt: locallySafeAt)
+        for card in [live.card, saved.card] {
+            #expect(card.localState == (change == .recovered ? .locallySafe : .issues))
+            #expect(card.verifiedDestinationCount == (change == .recovered ? 2 : 0))
+            #expect(card.provenance.confirmedFingerprint == (change == .recovered ? fingerprint : nil))
+        }
+        #expect(saved.results.count == 4)
+        #expect(saved.results[2].status == raw.status)
+        if [.sourceReadFailed, .staleChecksum, .failedRetry, .negativeSize].contains(change) {
+            #expect(!saved.results[2].successful)
+        }
+    }
+
+    enum SkipEvidence: CaseIterable {
+        case intact, missingOne, missingBoth, repeated, wrongBackup, wrongTarget, otherFile, repeatedProof, wrongCount
+    }
+
+    // Plant: filter out anything matching a saved skip path. This silently
+    // accepts a missing row on one backup, even in a newly exported report.
+    @Test(arguments: SkipEvidence.allCases)
+    func exportedCardRechecksEveryProvenFinderSkip(_ change: SkipEvidence) throws {
+        let copies = exactTwoDestinationResults()
+        let fingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(results: Array(copies.prefix(2)))
+        let original = persistedSafeContext(startedAt: eventDate, safeAt: locallySafeAt, fingerprint: fingerprint)
+        let filename = change == .otherFile ? "interview.mov" : ".DS_Store"
+        let path = "/CARD/" + filename
+        var job = original.job
+        job.cardIngests[0].skippedFinderMetadataPaths = change == .repeatedProof ? [path, path] : [path]
+        // Finder wrote this file after analysis, so the card's count excludes it.
+        job.cardIngests[0].countedSkippedFinderMetadataCount = change == .wrongCount ? 1 : 0
+        let context = PhotographerReportContext(job: job, cardIngestID: original.cardIngestID,
+            analysis: original.analysis, verifiedDestinationCount: 2, warnings: [])
+        func skip(_ backup: String, _ leaf: String) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.skippedFinderMetadata.statusText, size: 6,
+                checksum: nil, destination: backup,
+                destinationPath: "/Volumes/\(backup)/\(job.cardIngests[0].renderedRelativePath)/\(leaf)")
+        }
+        var skipped = [skip("LOCAL-A", filename), skip("LOCAL-B", filename)]
+        switch change {
+        case .missingOne: skipped.removeLast()
+        case .missingBoth: skipped.removeAll()
+        case .repeated: skipped.append(skipped[0])
+        case .wrongBackup: skipped[1] = skip("LOCAL-C", filename)
+        case .wrongTarget: skipped[1] = skip("LOCAL-B", "DCIM/.DS_Store")
+        default: break
+        }
+        let rows = copies + skipped
+        let saved = try PhotographerReportPayload.make(context: context, results: rows)
+        #expect(saved.isLocallySafe == (change == .intact))
+        #expect(saved.card.verifiedDestinationCount == (change == .intact ? 2 : 0))
+        #expect(saved.results.count == rows.count)
+        // Live finalization receives fresh proof, independent of the old card fields.
+        let live = try PhotographerReportPayload.finalizedCard(
+            context: context, results: rows, finishedAt: locallySafeAt, provenSkippedSourcePaths: [path])
+        let validRows = [.intact, .repeatedProof, .wrongCount].contains(change)
+        #expect(live.card.localState == (validRows ? .locallySafe : .issues))
+    }
+
     @Test func persistedSafeContextSurvivesExactAuthoritativeRowsWithoutRewritingTerminalData() throws {
         let rows = exactTwoDestinationResults()
         let startedAt = eventDate.addingTimeInterval(60)
