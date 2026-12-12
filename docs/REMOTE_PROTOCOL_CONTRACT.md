@@ -49,6 +49,10 @@ A reply confirms that the Mac answered a read-only request. It establishes no tr
 
 ## USB-C on the cart
 
+When reopening a saved pairing, the controller briefly looks for the paired service on a wired interface. It scopes both the Bonjour endpoint and the socket to that interface if found. After losing the wired session it looks for Wi-Fi. After losing a working Wi-Fi session it prefers wired again. Discovery falls back to normal network selection, including peer-to-peer, when the preferred route does not appear within 350 ms. A healthy session keeps its current path. Only an authenticated connection and fresh Mac state enable the controls.
+
+[Physical iPad and iPhone tests](validation/physical-remote-2026-12-11.md) exercised USB networking, Wi-Fi and USB networking again with the same pairing. The test closed sockets with both interfaces present. Test actual unplugging, a silent path failure and a wireless-off cold start on distribution builds separately.
+
 For physical tests, run Debug builds and filter Console on each device for subsystem `com.bitmatch.app` and category `RemotePath`. On the Mac, the equivalent command is
 
 ```sh
@@ -57,7 +61,7 @@ log stream --predicate 'subsystem == "com.bitmatch.app" AND category == "RemoteP
 
 Look for `received=snapshot` on the controller, `received=command` on the Mac and `received=reply` on the controller. Use a disposable setup and confirm the expected change on the Mac. Each entry lists the interface types the [connection path may use](https://developer.apple.com/documentation/network/nwpath/usesinterfacetype%28_%3A%29). Multiple interfaces can appear together. Neither `ethernet` nor `other` proves USB. Disable wireless and isolate the cable before counting a wired pass. These entries omit addresses, credentials, interface names and command contents. Release builds omit them entirely.
 
-A plain USB data cable can carry traffic between Mac and iPad apps. OpenDisplay documents a Mac-initiated connection through the system USB multiplexing service to a listening iPad app. Once the channel opens, commands and replies can flow both ways. The Mac can still own the transfer, journal and verdict. BitMatch currently discovers its station through Bonjour and has no USB multiplexing transport. [OpenDisplay protocol, section 2.2](https://github.com/peetzweg/opendisplay/blob/main/PROTOCOL.md#22-usb-apple-devices)
+A plain USB data cable can carry traffic between Mac and iPad apps. OpenDisplay documents a Mac-initiated connection through the system USB multiplexing service to a listening iPad app. Once the channel opens, commands and replies can flow both ways. The Mac can still own the transfer, journal and verdict. A separate test-only USB bridge carried authenticated BitMatch commands and replies on both devices. The shipping app uses Bonjour and has no bundled USB multiplexing transport. [OpenDisplay protocol, section 2.2](https://github.com/peetzweg/opendisplay/blob/main/PROTOCOL.md#22-usb-apple-devices)
 
 On December 11, a small ad-hoc-signed Mac app on macOS 27.0.1 tried to open the USB service socket using the App Sandbox and network client/server entitlements from BitMatch. The call returned EPERM before exchanging data. A second run enabled Apple’s USB hardware entitlement and received the same error. The iPad’s “Trust This Computer?” prompt authorizes the Mac to use system device services. It cannot grant a sandboxed Mac app access to this socket. [Apple’s USB entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.device.usb) · [Apple’s trust prompt](https://support.apple.com/en-ie/109054) The probe tested service access only. No physical iPad was attached. PeerTalk also documents a sandbox exception for its USB route. Whether a supported shipping configuration provides access is open. [PeerTalk sandbox notes](https://github.com/rsms/peertalk#macos-sandboxed-mode)
 

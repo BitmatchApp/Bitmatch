@@ -16,8 +16,14 @@ sed -i '' -e 's/BitMatchApp\.BitMatch/BitMatchApp.BitMatch.CartTest/g' \
     BitMatch.xcodeproj/project.pbxproj
 options=(-project BitMatch.xcodeproj -configuration Debug -jobs 2 -disableAutomaticPackageResolution
     -parallel-testing-enabled NO -clonedSourcePackagesDirPath "$work/packages")
+# The UI invitation lives in the runner's private directory. The separate
+# route and bridge tests need no shared file and can keep the Mac sandbox.
+signing=(CODE_SIGNING_ALLOWED=NO)
+if [[ "${MAC_CART_SANDBOX:-0}" == 1 ]]; then
+    signing=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=)
+fi
 xcodebuild "${options[@]}" -scheme BitMatch -destination 'platform=macOS,arch=arm64' \
-    -derivedDataPath "$work/mac" CODE_SIGNING_ALLOWED=NO build-for-testing
+    -derivedDataPath "$work/mac" "${signing[@]}" build-for-testing
 xcodebuild "${options[@]}" -scheme BitMatch-iPad -destination 'generic/platform=iOS' \
     -derivedDataPath "$work/mobile" DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" build-for-testing
 echo "Cart build directory: $work"

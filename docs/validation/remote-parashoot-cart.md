@@ -1,6 +1,6 @@
 # Remote and ParaShoot · one day on the cart
 
-**Planned together. Physical testing pending.** Test the signed Mac build and matching iPad and iPhone builds from the same revision. The Mac owns the backups. Remote controls the Mac. ParaShoot stays opt-in and confirmation stays on the Mac.
+**Physical controllers tested. The reader, backup drives and installed receiver still need a cart run.** See the [iPad Air and iPhone 14 results](physical-remote-2026-12-11.md) for the development tests. Use signed Mac, iPad and iPhone distribution candidates from the same revision for the following checks. The Mac owns the backups. Remote controls the Mac. ParaShoot stays opt-in and confirmation stays on the Mac.
 
 Date ______ · Commit ______ · Mac build / macOS ______ · Mobile build / iPadOS / iOS ______ · ParaShoot version ______
 
