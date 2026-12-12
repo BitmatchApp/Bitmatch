@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The artifact label becomes part of the paths cleared before the build.
+# The artifact label becomes part of the output paths.
 # Local, non-notarized review builds may use labels such as pr19-validation.
 if [[ $# -ne 1 || ! "$1" =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]*$ ]]; then
   echo "Usage: Scripts/release_mac.sh <version>" >&2
@@ -22,17 +22,17 @@ fi
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DIST_DIR="$ROOT_DIR/dist"
-DERIVED_DATA_PATH="$DIST_DIR/DerivedData"
-ARCHIVE_PATH="$DIST_DIR/BitMatch-$VERSION.xcarchive"
-ZIP_PATH="$DIST_DIR/BitMatch-$VERSION.app.zip"
-DMG_ROOT="$DIST_DIR/dmg-root"
-DMG_PATH="$DIST_DIR/BitMatch-$VERSION.dmg"
-CHECKSUM_PATH="$DMG_PATH.sha256"
-APP_PATH="$ARCHIVE_PATH/Products/Applications/BitMatch.app"
-
 cd "$ROOT_DIR"
 mkdir -p "$DIST_DIR"
-rm -rf "$DERIVED_DATA_PATH" "$ARCHIVE_PATH" "$ZIP_PATH" "$DMG_ROOT" "$DMG_PATH" "$CHECKSUM_PATH"
+RUN_DIR=$(mktemp -d "$DIST_DIR/BitMatch-$VERSION.run.XXXXXXXX")
+echo "Working folder: $RUN_DIR"
+DERIVED_DATA_PATH="$DIST_DIR/DerivedData"
+ARCHIVE_PATH="$RUN_DIR/BitMatch-$VERSION.xcarchive"
+ZIP_PATH="$RUN_DIR/BitMatch-$VERSION.app.zip"
+DMG_ROOT="$RUN_DIR/dmg-root"
+DMG_PATH="$RUN_DIR/BitMatch-$VERSION.dmg"
+CHECKSUM_PATH="$DMG_PATH.sha256"
+APP_PATH="$ARCHIVE_PATH/Products/Applications/BitMatch.app"
 
 echo "Building signed archive for BitMatch $VERSION"
 xcodebuild archive \
@@ -108,12 +108,14 @@ if [[ "$SKIP_NOTARIZE" != "1" ]]; then
 fi
 
 (
-  cd "$DIST_DIR"
+  cd "$RUN_DIR"
   shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$CHECKSUM_PATH")"
 )
 
+/usr/bin/python3 -B "$ROOT_DIR/Scripts/mac_release_products.py" "$RUN_DIR" "$VERSION"
+if [[ ! -d "$RUN_DIR/previous" ]]; then rmdir "$RUN_DIR" || true; fi
 echo
 echo "Release artifact:"
-echo "  $DMG_PATH"
+echo "  $DIST_DIR/BitMatch-$VERSION.dmg"
 echo "Checksum:"
-cat "$CHECKSUM_PATH"
+cat "$DIST_DIR/BitMatch-$VERSION.dmg.sha256"

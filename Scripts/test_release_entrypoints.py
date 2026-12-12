@@ -1,4 +1,5 @@
 """Release command guards. Only fake tools, scratch products and a fake HOME."""
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -10,8 +11,10 @@ from unittest.mock import patch
 
 if __package__:
     from . import check_remote_pair as pair
+    from . import mac_release_products as products
 else:
     import check_remote_pair as pair
+    import mac_release_products as products
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -27,7 +30,7 @@ class ReleaseEntryTests(unittest.TestCase):
         self.root = Path(scratch.name) / "scratch project"
         scripts = self.root / "Scripts"
         scripts.mkdir(parents=True)
-        for name in (IOS, MAC, "check_ios_release.py"):
+        for name in (IOS, MAC, "check_ios_release.py", "mac_release_products.py"):
             shutil.copyfile(SCRIPTS / name, scripts / name)
         self.calls = self.root / "calls"
         self.build = self.root / "output"
@@ -327,6 +330,94 @@ fi
                        {"com.apple.security.temporary-exception.files.absolute-path.read-write": ["/"]}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 inspect({**entitlements, **change})
+
+    def prepare_mac_release(self):
+        dist = self.root / "dist"
+        dist.mkdir()
+        self.old_mac = {
+            dist / "BitMatch-1.2.3.dmg": b"old image",
+            dist / "BitMatch-1.2.3.dmg.sha256": b"old checksum",
+            dist / "BitMatch-1.2.3.app.zip": b"old zip",
+            dist / "BitMatch-1.2.3.xcarchive" / "dSYMs" / "old": b"symbols",
+        }
+        for path, contents in self.old_mac.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+        (dist / "dmg-root").mkdir()
+        (dist / "dmg-root" / "other").write_bytes(b"other job")
+        (self.root / "mac.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.3")))
+        for name in ("codesign", "xcrun", "spctl"):
+            self.stub(name, 'if [ "$FAIL" = "' + name + '" ]; then exit 80; fi')
+        self.stub("ditto", """
+if [ "$1" = "-c" ]; then
+    printf 'new zip' > "$5"
+else
+    cp -R "$1" "$2"
+fi
+""")
+        self.stub("hdiutil", """
+if [ "$FAIL" = "hdiutil" ]; then exit 81; fi
+for path do :; done
+printf 'new image' > "$path"
+""")
+        return dist
+
+    def test_mac_failures_preserve_the_previous_release(self):
+        dist = self.prepare_mac_release()
+        for failure in ("codesign", "xcrun", "hdiutil", "spctl"):
+            with self.subTest(failure=failure):
+                result = self.run_script(MAC, "1.2.3", FAIL=failure)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(failure, self.calls.read_text())
+                self.assertTrue(all(p.is_file() and p.read_bytes() == data for p, data in self.old_mac.items()))
+                self.assertEqual((dist / "dmg-root" / "other").read_bytes(), b"other job")
+
+    def test_complete_mac_products_keep_the_documented_paths_and_previous_symbols(self):
+        dist = self.prepare_mac_release()
+        result = self.run_script(MAC, "1.2.3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        image = dist / "BitMatch-1.2.3.dmg"
+        self.assertEqual(image.read_bytes(), b"new image")
+        digest = hashlib.sha256(image.read_bytes()).hexdigest()
+        self.assertEqual((dist / (image.name + ".sha256")).read_text(), f"{digest}  {image.name}\n")
+        self.assertEqual((dist / "BitMatch-1.2.3.app.zip").read_bytes(), b"new zip")
+        self.assertTrue((dist / "BitMatch-1.2.3.xcarchive/Products/Applications/BitMatch.app").is_dir())
+        backups = list(dist.glob("*/previous"))
+        self.assertEqual(len(backups), 1)
+        for path, data in self.old_mac.items():
+            self.assertEqual((backups[0] / path.relative_to(dist)).read_bytes(), data)
+        self.assertEqual((dist / "dmg-root" / "other").read_bytes(), b"other job")
+
+    def test_mac_file_move_failure_restores_the_complete_previous_set(self):
+        dist = self.prepare_mac_release()
+        run = dist / "BitMatch-1.2.3.run.replacement"
+        (run / "BitMatch-1.2.3.xcarchive/Products/Applications/BitMatch.app").mkdir(parents=True)
+        (run / "BitMatch-1.2.3.app.zip").write_bytes(b"new zip")
+        image = run / "BitMatch-1.2.3.dmg"
+        image.write_bytes(b"new image")
+        checksum = run / (image.name + ".sha256")
+        checksum.write_text(f"{hashlib.sha256(image.read_bytes()).hexdigest()}  {image.name}\n")
+        rename = Path.rename
+        for failure_at in range(1, 9):
+            calls = []
+            def fail_one_move(source, destination):
+                if len(calls) < failure_at:
+                    calls.append(source.name)
+                    if len(calls) == failure_at:
+                        raise OSError("Simulated interruption")
+                return rename(source, destination)
+            with self.subTest(step=failure_at), patch.object(Path, "rename", fail_one_move):
+                with self.assertRaisesRegex(OSError, "Simulated interruption"):
+                    products.install(run, "1.2.3")
+                self.assertTrue(all(p.is_file() and p.read_bytes() == data for p, data in self.old_mac.items()))
+                self.assertEqual(image.read_bytes(), b"new image")
+                self.assertTrue(checksum.is_file())
+                if (run / "previous").exists():
+                    (run / "previous").rmdir()
+        image.write_bytes(b"changed image")
+        with self.assertRaisesRegex(ValueError, "Checksum"):
+            products.install(run, "1.2.3")
+        self.assertTrue(all(p.read_bytes() == data for p, data in self.old_mac.items()))
 
     def test_notarization_setting_is_explicit(self):
         result = self.run_script(MAC, "1.2.3", SKIP_NOTARIZE="yes")

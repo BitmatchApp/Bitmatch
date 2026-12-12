@@ -149,6 +149,10 @@ The script builds, signs, notarizes, staples and checksums `dist/BitMatch-<versi
 
 The Mac release script requires an explicit version. It checks that the archived version matches before submitting for notarization. A local review with `SKIP_NOTARIZE=1` can still use a separate artifact label.
 
+The script builds in a private `dist/BitMatch-<version>.run.<suffix>` folder and checks the disk image against its checksum before replacing the named artifacts. A successful rebuild moves the previous archive, ZIP, DMG and checksum into that run’s `previous` folder. Preserve the matching symbols for each distributed build.
+
+A failed build leaves the earlier set in place. The final file moves roll back on a reported error. A power loss can interrupt that sequence. If the checksum is absent or doesn’t match, inspect the printed working folder and its `previous` subfolder before retrying. Keep the archive, ZIP, DMG and checksum together. Rebuild from the intended commit if you cannot identify a complete matching set.
+
 ### Where the Sparkle signing key lives
 
 Every update must be signed with the same private key, or installed copies refuse it. It lives in exactly two places, and neither is this repo:
