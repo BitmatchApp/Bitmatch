@@ -4,7 +4,7 @@ December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting 
 
 ## Handoff
 
-**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,037 passes, 207 skips and zero failures. The app runs cover `f91b4e93`. The engine is unchanged since `22226a65`. The unsigned Mac, iOS device and iOS simulator Release builds passed on `2f37a35a`, before the timing changes. No distribution build was uploaded.
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,041 passes, 207 skips and zero failures. The app runs cover `582174ff`. The engine is unchanged since `22226a65`. The unsigned Mac, iOS device and iOS simulator Release builds passed on `2f37a35a`, before the timing and plan changes. No distribution build was uploaded.
 
 The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
 
@@ -67,6 +67,20 @@ The new tests replay a saved interrupted transfer with a reversed clock and an u
 
 At `f91b4e93` the 87 focused Mac cases passed. The full Mac result showed 1,827 passes and 43 skips. On the same simulator build, iPhone 14 and iPad Pro each passed 112 with 32 skips. All three Xcode summaries showed zero failures. The iOS tests include a foreground request, injected background states and invalid progress samples. The request test permits a simulator scheduler refusal. An actual grant and expiry still need an on-device run.
 
+### Which backup has the file?
+
+The first focused run failed 29 expectations across two of 173 tests. Seven failures were in the live check before reports, project finalization and ASC MHL. The check originally accepted different source files on the two backups, two files sharing one output, a repeated root, a repeated root under an alias, an incomplete list of run destinations, a row naming the root itself and a row under overlapping roots. These are synthetic plan checks. They do not establish that a real transfer wrote an incorrect report.
+
+The live check now uses the same saved-plan validation as History with a temporary copy of the record. Only the current results and the Finder files skipped at Start can affect that check. The plan and executor suites passed 82 cases with six skips. An intentional change to a skipped Finder file still reaches the final failure check.
+
+The other failures came from replaying an interrupted attempt. Two folders named Shoot looked identical. Conflicting checksums or sizes still gave credit for verified bytes. Two source files could claim one output, and a repeated destination could count the same row twice. The revised view identifies the folders separately and flags uncertain results. It keeps independent good copies visible. An unknown pending count has its own explanation, and the raw history remains available.
+
+After those changes one existing fixture still expected 300 verified bytes for a 100-byte and 200-byte copy of the same source. The sum test now uses different files. A separate test keeps the conflicting pair and checks that only an unrelated 12-byte file contributes to the verified total.
+
+The first full Mac rerun caught an Eject fixture that carried a destination name without an output path. The positive fixture now names its file. Separate negative cases cover no path, a path naming the root and a different backup with a similar prefix. None can enable Eject.
+
+On `582174ff` the Mac passed 1,831 tests with 43 skips. The iPhone 14 and iPad Pro simulators each passed 112 with 32 skips. Separately, the two opt-in recovery capture tests ran on all three targets and passed six times in total. These are additional executions of cases skipped in the ordinary suites. The text checks covered both backup numbers, the conflict notice, unverified files and a missing pending count. I reviewed the actual 320-point phone, 430-point Mac and 760-point tablet captures. Each showed both folders and the full warning without clipping. The fixtures used isolated history and no physical media.
+
 ## Remote on a distribution build
 
 The connection check now works outside Debug so a tester can request a fresh History page without a debugger. A valid empty page counts. Invalid payloads and replies from earlier sessions do not. The sheet shows interface types and elapsed time. Only Debug builds log path events.
@@ -123,6 +137,9 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 | Mac, arm64, timing and background checks | 370 / 40 | 1,457 / 3 | 0 |
 | iPhone 14 simulator, iOS 27.0, timing and background checks | 4 / 26 | 108 / 6 | 0 |
 | iPad Pro 11-inch simulator, iOS 27.0, timing and background checks | 4 / 26 | 108 / 6 | 0 |
+| Mac, arm64, plan and recovery checks | 370 / 40 | 1,461 / 3 | 0 |
+| iPhone 14 simulator, iOS 27.0, plan and recovery checks | 4 / 26 | 108 / 6 | 0 |
+| iPad Pro 11-inch simulator, iOS 27.0, plan and recovery checks | 4 / 26 | 108 / 6 | 0 |
 
 The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. That run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
 
