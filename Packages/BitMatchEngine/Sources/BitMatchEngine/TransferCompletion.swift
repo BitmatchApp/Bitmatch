@@ -559,6 +559,29 @@ public enum TransferCompletion: Sendable {
         return ["ASC MHL saved on \(saved.joined(separator: ", "))"] + failures
     }
 
+    /// Every claimed readback of a source file must describe the same
+    /// bytes. The pipeline supplies the source checksum on each verified
+    /// row. This cross-check cannot replace destination coverage or proof
+    /// of omitted files, which the caller must establish separately.
+    public static func verifiedEvidenceAgrees(_ rows: [ResultRow]) -> Bool {
+        var files: [String: (size: Int64, digest: String)] = [:]
+        var total: Int64 = 0
+        for row in rows where !row.isOmittedBySelection {
+            guard row.isVerifiedStatus, row.size >= 0, let digest = row.checksum,
+                  !digest.isEmpty, !digest.contains(where: \.isWhitespace) else { return false }
+            if let first = files[row.path] {
+                guard row.size == first.size,
+                      digest == first.digest || digest.lowercased() == first.digest.lowercased() else { return false }
+            } else {
+                let sum = total.addingReportingOverflow(row.size)
+                guard !sum.overflow else { return false }
+                total = sum.partialValue
+                files[row.path] = (row.size, digest)
+            }
+        }
+        return !files.isEmpty
+    }
+
     // MARK: - Verdict
 
     /// What a project (photographer job) contributed to the outcome.
@@ -720,7 +743,8 @@ public enum TransferCompletion: Sendable {
         // Outside Quick, a row that was copied but not verified keeps the
         // run from success here too, not only in the app's own verdict: the
         // Dock tile and the finish notification read this success.
-        let everyRowVerified = rowsWithoutSkips.allSatisfy(\.isVerifiedStatus)
+        let evidenceAgrees = mode != .quick && verifiedEvidenceAgrees(rowsWithoutSkips)
+        let everyRowVerified = evidenceAgrees && excludedCount == 0
         let allFilesReused = mode != .quick
             && !rowsWithoutSkips.isEmpty
             && everyRowVerified
@@ -741,6 +765,9 @@ public enum TransferCompletion: Sendable {
             fileResultsMessage = excludedCount > 0
                 ? "\(skipMismatch); \(excludedDescription). Keep the source: the whole card is not backed up"
                 : skipMismatch
+        } else if fileResultsSucceeded && mode != .quick && !evidenceAgrees
+                    && rowsWithoutSkips.allSatisfy(\.isVerifiedStatus) {
+            fileResultsMessage = "Verification evidence is missing or inconsistent. Keep the source"
         } else if fileResultsSucceeded {
             if allFilesReused {
                 fileResultsMessage = "All files already existed and were verified; nothing new copied"
@@ -755,7 +782,7 @@ public enum TransferCompletion: Sendable {
             let selected = rows.filter { !$0.isOmittedBySelection }
             let selectedFailures = selected.filter { !$0.isSuccessStatus }
             let onlyUnsupportedFailed = !selectedFailures.isEmpty && selectedFailures.allSatisfy(\.isUnsupportedSourceEntry)
-            fileResultsMessage = !selected.isEmpty && selectedCoverage.isExact && selected.allSatisfy(\.isVerifiedStatus)
+            fileResultsMessage = !selected.isEmpty && selectedCoverage.isExact && evidenceAgrees
                 ? "Selected files verified; \(excludedDescription). Keep the source: the whole card is not backed up"
                 : (mode == .quick && actualIssueCount == 0 && selectedCoverage.isExact
                     ? "Selected files copied without verification; \(excludedDescription). Keep the source"

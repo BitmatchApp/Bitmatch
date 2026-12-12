@@ -2313,9 +2313,9 @@ public final class TransferJournal: Sendable {
             let incompletePlan = !Self.hasCompletePlannedResults(record)
             // A complete plan can still contain copied-but-unverified rows.
             // Only Quick mode intentionally accepts that outcome.
-            let missingVerification = record.verificationMode != .quick && results.contains { row in
-                row.isSuccessStatus && !row.isVerifiedStatus
-            }
+            let missingVerification = record.verificationMode != .quick
+                && results.allSatisfy { $0.isSuccessStatus || $0.isOmittedBySelection }
+                && !TransferCompletion.verifiedEvidenceAgrees(results)
             // A skipped Finder view file is not an issue only while the one
             // predicate proves the record's skips; otherwise it is one. An
             // unproven list is an issue even when no skipped row remains, and
@@ -2361,6 +2361,7 @@ public final class TransferJournal: Sendable {
     public static func permitsExpectedExclusionQueueContinuation(_ record: LocalTransferRecord) -> Bool {
         guard (record.pendingWithdrawalPaths ?? []).isEmpty,
               let qualification = record.expectedExclusionQueueQualification,
+              TransferCompletion.verifiedEvidenceAgrees(record.results),
               record.state == .issues, record.verificationMode != .quick,
               record.startedAt != nil, record.endedAt != nil,
               record.sourceFingerprint?.isEmpty == false,

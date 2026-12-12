@@ -64,6 +64,18 @@ import Testing
         }
     }
 
+    @Test func provenFinderSkipCannotExcuseConflictingDigestsForACopiedClip() throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        let journal = TransferJournal(fileURL: f.journalURL)
+        var rows = f.provenRows
+        let second = rows[2]
+        rows[2] = ResultRow(path: second.path, status: second.status, size: second.size, checksum: "different",
+                            destination: second.destination, destinationPath: second.destinationPath)
+        let record = try f.finish(journal, rows: rows, proven: [".DS_Store"], fingerprint: "conflict")
+        #expect(record.state == .issues)
+        #expect(record.summary.contains("Do not erase"))
+    }
+
     @Test func skippedRowsNeedProofForLineageAndIssueCounts() throws {
         let f = try Fixture(); defer { f.cleanup() }
         let journal = TransferJournal(fileURL: f.journalURL)
@@ -186,7 +198,7 @@ import Testing
             ["A001.mov", ".DS_Store"].map { name in
                 ResultRow(path: f.source.appendingPathComponent(name).path,
                           status: name == ".DS_Store" ? ResultOutcome.skippedFinderMetadata.statusText : ResultOutcome.verified.statusText,
-                          size: 4, checksum: nil, destination: destination.lastPathComponent,
+                          size: 4, checksum: name == ".DS_Store" ? nil : "fixture", destination: destination.lastPathComponent,
                           destinationPath: destination.appendingPathComponent("TodayCard/" + name).path)
             }
         }

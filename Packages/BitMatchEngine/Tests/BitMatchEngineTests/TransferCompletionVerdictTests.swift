@@ -32,6 +32,19 @@ struct TransferCompletionVerdictTests {
         )
     }
 
+    @Test func verifiedLabelsCannotHideMissingOrContradictoryFileEvidence() {
+        let first = row(fileA, at: shuttleA)
+        let second = row(fileA, at: shuttleB)
+        for (size, digest) in [(Int64(1), nil as String?), (1, ""), (1, "  "), (1, "different"), (2, "x"), (-1, "x")] {
+            let damaged = ResultRow(path: second.path, status: second.status, size: size, checksum: digest,
+                                    destination: second.destination, destinationPath: second.destinationPath)
+            let result = verdict([first, damaged], destinations: [shuttleA, shuttleB])
+            #expect(!result.success)
+            #expect(!result.message.contains("All files copied and verified"))
+        }
+        #expect(verdict([first, second], destinations: [shuttleA, shuttleB]).success)
+    }
+
     private func verdict(
         _ rows: [ResultRow], mode: VerificationMode = .standard, mhl: Bool = false,
         handoff: [String] = [], report: String? = nil,
