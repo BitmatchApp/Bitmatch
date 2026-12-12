@@ -51,12 +51,12 @@ class HarnessCleanupTests(unittest.TestCase):
         self.assertIn(str(work), run.stderr)
         self.assertIn('exit_status=1', (root / 'evidence/environment.txt').read_text())
 
-    def test_configuration_removal_failure_still_detaches(self):
+    def test_still_mounted_volume_preserves_harness_and_reports_failure(self):
         root, work, result, run = self.run_cleanup(
-            'run_apfs_fault_tests.sh', 'remove_harness_test_run() { return 1; }')
+            'run_apfs_fault_tests.sh', 'is_fault_volume_mounted() { return 0; }')
         self.assertEqual(run.returncode, 1)
         self.assertEqual((root / 'trace').read_text().strip(), 'detached')
-        self.assertFalse(work.exists())
+        self.assertTrue(work.exists())
         self.assertIn('exit_status=1', (root / 'evidence/environment.txt').read_text())
 
     def test_metadata_failure_returns_failure_after_detachment(self):

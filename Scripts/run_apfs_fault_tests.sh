@@ -7,7 +7,6 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/bitmatch-apfs-fault.XXXXXX")
 HARNESS_MARKER="$WORK/.bitmatch-harness-root"
 IMAGE="$WORK/fault-volume.dmg"
 MOUNT="$WORK/mount"
-DERIVED_DATA=${BITMATCH_DERIVED_DATA_PATH:-"$WORK/DerivedData"}
 ATTACHED=0
 touch "$HARNESS_MARKER"
 mkdir "$MOUNT"
@@ -20,10 +19,6 @@ is_fault_volume_mounted() {
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
-  remove_harness_test_run || {
-    echo "Unable to remove temporary test configuration: ${HARNESS_XCTESTRUN:-unknown}" >&2
-    status=1
-  }
   if [[ "$ATTACHED" == 1 ]]; then
     hdiutil detach "$MOUNT_CANONICAL" >/dev/null 2>&1 \
       || hdiutil detach -force "$MOUNT_CANONICAL" >/dev/null 2>&1 \
@@ -52,7 +47,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 initialize_evidence apfs-fault
-RESULT_BUNDLE="$EVIDENCE/results.xcresult"
 
 # SafetyValidator requires a 1 GB free-space buffer before copying. A 2 GB
 # image keeps this focused fault test above that production preflight threshold.
@@ -65,24 +59,16 @@ hdiutil attach -nobrowse -mountpoint "$MOUNT" "$IMAGE" \
   2>&1 | tee -a "$EVIDENCE/setup.log"
 touch "$MOUNT_CANONICAL/.bitmatch-disposable-fixture"
 
-xcodebuild -quiet \
-  -project "$ROOT/BitMatch.xcodeproj" \
-  -scheme BitMatch \
-  -destination 'platform=macOS' \
-  -derivedDataPath "$DERIVED_DATA" \
-  CODE_SIGNING_ALLOWED=NO \
-  build-for-testing 2>&1 | tee "$EVIDENCE/build.log"
-
-prepare_harness_test_run
-/usr/bin/python3 "$ROOT/Scripts/configure_harness_environment.py" "$XCTESTRUN" \
-  "BITMATCH_FAULT_VOLUME=$MOUNT_CANONICAL"
-
-if ! xcodebuild -quiet \
-  test-without-building \
-  -xctestrun "$XCTESTRUN" \
-  -destination 'platform=macOS' \
-  -resultBundlePath "$RESULT_BUNDLE" \
-  -only-testing:BitMatchTests/TransferFaultIntegrationTests/testInaccessibleDestinationReportsFailuresWhileOtherDestinationSucceeds 2>&1 | tee "$EVIDENCE/test.log"; then
-  xcrun xcresulttool get test-results tests --path "$RESULT_BUNDLE" --compact >&2 || true
+# This test lives in the engine XCTest target. A filter matching zero
+# tests can exit successfully, so require the named test's pass line too.
+TEST=testInaccessibleDestinationReportsFailuresWhileOtherDestinationSucceeds
+RUNNER=(swift test)
+if [[ "$(uname -m)" == arm64 ]]; then RUNNER=(arch -arm64 swift test); fi
+BITMATCH_FAULT_VOLUME="$MOUNT_CANONICAL" "${RUNNER[@]}" \
+  --package-path "$ROOT/Packages/BitMatchEngine" --build-system native --jobs 4 \
+  --no-parallel --disable-swift-testing --filter "TransferFaultIntegrationTests/$TEST" \
+  2>&1 | tee "$EVIDENCE/test.log"
+if ! grep -Fq "TransferFaultIntegrationTests $TEST]' passed" "$EVIDENCE/test.log"; then
+  echo "The APFS fault test did not run to completion." >&2
   exit 1
 fi
