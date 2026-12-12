@@ -59,8 +59,11 @@ def main():
                        help="Lose the Mac's first Start reply and check the controller's review step")
     start.add_argument("--change-start-plan", action="store_true",
                        help="Change the Mac setup while Start is in flight and require a fresh tap")
-    parser.add_argument("--parashoot", action="store_true",
-                        help="Check a single simulated ParaShoot request after the Mac verifies the card")
+    receiver = parser.add_mutually_exclusive_group()
+    receiver.add_argument("--parashoot", action="store_true",
+                          help="Check a single simulated ParaShoot request after the Mac verifies the card")
+    receiver.add_argument("--parashoot-timeout", action="store_true",
+                          help="Stall the simulated receiver and check the no-delivery message after reconnect")
     args = parser.parse_args()
     if args.jobs is not None and args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -86,9 +89,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="bitmatch-cart-") as directory:
         invitation = Path(directory) / "invitation"
         clean = {key: value for key, value in os.environ.items() if not key.startswith("TEST_RUNNER_BITMATCH_")}
+        handoff = "timeout" if args.parashoot_timeout else ("1" if args.parashoot else "0")
         env = dict(clean, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION_FILE=str(invitation),
                    TEST_RUNNER_BITMATCH_REMOTE_UI_CHANGE_PLAN="1" if args.change_start_plan else "0",
-                   TEST_RUNNER_BITMATCH_REMOTE_UI_PARASHOOT="1" if args.parashoot else "0",
+                   TEST_RUNNER_BITMATCH_REMOTE_UI_PARASHOOT=handoff,
                    TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY="1" if args.drop_start_reply else "0")
         results = {side: Path(directory) / (side + ".xcresult") for side in ("Mac", "Simulator")}
         host_run = command(*host, "test-without-building", host_test)

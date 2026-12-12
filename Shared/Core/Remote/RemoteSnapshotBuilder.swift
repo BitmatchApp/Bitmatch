@@ -270,7 +270,7 @@ struct RemoteSnapshotBuilder {
         let verified = TransferLibraryPresentation.safetyState(for: record, in: surface.transferJournal.records) == .safeToErase
         var message = Self.historicalSummary(record, verified: verified)
         #if os(macOS)
-        if let notice = surface.projectStation?.paraShootNotices[record.id] { message += " " + notice }
+        if let notice = surface.projectStation?.paraShootNotices[record.id] { message += "\n" + notice }
         #endif
         return RemoteOutcome(recordID: record.id, title: record.title, message: message,
                              isSuccess: verified)

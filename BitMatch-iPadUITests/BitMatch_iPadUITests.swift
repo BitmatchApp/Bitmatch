@@ -145,6 +145,21 @@ final class BitMatch_iPadUITests: XCTestCase {
         #if DEBUG
         checkLiveConnection(app)
         #endif
+        // On reconnect, the last result should be in view before the
+        // operator scrolls through the Mac's source and backup settings.
+        let receiver = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_PARASHOOT"]
+        let result = app.staticTexts["remoteLastTransferMessage"]
+        XCTAssertTrue(result.waitForExistence(timeout: 8))
+        XCTAssertTrue(result.isHittable)
+        XCTAssertTrue(result.label.contains("Verified at transfer"))
+        if receiver == "timeout" {
+            XCTAssertTrue(result.label.contains("ParaShoot check timed out. Nothing sent."))
+            XCTAssertFalse(result.label.contains("Request sent to ParaShoot"))
+        } else if receiver == "1" {
+            XCTAssertTrue(result.label.contains("Request sent to ParaShoot"))
+        } else {
+            XCTAssertFalse(result.label.contains("ParaShoot"))
+        }
         let warning = app.staticTexts["remoteStartUnconfirmed"]
         if lostReply {
             for _ in 0..<3 where !warning.exists { app.swipeUp(velocity: .slow) }
@@ -170,10 +185,6 @@ final class BitMatch_iPadUITests: XCTestCase {
         }
         let forget = app.buttons["Forget this Mac"]
         for _ in 0..<6 where !forget.isHittable { app.swipeUp() }
-        if ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_PARASHOOT"] == "1" {
-            let notice = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Request sent to ParaShoot")).firstMatch
-            XCTAssertTrue(notice.waitForExistence(timeout: 5))
-        }
         forget.tap()
         XCTAssertTrue(code.waitForExistence(timeout: 5))
     }

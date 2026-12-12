@@ -123,6 +123,11 @@ private struct RemoteTransferControls: View {
                         }
                     }
                 }
+                // Keep a finished result and any handoff instructions in
+                // sight on reconnect. Live work takes priority on a phone.
+                if snapshot.operationID == nil, let outcome = snapshot.outcome {
+                    finishedTransfer(outcome)
+                }
                 Section("Source on the Mac") {
                     if let selected = snapshot.controls?.selectedSourceName,
                        selected != snapshot.cards.first(where: { $0.id == snapshot.selectedCardID })?.name {
@@ -264,8 +269,8 @@ private struct RemoteTransferControls: View {
                         }
                     }
                 }
-                if let outcome = snapshot.outcome {
-                    Section("Last finished transfer") { Text(outcome.title); Text(outcome.message) }
+                if snapshot.operationID != nil, let outcome = snapshot.outcome {
+                    finishedTransfer(outcome)
                 }
             } else {
                 Section("Connection") {
@@ -329,6 +334,18 @@ private struct RemoteTransferControls: View {
             Button("Dismiss") { remote.acknowledgeStart() }
         case nil:
             EmptyView()
+        }
+    }
+
+    private func finishedTransfer(_ outcome: RemoteOutcome) -> some View {
+        Section("Last finished transfer") {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(outcome.title).font(.headline)
+                Text(outcome.message)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("remoteLastTransferMessage")
+            }
         }
     }
 

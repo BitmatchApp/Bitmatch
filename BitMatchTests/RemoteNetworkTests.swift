@@ -186,7 +186,9 @@ final class RemoteNetworkTests: XCTestCase {
         coordinator.generateASCMHL = changePlan
         // Use an in-memory receiver only. Never connect a UI
         // walkthrough to ParaShoot or any mounted test or camera volume.
-        let simulate = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_PARASHOOT"] == "1"
+        let receiver = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_PARASHOOT"]
+        let stalled = receiver == "timeout"
+        let simulate = stalled || receiver == "1"
         var requests: [URL] = []
         if simulate {
             let card = ParaShootHandoff.Card(
@@ -194,7 +196,8 @@ final class RemoteNetworkTests: XCTestCase {
                 cameraInfo: "Simulated", devicePath: "test", volumeUUID: try LocalTransferResource(url: source).volumeID)
             coordinator.generalSettings.verifiedCardAction = .paraShoot
             coordinator.paraShoot = ParaShootHandoff(cards: { [card] }) { _, root in
-                { requests.append(root) }
+                if stalled { try await Task.sleep(for: .seconds(12)) }
+                return { requests.append(root) }
             }
         }
         // The simulator signals after launch. A device runner signals before starting Xcode.
@@ -227,7 +230,10 @@ final class RemoteNetworkTests: XCTestCase {
         try await waitFor(seconds: 45) { !station.connected.isEmpty }
         try await waitFor(seconds: 45) { station.connected.isEmpty }
         XCTAssertEqual(journal.records.count, 1)
-        XCTAssertEqual(requests, simulate ? [source] : [])
+        XCTAssertEqual(requests, simulate && !stalled ? [source] : [])
+        if stalled {
+            XCTAssertEqual(coordinator.paraShootNotices[record.id], ParaShootPipe.Failure.timeout.message)
+        }
     }
 
     private func XCTUnwrapOrSkip(_ value: String?) throws -> String {
