@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- After relaunch, Queue shows the interrupted attempt that needs review, even if another attempt for the same card is waiting. A review applies only to the attempt you reviewed.
+
+- Remote now asks you to review changes if the Mac switched transfers, changed the relevant setup or queue, or began a new session before your tap was sent.
+
 - If Retry fails, History stays open and Queue shows the error. Remote confirms the specific retry it requested, even when another operator retries the same transfer.
 
 - Reconnect now shows how many folders still need access before Retry. A delayed folder selection can no longer put a running transfer back in the queue or undo a newer edit.

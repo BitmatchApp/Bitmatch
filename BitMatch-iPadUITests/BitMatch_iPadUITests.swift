@@ -127,7 +127,7 @@ final class BitMatch_iPadUITests: XCTestCase {
         XCTAssertTrue(start.isHittable)
         start.tap()
         if ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_CHANGE_PLAN"] == "1" {
-            let declined = app.alerts["The Mac declined Start"]
+            let declined = app.alerts["Review before starting"]
             XCTAssertTrue(declined.waitForExistence(timeout: 12))
             declined.buttons["OK"].tap()
             XCTAssertTrue(declined.waitForNonExistence(timeout: 5))

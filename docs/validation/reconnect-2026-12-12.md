@@ -21,6 +21,24 @@ A disposable Swift probe used the production retry methods, drive worker and jou
 
 Swift 6 type checking passed for the affected Mac and iOS sources and the selected Mac test files. The new app-hosted tests for missing backup access and duplicate Remote requests still need execution in the normal local test run. This probe did not exercise Apple’s file picker, a live Remote session or physical drives.
 
+## Queue recovery across launches
+
+A synthetic session included two jobs for one card, a repeated ID, a missing ID and a pause from a previous session. At `408c3324`, the restore logic returned three entries and retained the unrelated pause. The row grouping logic could also hide the interrupted attempt behind the waiting one. Restore now keeps the saved order, removes missing and duplicate entries, and keeps the row holding the queue visible.
+
+The session file now records which settled attempts were reviewed. Older files without review markers still require review. A review does not change the recorded outcome or start a transfer. A running attempt that becomes interrupted requires fresh review.
+
+Seven selected queue presentation and session tests passed in a standalone Swift Testing runner. A separate check using a disposable engine journal, the production session save, load, review and restore methods, and the queue presentation model also passed. The harness supplied the surrounding coordinator properties. It reopened the journal after a first interruption, after reviewing it and after interrupting the second attempt. The first review survived, the second attempt required review, and all three history records remained. No copy was executed.
+
+## Delayed Remote actions
+
+An isolated Swift test installed a replacement operation and selection after the controls appeared. At `408c3324`, the recording sender received Pause for the replacement operation and Start for the replacement selection. With the fix it received neither. The client checks the displayed Mac, session and relevant revision before sending. The Mac still checks the command at execution. History reads and exports remain available after a queue edit, while Retry requires a refresh. No wire format changed.
+
+All 22 tests in `RemoteCoordinatorViewTests` passed with the production client code and a recording sender in an isolated Swift Testing runner. Swift 6 type checks passed for the changed shared sources against both Mac and iOS SDKs, the mobile Remote views, the iOS Remote UI test file and four Mac test files covering queue integration, presentation, Remote controls and in-process communication. These checks used cached engine objects, a recompiled journal and local module declarations. The app-hosted integration tests and UI walkthrough were type-checked only. This pass used no simulator, physical device, live network link or external drive.
+
 ## Next device pass
 
 On Mac, iPhone and iPad, interrupt a disposable offload with two backups. Restore access to one, cancel the next picker, try a different folder of the same name, then reconnect the original second backup. Check the visible remaining count, button labels at large text sizes, and the retained history after Retry. Confirm the saved grants survive relaunch. Run the normal local release checks before merging.
+
+Queue two attempts for the same card. Interrupt the first, reopen the app and check that both the paused and waiting attempts are visible. Review the first, relaunch and verify that the next attempt waits for an explicit start. Interrupt it and confirm its own review is required.
+
+On a paired phone and iPad, change the Mac’s setup with a Remote editor open. Confirm that saving an old edit shows a visible notice. Change the queue while Mac history is open, then try Retry and reload the list. Confirm normal progress updates do not block Pause or Resume. Repeat after reconnecting and check the changed-plan Start alert on a compact screen.

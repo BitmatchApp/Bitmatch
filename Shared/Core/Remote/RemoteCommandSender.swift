@@ -6,5 +6,6 @@ import BitMatchEngine
 /// which resolves the request the view registered before calling `send`.
 /// A throw means the command was not handed to the transport.
 protocol RemoteCommandSender: Sendable {
+    @MainActor
     func send(_ body: RemoteCommandBody, request: RequestID) async throws
 }

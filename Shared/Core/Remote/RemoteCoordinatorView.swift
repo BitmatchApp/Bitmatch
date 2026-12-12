@@ -136,6 +136,7 @@ final class RemoteCoordinatorView: ObservableObject {
             // from the old session will never come.
             if identityChanged {
                 lease = RemoteSafetyLease(leaseLength: leaseLength)
+                latestProgress = nil
                 pendingOutcomes.failAll(reason: Self.sessionChangedReason)
             }
             noteInstalled(at: now, fromSnapshot: true)
@@ -239,107 +240,109 @@ final class RemoteCoordinatorView: ObservableObject {
 
     // MARK: - Intents (names as in `RemoteSurface`)
 
-    func chooseSourcePrepared(cardID: String) async -> RemoteCommandOutcome {
-        await send { .selectSource(cardID: cardID, selectionRevision: $0.revisions.selection) }
+    func chooseSourcePrepared(cardID: String, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed) { .selectSource(cardID: cardID, selectionRevision: $0.revisions.selection) }
     }
 
     /// Refused while the Mac has a backup this client has no ID for: the
     /// command carries the whole list and would leave that backup out. The
     /// Mac adds it through `addBackupsPrepared`.
-    func addDestination(backupID: String) async -> RemoteCommandOutcome {
+    func addDestination(backupID: String, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
         if let refusal = unmanagedBackupRefusal() { return refusal }
-        return await send { snapshot in
+        return await send(from: displayed) { snapshot in
             let ids = snapshot.selectedBackupIDs.contains(backupID)
                 ? snapshot.selectedBackupIDs : snapshot.selectedBackupIDs + [backupID]
             return .setDestinations(backupIDs: ids, selectionRevision: snapshot.revisions.selection)
         }
     }
 
-    func removeDestinationFolder(backupID: String) async -> RemoteCommandOutcome {
+    func removeDestinationFolder(backupID: String, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
         if let refusal = unmanagedBackupRefusal() { return refusal }
-        return await send {
+        return await send(from: displayed) {
             .setDestinations(backupIDs: $0.selectedBackupIDs.filter { $0 != backupID },
                              selectionRevision: $0.revisions.selection)
         }
     }
 
-    func saveVerificationMode(_ mode: VerificationMode) async -> RemoteCommandOutcome {
-        await send { .setVerificationMode(mode, settingsRevision: $0.revisions.settings) }
+    func saveVerificationMode(_ mode: VerificationMode, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .settings) { .setVerificationMode(mode, settingsRevision: $0.revisions.settings) }
     }
 
-    func startSetupTransfersPrepared() async -> RemoteCommandOutcome {
-        await send { .start(selectionRevision: $0.revisions.selection) }
+    func startSetupTransfersPrepared(from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed) { .start(selectionRevision: $0.revisions.selection) }
     }
 
-    func enqueueSelectionPrepared() async -> RemoteCommandOutcome {
-        await send { .enqueue(selectionRevision: $0.revisions.selection) }
+    func enqueueSelectionPrepared(from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed) { .enqueue(selectionRevision: $0.revisions.selection) }
     }
 
-    func project(_ action: RemoteProjectAction) async -> RemoteCommandOutcome {
-        await send { .project(action, selectionRevision: $0.revisions.selection) }
+    func project(_ action: RemoteProjectAction, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed) { .project(action, selectionRevision: $0.revisions.selection) }
     }
 
-    func changeSettings(_ patch: RemoteSettingsPatch) async -> RemoteCommandOutcome {
-        await send { snapshot in
+    func changeSettings(_ patch: RemoteSettingsPatch, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .settings) { snapshot in
             var change = patch
             change.settingsRevision = snapshot.revisions.settings
             return .setSettings(change)
         }
     }
 
-    func reviewPaused(_ id: UUID, skip: Bool) async -> RemoteCommandOutcome {
-        await send { skip ? .skipPaused(recordID: id, queueRevision: $0.revisions.queue)
-                          : .reviewPaused(recordID: id, queueRevision: $0.revisions.queue) }
+    func reviewPaused(_ id: UUID, skip: Bool, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .queue) {
+            skip ? .skipPaused(recordID: id, queueRevision: $0.revisions.queue)
+                 : .reviewPaused(recordID: id, queueRevision: $0.revisions.queue)
+        }
     }
 
-    func history(after cursor: String?) async -> RemoteCommandOutcome {
-        await send { _ in .pageHistory(cursor: cursor) }
+    func history(after cursor: String?, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .session) { _ in .pageHistory(cursor: cursor) }
     }
 
-    func export(_ record: UUID, format: String) async -> RemoteCommandOutcome {
-        await send { _ in .requestExport(recordID: record, format: format) }
+    func export(_ record: UUID, format: String, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .session) { _ in .requestExport(recordID: record, format: format) }
     }
 
-    func startQueue() async -> RemoteCommandOutcome {
-        await send { .startQueue(queueRevision: $0.revisions.queue) }
+    func startQueue(from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .queue) { .startQueue(queueRevision: $0.revisions.queue) }
     }
 
-    func pauseOperation() async -> RemoteCommandOutcome {
-        guard let id = snapshot?.operationID else { return noOperation() }
-        return await send { _ in .pause(operationID: id) }
+    func pauseOperation(from displayed: RemoteSnapshot) async -> RemoteCommandOutcome {
+        guard let id = displayed.operationID else { return noOperation() }
+        return await send(from: displayed, matching: .operation) { _ in .pause(operationID: id) }
     }
 
-    func resumeOperation() async -> RemoteCommandOutcome {
-        guard let id = snapshot?.operationID else { return noOperation() }
-        return await send { _ in .resume(operationID: id) }
+    func resumeOperation(from displayed: RemoteSnapshot) async -> RemoteCommandOutcome {
+        guard let id = displayed.operationID else { return noOperation() }
+        return await send(from: displayed, matching: .operation) { _ in .resume(operationID: id) }
     }
 
     /// `targetID` is the `cancellationTargetID` the user confirmed against,
     /// so a confirmation for an earlier attempt cannot cancel a later one.
-    func cancelOperation(ifCurrentTargetID targetID: UUID) async -> RemoteCommandOutcome {
-        await send { _ in .cancel(operationID: targetID) }
+    func cancelOperation(ifCurrentTargetID targetID: UUID, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .operation) { _ in .cancel(operationID: targetID) }
     }
 
-    func retryTransferPrepared(_ id: UUID) async -> RemoteCommandOutcome {
-        await send { .retry(recordID: id, queueRevision: $0.revisions.queue) }
+    func retryTransferPrepared(_ id: UUID, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .queue) { .retry(recordID: id, queueRevision: $0.revisions.queue) }
     }
 
-    func removeQueuedTransfer(_ id: UUID) async -> RemoteCommandOutcome {
-        await send { .removeQueued(recordID: id, queueRevision: $0.revisions.queue) }
+    func removeQueuedTransfer(_ id: UUID, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        await send(from: displayed, matching: .queue) { .removeQueued(recordID: id, queueRevision: $0.revisions.queue) }
     }
 
     /// `destinationIndex` counts waiting cards only, as on the Mac.
-    func moveQueuedTransfer(id: UUID, to destinationIndex: Int) async -> RemoteCommandOutcome {
-        guard let snapshot else { return notConnected() }
+    func moveQueuedTransfer(id: UUID, to destinationIndex: Int, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        guard let snapshot = displayed ?? snapshot else { return notConnected() }
         let waiting = snapshot.queue.filter { $0.stateRaw == LocalTransferState.queued.rawValue }.map(\.recordID)
         guard waiting.contains(id) else { return .rejected(.hostRefused(wording: Self.notWaitingWording)) }
         var order = waiting.filter { $0 != id }
         order.insert(id, at: min(max(destinationIndex, 0), order.count))
-        return await transmit(.reorderQueue(recordIDs: order, queueRevision: snapshot.revisions.queue))
+        return await send(from: displayed, matching: .queue) { .reorderQueue(recordIDs: order, queueRevision: $0.revisions.queue) }
     }
 
     /// Bound to the card's media as last installed, so a swapped card is refused.
-    func ejectQueueSource(_ recordID: UUID, cardID: String) async -> RemoteCommandOutcome {
+    func ejectQueueSource(_ recordID: UUID, cardID: String, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
         guard let snapshot else { return notConnected() }
         guard let media = snapshot.cards.first(where: { $0.id == cardID })?.media else {
             return .rejected(.unsupported(wording: Self.unknownCardWording))
@@ -353,14 +356,42 @@ final class RemoteCoordinatorView: ObservableObject {
         guard snapshot.selectedCardID == cardID, claim.recordID == recordID, claim.media == media else {
             return .rejected(.mediaChanged)
         }
-        return await send { _ in .eject(cardID: cardID, media: media, recordID: recordID) }
+        return await send(from: displayed) { _ in .eject(cardID: cardID, media: media, recordID: recordID) }
     }
 
     // MARK: - Sending
 
-    private func send(_ body: (RemoteSnapshot) -> RemoteCommandBody) async -> RemoteCommandOutcome {
+    private enum Resource {
+        case session, selection, settings, queue, operation
+
+        func isCurrent(_ displayed: RemoteSnapshot, on current: RemoteSnapshot) -> Bool {
+            guard displayed.host == current.host, displayed.session == current.session else { return false }
+            switch self {
+            case .session: return true
+            case .selection: return displayed.revisions.selection == current.revisions.selection
+            case .settings: return displayed.revisions.settings == current.revisions.settings
+            case .queue: return displayed.revisions.queue == current.revisions.queue
+            case .operation:
+                return displayed.operationID == current.operationID
+                    && displayed.cancellationTargetID == current.cancellationTargetID
+                    && displayed.revisions.operation == current.revisions.operation
+            }
+        }
+    }
+
+    /// A tap can wait for a Task or a confirmation while the Mac sends a
+    /// replacement snapshot. Never rebase it onto the new selection or job.
+    /// Unrelated updates (such as progress) can safely arrive in between.
+    private func send(
+        from displayed: RemoteSnapshot?,
+        matching resource: Resource = .selection,
+        _ body: (RemoteSnapshot) -> RemoteCommandBody
+    ) async -> RemoteCommandOutcome {
         guard let snapshot else { return notConnected() }
-        return await transmit(body(snapshot))
+        if let displayed, !resource.isCurrent(displayed, on: snapshot) {
+            return .rejected(.staleRevision(current: snapshot.revisions))
+        }
+        return await transmit(body(displayed ?? snapshot))
     }
 
     /// Registers the request before transmitting it, so a reply that beats

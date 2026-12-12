@@ -251,6 +251,130 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         #expect(outcome == reply)
     }
 
+    @Test func delayedTransferControlsCannotTargetTheNextOperationOrUndoANewerPause() async {
+        let sender = FakeRemoteCommandSender()
+        let view = RemoteCoordinatorView(sender: sender)
+        sender.replyThrough = view
+        let original = UUID(), next = UUID()
+        var displayed = snapshot()
+        displayed.operationID = original
+        displayed.cancellationTargetID = original
+        view.receive(.snapshot(displayed), at: now)
+
+        var current = displayed
+        current.revisions.state += 1
+        current.revisions.operation += 1
+        view.receive(.snapshot(current), at: now)
+        #expect(await view.resumeOperation(from: displayed) == .rejected(.staleRevision(current: current.revisions)))
+        let earlier = current
+        current.operationID = next
+        current.cancellationTargetID = next
+        current.revisions.state += 1
+        view.receive(.snapshot(current), at: now)
+        let stale = RemoteCommandOutcome.rejected(.staleRevision(current: current.revisions))
+        #expect(await view.pauseOperation(from: earlier) == stale)
+        #expect(await view.resumeOperation(from: earlier) == stale)
+        #expect(await view.cancelOperation(ifCurrentTargetID: original, from: earlier) == stale)
+        #expect(sender.bodies.isEmpty)
+
+        _ = await view.pauseOperation(from: current)
+        #expect(sender.bodies == [.pause(operationID: next)])
+    }
+
+    @Test func oldSetupAndQueueButtonsCannotBorrowNewRevisions() async {
+        let sender = FakeRemoteCommandSender()
+        let view = RemoteCoordinatorView(sender: sender)
+        sender.replyThrough = view
+        let card = UUID()
+        let displayed = snapshot(queue: [row(card, .queued)])
+        view.receive(.snapshot(displayed), at: now)
+        var changed = snapshot(selection: 8, state: 21, queue: [row(UUID(), .queued), row(card, .queued)])
+        changed.revisions.queue += 1
+        changed.revisions.settings += 1
+        view.receive(.snapshot(changed), at: now)
+
+        let stale = RemoteCommandOutcome.rejected(.staleRevision(current: changed.revisions))
+        #expect(await view.startSetupTransfersPrepared(from: displayed) == stale)
+        #expect(await view.enqueueSelectionPrepared(from: displayed) == stale)
+        #expect(await view.addDestination(backupID: "backup-2", from: displayed) == stale)
+        #expect(await view.changeSettings(.init(copyWorkers: 2), from: displayed) == stale)
+        #expect(await view.startQueue(from: displayed) == stale)
+        #expect(await view.retryTransferPrepared(card, from: displayed) == stale)
+        #expect(await view.reviewPaused(card, skip: true, from: displayed) == stale)
+        #expect(await view.removeQueuedTransfer(card, from: displayed) == stale)
+        #expect(await view.moveQueuedTransfer(id: card, to: 0, from: displayed) == stale)
+        #expect(view.startConfirmation == nil)
+        #expect(sender.bodies.isEmpty)
+
+        _ = await view.startQueue(from: changed)
+        #expect(sender.bodies == [.startQueue(queueRevision: changed.revisions.queue)])
+    }
+
+    @Test func identicalRevisionNumbersFromAnotherSessionOrMacDoNotAuthorizeOldControls() async {
+        let sender = FakeRemoteCommandSender()
+        let view = RemoteCoordinatorView(sender: sender)
+        sender.replyThrough = view
+        let operation = UUID()
+        var displayed = snapshot()
+        displayed.operationID = operation
+        view.receive(.snapshot(displayed), at: now)
+        let progress = OperationProgress(overallProgress: 0.25, currentFile: "clip.mov", filesProcessed: 1,
+                                         totalFiles: 4, currentStage: .copying, speed: nil)
+        view.receive(.progress(.init(operationID: operation, hostTime: now, progress: progress)), at: now)
+        #expect(view.latestProgress?.operationID == operation)
+        var replacement = snapshot(session: SessionID())
+        replacement.operationID = operation
+        view.receive(.snapshot(replacement), at: now)
+        let stale = RemoteCommandOutcome.rejected(.staleRevision(current: replacement.revisions))
+        #expect(view.latestProgress == nil)
+        #expect(await view.pauseOperation(from: displayed) == stale)
+        #expect(await view.startSetupTransfersPrepared(from: displayed) == stale)
+        #expect(await view.project(.enable(true), from: displayed) == stale)
+        #expect(await view.history(after: "cursor", from: displayed) == stale)
+
+        var other = replacement
+        other.host = HostID()
+        view.receive(.snapshot(other), at: now)
+        #expect(await view.startQueue(from: replacement) == stale)
+        #expect(await view.saveVerificationMode(.paranoid, from: replacement) == stale)
+        #expect(sender.bodies.isEmpty)
+    }
+
+    @Test func queueChangesAllowReadingHistoryButRequireReviewBeforeRetry() async {
+        let sender = FakeRemoteCommandSender()
+        let view = RemoteCoordinatorView(sender: sender)
+        sender.replyThrough = view
+        let displayed = snapshot()
+        let card = UUID()
+        view.receive(.snapshot(displayed), at: now)
+        var current = snapshot(state: 21)
+        current.revisions.queue += 1
+        view.receive(.snapshot(current), at: now)
+
+        _ = await view.history(after: "cursor", from: displayed)
+        _ = await view.export(card, format: "pdf", from: displayed)
+        #expect(await view.retryTransferPrepared(card, from: displayed) ==
+                .rejected(.staleRevision(current: current.revisions)))
+        #expect(sender.bodies == [.pageHistory(cursor: "cursor"), .requestExport(recordID: card, format: "pdf")])
+    }
+
+    @Test func unrelatedStateUpdatesLeaveDisplayedTransferControlsUsable() async {
+        let sender = FakeRemoteCommandSender()
+        let view = RemoteCoordinatorView(sender: sender)
+        sender.replyThrough = view
+        let displayed = snapshot()
+        view.receive(.snapshot(displayed), at: now)
+        var current = displayed
+        current.revisions.state += 1
+        current.revisions.settings += 1
+        current.settings.copyWorkers = 2
+        view.receive(.snapshot(current), at: now)
+        #expect(await view.saveVerificationMode(.standard, from: displayed) ==
+                .rejected(.staleRevision(current: current.revisions)))
+        _ = await view.startSetupTransfersPrepared(from: displayed)
+        #expect(sender.bodies == [.start(selectionRevision: displayed.revisions.selection)])
+    }
+
     @Test func aCommandTheSenderCouldNotTransmitEndsAsUncertainDelivery() async {
         let sender = FakeRemoteCommandSender()
         sender.fails = true

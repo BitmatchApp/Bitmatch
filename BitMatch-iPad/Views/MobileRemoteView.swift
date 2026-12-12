@@ -88,13 +88,16 @@ private struct RemoteTransferControls: View {
     @State private var lastConnectedName: String?
     @State private var feedback = ""
     @State private var waiting = false
+    @State private var projectSnapshot: RemoteSnapshot?
     @State private var showProject = false
+    @State private var labelSnapshot: RemoteSnapshot?
     @State private var editingLabel = false
     @State private var label = ""
     @State private var showHistory = false
-    @State private var reviewChangedStart = false
+    @State private var showChangeNotice = false
+    @State private var changedStart = false
     @State private var confirmCancel = false
-    @State private var cancelID: UUID?
+    @State private var cancellationSnapshot: RemoteSnapshot?
 
     var body: some View {
         Form {
@@ -119,7 +122,7 @@ private struct RemoteTransferControls: View {
                     if let claim = remote.currentSafetyClaim(at: Date()) {
                         Text(claim.wording).bold()
                         if claim.isSafeToErase, let card = snapshot.cards.first(where: { $0.media == claim.media })?.id {
-                            Button("Eject card") { run { await remote.ejectQueueSource(claim.recordID, cardID: card) } }
+                            Button("Eject card") { run { await remote.ejectQueueSource(claim.recordID, cardID: card, from: snapshot) } }
                         }
                     }
                 }
@@ -134,7 +137,7 @@ private struct RemoteTransferControls: View {
                         LabeledContent("Selected folder", value: selected)
                     } else if snapshot.cards.isEmpty { Text("No camera card detected. Choose a source on the Mac.") }
                     ForEach(snapshot.cards, id: \.id) { card in
-                        Button { run { await remote.chooseSourcePrepared(cardID: card.id) } } label: {
+                        Button { run { await remote.chooseSourcePrepared(cardID: card.id, from: snapshot) } } label: {
                             choice(card.name, selected: card.id == snapshot.selectedCardID, bytes: card.capacityBytes)
                         }
                     }
@@ -145,8 +148,8 @@ private struct RemoteTransferControls: View {
                         let selected = snapshot.selectedBackupIDs.contains(backup.id)
                         Button {
                             run {
-                                if selected { return await remote.removeDestinationFolder(backupID: backup.id) }
-                                return await remote.addDestination(backupID: backup.id)
+                                if selected { return await remote.removeDestinationFolder(backupID: backup.id, from: snapshot) }
+                                return await remote.addDestination(backupID: backup.id, from: snapshot)
                             }
                         } label: { choice(backup.name, selected: selected, bytes: backup.freeBytes, suffix: " free") }
                     }
@@ -154,13 +157,16 @@ private struct RemoteTransferControls: View {
                 if let project = snapshot.controls?.project {
                     Section("Workflow") {
                         Toggle("Project transfer", isOn: Binding(get: { project.enabled }, set: { value in
-                            run { await remote.project(.enable(value)) }
+                            run { await remote.project(.enable(value), from: snapshot) }
                         })).disabled(project.prepared || snapshot.operationID != nil || snapshot.controls?.runningQueue == true)
                         if project.enabled {
                             if let route = project.route { Text(route) }
                             if let note = project.setupMessage { Text(note) }
                             if !project.prepared {
-                                Button("Set up project card") { showProject = true }.disabled(snapshot.operationID != nil)
+                                Button("Set up project card") {
+                                    projectSnapshot = snapshot
+                                    showProject = true
+                                }.disabled(snapshot.operationID != nil)
                             }
                             ForEach(project.uploadStatus.indices, id: \.self) { index in
                                 Text("Off-site backup · " + project.uploadStatus[index])
@@ -172,11 +178,11 @@ private struct RemoteTransferControls: View {
                     startConfirmation
                     if snapshot.operationID != nil {
                         if snapshot.controls?.paused == true {
-                            Button("Resume") { run { await remote.resumeOperation() } }
-                        } else { Button("Pause") { run { await remote.pauseOperation() } } }
+                            Button("Resume") { run { await remote.resumeOperation(from: snapshot) } }
+                        } else { Button("Pause") { run { await remote.pauseOperation(from: snapshot) } } }
                     } else {
                         Picker("Verification", selection: Binding(get: { snapshot.verificationMode }, set: { mode in
-                            run { await remote.saveVerificationMode(mode) }
+                            run { await remote.saveVerificationMode(mode, from: snapshot) }
                         })) {
                             ForEach(VerificationMode.allCases) { Text($0.rawValue).tag($0) }
                         }
@@ -190,21 +196,24 @@ private struct RemoteTransferControls: View {
                                     "Starting this copy also starts the \(waitingCards) waiting cards.")
                                 .font(.footnote)
                         }
-                        Button("Start copy on Mac") { run(starting: true) { await remote.startSetupTransfersPrepared() } }
+                        Button("Start copy on Mac") { run(starting: true) { await remote.startSetupTransfersPrepared(from: snapshot) } }
                             .disabled(remote.startBlocked || snapshot.readinessStatus != "ready" || (snapshot.controls?.project?.enabled == true && snapshot.controls?.project?.prepared != true))
                         if waitingCards > 0 {
-                            Button("Start queue") { run(starting: true) { await remote.startQueue() } }
+                            Button("Start queue") { run(starting: true) { await remote.startQueue(from: snapshot) } }
                                 .disabled(remote.startBlocked)
                         }
                     }
-                    Button("Add to queue") { run { await remote.enqueueSelectionPrepared() } }
+                    Button("Add to queue") { run { await remote.enqueueSelectionPrepared(from: snapshot) } }
                         .disabled(snapshot.readinessStatus != "ready" || snapshot.controls?.project?.enabled == true)
                     if let id = snapshot.controls?.pausedCard {
-                        Button("Mark card reviewed") { run { await remote.reviewPaused(id, skip: false) } }
-                        Button("Skip card and continue") { run { await remote.reviewPaused(id, skip: true) } }
+                        Button("Mark card reviewed") { run { await remote.reviewPaused(id, skip: false, from: snapshot) } }
+                        Button("Skip card and continue") { run { await remote.reviewPaused(id, skip: true, from: snapshot) } }
                     }
-                    if let target = snapshot.cancellationTargetID {
-                        Button("Cancel transfer", role: .destructive) { cancelID = target; confirmCancel = true }
+                    if snapshot.cancellationTargetID != nil {
+                        Button("Cancel transfer", role: .destructive) {
+                            cancellationSnapshot = snapshot
+                            confirmCancel = true
+                        }
                     }
                 }
                 Section {
@@ -212,9 +221,10 @@ private struct RemoteTransferControls: View {
                         let settings = snapshot.settings
                         Button("Camera label" + ((snapshot.controls?.cameraLabel).flatMap { $0.isEmpty ? nil : " · " + $0 } ?? "")) {
                             label = snapshot.controls?.cameraLabel ?? ""
+                            labelSnapshot = snapshot
                             editingLabel = true
                         }
-                        toggle("Ignore AppleDouble metadata files", snapshot.controls?.appleDoubleEnabled ?? false) { enabled in
+                        toggle("Ignore AppleDouble metadata files", snapshot.controls?.appleDoubleEnabled ?? false, from: snapshot) { enabled in
                             var patch = RemoteSettingsPatch()
                             patch.appleDoubleEnabled = enabled
                             return patch
@@ -227,25 +237,25 @@ private struct RemoteTransferControls: View {
                                 }
                             }
                         }
-                        toggle("Generate ASC MHL", settings.generateASCMHL) { RemoteSettingsPatch(generateASCMHL: $0) }
+                        toggle("Generate ASC MHL", settings.generateASCMHL, from: snapshot) { RemoteSettingsPatch(generateASCMHL: $0) }
                             .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: snapshot.verificationMode))
-                        toggle("Queue new cards automatically", settings.queueNewCardsAutomatically) { RemoteSettingsPatch(queueNewCardsAutomatically: $0) }
+                        toggle("Queue new cards automatically", settings.queueNewCardsAutomatically, from: snapshot) { RemoteSettingsPatch(queueNewCardsAutomatically: $0) }
                         if settings.paraShootEnabled == true {
                             LabeledContent("Verified cards", value: "ParaShoot on Mac")
                         } else {
-                            toggle("Auto-eject verified cards", settings.autoEjectWhenSafe) { RemoteSettingsPatch(autoEjectWhenSafe: $0) }
+                            toggle("Auto-eject verified cards", settings.autoEjectWhenSafe, from: snapshot) { RemoteSettingsPatch(autoEjectWhenSafe: $0) }
                         }
-                        toggle("Skip proven Finder view files", settings.skipFinderViewFiles ?? false) { RemoteSettingsPatch(skipFinderViewFiles: $0) }
-                        toggle("Verify while copying", settings.verifyWhileCopying) { RemoteSettingsPatch(verifyWhileCopying: $0) }
-                        workers("Copy workers", settings.copyWorkers) { RemoteSettingsPatch(copyWorkers: $0) }
-                        workers("Verify workers", settings.verifyWorkers) { RemoteSettingsPatch(verifyWorkers: $0) }
+                        toggle("Skip proven Finder view files", settings.skipFinderViewFiles ?? false, from: snapshot) { RemoteSettingsPatch(skipFinderViewFiles: $0) }
+                        toggle("Verify while copying", settings.verifyWhileCopying, from: snapshot) { RemoteSettingsPatch(verifyWhileCopying: $0) }
+                        workers("Copy workers", settings.copyWorkers, from: snapshot) { RemoteSettingsPatch(copyWorkers: $0) }
+                        workers("Verify workers", settings.verifyWorkers, from: snapshot) { RemoteSettingsPatch(verifyWorkers: $0) }
                         if let prefs = remote.reportSettings {
-                            toggle("Generate report", prefs.makeReport) { value in
+                            toggle("Generate report", prefs.makeReport, from: snapshot) { value in
                                 var new = prefs
                                 new.makeReport = value
                                 return RemoteSettingsPatch(reportSettingsJSON: try? JSONEncoder().encode(new))
                             }
-                            toggle("Include thumbnails", prefs.includeThumbnails) { value in
+                            toggle("Include thumbnails", prefs.includeThumbnails, from: snapshot) { value in
                                 var new = prefs
                                 new.includeThumbnails = value
                                 return RemoteSettingsPatch(reportSettingsJSON: try? JSONEncoder().encode(new))
@@ -260,10 +270,10 @@ private struct RemoteTransferControls: View {
                                 Text(row.title).bold()
                                 Text(row.stateLabel)
                                 if row.stateRaw == "queued" {
-                                    Button("Move to front") { run { await remote.moveQueuedTransfer(id: row.recordID, to: 0) } }
-                                    Button("Remove from queue") { run { await remote.removeQueuedTransfer(row.recordID) } }
+                                    Button("Move to front") { run { await remote.moveQueuedTransfer(id: row.recordID, to: 0, from: snapshot) } }
+                                    Button("Remove from queue") { run { await remote.removeQueuedTransfer(row.recordID, from: snapshot) } }
                                 } else if row.canRetry == true {
-                                    Button("Retry") { run { await remote.retryTransferPrepared(row.recordID) } }
+                                    Button("Retry") { run { await remote.retryTransferPrepared(row.recordID, from: snapshot) } }
                                 }
                             }.buttonStyle(.borderless)
                         }
@@ -288,29 +298,36 @@ private struct RemoteTransferControls: View {
             if let name { lastConnectedName = name }
         }
         .disabled(waiting)
-        .alert("The Mac declined Start", isPresented: $reviewChangedStart) {
+        .alert(changedStart ? "Review before starting" : "The Mac’s setup changed", isPresented: $showChangeNotice) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("The setup changed. Review the waiting cards, backups and verification settings before starting again.")
+            if changedStart {
+                Text("The setup changed. Review the waiting cards, backups and verification settings before starting again.")
+            } else {
+                Text("The action didn’t run. Check the current transfer and settings before trying again.")
+            }
         }
         .alert("Camera label", isPresented: $editingLabel) {
             TextField("Label", text: $label)
             Button("Save") {
+                guard let snapshot = labelSnapshot else { return }
                 var patch = RemoteSettingsPatch()
                 patch.cameraLabel = label
-                run { await remote.changeSettings(patch) }
+                run { await remote.changeSettings(patch, from: snapshot) }
             }
             Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $showProject) {
-            if let state = remote.snapshot?.controls?.project {
-                RemoteProjectForm(state: state) { action in run { await remote.project(action) } }
+            if let snapshot = projectSnapshot, let state = snapshot.controls?.project {
+                RemoteProjectForm(state: state) { action in run { await remote.project(action, from: snapshot) } }
             }
         }
         .sheet(isPresented: $showHistory) { RemoteHistoryView(remote: remote) }
         .confirmationDialog("Cancel this transfer on the Mac?", isPresented: $confirmCancel) {
             Button("Cancel transfer", role: .destructive) {
-                if let id = cancelID { run { await remote.cancelOperation(ifCurrentTargetID: id) } }
+                if let snapshot = cancellationSnapshot, let id = snapshot.cancellationTargetID {
+                    run { await remote.cancelOperation(ifCurrentTargetID: id, from: snapshot) }
+                }
             }
         }
     }
@@ -356,12 +373,12 @@ private struct RemoteTransferControls: View {
             .accessibilityIdentifier("remoteConnectionStatus")
     }
 
-    private func toggle(_ title: String, _ value: Bool, patch: @escaping (Bool) -> RemoteSettingsPatch) -> some View {
-        Toggle(title, isOn: Binding(get: { value }, set: { new in run { await remote.changeSettings(patch(new)) } }))
+    private func toggle(_ title: String, _ value: Bool, from snapshot: RemoteSnapshot, patch: @escaping (Bool) -> RemoteSettingsPatch) -> some View {
+        Toggle(title, isOn: Binding(get: { value }, set: { new in run { await remote.changeSettings(patch(new), from: snapshot) } }))
     }
 
-    private func workers(_ title: String, _ value: Int, patch: @escaping (Int) -> RemoteSettingsPatch) -> some View {
-        Picker(title, selection: Binding(get: { value }, set: { new in run { await remote.changeSettings(patch(new)) } })) {
+    private func workers(_ title: String, _ value: Int, from snapshot: RemoteSnapshot, patch: @escaping (Int) -> RemoteSettingsPatch) -> some View {
+        Picker(title, selection: Binding(get: { value }, set: { new in run { await remote.changeSettings(patch(new), from: snapshot) } })) {
             ForEach(GeneralSettings.choices(including: value), id: \.self) { count in
                 Text(GeneralSettingsPresentation.workerChoice(count)).tag(count)
             }
@@ -399,10 +416,9 @@ private struct RemoteTransferControls: View {
                 switch cause {
                 case .hostRefused(let text), .unsupported(let text), .notSafeToErase(let text): feedback = text
                 case .staleRevision, .mediaChanged:
-                    // The general feedback row is below the queue, often off
-                    // screen on a phone. A refused Start needs a visible answer.
-                    if starting { reviewChangedStart = true }
-                    else { feedback = "The selection changed on the Mac. Review it and try again." }
+                    // The general feedback row can be off screen on a phone.
+                    changedStart = starting
+                    showChangeNotice = true
                 case .unauthorized, .contentMismatch: feedback = "The Mac refused this command."
                 }
             }
