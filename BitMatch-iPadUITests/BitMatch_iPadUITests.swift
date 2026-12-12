@@ -54,15 +54,26 @@ final class BitMatch_iPadUITests: XCTestCase {
 
     @MainActor
     func testPairedMacCopy() async throws {
+        #if targetEnvironment(simulator)
         guard let path = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_INVITATION_FILE"], !path.isEmpty else {
             throw XCTSkip("Requires the companion Mac station walkthrough.")
         }
+        #else
+        // A device cannot read the Mac's private readiness directory. Only
+        // the isolated cart runner may receive a short-lived invitation.
+        guard Bundle.main.bundleIdentifier == "BitMatchiOS.BitMatch-iPad.CartTestUITests.xctrunner",
+              let invitation = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_INVITATION"],
+              !invitation.isEmpty else {
+            throw XCTSkip("Requires the isolated physical cart runner and a Mac invitation.")
+        }
+        #endif
         let app = XCUIApplication()
         app.launch()
         app.buttons["Remote"].tap()
         let code = app.secureTextFields["Invitation from the Mac"]
         XCTAssertTrue(code.waitForExistence(timeout: 5))
         code.tap()
+        #if targetEnvironment(simulator)
         // The simulator and Mac test share a private temporary directory.
         // Signal only once the secure field is ready for the timed code.
         let file = URL(fileURLWithPath: path)
@@ -72,12 +83,19 @@ final class BitMatch_iPadUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         let invitation = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertEqual(invitation.utf8.count, 32)
+        #endif
+        guard invitation.utf8.count == 32, invitation.allSatisfy(\.isHexDigit) else {
+            return XCTFail("Invalid Mac invitation")
+        }
         code.typeText(invitation)
         app.buttons["Pair"].tap()
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        if system.alerts.buttons["Allow"].waitForExistence(timeout: 3) { system.alerts.buttons["Allow"].tap() }
-        if app.alerts.buttons["Allow"].exists { app.alerts.buttons["Allow"].tap() }
+        // Never accept an unrelated permission alert on the device.
+        let localNetwork = NSPredicate(format: "label CONTAINS[c] %@", "local network")
+        let systemAllow = system.alerts.containing(localNetwork).buttons["Allow"]
+        let appAllow = app.alerts.containing(localNetwork).buttons["Allow"]
+        if systemAllow.waitForExistence(timeout: 3) { systemAllow.tap() }
+        else if appAllow.exists { appAllow.tap() }
         let start = app.buttons["Start copy on Mac"]
         XCTAssertTrue(start.waitForExistence(timeout: 20), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " · "))
         let status = app.descendants(matching: .any)["remoteConnectionStatus"].firstMatch

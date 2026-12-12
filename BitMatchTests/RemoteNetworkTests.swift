@@ -35,7 +35,7 @@ final class RemoteNetworkTests: XCTestCase {
     }
     #endif
 
-    /// Companion to the opt-in simulator UI test. The directory is created
+    /// Companion to the opt-in mobile UI test. The directory is created
     /// privately by the local runner and contains only a short-lived invitation.
     func testStationForMobileWalkthrough() async throws {
         let path = try XCTUnwrapOrSkip(ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_INVITATION_FILE"])
@@ -67,7 +67,7 @@ final class RemoteNetworkTests: XCTestCase {
         coordinator.sourceURL = source
         coordinator.destinationURLs = [folders.primary]
         coordinator.generateASCMHL = false
-        // Use an in-memory receiver only. Never connect a simulator
+        // Use an in-memory receiver only. Never connect a UI
         // walkthrough to ParaShoot or any mounted test or camera volume.
         let simulate = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_PARASHOOT"] == "1"
         var requests: [URL] = []
@@ -80,7 +80,7 @@ final class RemoteNetworkTests: XCTestCase {
                 { requests.append(root) }
             }
         }
-        // Slow simulator launches must not consume the real invitation lifetime.
+        // The simulator signals after launch. A device runner signals before starting Xcode.
         let ready = invitationFile.appendingPathExtension("ready")
         try await waitFor(seconds: 210) { FileManager.default.fileExists(atPath: ready.path) }
         station.invite()
@@ -107,7 +107,7 @@ final class RemoteNetworkTests: XCTestCase {
     }
 
     private func XCTUnwrapOrSkip(_ value: String?) throws -> String {
-        guard let value, !value.isEmpty else { throw XCTSkip("Requires the companion simulator walkthrough.") }
+        guard let value, !value.isEmpty else { throw XCTSkip("Requires the companion mobile walkthrough.") }
         return value
     }
 
