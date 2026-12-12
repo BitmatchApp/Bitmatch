@@ -8,6 +8,8 @@ On iPhone and iPad, keep BitMatch open while it works. iOS can interrupt a trans
 
 Notifications say when a card is safe to erase, when something needs you, and when the queue is done. Change them in Settings.
 
+**Selected files verified** covers only the files you chose. If you picked a folder such as DCIM, other folders on the card may still contain footage, audio or sidecars. Keep the card and select its root to verify the entire card. A Files provider may hide the location of the volume root, so confirm your selection before you copy.
+
 A verified transfer stays in History. If a waiting or running transfer still needs the same volume as a source or backup, the Mac holds off on ejection and ParaShoot. Remote hides the live card verdict and Eject button until the volume is free. Check the latest result before removing the card.
 
 **Verified at transfer** describes the files BitMatch checked at the time of the copy. If a later attempt encounters a read error, hiding its row cannot make the card safe again. If a file changes or a backup becomes unavailable, keep the card and run a fresh verified transfer. Reopening a saved queue after relaunch preserves the original results in History. It cannot authorize ejection.

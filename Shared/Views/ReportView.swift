@@ -484,7 +484,8 @@ struct ReportView: View {
                 Text(safe ? "VERIFICATION SUCCESSFUL" : selected ? "Selected files verified" : "NOT SAFE TO ERASE")
                     .font(.system(size: 12, weight: .semibold))
                 Text(safe ? "All required copies passed verification." : selected
-                    ? "Every selected file verified on each destination." : reportUnsafeReason)
+                    ? (CardFolderScope.isSubfolder(URL(fileURLWithPath: s.source))
+                       ? CardFolderScope.guidance : "Every selected file verified on each destination.") : reportUnsafeReason)
                     .font(.system(size: 10))
             }
             Spacer(minLength: 0)

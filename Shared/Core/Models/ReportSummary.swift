@@ -102,6 +102,15 @@ struct VerifiedReportSelection: Sendable {
             destinations: record.resultDestinationURLs, mode: record.verificationMode, rows: record.results)
     }
 
+    /// Called only with the authoritative, lineage-checked report verdict.
+    static func folder(jobID: UUID, source: URL, destinations: [URL],
+                       mode: VerificationMode, rows: [ResultRow]) -> Self? {
+        guard CardFolderScope.isSubfolder(source), mode != .quick,
+              rows.contains(where: \.hasVerifiedCopyEvidence),
+              TransferCompletion.verifiedEvidenceAgrees(rows) else { return nil }
+        return Self(jobID: jobID, source: source, destinations: destinations, mode: mode, rows: rows)
+    }
+
     static func beforeReport(operation: FileOperation, expectedMode: VerificationMode,
                              handoffIssues: [String], project: TransferCompletion.ProjectGate) -> Self? {
         // The authoritative classifier/manifest, exact coverage, MHL and project

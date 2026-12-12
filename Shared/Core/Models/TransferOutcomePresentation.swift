@@ -196,6 +196,8 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     /// the one predicate); this never re-derives that rule.
     static func hasVerifiedSelectedFiles(_ record: LocalTransferRecord) -> Bool {
         TransferJournal.permitsExpectedExclusionQueueContinuation(record)
+            || (record.state == .completed && CardFolderScope.isSubfolder(record)
+                && TransferLibraryPresentation.safetyStateIgnoringLineage(for: record) == .safeToErase)
     }
 
     static func make(
@@ -218,6 +220,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         completionReason: String? = nil,
         independentDestinationCount: Int? = nil,
         selectedFileVerificationQualified: Bool = false,
+        folderOnly: Bool = false,
         priorSourceFault: Bool = false,
         lineageIncomplete: Bool = false
     ) -> Self {
@@ -264,7 +267,8 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         // qualification. Status text alone must never hide a failed transfer.
         let selectedFilesVerified = selectedFileVerificationQualified
             && resolvedSafetyState == .needsAttention && verificationMode != nil && verificationMode != .quick
-            && counts.excluded > 0 && counts.verified > 0
+            && (counts.excluded > 0 || folderOnly) && counts.verified > 0
+            && !priorSourceFault && !lineageIncomplete
             && counts.needsAttention == 0 && counts.copiedNotVerified == 0
             && TransferCompletion.verifiedEvidenceAgrees(rows)
             && !hasErrors && !hasCriticalErrors && errorCount == 0 && warningCount == 0
@@ -323,7 +327,9 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             // The banner names the card once. All guidance comes from the
             // nameless form, including Quick and needs-attention outcomes.
             sourceGuidance: selectedFilesVerified
-                ? "AppleDouble companions were intentionally excluded; the whole card is not backed up."
+                ? (counts.excluded > 0
+                    ? "AppleDouble companions were intentionally excluded; the whole card is not backed up."
+                    : CardFolderScope.guidance)
                 : CompletionVerdictPresentation.make(
                 state: state,
                 rows: rows,

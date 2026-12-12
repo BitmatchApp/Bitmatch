@@ -18,6 +18,9 @@ struct TransferHistoryDocument: FileDocument {
     init(record: LocalTransferRecord, history: [LocalTransferRecord], asCSV: Bool) throws {
         let scope = VerificationScopeEvidence(record: record)
         let savedVerdict = TransferLibraryPresentation.safetyState(for: record, in: history)
+        let verdictTitle = CardFolderScope.isSubfolder(record)
+            ? TransferLibraryPresentation.stateLabel(for: record, in: history).title
+            : savedVerdict.title
         if asCSV {
             func quote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
             let header = "source,destination,status,bytes,checksum,verification,transfer_state,transfer_summary,project,asc_mhl,client,reused,recorded_status,saved_verdict,saved_safe_to_erase\n"
@@ -28,7 +31,7 @@ struct TransferHistoryDocument: FileDocument {
                  record.verificationMode.rawValue, record.state.rawValue, record.summary,
                  record.reportSettings.projectName, record.generateASCMHL ? "requested" : "not requested",
                  record.reportSettings.clientName, row.wasReused ? "true" : "false", row.status,
-                 savedVerdict.title, savedVerdict.isSafe ? "true" : "false"].map(quote).joined(separator: ",")
+                 verdictTitle, savedVerdict.isSafe ? "true" : "false"].map(quote).joined(separator: ",")
             }
             func pair(_ key: String, _ value: String) -> String { quote(key) + "," + quote(value) }
             func detail(_ value: String) -> String {
@@ -49,7 +52,7 @@ struct TransferHistoryDocument: FileDocument {
                 pair("retryOf", record.retryOf?.uuidString ?? ""),
                 pair("plannedFileCounts", record.plannedFileCounts?.map(String.init).joined(separator: ";") ?? ""),
                 pair("selectedMode", scope.selectedMode.rawValue),
-                pair("savedVerdict", savedVerdict.title),
+                pair("savedVerdict", verdictTitle),
                 pair("savedSafeToErase", savedVerdict.isSafe ? "true" : "false"),
                 pair("selectedModeChecks", scope.configuredChecks ?? "Not recorded for this attempt"),
                 pair("recordedSelectedSourceFiles", String(scope.recordedSelectedSourceFiles)),
@@ -114,7 +117,7 @@ struct TransferHistoryDocument: FileDocument {
             data = try encoder.encode(Report(id: record.id, retryOf: record.retryOf, plannedFileCounts: record.plannedFileCounts, source: (record.runSourceURL ?? record.source.url).path,
                 destinations: record.resultDestinationURLs.map(\.path), state: record.state, summary: record.summary,
                 createdAt: record.createdAt, verificationMode: record.verificationMode, totalBytesProcessed: recordedBytes,
-                savedVerdict: savedVerdict.title, savedSafeToErase: savedVerdict.isSafe,
+                savedVerdict: verdictTitle, savedSafeToErase: savedVerdict.isSafe,
                 verificationScope: scope, finderViewFiles: TransferCompletion.finderMetadataSkipSummary(results: record.results, skipsProven: TransferJournal.finderMetadataSkipsProven(record)),
                 selectedFilePlanRecorded: record.plannedFileCounts != nil,
                 projectName: record.reportSettings.projectName, clientName: record.reportSettings.clientName,

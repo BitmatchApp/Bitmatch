@@ -646,6 +646,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
             completionReason: displayedReason,
             independentDestinationCount: record.independentDestinationCount,
             selectedFileVerificationQualified: TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history),
+            folderOnly: CardFolderScope.isSubfolder(record),
             priorSourceFault: !lineage.faults.isEmpty,
             lineageIncomplete: lineage.preventsSafeToEraseClaim && lineage.faults.isEmpty
         )

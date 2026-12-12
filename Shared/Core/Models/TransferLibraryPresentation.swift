@@ -1,6 +1,29 @@
 import Foundation
 import BitMatchEngine
 
+/// A saved path can disprove whole-card coverage even after the card has
+/// gone away. Never consult the disk currently occupying an old mount path.
+/// A negative answer does not establish identity or authorize a handoff.
+enum CardFolderScope {
+    static let guidance = "Only the selected folder was checked. Do not erase the card."
+
+    static func isSubfolder(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let path = url.pathComponents
+        if path.starts(with: ["/", "Volumes"]) { return path.count > 3 }
+        let mobile = path.starts(with: ["/", "private"]) ? path.dropFirst(2) : path.dropFirst()
+        if mobile.starts(with: ["var", "mobile", "Library", "LiveFiles"]) {
+            // LiveFiles/<provider>/<volume>/<selected folder>
+            return mobile.count > 6
+        }
+        return false
+    }
+
+    static func isSubfolder(_ record: LocalTransferRecord) -> Bool {
+        isSubfolder(record.source.url) || record.runSourceURL.map(isSubfolder) == true
+    }
+}
+
 /// Keep older Quick rows' original status in the journal, but present their
 /// successful copy as unverified everywhere a person reads it.
 enum TransferHistoryResultPresentation {
@@ -331,8 +354,9 @@ enum TransferLibraryPresentation {
 
     static func safetyState(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> CardSafetyState {
         let base = recordedSafetyState(for: record)
-        guard base == .safeToErase,
-              SourceFaultLineage.assess(for: record, in: records).preventsSafeToEraseClaim else { return base }
+        guard base == .safeToErase else { return base }
+        guard CardFolderScope.isSubfolder(record)
+                || SourceFaultLineage.assess(for: record, in: records).preventsSafeToEraseClaim else { return base }
         return .needsAttention
     }
 

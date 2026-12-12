@@ -101,6 +101,7 @@ extension TransferOutcomePresentation {
             selectedFileVerificationQualified: record.map {
                 hasVerifiedSelectedFiles($0) && !priorSourceFault && !lineageIncomplete
             } ?? false,
+            folderOnly: record.map(CardFolderScope.isSubfolder) == true,
             priorSourceFault: priorSourceFault,
             lineageIncomplete: lineageIncomplete
         )
@@ -117,6 +118,8 @@ extension TransferOutcomePresentation {
     static func recordedState(for record: LocalTransferRecord) -> OperationState? {
         let reason = recordedCompletionReason(for: record)
         switch TransferLibraryPresentation.safetyStateIgnoringLineage(for: record) {
+        case .safeToErase where CardFolderScope.isSubfolder(record):
+            return .completed(.init(success: false, message: CardFolderScope.guidance))
         case .safeToErase:
             return .completed(.init(success: true, message: reason))
         default:

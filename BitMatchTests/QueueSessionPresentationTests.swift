@@ -204,6 +204,41 @@ struct QueueSessionPresentationTests {
         #expect(queue.tally.queueHeaderText == "2 keep the card · 2 didn't verify")
     }
 
+    @Test(arguments: ["/Volumes/A001",
+                      "/private/var/mobile/Library/LiveFiles/com.apple.filesystems.userfsd/A001",
+                      "/var/mobile/Library/LiveFiles/com.apple.filesystems.userfsd/A001"])
+    func verifiedFolderCannotClearItsParentCard(mount: String) throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        var record = try fixture.record(name: "DCIM", state: .completed, outcome: .verified)
+        record.runSourceURL = URL(fileURLWithPath: mount)
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .safeToErase)
+        record.runSourceURL = URL(fileURLWithPath: mount + "/DCIM")
+        let saved = try JSONDecoder().decode(LocalTransferRecord.self, from: JSONEncoder().encode(record))
+        let queue = QueueSessionPresentation.make(records: [saved], sessionIDs: [saved.id],
+            progress: nil, mountedSourceIDs: [saved.id])
+        let row = try #require(queue.rows.first)
+        #expect(row.selectedFilesVerified)
+        #expect(row.queueLabel == "Selected files verified")
+        #expect(row.action == nil && row.outcome?.canEject == false)
+        #expect(queue.ejectableCardIDs.isEmpty)
+        #expect(queue.tally.safeToErase == 0 && queue.tally.selectedFilesVerified == 1)
+        #expect(row.outcome?.guidance == CardFolderScope.guidance)
+        let json = try TransferHistoryDocument(record: saved, history: [saved], asCSV: false).data
+        let exported = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        #expect(exported["savedSafeToErase"] as? Bool == false)
+        #expect(exported["savedVerdict"] as? String == "Selected files verified")
+        let csv = try TransferHistoryDocument(record: saved, history: [saved], asCSV: true).data
+        #expect(String(decoding: csv, as: UTF8.self).contains("Selected files verified"))
+        #expect(TransferLibraryPresentation.stateLabel(for: saved, in: [saved]).title == "Selected files verified")
+        let notice = try #require(TransferFinishNotice.make(record: saved, kind: .standaloneFinish))
+        #expect(notice.title.contains("selected files verified"))
+        #expect(!notice.title.contains("safe to erase"))
+        record.plannedFileCounts = [2]
+        #expect(!TransferOutcomePresentation.hasVerifiedSelectedFiles(record))
+        #expect(!TransferLibraryPresentation.safetyState(for: record, in: [record]).isSafe)
+    }
+
     @Test func reviewedMetadataStaysQuietAfterEverySelectedFileVerified() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }

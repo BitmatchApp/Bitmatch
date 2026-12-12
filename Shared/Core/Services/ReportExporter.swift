@@ -52,7 +52,18 @@ enum ReportExporter {
                        beforeRestore: (@Sendable (URL) throws -> Void)? = nil) async throws -> [URL] {
 
         var reportPrefs = prefs
-        let automaticNotes = ResultPresentation.automaticReportNotes(results)
+        var automaticNotes = ResultPresentation.automaticReportNotes(results)
+        let folderOnly = mode == .copyAndVerify && sourceURL.map(CardFolderScope.isSubfolder) == true
+        var verifiedSelection = verifiedSelection
+        var safetyState = safetyState
+        if folderOnly, safetyState == .safeToErase {
+            safetyState = .needsAttention
+            automaticNotes.append(CardFolderScope.guidance)
+            if let sourceURL, let selectedMode = prefs.verificationMode {
+                verifiedSelection = .folder(jobID: jobID, source: sourceURL, destinations: destinationURLs,
+                                            mode: selectedMode, rows: results)
+            }
+        }
         if !automaticNotes.isEmpty {
             reportPrefs.notes = ([EvidenceWriter.normalizedNotes(prefs.notes)].compactMap { $0 } + automaticNotes)
                 .joined(separator: "\n")
@@ -247,7 +258,8 @@ enum ReportExporter {
             clientLogoData: nil, companyLogoData: nil, photographyJob: nil, operatorName: EvidenceWriter.normalizedNotes(record.reportSettings.operatorName), notes: notes,
             safetyState: safetyState,
             hasRecordedTiming: record.startedAt != nil && record.endedAt != nil,
-            verifiedSelection: VerifiedReportSelection.saved(record))
+            verifiedSelection: TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history)
+                ? VerifiedReportSelection.saved(record) : nil)
         summary.finderSkipsProven = skipsProven
         summary.excludedFromFileCounts = excludedIDs
         summary.verificationScope = VerificationScopeEvidence(record: record)
