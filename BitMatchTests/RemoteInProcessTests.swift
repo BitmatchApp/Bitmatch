@@ -357,6 +357,32 @@ private func settle() async {
         #expect(h.surface.generalSettings.copyWorkers == previous)
     }
 
+    @Test func aStoredSuccessWithMissingEvidenceCannotReachTheControllerAsVerified() async throws {
+        let h = try makeHarness { card in
+            var record = try savedRecord(from: card, endedAt: start)
+            record.summary = "Safe to erase"
+            record.plannedFileCounts = [1]
+            record.results = [ResultRow(path: card.appendingPathComponent("clip.mov").path,
+                status: ResultOutcome.verified.statusText, size: 8, checksum: nil, destination: "Backup",
+                destinationPath: card.appendingPathComponent("copy/clip.mov").path)]
+            return [record]
+        }
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        try await h.connect()
+        let outcome = try #require(h.view.snapshot?.outcome)
+        #expect(!outcome.isSuccess)
+        #expect(outcome.message.contains("Keep the source"))
+        #expect(!outcome.message.contains("Safe to erase"))
+        let history = await h.view.history(after: nil)
+        guard case .done(let result) = history, let data = result.payload else {
+            Issue.record("Expected read-only History reply")
+            return
+        }
+        let rows = try JSONDecoder().decode([RemoteQueueRow].self, from: data)
+        #expect(rows.first?.recordID == outcome.recordID)
+        #expect(rows.first?.summary == outcome.message)
+    }
+
     @Test func attachingSendsASnapshotAndTheViewMirrorsTheSurface() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }
@@ -412,6 +438,7 @@ private func settle() async {
 
         let first = Task { await h.view.saveVerificationMode(.paranoid) }
         #expect(await eventually { h.surface.calls.contains(.saveVerificationMode) && !h.hostEnd.dropNextReply })
+        try #require(await eventually { !h.clientCore.hasPendingWrites })
         h.scheduler.advance(by: 10)
 
         #expect(await first.value == .unknown(reason: RemoteClientCore.noReplyReason))
@@ -523,6 +550,7 @@ private func settle() async {
 
         let first = Task { await h.view.saveVerificationMode(.paranoid) }
         #expect(await eventually { h.surface.calls.contains(.saveVerificationMode) && !h.hostEnd.dropNextReply })
+        try #require(await eventually { !h.clientCore.hasPendingWrites })
         h.scheduler.advance(by: 10)
         #expect(await first.value == .unknown(reason: RemoteClientCore.noReplyReason))
         let request = try #require(h.clientCore.unansweredRequests.first)
@@ -539,6 +567,7 @@ private func settle() async {
         h.hostEnd.dropNextReply = true
         let first = Task { await h.view.startSetupTransfersPrepared() }
         try #require(await eventually { h.surface.calls.contains(.start) && !h.hostEnd.dropNextReply })
+        try #require(await eventually { !h.clientCore.hasPendingWrites })
         h.scheduler.advance(by: 10)
         #expect(await first.value == .unknown(reason: RemoteClientCore.noReplyReason))
         let request = try #require(h.clientCore.unansweredRequests.first)
@@ -639,6 +668,7 @@ private func settle() async {
 
         let first = Task { await h.view.startSetupTransfersPrepared() }
         #expect(await eventually { h.surface.calls.contains(.start) })
+        try #require(await eventually { !h.clientCore.hasPendingWrites })
         h.scheduler.advance(by: 10)
         #expect(await first.value == .unknown(reason: RemoteClientCore.noReplyReason))
         let request = try #require(h.clientCore.unansweredRequests.first)
@@ -901,6 +931,7 @@ private func settle() async {
         h.surface.startHook = { await gate.wait() }
         let first = Task { await h.view.startSetupTransfersPrepared() }
         #expect(await eventually { h.surface.calls.contains(.start) })
+        try #require(await eventually { !h.clientCore.hasPendingWrites })
         h.scheduler.advance(by: 10)
         #expect(await first.value == .unknown(reason: RemoteClientCore.noReplyReason))
         let request = try #require(h.clientCore.unansweredRequests.first)

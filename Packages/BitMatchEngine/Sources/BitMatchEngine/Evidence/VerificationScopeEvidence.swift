@@ -68,7 +68,7 @@ public struct VerificationScopeEvidence: Codable, Sendable {
         recordedSelectedResults = selected.count
         // Quick cannot verify contents, even if a malformed or old status
         // string claims a match.
-        recordedVerifiedResults = selectedMode == .quick ? 0 : selected.filter(\.isVerifiedStatus).count
+        recordedVerifiedResults = selectedMode == .quick ? 0 : selected.filter(\.hasVerifiedCopyEvidence).count
         recordedExcludedSourceFiles = Set(results.filter {
             ResultOutcome(statusText: $0.status) == .excludedAppleDouble
         }.map(\.path)).count

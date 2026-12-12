@@ -195,9 +195,6 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     /// the one predicate); this never re-derives that rule.
     static func hasVerifiedSelectedFiles(_ record: LocalTransferRecord) -> Bool {
         TransferJournal.permitsExpectedExclusionQueueContinuation(record)
-            && record.results.allSatisfy {
-                $0.isOmittedBySelection || ($0.isVerifiedStatus && $0.checksum?.isEmpty == false)
-            }
     }
 
     static func make(
@@ -259,14 +256,13 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             && resolvedSafetyState == .needsAttention && verificationMode != nil && verificationMode != .quick
             && counts.excluded > 0 && counts.verified > 0
             && counts.needsAttention == 0 && counts.copiedNotVerified == 0
-            && rows.allSatisfy { $0.isOmittedBySelection || $0.checksum?.isEmpty == false }
+            && TransferCompletion.verifiedEvidenceAgrees(rows)
             && !hasErrors && !hasCriticalErrors && errorCount == 0 && warningCount == 0
         let selectedEvidence = Self.sourceEvidence(rows.filter { !$0.isOmittedBySelection })
 
-        let verifiedBytes = rows.filter { verificationMode != .quick && Self.isVerified($0) }.reduce(into: Int64(0)) { total, row in
-            let (sum, overflow) = total.addingReportingOverflow(max(0, row.size))
-            total = overflow ? .max : sum
-        }
+        let verifiedBytes = TransferByteCount.total(
+            rows.lazy.filter { verificationMode != .quick && Self.isVerified($0) }.map(\.size)
+        )
 
         let needsRetry = safetyState == .failed
             || safetyState == .interrupted
@@ -417,10 +413,9 @@ struct TransferOutcomePresentation: Equatable, Sendable {
 
     // MARK: - Pieces
 
-    /// Green only for a row that positively says it was verified; the same
-    /// rule as the per-row symbol (`ResultStatusPresentation`).
+    /// Count a verified copy only while its readback evidence is present.
     static func isVerified(_ row: ResultRow) -> Bool {
-        row.isVerifiedStatus
+        row.hasVerifiedCopyEvidence
     }
 
     /// Plain words for a row's status (audit L7: no emoji read aloud).
@@ -597,10 +592,10 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         }
     }
 
-    private static func sourceEvidence(_ rows: [ResultRow]) -> (fileCount: Int, bytes: Int64) {
+    private static func sourceEvidence(_ rows: [ResultRow]) -> (fileCount: Int, bytes: Int64?) {
         var sizes: [String: Int64] = [:]
-        for row in rows where sizes[row.path] == nil { sizes[row.path] = max(0, row.size) }
-        return (sizes.count, sizes.values.reduce(0, +))
+        for row in rows where sizes[row.path] == nil { sizes[row.path] = row.size }
+        return (sizes.count, TransferByteCount.total(sizes.values))
     }
 
     static func destinationDriveName(_ destination: URL) -> String {
@@ -727,7 +722,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     private static func bannerDetail(
         safetyState: CardSafetyState,
         sourceFileCount: Int,
-        sourceBytes: Int64,
+        sourceBytes: Int64?,
         destinations: [String],
         algorithm: String?,
         duration: TimeInterval?,
@@ -749,8 +744,8 @@ struct TransferOutcomePresentation: Equatable, Sendable {
                     .joined(separator: " · ")
             }
             let files = sourceFileCount == 1 ? "1 file" : "\(sourceFileCount) files"
-            let size = ByteCountPresentation.fileSize(sourceBytes)
-            return ["\(files) · \(size) verified on \(destinationText)", skipped, algorithm, duration.map(durationText)]
+            let evidence = [files, sourceBytes.map(ByteCountPresentation.fileSize)].compactMap { $0 }.joined(separator: " · ")
+            return ["\(evidence) verified on \(destinationText)", skipped, algorithm, duration.map(durationText)]
                 .compactMap { $0 }
                 .joined(separator: " · ")
         case .copiedNotVerified:
@@ -808,6 +803,7 @@ struct LiveResultsCounts: Equatable {
     /// What the "no issues" view says: "all verified" only when every row
     /// was verified (Promise 2).
     var noIssuesMessage: String? {
+        guard issues == 0 else { return nil }
         switch (verified, copiedNotVerified) {
         case (0, 0): return nil
         case (_, 0): return "All \(verified) files verified"

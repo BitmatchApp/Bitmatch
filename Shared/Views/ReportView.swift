@@ -74,6 +74,7 @@ struct ReportView: View {
         // Older Quick records may carry a legacy "✅ Match" status. That
         // text cannot turn a size-only check into content verification.
         guard !selectedQuickMode else { return 0 }
+        if s.mode != .copyAndVerify { return rows.filter(\.isVerifiedStatus).count }
         return rows.filter(TransferOutcomePresentation.isVerified).count
     }
 
@@ -82,7 +83,8 @@ struct ReportView: View {
     }
 
     private func statusPresentation(for row: ResultRow) -> ResultStatusPresentation {
-        if selectedQuickMode && row.isSuccessStatus {
+        if (selectedQuickMode && row.isSuccessStatus)
+            || (s.mode == .copyAndVerify && row.isVerifiedStatus && !row.hasVerifiedCopyEvidence) {
             return ResultStatusPresentation(tone: .unverified, symbol: "doc.on.doc")
         }
         return ResultStatusPresentation.make(status: row.status)
@@ -139,11 +141,12 @@ struct ReportView: View {
         let excludedCount = rows.filter { ResultOutcome(statusText: $0.status) == .excludedAppleDouble }.count
         guard safetyState == .needsAttention, !hasPhotographyJob,
               excludedCount > 0, reportIssueRows.isEmpty, !selected.isEmpty,
-              selected.allSatisfy(TransferOutcomePresentation.isVerified),
+              selected.allSatisfy(\.isSuccessStatus),
               selectedFilesVerified || !rows.contains(where: \.isSkippedFinderMetadata) else { return nil }
         if selectedQuickMode {
             return "Quick mode did not verify file contents. AppleDouble metadata was intentionally excluded; the whole card was not backed up."
         }
+        guard TransferCompletion.verifiedEvidenceAgrees(selected) else { return nil }
         return "Recorded selected results are marked verified, but complete handoff evidence was not established. Review the report details before erasing the card."
     }
 

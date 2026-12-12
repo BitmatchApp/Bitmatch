@@ -19,6 +19,9 @@ enum TransferHistoryResultPresentation {
         if mode == .quick && row.isSuccessStatus {
             return "Copied · contents not verified"
         }
+        if row.isVerifiedStatus && !row.hasVerifiedCopyEvidence {
+            return "Verification cannot be confirmed"
+        }
         if row.recopyOutcome == "recovered" {
             return row.status + " · recovered after one re-copy (first copy failed verification)"
         }
@@ -60,7 +63,7 @@ enum TransferLibraryPresentation {
                 else if row.isSkippedFinderMetadata { self = .skipped }
                 else if !row.isSuccessStatus { self = .failed }
                 else if mode == .quick { self = .notVerified }
-                else if row.isVerifiedStatus { self = .verified }
+                else if row.hasVerifiedCopyEvidence { self = .verified }
                 else { self = .notVerified }
             }
         }
@@ -304,7 +307,7 @@ enum TransferLibraryPresentation {
             // a copy here; an unproven skip leaves the record `.issues`. The
             // same rule is asked again so a hand-edited or older `.completed`
             // record cannot vouch for its own skipped rows.
-            if record.state == .completed, record.results.contains(where: \.isVerifiedStatus),
+            if record.state == .completed, TransferCompletion.verifiedEvidenceAgrees(record.results),
                TransferJournal.finderMetadataSkipsProven(record),
                hasCompleteEvidence(record, where: { $0.isVerifiedStatus || $0.isSkippedFinderMetadata }) {
                 return .safeToErase
@@ -381,51 +384,13 @@ enum TransferLibraryPresentation {
         _ record: LocalTransferRecord,
         where accepts: (ResultRow) -> Bool
     ) -> Bool {
-        let summaries = DestinationResultSummary.make(
-            rows: record.results,
-            destinations: record.resultDestinationURLs
-        )
-        guard summaries.count == record.destinations.count,
-              summaries.allSatisfy({ summary in
-                  !summary.rows.isEmpty && summary.rows.allSatisfy(accepts)
-                      && Set(summary.rows.map(\.path)).count == summary.rows.count
-              }),
-              let expectedPaths = summaries.first.map({ Set($0.rows.map(\.path)) }),
-              !expectedPaths.isEmpty else { return false }
-        // Without the original selected-file plan, matching saved rows cannot
-        // establish that every source file was represented. Keep older
-        // completed records visible, but do not infer whole-card safety.
-        guard let planned = record.plannedFileCounts,
-              savedResultsCoverSelectedPlan(
-                planned: planned, summaries: summaries, plannedRows: TransferJournal.plannedRows(record),
-                destinationCount: record.destinations.count
-              ) else { return false }
-        return summaries.allSatisfy { Set($0.rows.map(\.path)) == expectedPaths }
+        record.results.allSatisfy(accepts) && TransferJournal.hasCompletePlannedResults(record)
     }
 
-    /// A saved plan counts selected source files per destination. Excluded
-    /// AppleDouble rows remain in the evidence, but are outside those counts.
-    /// Nil preserves the older records for which no selected-file plan exists.
+    /// Nil distinguishes older records with no saved plan from incomplete results.
     static func savedResultsCoverSelectedPlan(_ record: LocalTransferRecord) -> Bool? {
-        guard let planned = record.plannedFileCounts else { return nil }
-        let summaries = DestinationResultSummary.make(rows: record.results, destinations: record.resultDestinationURLs)
-        return savedResultsCoverSelectedPlan(
-            planned: planned, summaries: summaries, plannedRows: TransferJournal.plannedRows(record), destinationCount: record.destinations.count
-        )
-    }
-
-    private static func savedResultsCoverSelectedPlan(
-        planned: [Int], summaries: [DestinationResultSummary], plannedRows: [ResultRow], destinationCount: Int
-    ) -> Bool {
-        guard !summaries.isEmpty, summaries.count == destinationCount,
-              planned.count == summaries.count else { return false }
-        let selectedIDs = Set(plannedRows.map(\.id))
-        let selected = summaries.map { summary in summary.rows.filter { selectedIDs.contains($0.id) } }
-        guard zip(selected, planned).allSatisfy({ rows, count in
-            rows.count == count && Set(rows.map(\.path)).count == count
-        }) else { return false }
-        let firstPaths = Set(selected[0].map(\.path))
-        return selected.allSatisfy { Set($0.map(\.path)) == firstPaths }
+        guard record.plannedFileCounts != nil else { return nil }
+        return TransferJournal.hasCompletePlannedResults(record)
     }
 
     /// The buttons a record offers. Mirrors the journal's own rules

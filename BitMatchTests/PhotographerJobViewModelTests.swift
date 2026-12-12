@@ -919,6 +919,15 @@ struct PhotographerJobViewModelTests {
         #expect(store.storedJobs.first?.cardIngests.first == result)
     }
 
+    private func recoveryLocations(in root: URL) throws -> (source: URL, backups: [URL]) {
+        let source = root.appendingPathComponent("Card", isDirectory: true)
+        let backups = ["Primary", "Secondary"].map { root.appendingPathComponent($0, isDirectory: true) }
+        for folder in [source] + backups {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        return (source, backups)
+    }
+
     @Test func unconfirmedSafeCardWaitsForReadableHistoryAndThenSettles() throws {
         let store = InMemoryPhotographerJobStore()
         let original = preparedViewModel(store: store)
@@ -932,7 +941,8 @@ struct PhotographerJobViewModelTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let journal = LocalTransferJournal(fileURL: root.appendingPathComponent("journal.json"))
-        try journal.enqueue(sourceURL: root, destinationURLs: [root, root], verificationMode: .standard,
+        let folders = try recoveryLocations(in: root)
+        try journal.enqueue(sourceURL: folders.source, destinationURLs: folders.backups, verificationMode: .standard,
                             cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(),
                             projectID: job.id, projectCardID: card.id)
         var record = try #require(journal.records.first)
@@ -999,7 +1009,8 @@ struct PhotographerJobViewModelTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let journal = LocalTransferJournal(fileURL: root.appendingPathComponent("journal.json"))
-        try journal.enqueue(sourceURL: root, destinationURLs: [root, root], verificationMode: .standard,
+        let folders = try recoveryLocations(in: root)
+        try journal.enqueue(sourceURL: folders.source, destinationURLs: folders.backups, verificationMode: .standard,
                             cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(),
                             projectID: job.id, projectCardID: card.id)
         var record = try #require(journal.records.first)

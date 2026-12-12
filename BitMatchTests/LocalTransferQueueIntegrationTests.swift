@@ -3233,8 +3233,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         }
     }
 
-    /// Plant: restore the weaker saved exclusion policy in `isQueueProblem`;
-    /// it accepts a verified status without a digest and drops the saved pause.
+    /// A legacy exclusion flag cannot release a saved pause if a copied
+    /// file has no digest. Check both new admissions and older journals.
     func testExpectedExclusionRestoreWithMissingChecksumKeepsNextCardHeld() throws {
         try runExpectedExclusionMissingChecksumRestore(checksum: nil)
     }
@@ -3278,11 +3278,19 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
                 pausedRecordID: id, ended: false, started: true))
         }
 
+        // A new finish must not save a status-only qualification. Recreate
+        // the legacy on-disk flag explicitly to exercise restore as well.
+        var legacy = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        let index = try XCTUnwrap(legacy.firstIndex { $0.id == id })
+        XCTAssertNil(legacy[index].expectedExclusionQueueQualification)
+        legacy[index].expectedExclusionQueueQualification = .ordinaryTransfer
+        try JSONEncoder().encode(legacy).write(to: f.journalURL, options: .atomic)
+
         let reloaded = LocalTransferJournal(fileURL: f.journalURL)
         XCTAssertNil(reloaded.persistenceError)
         let saved = try XCTUnwrap(reloaded.records.first { $0.id == id })
         XCTAssertEqual(saved.expectedExclusionQueueQualification, .ordinaryTransfer)
-        XCTAssertTrue(TransferJournal.permitsExpectedExclusionQueueContinuation(saved), "Exercise the weaker legacy status-only proof")
+        XCTAssertFalse(TransferJournal.permitsExpectedExclusionQueueContinuation(saved))
         XCTAssertFalse(TransferOutcomePresentation.hasVerifiedSelectedFiles(saved))
         let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
             transferJournal: reloaded, defaults: f.defaults)

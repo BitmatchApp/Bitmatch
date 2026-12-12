@@ -378,7 +378,10 @@ struct TransferDetailsReportTests {
         let failed = ResultRow(path: "/card/bad.mov", status: ResultOutcome.failed.statusText,
                                size: 5, checksum: nil, destination: "Backup")
         #expect(TransferHistoryResultPresentation.statusText(for: legacy, mode: .quick) == "Copied · contents not verified")
-        #expect(TransferHistoryResultPresentation.statusText(for: legacy, mode: .standard) == "✅ Match")
+        #expect(TransferHistoryResultPresentation.statusText(for: legacy, mode: .standard) == "Verification cannot be confirmed")
+        let backed = ResultRow(path: legacy.path, status: legacy.status, size: legacy.size,
+                               checksum: "fixture", destination: legacy.destination)
+        #expect(TransferHistoryResultPresentation.statusText(for: backed, mode: .standard) == "✅ Match")
         #expect(TransferHistoryResultPresentation.statusText(for: failed, mode: .quick) == failed.status)
         #expect(legacy.status == "✅ Match")
     }

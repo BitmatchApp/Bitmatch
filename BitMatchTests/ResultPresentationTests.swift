@@ -252,6 +252,15 @@ final class ResultPresentationTests: XCTestCase {
         XCTAssertEqual(verdict, .success)
     }
 
+    func testSuccessMessageAndVerifiedLabelWithoutDigestStillNeedReview() {
+        let row = ResultRow(path: "/source/clip.mov", status: "✅ Verified", size: 1, checksum: nil, destination: "RAID")
+        let verdict = CompletionVerdict.resolve(
+            state: .completed(OperationCompletionInfo(success: true, message: "Done")),
+            rows: [row], hasErrors: false, hasCriticalErrors: false
+        )
+        XCTAssertEqual(verdict, .issues)
+    }
+
     func testNoncriticalDiagnosticResolvesToIssues() {
         let verdict = CompletionVerdict.resolve(
             state: .completed(OperationCompletionInfo(success: true, message: "Done")),
@@ -443,7 +452,7 @@ final class ResultPresentationTests: XCTestCase {
             path: "/source/\(fileName)",
             status: status,
             size: size,
-            checksum: nil,
+            checksum: status == "✅ Verified" ? "fixture" : nil,
             destination: "RAID"
         )
     }

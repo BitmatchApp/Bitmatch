@@ -234,7 +234,7 @@ enum ReportExporter {
         let skipsProven = TransferJournal.finderMetadataSkipsProven(record)
         var summary = ReportSummary(jobID: record.id, started: start, finished: finish, mode: .copyAndVerify,
             source: (record.runSourceURL ?? record.source.url).path, destinations: record.resultDestinationURLs.map(\.path), totalFiles: files,
-            matched: record.results.filter(\.isVerifiedStatus).count,
+            matched: record.verificationMode == .quick ? 0 : record.results.filter(\.hasVerifiedCopyEvidence).count,
             issues: record.results.filter {
                 !$0.isSuccessStatus && ResultOutcome(statusText: $0.status) != .excludedAppleDouble
                     && !($0.isSkippedFinderMetadata && skipsProven)

@@ -9,7 +9,8 @@ import BitMatchEngine
 
 struct LiveResultsCountsTests {
     private func row(_ outcome: ResultOutcome) -> ResultRow {
-        ResultRow(path: "/c/\(UUID().uuidString)", status: outcome.statusText, size: 1, checksum: nil, destination: "B")
+        ResultRow(path: "/c/\(UUID().uuidString)", status: outcome.statusText, size: 1,
+                  checksum: outcome == .verified ? "fixture" : nil, destination: "B")
     }
 
     /// Fails if `LiveResultsCounts.make` counts copied rows as verified.
@@ -18,6 +19,19 @@ struct LiveResultsCountsTests {
         #expect(counts.verified == 2)
         #expect(counts.copiedNotVerified == 1)
         #expect(counts.issues == 1)
+    }
+
+    @Test func aLabelWithoutReadbackEvidenceCannotRaiseTheVerifiedCount() {
+        for checksum in [nil, "", " "] as [String?] {
+            let missing = ResultRow(path: "/c/clip", status: ResultOutcome.verified.statusText,
+                                    size: 1, checksum: checksum, destination: "B")
+            let counts = LiveResultsCounts.make(rows: [row(.verified), missing])
+            #expect(counts.verified == 1)
+            #expect(counts.copiedNotVerified == 1)
+            #expect(counts.noIssuesMessage?.contains("All") == false)
+            #expect(TransferHistoryResultPresentation.statusText(for: missing, mode: .standard) == "Verification cannot be confirmed")
+        }
+        #expect(LiveResultsCounts.make(rows: [row(.verified), row(.failed)]).noIssuesMessage == nil)
     }
 
     /// "All N verified" only when every row is verified; a Quick run says

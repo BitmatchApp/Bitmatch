@@ -161,6 +161,10 @@ extension TransferOutcomePresentation {
            (record.state == .completed || record.quickOnlyUnverified == true) {
             return "Original selected-file plan was not saved; whole-card coverage cannot be confirmed. Keep the source."
         }
+        if record.state == .completed,
+           TransferLibraryPresentation.safetyStateIgnoringLineage(for: record) != .safeToErase {
+            return "Verification evidence is missing or inconsistent. Keep the source."
+        }
         return record.summary
     }
 }

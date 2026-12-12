@@ -114,7 +114,9 @@ enum CardSafetyState: Equatable, Sendable {
     }
 
     static func make(state: OperationState, verdict: CompletionVerdict, progress: Double? = nil) -> Self {
-        let percent = progress.map { Int((min(max($0, 0), 0.99) * 100).rounded(.down)) }
+        let percent = progress.flatMap { value in
+            value.isFinite ? Int((min(max(value, 0), 0.99) * 100).rounded(.down)) : nil
+        }
         switch state {
         case .idle, .notStarted: return .waiting
         case .inProgress, .resuming: return .preparing
@@ -251,7 +253,7 @@ enum CompletionVerdict: Equatable {
             ResultOutcome(statusText: $0.status) == .copiedUnverified
         }
         guard !copiedNotVerifiedRows.isEmpty else {
-            return .success
+            return TransferCompletion.verifiedEvidenceAgrees(rows) ? .success : .issues
         }
         // A run where every row is copied-not-verified is Quick mode; a run
         // where only some rows are is an inconsistent result worth review.
@@ -440,7 +442,7 @@ struct DestinationResultSummary: Identifiable {
     var skippedCount: Int { rows.filter(\.isSkippedFinderMetadata).count }
     var unverifiedCount: Int {
         rows.filter {
-            $0.isSuccessStatus && (verificationMode == .quick || !$0.isVerifiedStatus || $0.checksum?.isEmpty != false)
+            $0.isSuccessStatus && (verificationMode == .quick || !$0.hasVerifiedCopyEvidence)
         }.count
     }
     /// Non-nil only when issueCount > 0 and every failing row carries the same known reason.
@@ -532,7 +534,7 @@ struct TransferRecoverySummary: Identifiable {
                     unsupported += 1
                 } else if !rows.allSatisfy(\.isSuccessStatus) {
                     failed += 1
-                } else if record.verificationMode == .quick || !rows.allSatisfy(\.isVerifiedStatus) {
+                } else if record.verificationMode == .quick || !rows.allSatisfy(\.hasVerifiedCopyEvidence) {
                     unverified += 1
                 } else if rows.allSatisfy(\.wasReused) {
                     reused += 1

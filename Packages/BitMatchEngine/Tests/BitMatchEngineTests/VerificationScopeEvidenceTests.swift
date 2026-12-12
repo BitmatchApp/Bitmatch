@@ -3,6 +3,17 @@ import Testing
 @testable import BitMatchEngine
 
 struct VerificationScopeEvidenceTests {
+    @Test func aSavedLabelDoesNotReplaceAMissingReadbackInNewReports() {
+        let rows = [nil, "", "  ", "fixture"].enumerated().map { index, digest in
+            ResultRow(path: "/card/clip.mov", status: "✅ Match", size: 5,
+                      checksum: digest, destination: String(index))
+        }
+        let scope = VerificationScopeEvidence(selectedMode: .standard, results: rows)
+        #expect(scope.recordedSelectedResults == 4)
+        #expect(scope.recordedVerifiedResults == 1)
+        #expect(VerificationScopeEvidence(selectedMode: .quick, results: rows).recordedVerifiedResults == 0)
+    }
+
     @Test func recordsSavedRowsWithoutPromotingTheSelectedPlanToCompletion() throws {
         let rows = [
             ResultRow(path: "/card/clip.mov", status: ResultOutcome.verified.statusText,

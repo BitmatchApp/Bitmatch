@@ -4,7 +4,7 @@ import Testing
 import BitMatchEngine
 
 struct TransferMenuPresentationTests {
-    private func outcome(_ state: OperationState) -> TransferOutcomePresentation {
+    private func outcome(_ state: OperationState, checksum: String? = "fixture") -> TransferOutcomePresentation {
         // A completed claim with no successful rows has nothing verified
         // and must not read as safe (assurance audit P2), so the fixture
         // carries the one verified row a real safe transfer would have.
@@ -14,7 +14,7 @@ struct TransferMenuPresentationTests {
                 path: "/card/clip.mov",
                 status: ResultOutcome.verified.statusText,
                 size: 1,
-                checksum: nil,
+                checksum: checksum,
                 destination: "Shuttle A"
             )],
             destinations: [URL(fileURLWithPath: "/Volumes/Shuttle A")],
@@ -28,6 +28,12 @@ struct TransferMenuPresentationTests {
             canExport: true,
             sourceName: "A001"
         )
+    }
+
+    @Test func missingVerificationEvidenceNeverEnablesEject() {
+        let missing = outcome(.completed(.init(success: true, message: "Verified")), checksum: nil)
+        #expect(TransferMenuPresentation.make(isTransferRunning: false, outcome: missing,
+            sourceName: "A001", sourceIsEjectable: true).ejectTitle == nil)
     }
 
     /// The File menu calls the outcome presentation's existing eject gate.

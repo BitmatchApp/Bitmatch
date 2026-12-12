@@ -172,7 +172,9 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     func oneLineStatus(timeRemaining: String? = nil) -> String {
         let prefix = compactWaitingText
         if isRunning {
-            let progress = progressFraction.map { " \(Int((min(max($0, 0), 0.99) * 100).rounded(.down)))%" } ?? ""
+            let progress = progressFraction.flatMap { value in
+                value.isFinite ? " \(Int((min(max(value, 0), 0.99) * 100).rounded(.down)))%" : nil
+            } ?? ""
             let measuredTime = timeRemaining == TransferProgressPresentation.estimatingTimeLeft
                 ? nil
                 : timeRemaining
@@ -500,6 +502,10 @@ struct QueueSessionPresentation: Equatable, Sendable {
         isPausedOnProblem: Bool = false,
         earlierAttemptIDs: [UUID] = []
     ) -> QueueSessionRow {
+        let activeFraction = progress.flatMap { value -> Double? in
+            guard record.state == .running, !isPausedOnProblem, value.overallProgress.isFinite else { return nil }
+            return min(max(value.overallProgress, 0), 0.99)
+        }
         let state: CardSafetyState
         if record.state == .running && isPausedOnProblem {
             // The queue paused on this card but the journal has not settled it yet.
@@ -508,9 +514,6 @@ struct QueueSessionPresentation: Equatable, Sendable {
         } else if record.state == .running {
             // A completed file-work stage is not a finished transfer. MHL,
             // report writing and journal settlement can still fail or stop.
-            let activeFraction = progress.map {
-                min(max($0.overallProgress, 0), 0.99)
-            }
             let percent = activeFraction.map { Int(($0 * 100).rounded(.down)) }
             switch progress?.currentStage {
             case .copying: state = .copying(progress: percent)
@@ -527,11 +530,11 @@ struct QueueSessionPresentation: Equatable, Sendable {
             ? record.results.filter { !$0.isOmittedBySelection }
             : record.results.filter { !$0.isSkippedFinderMetadata }
         let paths = Dictionary(grouping: countedRows, by: \.path)
-        let recordedBytes = paths.values.compactMap { $0.first }.reduce(into: Int64(0)) { $0 += max(0, $1.size) }
+        let recordedBytes = TransferByteCount.total(paths.values.lazy.compactMap { $0.first?.size })
         let count = paths.isEmpty ? max(0, progress?.totalFiles ?? 0) : paths.count
         // Recorded results are authoritative: a zero-byte total names genuinely
         // empty content ("Empty"), it never falls back to live progress.
-        let bytes: Int64? = paths.isEmpty ? progress?.totalBytes : recordedBytes
+        let bytes = paths.isEmpty ? progress?.totalBytes.flatMap { $0 >= 0 ? $0 : nil } : recordedBytes
         let evidence: String?
         if count > 0, let bytes {
             evidence = "\(count) \(count == 1 ? "file" : "files") · \(ByteCountPresentation.fileSize(bytes))"
@@ -552,9 +555,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
             evidence: evidence,
             destinations: destinationSummary(destinationNames),
             safetyState: state,
-            progressFraction: record.state == .running && !isPausedOnProblem ? progress.map {
-                min(max($0.overallProgress, 0), 0.99)
-            } : nil,
+            progressFraction: activeFraction,
             action: nil,
             cause: cause,
             copySummary: TransferOutcomePresentation.makeCopySummary(
@@ -616,7 +617,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
         // are named on their own (`TransferOutcomePresentation`).
         let uniqueFiles = Dictionary(grouping: record.results.filter { !$0.isSkippedFinderMetadata }, by: \.path)
             .values.compactMap(\.first)
-        let sourceBytes = uniqueFiles.reduce(into: Int64(0)) { $0 += max(0, $1.size) }
+        let sourceBytes = TransferByteCount.total(uniqueFiles.lazy.map(\.size))
         let issueCount = record.results.filter { !$0.isSuccessStatus && !$0.isOmittedBySelection }.count
         let duration = record.startedAt.flatMap { started in record.endedAt.map { $0.timeIntervalSince(started) } }
         let lineage = SourceFaultLineage.assess(for: record, in: history)

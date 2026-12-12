@@ -5,6 +5,36 @@ import BitMatchEngine
 
 @MainActor
 struct ByteWeightedProgressPresentationTests {
+    @Test func impossibleSizesStopScansAndSuppressEstimatesWithoutHidingEmptyFiles() throws {
+        #expect(try TransferByteCount.adding(1, to: .max - 1) == Int64.max)
+        #expect(throws: FileOperationError.self) { try TransferByteCount.adding(1, to: .max) }
+        #expect(throws: FileOperationError.self) { try TransferByteCount.adding(-1, to: 10) }
+        #expect(TransferByteCount.total([0, 0]) == 0)
+        #expect(TransferByteCount.total([.max, 1]) == nil)
+        #expect(TransferByteCount.planned(sourceBytes: 0, destinations: 2) == 0)
+        #expect(TransferByteCount.planned(sourceBytes: .max, destinations: 1) == .max)
+        #expect(TransferByteCount.planned(sourceBytes: .max, destinations: 2) == nil)
+        #expect(TransferByteCount.planned(sourceBytes: -1, destinations: 1) == nil)
+        #expect(TransferByteCount.planned(sourceBytes: 12, destinations: 2) == 24)
+    }
+
+    @Test func invalidFractionsKeepCopyAndCompareIndeterminate() {
+        for value in [Double.nan, .infinity, -.infinity] {
+            let progress = OperationProgress(overallProgress: value, currentFile: nil, filesProcessed: 1,
+                totalFiles: 2, currentStage: .copying, speed: nil, elapsedTime: nil, averageSpeed: nil,
+                peakSpeed: nil, bytesProcessed: nil, totalBytes: nil)
+            let live = TransferProgressPresentation.make(state: .copying, isRunning: true,
+                progress: progress, sourceName: nil, destinations: [], speed: nil,
+                timeRemaining: nil, elapsed: nil, issueCount: 0, device: .mac)
+            #expect(live.fraction == nil)
+            #expect(live.percentText == nil)
+            #expect(CardSafetyState.make(state: .copying, verdict: .issues, progress: value) == .copying(progress: nil))
+            let compare = CompareProgressPresentation(fraction: value, filesProcessed: 1, totalFiles: 2, currentFile: nil)
+            #expect(compare.displayFraction == nil)
+            #expect(!compare.percentText.contains("%"))
+        }
+    }
+
     @Test func handoffUsesSelectedByteWorkAndNeverResetsOrFinishesEarly() {
         let pipeline = OperationProgress(overallProgress: 1, currentFile: nil,
             filesProcessed: 2, totalFiles: 2, currentStage: .completed,

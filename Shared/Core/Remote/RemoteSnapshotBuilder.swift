@@ -170,12 +170,22 @@ struct RemoteSnapshotBuilder {
         return (ordered + session.filter { !ranked.contains($0.id) }).map { Self.row($0, history: records) }
     }
 
+    /// A saved success sentence can outlive its evidence or be superseded
+    /// by an earlier source fault. Never relay it after a downgrade.
+    private static func historicalSummary(_ record: LocalTransferRecord, verified: Bool) -> String {
+        if verified { return "Verified at transfer" }
+        if record.state == .completed {
+            return "Verification cannot be confirmed. Keep the source and review History on the Mac."
+        }
+        return record.summary
+    }
+
     static func row(_ record: LocalTransferRecord, history: [LocalTransferRecord]) -> RemoteQueueRow {
         // The queue can outlive a live claim or its connection lease.
         let verified = TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase
         var row = RemoteQueueRow(recordID: record.id, title: record.title,
             stateLabel: verified ? "Verified at transfer" : TransferLibraryPresentation.stateLabel(for: record, in: history).title,
-            summary: verified ? "Verified at transfer" : record.summary, stateRaw: record.state.rawValue)
+            summary: historicalSummary(record, verified: verified), stateRaw: record.state.rawValue)
         let actions = TransferLibraryPresentation.actions(for: record)
         row.canRetry = actions.retry
         row.canExport = actions.export
@@ -188,13 +198,13 @@ struct RemoteSnapshotBuilder {
             surface.queueSessionRecordIDs.contains($0.id) && $0.endedAt != nil
         }
         guard let record = ended.max(by: { $0.endedAt! < $1.endedAt! }) else { return nil }
-        var message = TransferLibraryPresentation.safetyState(for: record, in: surface.transferJournal.records) == .safeToErase
-            ? "Verified at transfer" : record.summary
+        let verified = TransferLibraryPresentation.safetyState(for: record, in: surface.transferJournal.records) == .safeToErase
+        var message = Self.historicalSummary(record, verified: verified)
         #if os(macOS)
         if let notice = surface.projectStation?.paraShootNotices[record.id] { message += " " + notice }
         #endif
         return RemoteOutcome(recordID: record.id, title: record.title, message: message,
-                             isSuccess: record.state == .completed)
+                             isSuccess: verified)
     }
 
     /// Look up the newest attempt on this mount across the whole journal,

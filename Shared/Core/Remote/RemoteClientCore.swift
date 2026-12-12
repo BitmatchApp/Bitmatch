@@ -62,6 +62,10 @@ final class RemoteClientCore: RemoteCommandSender {
         view.useSender(self, onGap: { [weak self] in self?.stop() })
     }
 
+    /// A delivered command can reach the Mac before the transport returns
+    /// from send. Its write deadline remains active until then.
+    var hasPendingWrites: Bool { !writes.isEmpty }
+
     /// Sent requests nobody is waiting on any more (no reply, a `pending`
     /// reply, or a disconnect), oldest first. Each can be retried.
     var unansweredRequests: [RequestID] {

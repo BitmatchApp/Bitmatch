@@ -62,7 +62,8 @@ struct ResultOutcomeTests {
     }
 
     private func row(_ outcome: ResultOutcome) -> ResultRow {
-        ResultRow(path: "/card/\(UUID().uuidString)", status: outcome.statusText, size: 1, checksum: nil, destination: "Backup")
+        ResultRow(path: "/card/\(UUID().uuidString)", status: outcome.statusText, size: 1,
+                  checksum: outcome == .verified ? "fixture" : nil, destination: "Backup")
     }
 
     /// Promise 2 in the verdict itself, not only upstream: a run whose rows

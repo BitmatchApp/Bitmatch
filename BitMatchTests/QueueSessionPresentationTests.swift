@@ -449,6 +449,89 @@ struct QueueSessionPresentationTests {
         #expect(verifying.rows.first?.oneLineStatus().contains("Verifying 70%") == true)
     }
 
+    @Test @MainActor func aSavedCompletionCannotOutvoteContradictoryBackupEvidence() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        var record = try fixture.record(name: "Card", state: .completed, summary: "Safe to erase", files: 1, bytes: 8,
+                                        destinationNames: ["Shuttle A", "Shuttle B"])
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .safeToErase)
+        let second = record.results[1]
+        for (size, checksum) in [(Int64(8), nil as String?), (8, ""), (8, "different"), (9, "abc")] {
+            record.results[1] = ResultRow(path: second.path, status: second.status, size: size, checksum: checksum,
+                                          destination: second.destination, destinationPath: second.destinationPath)
+            #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
+            let live = CompletionVerdict.resolve(state: .completed(.init(success: true, message: "Verified")),
+                rows: record.results, hasErrors: false, hasCriticalErrors: false)
+            #expect(live == .issues)
+            let queue = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+                                                      progress: nil, mountedSourceIDs: [])
+            let row = try #require(queue.rows.first)
+            #expect(row.safetyState == .needsAttention)
+            #expect(!row.safetyState.canEject)
+            #expect(row.outcome?.safetyState == .needsAttention)
+            #expect(TransferOutcomePresentation.recordedCompletionReason(for: record).contains("Keep the source"))
+            let remote = RemoteSnapshotBuilder.row(record, history: [record])
+            #expect(remote.summary.contains("Keep the source"))
+            #expect(!remote.summary.contains("Safe to erase"))
+        }
+    }
+
+    @Test @MainActor func oneOutputCannotCoverTwoFilesOrTwoBackups() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let original = try fixture.record(name: "Card", state: .completed, summary: "Safe to erase", files: 2,
+                                          destinationNames: ["Shuttle A", "Shuttle B"])
+        #expect(TransferLibraryPresentation.safetyState(for: original, in: [original]) == .safeToErase)
+        var oneOutput = original
+        let second = original.results[1]
+        oneOutput.results[1] = ResultRow(path: second.path, status: second.status, size: second.size,
+            checksum: second.checksum, destination: second.destination,
+            destinationPath: original.results[0].destinationPath)
+        var oneRoot = original
+        oneRoot.runDestinationURLs = Array(repeating: original.destinations[0].url, count: 2)
+        oneRoot.results = Array(original.results.prefix(2))
+        for record in [oneOutput, oneRoot] {
+            #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false)
+            #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
+            #expect(TransferOutcomePresentation.recordedCompletionReason(for: record).contains("Keep the source"))
+            #expect(RemoteSnapshotBuilder.row(record, history: [record]).summary.contains("Keep the source"))
+        }
+    }
+
+    @Test func invalidHistorySizesKeepTheFileCountAndTheFailureVisible() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        for size in [Int64.max, -1] {
+            let record = try fixture.record(name: "Card", state: .failed, results: [.verified, .verified, .failed], size: size)
+            let queue = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+                                                      progress: nil, mountedSourceIDs: [])
+            let row = try #require(queue.rows.first)
+            #expect(row.evidence == "3 files")
+            #expect(row.safetyState == .failed)
+            #expect(!row.copySummary.contains("Empty"))
+            let outcome = try #require(row.outcome)
+            #expect(outcome.bytesVerified == nil)
+            let metrics = TransferHistoryMetrics.make(record)
+            #expect(metrics.first { $0.title == "Recorded source size" }?.value == "—")
+        }
+    }
+
+    @Test func nonfiniteProgressCannotLookFinishedOrCrashTheQueue() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let running = try fixture.record(name: "Card", state: .running)
+        for fraction in [Double.nan, .infinity, -.infinity] {
+            let progress = OperationProgress(overallProgress: fraction, currentFile: nil, filesProcessed: 0,
+                                             totalFiles: 1, currentStage: .copying, speed: nil)
+            let queue = QueueSessionPresentation.make(records: [running], sessionIDs: [running.id],
+                                                       progress: progress, mountedSourceIDs: [])
+            let row = try #require(queue.rows.first)
+            #expect(row.safetyState == .copying(progress: nil))
+            #expect(row.progressFraction == nil)
+            #expect(!row.oneLineStatus().contains("%"))
+        }
+    }
+
     @Test func fileWorkAtOneHundredPercentIsStillFinishingWhileRecordRuns() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }
