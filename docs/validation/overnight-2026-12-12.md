@@ -4,7 +4,7 @@ December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting 
 
 ## Handoff
 
-**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,041 passes, 207 skips and zero failures. The app runs cover `582174ff`. The engine is unchanged since `22226a65`. The unsigned Mac, iOS device and iOS simulator Release builds passed on `2f37a35a`, before the timing and plan changes. No distribution build was uploaded.
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,043 passes, 207 skips and zero failures. The Mac run covers `37ffa261`. The last mobile app changes were in `582174ff`. The engine is unchanged since `22226a65`. The unsigned Mac, iOS device and iOS simulator Release builds passed with the latest app sources. No distribution build was uploaded.
 
 The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
 
@@ -93,6 +93,14 @@ The Mac tracks each advertisement separately. A waiting advertisement can recove
 
 [Apple’s local network privacy guidance](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) describes the explicit path and Bonjour signals for local network denial. BitMatch lets a pending system prompt finish during the connection attempt. A generic operation error alone cannot tell us that privacy settings caused it.
 
+### When discovery cannot start
+
+Two new Mac cases failed before `37ffa261`. The first injected an error while creating the listener for one saved device. Remote switched off and the second device lost its listener too. The second paired a test controller over a local connection. I injected a failure after the Mac saved the new pairing in an isolated store. The controller lost the approval reply and read a cancellation.
+
+The Mac now retries a creation failure for just that pairing. It sends the approved key over the existing invitation connection while discovery recovers. A test with two remembered devices checks the unaffected listener, successive delays, the privacy message on an explicit denial and cancellation of a pending invitation. The other test checks that the controller receives the same pairing the Mac saved and discovery becomes ready after the retry. No real pairing credentials or network settings were changed.
+
+The focused Mac network run passed 10 cases and skipped the opt-in mobile walkthrough. The full Mac result confirmed 1,833 passes, 43 skips and zero failures.
+
 ## Local validation
 
 The engine checks use the native arm64 Swift build system, one job and separate XCTest and Swift Testing runs. App checks use the project schemes and app-hosted test bundles with parallel testing disabled. Counts exclude reruns of the same tests.
@@ -140,6 +148,7 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 | Mac, arm64, plan and recovery checks | 370 / 40 | 1,461 / 3 | 0 |
 | iPhone 14 simulator, iOS 27.0, plan and recovery checks | 4 / 26 | 108 / 6 | 0 |
 | iPad Pro 11-inch simulator, iOS 27.0, plan and recovery checks | 4 / 26 | 108 / 6 | 0 |
+| Mac, arm64, delayed discovery during approval | 372 / 40 | 1,461 / 3 | 0 |
 
 The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. That run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
 
@@ -158,6 +167,8 @@ The controller network log showed that the second discovery advertised a wired i
 The repeat used the same iPad simulator and a fresh invitation. A one-run test step removed the failed walkthrough’s own temporary pairing via **Forget this Mac**. That step was removed from the source. Both Xcode result bundles confirmed one passing test each. The UI began waiting for Start at 37.97 seconds and found it by 40.05 seconds. The walkthrough reopened the saved pairing, checked History, preserved the previous card’s file, made one verified copy in a new folder, survived a station restart and confirmed one simulated ParaShoot request. This measures the controller UI under simulator conditions. It is not a cable speed measurement.
 
 The iPhone 14 simulator ran `7695fa2b` with the Mac’s first Start reply deliberately dropped. The controller kept Start disabled, recovered after a station restart, offered **Review Mac history** and cleared the warning after acknowledgment. Mac and iPhone each ran and passed one test. The Mac verified one copy in a new folder and preserved the original file. The receiver was simulated and received exactly one request. Both simulator runs finished by forgetting their test pairing.
+
+The final Mac and iPad Pro simulator walkthrough used `37ffa261` with `--change-start-plan --parashoot-timeout`. The new plan needed a fresh Start. After a simulated receiver delay and a station restart, the iPad showed verification and “Nothing sent” before scrolling. The Mac checked the earlier file, both new outputs, a single journal entry and zero handoff requests. Each Xcode result contained exactly one pass. The controller forgot the pairing and the disposable simulator was removed. This run used no real receiver or USB cable.
 
 ### Remote setup changes in flight
 
@@ -183,7 +194,7 @@ I repeated both paired checks with the folder labels change. The iPad run change
 
 The first device build exposed warnings in the ProRes preview callback and the handling of a space-pause result. At `d27fcebe` the decoder passed isolated Swift 6 checks with warnings treated as errors against the macOS and iOS SDKs. Two workers decoded 32 frames on the Mac with the expected color and size. ProRes LT, HQ and 4444 fixtures at 64 × 64 produced 32 × 32 previews. The 64 × 48 LT fixture produced 32 × 24 previews. All 36 FanOut tests passed, including the space-pause check.
 
-All three unsigned Release builds succeeded at `d27fcebe` and again at `2f37a35a`. Each used one Xcode build job. The only warning in each log came from the App Intents metadata tool skipping extraction because the app has no App Intents dependency.
+All three unsigned Release builds succeeded at `d27fcebe`, `2f37a35a` and with the app sources in `37ffa261`. Each used one Xcode build job. The only warning in each log came from the App Intents metadata tool skipping extraction because the app has no App Intents dependency.
 
 | Product | Architectures | Checks on the built product |
 | --- | --- | --- |
@@ -201,6 +212,12 @@ The expanded offline script suite ran 119 tests with Python 3.12.16. 118 passed 
 
 The [paired checker](../../DEVELOPMENT.md#check-the-remote-and-parashoot-builds-together) accepted the rebuilt Mac and device products with the explicit `--unsigned` option. Both checkers rejected the simulator as a device build. The default paired check rejected the unsigned Mac app. Stubbed signature output covered missing sandbox or network access, a broad file exception, a debug entitlement and missing or unreadable entitlements. Actual signed products still need testing. No release script was run against a real signing identity or export destination.
 
+### Preserving a prior TestFlight archive
+
+Five isolated script tests exposed eight failed checks and an unreadable options plist. A new attempt could delete an older archive, symbols and IPA before Xcode succeeded. A local export and an upload used the same options file. Changes to the Git revision or checkout during archiving, a different requested build and a successful command with no IPA all went undetected. A provisioning profile name containing an ampersand produced invalid XML.
+
+At `8977b1e2` all 19 release entry tests passed with a fake home, fake credentials, stubbed tools and scratch products. Each run uses a private folder. The script checks the commit and requested build before export. Dry runs check the local package, including missing, unreadable, multiple and mismatched products. The updated checker accepted the unsigned device app and refused the simulator. The paired check also passed with `--unsigned`. No Apple signing or upload command ran against a real account. A real signed IPA and the signed Mac entitlements remain open.
+
 ### Reproduction
 
 Run the longer suites separately on a Mac with Xcode. The package tests use disposable disk images. The script tests use stub commands and scratch folders. Substitute your own disposable, unpaired simulator names and installed OS version. Choose a Python with descriptor-relative filesystem support. Recomputing xxh64 also requires the xxhash module.
@@ -211,6 +228,7 @@ arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system nat
 ./test.sh mac-test
 IOS_SIMULATOR_DESTINATION='platform=iOS Simulator,name=BitMatch iPad,OS=27.0' ./test.sh ipad-test
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot --change-start-plan
+python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot-timeout --change-start-plan
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot --drop-start-reply
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot-timeout --drop-start-reply
 python3 -B -m unittest discover -s Scripts -p 'test_*.py'
