@@ -127,6 +127,33 @@ The unsigned iOS device Release build succeeded with compiler warnings in existi
 nice -n 10 xcodebuild -jobs 3 -project BitMatch.xcodeproj -derivedDataPath "/private/tmp/bitmatch-local-tests-$(id -u)/$(printf '%s' "$PWD" | shasum -a 256 | cut -c1-16)/ios-device-release" CODE_SIGNING_ALLOWED=NO build -scheme BitMatch-iPad -configuration Release -sdk iphoneos -destination 'generic/platform=iOS'
 ```
 
+## Busy cards and Quit during Start
+
+The follow-up to `d12037e7` reproduced three timing problems with temporary folders and test doubles.
+
+- An older verified row could eject a volume needed by a queued transfer or a transfer that started while BitMatch was resolving the bookmark. The Mac queue, finish screen, Remote and ParaShoot now check the same journal snapshot for pending use of the volume, including backup destinations outside the displayed session. A matching mount path can block an action. It cannot prove card identity. Tests distinguish `A001`, `A001-02` and `A001 1`.
+- A delayed tap on a previously visible Remote Eject button could send a command after the claim expired or changed. A recording sender now observes zero commands for expired, withdrawn, unsafe or superseded claims and one command for the current verified card. The Mac independently rechecks the request.
+- A Mac test intended to cancel an active transfer hit its two-second setup limit during drive checks. The log showed cancellation returning before the copy started. Holding the drive worker reproduced early return and late admission in both direct and setup starts. The Mac now includes preparation in the Quit prompt. Stopping invalidates the pending Start and waits for it to unwind. An in-progress queue save can finish without starting that card.
+
+The two existing running-copy tests wait up to 15 seconds for the executor to start before requesting cancellation. Their settlement and persistence assertions remain in place. The new preflight test waits for both the pending Start and a blocked drive job because an unrelated folder scan can also queue work. A Remote project test checks that a later explicit start runs once.
+
+Two other setup waits expired under load in separate full Mac runs. The two-card test now waits for the second card's own folder scan. The review test checks that the current copy has reached its test gate with a running journal record. Both use a 15-second test setup limit. These changes leave production deadlines unchanged.
+
+The queue-save test pauses the journal just after rename, requests Quit, then compares the file bytes at settlement and after the pending Start returns. An earlier version tried to open a second writer while the original journal still held the lock. The test now decodes the saved bytes directly. The app's single-writer rule is unchanged.
+
+Final local checks on December 11 had zero failures. The counts below exclude earlier runs and focused repeats. The same mobile suite ran on both simulators, so the totals count test executions across targets.
+
+| Run | XCTest passed / skipped | Swift Testing passed / skipped |
+| --- | ---: | ---: |
+| `./test.sh engine-test` | 408 / 93 | 564 / 7 |
+| `./test.sh mac-test` | 366 / 38 | 1,428 / 3 |
+| `./test.sh ipad-test` on BitMatch iPad, iOS 27.0 simulator | 3 / 24 | 100 / 6 |
+| `./test.sh ipad-test` on iPhone 17 Pro, iOS 27.0 simulator | 3 / 24 | 100 / 6 |
+
+Both mobile runs used `IOS_SIMULATOR_DESTINATION` with the selected simulator name or ID. The temporary iPhone simulator was removed after the run. The final Mac run passed both previously timed-out setup checks and all three new Quit tests. In total, 2,972 executions passed and 201 were skipped.
+
+These tests used simulated ejection and a mock ParaShoot receiver. No live vendor request or physical card ejection was attempted. The [cart checklist](remote-parashoot-cart.md) includes a busy card and Quit during Start.
+
 ## What still needs the cart
 
 Run Remote and ParaShoot together using the [one-day cart checklist](remote-parashoot-cart.md). Standalone iPad offload remains a separate check.

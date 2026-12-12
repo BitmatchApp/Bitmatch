@@ -701,6 +701,10 @@ class SharedAppCoordinator: ObservableObject {
 
     @discardableResult
     func enqueueSelectionPrepared() async throws -> UUID {
+        try await enqueueSelectionPrepared(for: nil)
+    }
+
+    private func enqueueSelectionPrepared(for start: StartPreparation?) async throws -> UUID {
         guard !isCommittingSelection else { throw LocalTransferJournalError.busy }
         isCommittingSelection = true
         defer { isCommittingSelection = false }
@@ -708,6 +712,7 @@ class SharedAppCoordinator: ObservableObject {
         let prepared = try await preparedComposer()
         await waitForReadiness(ofSelection: generation)
         try Task.checkCancellation()
+        if start?.cancelled == true { throw CancellationError() }
         guard generation == selectionGeneration else {
             throw FileOperationError.unsafeOperation("The selection changed. Review the folders and try again.")
         }
@@ -732,6 +737,7 @@ class SharedAppCoordinator: ObservableObject {
                 settings: settings, requireNonempty: true)
         }
         try Task.checkCancellation()
+        if start?.cancelled == true { throw CancellationError() }
         guard !usesProjectWorkflow, !photographerJobViewModel.hasPreparedIngestAwaitingStart,
               selectionGeneration == generation, sourceURL == source.url,
               destinationURLs == destinations, editingSetupTransferID == editingID else {
@@ -774,7 +780,7 @@ class SharedAppCoordinator: ObservableObject {
             sourceURL = nil
             isClearingSnapshottedComposerSource = false
         }
-        if !Task.isCancelled && (isOperationInProgress || queueIsRunning) { startQueue() }
+        if !Task.isCancelled && start?.cancelled != true && (isOperationInProgress || queueIsRunning) { startQueue() }
         return id
     }
 
@@ -783,7 +789,11 @@ class SharedAppCoordinator: ObservableObject {
         guard !usesProjectWorkflow, !photographerJobViewModel.hasPreparedIngestAwaitingStart else {
             throw FileOperationError.unsafeOperation("Finish setting up the project card before starting.")
         }
-        let id = sourceURL == nil ? nil : try await enqueueSelectionPrepared()
+        guard let start = beginStartPreparation() else { throw LocalTransferJournalError.busy }
+        defer { endStartPreparation(start) }
+        let id = sourceURL == nil ? nil : try await enqueueSelectionPrepared(for: start)
+        // A commit already in progress can finish. Leave the row waiting.
+        guard !start.cancelled else { throw CancellationError() }
         guard !stagedSetupTransfers.isEmpty else {
             throw FileOperationError.unsafeOperation("Choose a card and backups first.")
         }
@@ -1008,6 +1018,25 @@ class SharedAppCoordinator: ObservableObject {
     
     private var cancellables = Set<AnyCancellable>()
     private let sourceEjectability: (@Sendable (URL) -> Bool)?
+    // A Start can be checking disks before either the queue or the copy
+    // executor owns it. Quit must invalidate that exact request and await it.
+    private final class StartPreparation {
+        var cancelled = false
+    }
+    private var pendingStart: StartPreparation?
+    var isPreparingTransferStart: Bool { pendingStart != nil }
+
+    private func beginStartPreparation() -> StartPreparation? {
+        guard pendingStart == nil else { return nil }
+        let preparation = StartPreparation()
+        pendingStart = preparation
+        return preparation
+    }
+
+    private func endStartPreparation(_ preparation: StartPreparation) {
+        if pendingStart === preparation { pendingStart = nil }
+    }
+
     private var activeStartID: UUID?
     private var startCancellationRequested = false
     private var cancellationOrigin: TransferCancelOrigin = .user
@@ -1914,6 +1943,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func startQueue() {
+        guard pendingStart?.cancelled != true else { return }
         if let invocationID = queueInvocationID, cancelledQueueInvocationID == invocationID {
             queueMessage = "Wait for the queue to stop, then try again."
             return
@@ -2467,6 +2497,17 @@ class SharedAppCoordinator: ObservableObject {
         preResolvedIndependence: BackupIndependenceAssessment? = nil,
         onJournalStart: ((UUID) -> Void)? = nil
     ) async {
+        guard let preparation = beginStartPreparation() else { return }
+        defer { endStartPreparation(preparation) }
+        await prepareAndStartOperation(preparation, preResolvedIndependence: preResolvedIndependence,
+                                       onJournalStart: onJournalStart)
+    }
+
+    private func prepareAndStartOperation(
+        _ preparation: StartPreparation,
+        preResolvedIndependence: BackupIndependenceAssessment?,
+        onJournalStart: ((UUID) -> Void)?
+    ) async {
         // Capture every mutable composer input before execution can suspend.
         var runCameraSettings = projectRunCameraSettings ?? cameraLabelSettings
         if !isReplayingQueuedTransfer {
@@ -2486,6 +2527,7 @@ class SharedAppCoordinator: ObservableObject {
         let selectedReportFinalizer = photographerReportFinalizer
         projectRunCameraSettings = nil
         guard let sourceURL, !destinationURLs.isEmpty else {
+            endStartPreparation(preparation)
             operationState = .failed
             updateProjectLifecycle(for: .failed, projectIdentity: projectIdentity)
             await platformManager.presentAlert(
@@ -2507,11 +2549,12 @@ class SharedAppCoordinator: ObservableObject {
                 provider: physicalDiskIdentityProvider
             )
         }
-        guard selectionGeneration == selectedGeneration, self.sourceURL == sourceURL,
+        guard !preparation.cancelled, selectionGeneration == selectedGeneration, self.sourceURL == sourceURL,
               destinationURLs == selectedDestinations,
               verificationMode == selectedVerificationMode else { return }
         do {
             let prepared = try await preparedComposer()
+            guard !preparation.cancelled else { return }
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
             try await driveAccessWorker.perform(mountKeys: Set(([sourceURL] + selectedDestinations).map { DriveAccessWorker.mountKey(for: $0) }),
                                                 jobKey: driveJobNamespace + ".start-validate") {
@@ -2521,10 +2564,13 @@ class SharedAppCoordinator: ObservableObject {
                     settings: validationSettings, requireNonempty: true)
             }
             try Task.checkCancellation()
-            guard selectionGeneration == selectedGeneration, self.sourceURL == sourceURL, destinationURLs == selectedDestinations,
+            guard !preparation.cancelled, selectionGeneration == selectedGeneration,
+                  self.sourceURL == sourceURL, destinationURLs == selectedDestinations,
                   verificationMode == selectedVerificationMode else { return }
         }
         catch {
+            guard !preparation.cancelled else { return }
+            endStartPreparation(preparation)
             operationState = .failed
             queueMessage = error.localizedDescription
             updateProjectLifecycle(for: .failed, projectIdentity: projectIdentity)
@@ -2552,6 +2598,7 @@ class SharedAppCoordinator: ObservableObject {
             independentDestinationCount: independence.independentCopyCount,
             photographerReportFinalizer: selectedReportFinalizer
         )
+        endStartPreparation(preparation)
         await executeOperation(context, onJournalStart: onJournalStart)
     }
 
@@ -3414,6 +3461,8 @@ class SharedAppCoordinator: ObservableObject {
     /// platform, and the run uses the job's folder recipe.
     @discardableResult
     func startProjectOperation(onJournalStart: ((UUID) -> Void)? = nil) async -> Bool {
+        guard let preparation = beginStartPreparation() else { return false }
+        defer { endStartPreparation(preparation) }
         let generation = selectionGeneration
         let expectedCard = photographerJobViewModel.activeCard?.id
         let expectedMode = verificationMode
@@ -3423,9 +3472,9 @@ class SharedAppCoordinator: ObservableObject {
             names: selectedDestinations.map { DestinationIdentityPresentation.title(for: $0) },
             provider: physicalDiskIdentityProvider
         )
-        guard destinationURLs == selectedDestinations else { return false }
+        guard !preparation.cancelled, destinationURLs == selectedDestinations else { return false }
         await waitForReadiness(ofSelection: generation)
-        guard !Task.isCancelled, generation == selectionGeneration, expectedMode == verificationMode,
+        guard !preparation.cancelled, !Task.isCancelled, generation == selectionGeneration, expectedMode == verificationMode,
               expectedCard == photographerJobViewModel.activeCard?.id else { return false }
         destinationIndependence = independence
         guard activeStartID == nil, !isOperationInProgress,
@@ -3482,7 +3531,11 @@ class SharedAppCoordinator: ObservableObject {
                 renderedRecipe: renderedRecipe
             )
         }
-        await startOperation(preResolvedIndependence: independence, onJournalStart: onJournalStart)
+        await prepareAndStartOperation(preparation, preResolvedIndependence: independence, onJournalStart: onJournalStart)
+        if preparation.cancelled {
+            updateProjectLifecycle(for: .cancelled, projectIdentity: ProjectRunIdentity(jobID: jobID, cardID: cardID))
+            return false
+        }
         // Every terminal state clears `activeProjectCardID`. A start that
         // returned without one must not leave the card copying.
         if activeProjectCardID == cardID, !isOperationInProgress {
@@ -3509,6 +3562,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func cancelOperation(origin: TransferCancelOrigin = .user) {
+        pendingStart?.cancelled = true
         cancellationOrigin = origin
         SharedLogger.cancelEvent(origin, run: activeStartID ?? stateService.currentOperationId ?? queueInvocationID)
         queueIsRunning = false
@@ -3532,6 +3586,13 @@ class SharedAppCoordinator: ObservableObject {
         updateProjectLifecycle(for: .cancelled)
     }
 
+    private func waitForStartPreparation(_ preparation: StartPreparation?) async throws {
+        guard let preparation else { return }
+        while pendingStart === preparation {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     /// Requests cancellation, then waits until the running task has unwound,
     /// released its security scopes and durably moved its journal record out
     /// of `.running`. App termination and window closure must await this.
@@ -3540,7 +3601,9 @@ class SharedAppCoordinator: ObservableObject {
         let recordID = activeJournalRecordID
         let invocationID = queueInvocationID
 
-        guard startID != nil || isOperationInProgress || queueIsRunning || invocationID != nil else { return }
+        let preparation = pendingStart
+        preparation?.cancelled = true
+        guard startID != nil || isOperationInProgress || queueIsRunning || invocationID != nil || preparation != nil else { return }
         // Queued metadata preparation can own scopes before an engine run or
         // journal admission exists. Invalidate it and await the lease release.
         guard startID != nil || isOperationInProgress else {
@@ -3552,9 +3615,11 @@ class SharedAppCoordinator: ObservableObject {
                     try await Task.sleep(for: .milliseconds(10))
                 }
             }
+            try await waitForStartPreparation(preparation)
             return
         }
         cancelOperation(origin: origin)
+        try await waitForStartPreparation(preparation)
 
         if let startID {
             while activeStartID == startID || isOperationInProgress {

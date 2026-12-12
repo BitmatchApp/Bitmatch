@@ -442,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             assertionFailure("The app delegate must receive the shared coordinator before a window can close or the app can quit.")
             return true
         }
-        return TransferExitGuardPolicy.shouldAsk(
+        return coordinator.isPreparingTransferStart || TransferExitGuardPolicy.shouldAsk(
             isOperationInProgress: coordinator.isOperationInProgress,
             queueIsRunning: coordinator.queueIsRunning,
             isCopyAndVerifyMode: coordinator.currentMode == .copyAndVerify,

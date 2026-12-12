@@ -1487,9 +1487,13 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         coordinator.destinationURLs = [f.destination]
         coordinator.reportSettings.makeReport = false
         let run = Task { await coordinator.startOperation() }
-        let waited3 = await waitUntil { await operations.starts.count == 1 }
-        XCTAssertTrue(waited3)
-        let runningID = try XCTUnwrap(coordinator.activeRunContext?.journalRecordID)
+        let started = await waitUntil(timeout: .seconds(15)) { await operations.starts.count == 1 }
+        guard started, let runningID = coordinator.activeRunContext?.journalRecordID else {
+            run.cancel()
+            await operations.releaseNext()
+            await run.value
+            return XCTFail("The current transfer never reached the blocked copy with a journal record")
+        }
 
         coordinator.reviewQueuedTransfer(reviewedID)
 
@@ -1737,6 +1741,159 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(journal.records.first(where: { $0.id == secondID })?.state, .queued)
     }
 
+    func testQuitWhileCheckingDrivesCannotStartALateTransfer() async throws {
+        for fromSetup in [false, true] {
+            let f = try QueueFixture()
+            defer { f.cleanup() }
+            let journal = LocalTransferJournal(fileURL: f.journalURL)
+            let service = QueueRecordingOperations()
+            let worker = DriveAccessWorker(maxConcurrent: 1, maxQueued: 8, useBlockingThreads: true)
+            let coordinator = SharedAppCoordinator(
+                platformManager: QueuePlatformManager(fileOperations: service),
+                transferJournal: journal, defaults: f.defaults, driveAccessWorker: worker)
+            coordinator.sourceURL = f.source
+            coordinator.destinationURLs = [f.destination]
+            let ready = await waitUntil(timeout: .seconds(15)) {
+                coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource && worker.queuedCount == 0
+            }
+            XCTAssertTrue(ready)
+            let gate = QueuePreparationIdentityGate()
+            defer { gate.release() }
+            let drive = Task {
+                try await worker.perform(mountKey: "/held", jobKey: "test.quit-admission") {
+                    gate.physicalDiskIdentity(for: URL(fileURLWithPath: "/held"))
+                }
+            }
+            let held = await waitUntil { gate.hasEntered }
+            XCTAssertTrue(held)
+            let start = Task {
+                if fromSetup {
+                    do { _ = try await coordinator.startSetupTransfersPrepared() }
+                    catch is CancellationError { }
+                    catch { XCTFail("Unexpected preparation error: \(error)") }
+                } else {
+                    await coordinator.startOperation()
+                }
+            }
+            // Background folder scans can also queue work on this worker.
+            let preparing = await waitUntil { coordinator.isPreparingTransferStart && worker.queuedCount > 0 }
+            XCTAssertTrue(preparing)
+            XCTAssertTrue(journal.records.isEmpty)
+            let settled = Locked(false)
+            let quit = Task {
+                try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit)
+                settled.set(true)
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertFalse(settled.value, "Quit must wait for the pending Start to unwind")
+            gate.release()
+            _ = try await drive.value
+            try await quit.value
+            await start.value
+            let starts = await service.starts
+            XCTAssertTrue(starts.isEmpty, "No late engine start after Quit")
+            XCTAssertTrue(journal.records.isEmpty, "Cancellation before admission must leave no transfer")
+            XCTAssertFalse(coordinator.isPreparingTransferStart)
+            XCTAssertFalse(coordinator.queueIsRunning)
+            XCTAssertFalse(coordinator.isOperationInProgress)
+            // Drain any work from a failing build before deleting the fixture.
+            try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit)
+            XCTAssertFalse(gate.didTimeOut)
+        }
+    }
+
+    func testQuitDuringSetupCommitKeepsTheSavedCardWaiting() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let gate = QueuePreparationIdentityGate()
+        defer { gate.release() }
+        let path = f.journalURL
+        let journal = LocalTransferJournal(fileURL: path, afterJournalRename: {
+            _ = gate.physicalDiskIdentity(for: path)
+        })
+        let service = QueueRecordingOperations()
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: service),
+            transferJournal: journal, defaults: f.defaults)
+        coordinator.sourceURL = f.source
+        coordinator.destinationURLs = [f.destination]
+        let ready = await waitUntil(timeout: .seconds(15)) {
+            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
+        }
+        XCTAssertTrue(ready)
+        let start = Task { try await coordinator.startSetupTransfersPrepared() }
+        let saving = await waitUntil(timeout: .seconds(10)) { gate.hasEntered }
+        XCTAssertTrue(saving)
+        let settled = Locked(false)
+        let quit = Task {
+            try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit)
+            settled.set(true)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(settled.value)
+        gate.release()
+        try await quit.value
+        // The live journal still owns its single-writer lock. Check the
+        // exact bytes present when Quit returned without opening a writer.
+        let settledBytes = try Data(contentsOf: path)
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: settledBytes)
+        do {
+            _ = try await start.value
+            XCTFail("Quit must prevent Start from running a newly saved card")
+        } catch is CancellationError { }
+        XCTAssertFalse(coordinator.queueIsRunning)
+        XCTAssertFalse(coordinator.isPreparingTransferStart)
+        XCTAssertEqual(journal.records.map(\.state), [.queued])
+        XCTAssertEqual(saved.map(\.id), journal.records.map(\.id))
+        XCTAssertEqual(saved.map(\.state), [.queued])
+        XCTAssertEqual(try Data(contentsOf: path), settledBytes)
+        let starts = await service.starts
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertFalse(gate.didTimeOut)
+    }
+
+    func testQuitWhilePreparingARemoteProjectLeavesTheCardReadyForAnExplicitStart() async throws {
+        let fixture = try await SharedProjectFixture.make()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        let gate = QueuePreparationIdentityGate()
+        defer { gate.release() }
+        let worker = coordinator.selectionWorker
+        let key = DriveAccessWorker.mountKey(for: fixture.folders.primary)
+        let drive = Task {
+            try await worker.perform(mountKey: key, jobKey: "test.quit-project") {
+                gate.physicalDiskIdentity(for: URL(fileURLWithPath: "/held"))
+            }
+        }
+        let held = await waitUntil { gate.hasEntered }
+        XCTAssertTrue(held)
+        let start = Task { await coordinator.startRemoteProject() }
+        let preparing = await waitUntil { coordinator.isPreparingTransferStart && worker.queuedCount > 0 }
+        XCTAssertTrue(preparing)
+        let settled = Locked(false)
+        let quit = Task {
+            try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit)
+            settled.set(true)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(settled.value)
+        gate.release()
+        _ = try await drive.value
+        try await quit.value
+        let accepted = await start.value
+        XCTAssertFalse(accepted)
+        XCTAssertFalse(coordinator.isPreparingTransferStart)
+        XCTAssertTrue(coordinator.transferJournal.records.isEmpty)
+        XCTAssertTrue(fixture.jobs.hasPreparedIngestAwaitingStart)
+        let starts = await fixture.operations.starts
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertFalse(gate.didTimeOut)
+
+        let restarted = await coordinator.startProjectOperation()
+        XCTAssertTrue(restarted)
+        let afterRestart = await fixture.operations.starts
+        XCTAssertEqual(afterRestart.count, 1)
+    }
+
     func testExitCancellationWaitsForJournalSettlementAndLeavesNoLaterWrites() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -1750,7 +1907,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         coordinator.sourceURL = f.source
         coordinator.destinationURLs = [f.destination]
         let run = Task { await coordinator.startOperation() }
-        let operationStarted = await waitUntil { await service.starts.count == 1 }
+        let operationStarted = await waitUntil(timeout: .seconds(15)) { await service.starts.count == 1 }
         XCTAssertTrue(operationStarted)
 
         let settlement = Task { try await coordinator.cancelOperationAndWaitForSettlement() }
@@ -1917,7 +2074,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         coordinator.sourceURL = f.source
         coordinator.destinationURLs = [f.destination]
         let run = Task { await coordinator.startOperation() }
-        let operationStarted = await waitUntil { await service.starts.count == 1 }
+        let operationStarted = await waitUntil(timeout: .seconds(15)) { await service.starts.count == 1 }
         XCTAssertTrue(operationStarted)
 
         let settlement = Task { try await coordinator.cancelOperationAndWaitForSettlement() }

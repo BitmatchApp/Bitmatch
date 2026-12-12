@@ -297,7 +297,9 @@ struct MainScreenQueueTests {
         try FileManager.default.createDirectory(at: secondCard, withIntermediateDirectories: true)
         try Data("second card".utf8).write(to: secondCard.appendingPathComponent("B.ARW"))
         coordinator.sourceURL = secondCard
-        #expect(await waitUntil { !coordinator.isAnalysingSource })
+        try #require(await waitUntil(timeout: .seconds(15)) {
+            coordinator.sourceFolderInfo?.url == secondCard && !coordinator.isAnalysingSource
+        })
 
         _ = try await coordinator.startSetupTransfersPrepared()
 
