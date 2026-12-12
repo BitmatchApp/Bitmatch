@@ -205,7 +205,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
     /// Speed and time left before enough copying has been measured.
     static let estimating = "Estimating..."
     static let estimatingTimeLeft = estimating
-    static let iOSBackgroundLimit = "Keep BitMatch open — iOS pauses copies in the background."
+    static let iOSBackgroundLimit = "Keep BitMatch open. iOS may pause copies in the background."
 
     static let cancelConfirmationTitle = "Cancel this transfer?"
     static let cancelConfirmationMessage =
@@ -476,10 +476,11 @@ struct TransferProgressPresentation: Equatable, Sendable {
             )]
         case .iOS(let keepsScreenAwake, let backgroundSecondsLeft):
             var notes: [ProgressDeviceNote] = []
-            if let seconds = backgroundSecondsLeft, seconds.isFinite, seconds > 0 {
-                let minutes = max(1, Int((seconds / 60).rounded(.up)))
+            if let seconds = backgroundSecondsLeft, seconds > 0,
+               let minutes = Int(exactly: (seconds / 60).rounded()) {
+                let estimate = seconds < 60 ? "Less than a minute" : "About \(minutes) min"
                 notes.append(ProgressDeviceNote(
-                    text: "About \(minutes) min of background time left. Return to BitMatch to keep copying.",
+                    text: "\(estimate) of background time left. Return to BitMatch to keep copying.",
                     symbol: "exclamationmark.triangle",
                     isWarning: true
                 ))
@@ -491,8 +492,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
                     isWarning: false
                 ))
             }
-            // An actual limit, stated plainly (AGENTS.md): iOS gives an app
-            // only a few minutes in the background.
+            // Extended processing can be refused or expire at any time.
             notes.append(ProgressDeviceNote(
                 text: iOSBackgroundLimit,
                 symbol: "iphone",

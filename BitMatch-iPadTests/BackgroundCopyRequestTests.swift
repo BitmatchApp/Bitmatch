@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import BitMatch_iPad
 import BitMatchEngine
 
@@ -18,7 +19,13 @@ struct BackgroundCopyRequestTests {
     @Test func systemAcceptsTheRequestWhileTheAppIsInFront() async throws {
         let service = IOSBackgroundTaskService.shared
         service.beginOperation(estimatedFiles: 3)
-        defer { service.endOperation() }
+        defer {
+            service.endOperation()
+            #expect(service.backgroundTimeRemainingSeconds == nil)
+            #expect(!service.isInBackground)
+        }
+        #expect(service.backgroundTimeRemainingSeconds == nil)
+        #expect(!service.isInBackground)
         guard #available(iOS 26.0, *) else {
             #expect(service.continuedProcessingState == .unavailable)
             return
@@ -41,6 +48,38 @@ struct BackgroundCopyRequestTests {
                                                      currentStage: .copying, speed: nil))
         }
         #expect(service.continuedProcessingState == .running)
+    }
+
+    @Test func gracePeriodOnlyReadsUIKitDuringAnEligibleBackgroundTask() {
+        var reads = 0
+        func sample(_ state: UIApplication.State, requested: Bool = true, continued: Bool = false,
+                    value: TimeInterval = 28) -> TimeInterval? {
+            IOSBackgroundTaskService.gracePeriodRemaining(
+                state: state, hasForegroundRequest: requested, continuedRunning: continued
+            ) {
+                reads += 1
+                return value
+            }
+        }
+        #expect(sample(.active) == nil)
+        #expect(sample(.inactive) == nil)
+        #expect(sample(.background, requested: false) == nil)
+        #expect(sample(.background, continued: true) == nil)
+        #expect(reads == 0)
+        #expect(sample(.background) == 28)
+        #expect(reads == 1)
+        for seconds in [Double.greatestFiniteMagnitude, .nan, .infinity, -2, 0] {
+            #expect(sample(.background, value: seconds) == nil)
+        }
+    }
+
+    @Test func systemProgressDropsInvalidFractionsAndReservesCompletion() {
+        for value in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, -0.1, 1.1] {
+            #expect(IOSBackgroundTaskService.continuedUnits(value) == nil)
+        }
+        #expect(IOSBackgroundTaskService.continuedUnits(0) == 0)
+        #expect(IOSBackgroundTaskService.continuedUnits(0.5) == 500)
+        #expect(IOSBackgroundTaskService.continuedUnits(1) == 999)
     }
 
     @Test func subtitleCountsFiles() {

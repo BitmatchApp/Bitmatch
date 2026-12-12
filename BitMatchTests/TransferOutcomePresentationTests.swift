@@ -330,6 +330,46 @@ struct TransferOutcomePresentationTests {
         ))
     }
 
+    // A missing or impossible measurement cannot be shown as an instant copy.
+    @Test func unknownDurationsDoNotTurnIntoZero() {
+        let result = make(state: .cancelled, rows: partialRows, duration: -5)
+        #expect(result.durationLabel == nil)
+        #expect(TransferOutcomePresentation.phaseDurationText(
+            copySeconds: -5, verifySeconds: 0, verificationMode: .standard
+        ) == "Copy unavailable · Verify 0:00")
+        #expect(TransferOutcomePresentation.phaseDurationText(
+            copySeconds: 18_000_000_000_000, verifySeconds: nil, verificationMode: .quick
+        ) == "Copy 5000000000:00:00 · Verify not performed")
+    }
+
+    @Test func unrepresentableTimesAreUnavailableInResultsAndProgress() {
+        for seconds in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, Double(Int.max)] {
+            let result = make(state: .cancelled, rows: partialRows, duration: seconds)
+            #expect(result.durationLabel == nil)
+            #expect(TransferOutcomePresentation.phaseDurationText(
+                copySeconds: 61, verifySeconds: seconds, verificationMode: .standard
+            ) == "Copy 1:01 · Verify unavailable")
+        }
+        for seconds in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude, 0, -1] {
+            let notes = TransferProgressPresentation.notes(
+                for: .iOS(keepsScreenAwake: false, backgroundSecondsLeft: seconds))
+            #expect(notes.count == 1)
+            #expect(notes.first?.text == TransferProgressPresentation.iOSBackgroundLimit)
+        }
+    }
+
+    @Test func aShortBackgroundWindowDoesNotPromiseAnotherMinute() throws {
+        for seconds in [0.25, 5, 59.99] {
+            let notes = TransferProgressPresentation.notes(
+                for: .iOS(keepsScreenAwake: false, backgroundSecondsLeft: seconds))
+            let firstWarning = notes.first { $0.isWarning }
+            let warning = try #require(firstWarning)
+            #expect(warning.text.hasPrefix("Less than a minute"))
+            #expect(warning.text.contains("Return to BitMatch"))
+        }
+        #expect(TransferProgressPresentation.iOSBackgroundLimit.contains("may pause"))
+    }
+
     @Test func phaseDurationLineUsesCompactUnitsAndQuickNamesMissingVerify() {
         #expect(TransferOutcomePresentation.phaseDurationText(
             copySeconds: 252, verifySeconds: 238, verificationMode: .standard

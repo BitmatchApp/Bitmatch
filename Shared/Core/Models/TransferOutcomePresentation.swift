@@ -250,6 +250,9 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         let safetyState = (priorSourceFault || lineageIncomplete) && resolvedSafetyState == .safeToErase
             ? CardSafetyState.needsAttention : resolvedSafetyState
         let counts = OutcomeFileCounts.make(rows: rows, verificationMode: verificationMode)
+        // History may contain a reversed clock or a finite interval outside
+        // the integer range. Omit that measurement on every surface.
+        let duration = duration.flatMap { wholeSeconds($0) == nil ? nil : $0 }
         // The caller supplies the journal's persisted classifier/coverage/handoff
         // qualification. Status text alone must never hide a failed transfer.
         let selectedFilesVerified = selectedFileVerificationQualified
@@ -507,8 +510,13 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         }
     }
 
+    private static func wholeSeconds(_ seconds: TimeInterval) -> Int? {
+        guard seconds >= 0 else { return nil }
+        return Int(exactly: seconds.rounded())
+    }
+
     static func durationText(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        guard let total = wholeSeconds(seconds) else { return "unavailable" }
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let secs = total % 60
@@ -534,11 +542,11 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     }
 
     private static func phaseDurationText(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        guard let total = wholeSeconds(seconds) else { return "unavailable" }
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let secs = total % 60
-        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, secs) }
+        if hours > 0 { return "\(hours):" + String(format: "%02d:%02d", minutes, secs) }
         return String(format: "%d:%02d", minutes, secs)
     }
 

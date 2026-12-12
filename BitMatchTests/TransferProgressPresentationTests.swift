@@ -408,6 +408,24 @@ struct TransferProgressPresentationTests {
 
     // MARK: Time left from observed copy speed (thesis decision, step 5)
 
+    @Test func impossibleByteUpdatesAndUnrepresentableTimeDoNotReachTheDisplay() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let model = ProgressPresentationModel(clock: { now })
+        model.reset()
+        model.setPlannedTotalBytes(.max)
+        model.updateBytesProcessed(-1)
+        #expect(model.totalBytesProcessed == 0)
+        now = now.addingTimeInterval(1)
+        model.updateBytesProcessed(1)
+        now = now.addingTimeInterval(2)
+        model.updateBytesProcessed(1)
+        #expect(model.measuredSecondsRemaining == nil)
+        #expect(model.formattedTimeRemaining == TransferProgressPresentation.estimatingTimeLeft)
+        model.updateBytesProcessed(.max)
+        #expect(model.totalBytesProcessed == 2)
+        #expect(model.formattedTimeRemaining == nil)
+    }
+
     /// Time left is not shown from a sliver of data: "Estimating..." until two
     /// seconds of copying have been measured.
     /// Plant: in `ProgressPresentationModel.formattedTimeRemaining`, delete

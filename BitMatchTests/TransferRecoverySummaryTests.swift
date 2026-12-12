@@ -64,6 +64,32 @@ struct TransferRecoverySummaryTests {
         }
     }
 
+    // Replay a representable JSON value that cannot be converted to Int.
+    // Bad timing data must not prevent access to an interrupted attempt.
+    @MainActor @Test func replayKeepsRecoveryAvailableWhenSavedTimesAreInvalid() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        var record = LocalTransferRecord(id: UUID(), createdAt: Date(),
+            source: try LocalTransferResource(url: folders.source),
+            destinations: [try LocalTransferResource(url: folders.primary)], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), retryOf: nil)
+        record.state = .interrupted
+        record.startedAt = record.createdAt
+        record.endedAt = record.createdAt.addingTimeInterval(-10)
+        record.copyDurationSeconds = .greatestFiniteMagnitude
+        record.verifyDurationSeconds = 65
+        let data = try JSONEncoder().encode(record)
+        let saved = try JSONDecoder().decode(LocalTransferRecord.self, from: data)
+        let queue = QueueSessionPresentation.make(records: [saved], sessionIDs: [saved.id],
+            progress: nil, mountedSourceIDs: [])
+        let result = try #require(queue.rows.first?.outcome)
+        #expect(result.durationLabel == nil)
+        #expect(result.phaseDurationLabel == "Copy unavailable · Verify 1:05")
+        #expect(result.safetyState == .interrupted)
+        #expect(!result.canEject)
+        #expect(saved.copyDurationSeconds == .greatestFiniteMagnitude)
+    }
+
     @Test func savedEvidenceSeparatesDestinationsAndDoesNotInflateDuplicates() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("recovery-counts-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

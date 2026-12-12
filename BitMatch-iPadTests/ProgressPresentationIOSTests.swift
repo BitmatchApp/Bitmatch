@@ -40,6 +40,14 @@ struct ProgressPresentationIOSTests {
         #expect(background.deviceNotes.first?.text.hasPrefix("About 3 min") == true)
     }
 
+    @Test func aShortGracePeriodAvoidsRoundingUpToAMinute() {
+        let short = make(device: .iOS(keepsScreenAwake: false, backgroundSecondsLeft: 2))
+        #expect(short.deviceNotes.first?.text.hasPrefix("Less than a minute") == true)
+        let unknown = make(device: .iOS(keepsScreenAwake: false, backgroundSecondsLeft: .greatestFiniteMagnitude))
+        #expect(unknown.deviceNotes.count == 1)
+        #expect(unknown.deviceNotes.first?.text == TransferProgressPresentation.iOSBackgroundLimit)
+    }
+
     @Test
     func queueSectionShowsBackgroundLimitOnce() {
         let foreground = make(device: .iOS(keepsScreenAwake: true, backgroundSecondsLeft: nil))

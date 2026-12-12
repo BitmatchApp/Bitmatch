@@ -152,7 +152,13 @@ final class ProgressPresentationModel: ObservableObject {
     }
 
     func updateBytesProcessed(_ bytes: Int64) {
-        totalBytesProcessed += bytes
+        guard bytes > 0 else { return }
+        let sum = totalBytesProcessed.addingReportingOverflow(bytes)
+        guard !sum.overflow else {
+            plannedTotalBytes = nil
+            return
+        }
+        totalBytesProcessed = sum.partialValue
         updatePerformanceMetrics()
     }
     
@@ -300,7 +306,9 @@ extension ProgressPresentationModel {
         guard remainingBytes > 0,
               observedCopySeconds >= Self.minimumObservedCopySeconds,
               let rate = rollingActiveBytesPerSecond, rate > 0 else { return nil }
-        return Double(remainingBytes) / rate
+        let seconds = Double(remainingBytes) / rate
+        guard rate.isFinite, Int(exactly: seconds.rounded(.up)) != nil else { return nil }
+        return seconds
     }
 
     /// Active copying (intervals in which bytes moved) in the rolling window.

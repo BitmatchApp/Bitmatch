@@ -40,6 +40,9 @@ final class IOSBackgroundTaskService: ObservableObject {
     private var previousBrightness: CGFloat?
     private var warnedLowBackgroundTime = false
     private var backgroundTimer: Timer?
+    private var backgroundMonitorID: UUID?
+    private var foregroundObserver: NSObjectProtocol?
+    private var requestedInForeground = false
 
     /// Where the request for extended background time stands (iOS 26 and later).
     enum ContinuedProcessingState: Equatable {
@@ -131,7 +134,10 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     /// Update Live Activity with current progress
     func updateProgress(_ progress: OperationProgress) {
-        updateContinuedProcessing(progress)
+        // Neither the system progress counter nor a Live Activity can
+        // represent an invalid fraction. Keep the last valid sample.
+        guard let units = Self.continuedUnits(progress.overallProgress) else { return }
+        updateContinuedProcessing(progress, units: units)
         #if canImport(ActivityKit)
         if #available(iOS 16.1, *) {
             updateLiveActivity(from: progress)
@@ -143,14 +149,36 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     private func beginBackgroundTask() {
         if backgroundTaskId == .invalid {
+            requestedInForeground = UIApplication.shared.applicationState != .background
             backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "BitMatchFileTransfer") { [weak self] in
                 self?.endBackgroundTask()
             }
         }
         warnedLowBackgroundTime = false
-        startBackgroundTimeMonitor()
-        backgroundTimeRemainingSeconds = UIApplication.shared.backgroundTimeRemaining
-        isInBackground = UIApplication.shared.applicationState != .active
+        stopBackgroundTimeMonitor()
+        guard backgroundTaskId != .invalid, requestedInForeground else { return }
+        let id = UUID()
+        backgroundMonitorID = id
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.backgroundMonitorID == id else { return }
+                self.clearBackgroundEstimate()
+            }
+        }
+        backgroundTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.backgroundMonitorID == id else { return }
+                let remaining = self.gracePeriodRemaining()
+                self.isInBackground = UIApplication.shared.applicationState == .background
+                self.backgroundTimeRemainingSeconds = remaining
+                if let remaining, remaining < 60, !self.warnedLowBackgroundTime {
+                    self.warnedLowBackgroundTime = true
+                    self.notifyLowBackgroundTime(monitorID: id)
+                }
+            }
+        }
     }
 
     private func endBackgroundTask() {
@@ -161,32 +189,47 @@ final class IOSBackgroundTaskService: ObservableObject {
         }
     }
 
-    private func startBackgroundTimeMonitor() {
-        stopBackgroundTimeMonitor()
-        backgroundTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let remaining = UIApplication.shared.backgroundTimeRemaining
-                self.backgroundTimeRemainingSeconds = remaining
-                self.isInBackground = UIApplication.shared.applicationState != .active
-                if remaining.isFinite && remaining > 0 && remaining < 60 && !self.warnedLowBackgroundTime {
-                    self.warnedLowBackgroundTime = true
-                    self.notifyLowBackgroundTime()
-                }
+    /// The short background allowance is meaningful only for a task
+    /// requested in front, after entering the background. A running
+    /// continued-processing task has its own expiration callback.
+    static func gracePeriodRemaining(
+        state: UIApplication.State, hasForegroundRequest: Bool, continuedRunning: Bool,
+        read: () -> TimeInterval
+    ) -> TimeInterval? {
+        guard state == .background, hasForegroundRequest, !continuedRunning else { return nil }
+        let seconds = read()
+        guard seconds > 0, Int(exactly: seconds.rounded(.up)) != nil else { return nil }
+        return seconds
+    }
+
+    private func gracePeriodRemaining() -> TimeInterval? {
+        Self.gracePeriodRemaining(state: UIApplication.shared.applicationState,
+            hasForegroundRequest: requestedInForeground && backgroundTaskId != .invalid,
+            continuedRunning: continuedProcessingState == .running) {
+                UIApplication.shared.backgroundTimeRemaining
             }
-        }
+    }
+
+    private func clearBackgroundEstimate() {
+        backgroundTimeRemainingSeconds = nil
+        isInBackground = false
     }
 
     private func stopBackgroundTimeMonitor() {
+        backgroundMonitorID = nil
         backgroundTimer?.invalidate()
         backgroundTimer = nil
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
+        foregroundObserver = nil
+        clearBackgroundEstimate()
     }
 
-    private func notifyLowBackgroundTime() {
+    private func notifyLowBackgroundTime(monitorID: UUID) {
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.backgroundMonitorID == monitorID else { return }
             let allowed = await self.ensureNotificationPermission()
-            guard allowed else { return }
+            guard allowed, self.backgroundMonitorID == monitorID, self.isInBackground,
+                  let remaining = self.gracePeriodRemaining(), remaining < 60 else { return }
             let content = UNMutableNotificationContent()
             content.title = "Background time is running out"
             content.body = "Return to BitMatch to continue transfer."
@@ -299,13 +342,16 @@ final class IOSBackgroundTaskService: ObservableObject {
     }
     #endif
 
-    private func updateContinuedProcessing(_ progress: OperationProgress) {
+    static func continuedUnits(_ fraction: Double) -> Int64? {
+        guard fraction.isFinite, (0...1).contains(fraction) else { return nil }
+        // Leave the last unit for the terminal outcome.
+        return min(Int64(fraction * Double(continuedProgressUnits)), continuedProgressUnits - 1)
+    }
+
+    private func updateContinuedProcessing(_ progress: OperationProgress, units: Int64) {
         #if canImport(BackgroundTasks)
         guard #available(iOS 26.0, *), let task = continuedTaskBox as? BGContinuedProcessingTask else { return }
-        // Leave the last unit for the end of the copy: a full bar reads as done.
-        let units = Int64((progress.overallProgress * Double(Self.continuedProgressUnits)).rounded(.down))
-        task.progress.completedUnitCount = max(task.progress.completedUnitCount,
-                                               min(max(units, 0), Self.continuedProgressUnits - 1))
+        task.progress.completedUnitCount = max(task.progress.completedUnitCount, units)
         if progress.filesProcessed != lastContinuedFiles {
             lastContinuedFiles = progress.filesProcessed
             task.updateTitle(Self.continuedTaskTitle,
