@@ -9,7 +9,7 @@ final class ParaShootPipe: Sendable {
     static let relativePath = "/Library/Application Support/ParaShoot/erase_mountpoint"
 
     enum Failure: Error {
-        case unavailable, permission, invalidEndpoint, invalidMount, changed, write
+        case unavailable, permission, invalidEndpoint, invalidMount, changed, timeout, write
 
         var message: String {
             switch self {
@@ -18,6 +18,7 @@ final class ParaShootPipe: Sendable {
             case .invalidEndpoint: "Couldn’t verify ParaShoot. Review the card manually."
             case .invalidMount: "ParaShoot needs a whole, detected camera card with a supported name."
             case .changed: "Card or queue changed. Nothing sent to ParaShoot."
+            case .timeout: "ParaShoot check timed out. Nothing sent. Review the card on the Mac."
             case .write: "Couldn’t confirm delivery. Check ParaShoot on the Mac before trying manually."
             }
         }
@@ -25,6 +26,7 @@ final class ParaShootPipe: Sendable {
 
     private let descriptor: Int32
     private let line: Data
+    @MainActor private var attempted = false
 
     /// The sandbox redirects Foundation's application support directory.
     /// The account home and this single entitlement path name the external FIFO.
@@ -100,7 +102,13 @@ final class ParaShootPipe: Sendable {
 
     /// One atomic nonblocking write. A disappearing reader must not deliver
     /// SIGPIPE to the transfer process.
-    func send() throws {
+    @MainActor func send() throws {
+        guard !attempted else { throw Failure.write }
+        attempted = true
+        // An open reader can outlive a removed FIFO. Check the descriptor
+        // itself after the last drive check, without reopening any path.
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, Self.isOwnedPipe(info) else { throw Failure.invalidEndpoint }
         let written = line.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
         guard written == line.count else { throw Failure.write }
     }

@@ -12,6 +12,13 @@ struct ParaShootHandoff {
 
     let cards: () -> [Card]
     let prepare: Prepare
+    private let timeout: Duration
+
+    init(cards: @escaping () -> [Card], timeout: Duration = .seconds(5), prepare: @escaping Prepare) {
+        self.cards = cards
+        self.timeout = timeout
+        self.prepare = prepare
+    }
 
     static func live(volumes: MacVolumeAccessModel, worker: DriveAccessWorker) -> Self {
         Self(cards: { [weak volumes] in volumes?.detectedCameraCards ?? [] }) { source, root in
@@ -19,17 +26,8 @@ struct ParaShootHandoff {
             guard candidates.count == 1, let app = candidates.first, app.isFinishedLaunching,
                   !app.isTerminated, app.processIdentifier > 0 else { throw Failure.unavailable }
             let pid = app.processIdentifier
-            // Only the main actor can send. A stalled drive check may
-            // outlive this deadline but can never dispatch a late request.
-            let key = "paraShoot.\(UUID())"
-            let deadline = ContinuousClock.now + .seconds(5)
-            let timer = Task {
-                try await Task.sleep(until: deadline, clock: .continuous)
-                worker.cancel(jobKey: key)
-            }
-            defer { timer.cancel() }
             let pipe = try await worker.perform(
-                mountKey: DriveAccessWorker.mountKey(for: root), jobKey: key
+                mountKey: DriveAccessWorker.mountKey(for: root), jobKey: "paraShoot.\(UUID())"
             ) {
                 try ParaShootPipe.verifyReceiver(pid: pid)
                 let pipe = try ParaShootPipe(path: ParaShootPipe.endpoint(), mount: root.path)
@@ -38,7 +36,7 @@ struct ParaShootHandoff {
                 return pipe
             }
             return {
-                guard ContinuousClock.now < deadline, !app.isTerminated else { throw Failure.unavailable }
+                guard !app.isTerminated else { throw Failure.unavailable }
                 try pipe.send()
             }
         }
@@ -84,7 +82,7 @@ struct ParaShootHandoff {
             return Failure.invalidMount.message
         }
 
-        func stillEligible() -> Bool {
+        @MainActor func stillEligible() -> Bool {
             let records = coordinator.transferJournal.records
             guard !Task.isCancelled, coordinator.isCurrentParaShootAttempt(id),
                   card(at: root) == original,
@@ -98,12 +96,31 @@ struct ParaShootHandoff {
             return coordinator.hasLiveCardCheck(id)
         }
 
-        guard stillEligible() else { return Failure.changed.message }
+        guard stillEligible(), coordinator.claimParaShootAttempt(id) else { return Failure.changed.message }
+        let deadline = ContinuousClock.now + timeout
+        @MainActor func prepareDelivery() async throws -> Delivery {
+            try Task.checkCancellation()
+            let delivery = try await prepare(record.source, root)
+            guard stillEligible(), await coordinator.recheckCard(id) else { throw Failure.changed }
+            return delivery
+        }
+
         do {
-            let deliver = try await prepare(record.source, root)
-            guard stillEligible(), await coordinator.recheckCard(id), stillEligible() else {
-                return Failure.changed.message
+            // The receiver probe and final file check share one deadline.
+            // Cancelling a drive job releases its caller even if the kernel
+            // is still waiting on the disk. Only the parent can deliver.
+            let deliver = try await withThrowingTaskGroup(of: Delivery.self) { group in
+                defer { group.cancelAll() }
+                group.addTask { try await prepareDelivery() }
+                group.addTask {
+                    try await Task.sleep(until: deadline, clock: .continuous)
+                    throw Failure.timeout
+                }
+                guard let ready = try await group.next() else { throw Failure.changed }
+                return ready
             }
+            guard stillEligible() else { return Failure.changed.message }
+            guard ContinuousClock.now < deadline else { return Failure.timeout.message }
             try deliver()
             return "Request sent to ParaShoot. Review it on the Mac."
         } catch let failure as Failure {

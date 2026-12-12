@@ -1,6 +1,7 @@
 import BitMatchEngine
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import BitMatch
 
@@ -78,6 +79,34 @@ struct ParaShootTests {
         #expect(Data(received.prefix(count)) == Data("/Volumes/Demo\n".utf8))
     }
 
+    // Plant: trust the descriptor indefinitely. A reader may remain open
+    // even though its FIFO disappeared during the last card check.
+    @Test(arguments: [true, false])
+    func oneAttemptPerStillLinkedPipe(unlinkBeforeSend: Bool) throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let path = try folders.physicalDirectory(folders.root) + "/receiver"
+        try #require(mkfifo(path, 0o600) == 0)
+        let reader = open(path, O_RDONLY | O_NONBLOCK)
+        try #require(reader >= 0)
+        defer { close(reader) }
+        let pipe = try ParaShootPipe(path: path, mount: "/Volumes/Scratch")
+        if unlinkBeforeSend {
+            try #require(unlink(path) == 0)
+            try #require(mkfifo(path, 0o600) == 0)
+        } else {
+            try pipe.send()
+        }
+        #expect(throws: ParaShootPipe.Failure.self) { try pipe.send() }
+        var bytes = [UInt8](repeating: 0, count: 512)
+        let count = read(reader, &bytes, bytes.count)
+        if unlinkBeforeSend {
+            #expect(count <= 0)
+        } else {
+            #expect(Data(bytes.prefix(max(count, 0))) == Data("/Volumes/Scratch\n".utf8))
+        }
+    }
+
     @Test func losingTheReaderCannotTerminateBitMatch() throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
@@ -88,6 +117,13 @@ struct ParaShootTests {
         let pipe = try ParaShootPipe(path: path, mount: "/Volumes/Test")
         close(reader)
         #expect(throws: ParaShootPipe.Failure.self) { try pipe.send() }
+        // Even if a replacement reader arrives, there is no replay.
+        let replacement = open(path, O_RDONLY | O_NONBLOCK)
+        try #require(replacement >= 0)
+        defer { close(replacement) }
+        #expect(throws: ParaShootPipe.Failure.self) { try pipe.send() }
+        var byte: UInt8 = 0
+        #expect(read(replacement, &byte, 1) <= 0)
     }
 
     @Test func rejectsAnUnrelatedRunningProcessAndAnOrdinaryFolder() throws {
@@ -100,7 +136,7 @@ struct ParaShootTests {
 
     enum Scenario: CaseIterable {
         case verified, queued, disabled, quick, folder, replaced, preferenceChanged, noListener, wrongVolume, stillQueued
-        case newFile, changedBackup, laterReadFailure
+        case newFile, changedBackup, laterReadFailure, reentered, stalledPreparation, stalledCheck
     }
 
     @Test(arguments: Scenario.allCases)
@@ -118,13 +154,32 @@ struct ParaShootTests {
                   volumeUUID: scenario == .wrongVolume ? "Other" : volumeID)
         }
         var detected = card()
+        let release = DispatchSemaphore(value: 0)
+        let returned = Mutex(false)
+        defer { release.signal() }
         var preparations = 0
         var sent: [URL] = []
-        coordinator.paraShoot = ParaShootHandoff(cards: { [detected] }) { [weak coordinator] _, url in
+        let stalls = scenario == .stalledPreparation || scenario == .stalledCheck
+        coordinator.paraShoot = ParaShootHandoff(cards: { [detected] },
+            timeout: stalls ? .milliseconds(500) : .seconds(5)) { [weak coordinator] _, url in
             preparations += 1
             let record = try #require(coordinator?.transferJournal.records.first)
             #expect(record.state == .completed)
             if scenario == .noListener { throw ParaShootPipe.Failure.unavailable }
+            if scenario == .reentered, preparations == 1, let coordinator {
+                // A second callback arrives before the first preparation returns.
+                _ = await coordinator.paraShoot?.finish(record.id, original: detected, coordinator: coordinator)
+            }
+            if scenario == .stalledPreparation { try await Task.sleep(for: .seconds(8)) }
+            if scenario == .stalledCheck {
+                coordinator?.transferJournal.liveChecks[record.id] = LiveCardCheck { _, _ in
+                    // A blocked filesystem call ignores cancellation and reports
+                    // success after the caller has already moved on.
+                    _ = release.wait(timeout: .now() + 8)
+                    returned.withLock { $0 = true }
+                    return true
+                }
+            }
             if scenario == .stillQueued {
                 _ = try coordinator?.transferJournal.enqueue(
                     sourceURL: source, destinationURLs: [folders.secondary],
@@ -171,9 +226,15 @@ struct ParaShootTests {
         let record = try #require(coordinator.transferJournal.records.first { $0.endedAt != nil && $0.failureReason != ResultFailureReason.sourceReadFailed.rawValue })
         let verdict = TransferLibraryPresentation.safetyState(for: record, in: coordinator.transferJournal.records)
         #expect(verdict == (scenario == .quick ? .copiedNotVerified : .safeToErase))
-        #expect(sent == ([.verified, .queued].contains(scenario) ? [source] : []))
-        #expect(preparations == ([.verified, .queued, .replaced, .preferenceChanged, .noListener, .stillQueued,
-                                .newFile, .changedBackup, .laterReadFailure].contains(scenario) ? 1 : 0))
+        if scenario == .stalledCheck {
+            #expect(!returned.withLock { $0 })
+            release.signal()
+            #expect(await waitUntil { returned.withLock { $0 } })
+        }
+        if stalls { #expect(coordinator.paraShootNotices[record.id]?.contains("timed out") == true) }
+        #expect(sent == ([.verified, .queued, .reentered].contains(scenario) ? [source] : []))
+        let skipped: Set<Scenario> = [.disabled, .quick, .folder, .wrongVolume]
+        #expect(preparations == (skipped.contains(scenario) ? 0 : 1))
         let message = coordinator.paraShootNotices[record.id]
         if scenario == .quick || scenario == .disabled { #expect(message == nil) }
         else { #expect(message != nil) }

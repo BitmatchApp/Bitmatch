@@ -373,6 +373,17 @@ class SharedAppCoordinator: ObservableObject {
     let generalSettings: GeneralSettings
     #if os(macOS)
     var paraShoot: ParaShootHandoff?
+    private var claimedParaShootStartID: UUID?
+
+    /// Reserve this live attempt before suspending. A callback arriving
+    /// during the card check cannot open a second receiver connection.
+    func claimParaShootAttempt(_ id: UUID) -> Bool {
+        guard let activeStartID, claimedParaShootStartID != activeStartID,
+              isCurrentParaShootAttempt(id) else { return false }
+        claimedParaShootStartID = activeStartID
+        return true
+    }
+
     func isCurrentParaShootAttempt(_ id: UUID) -> Bool {
         activeStartID != nil && !startCancellationRequested && activeJournalRecordID == id
             && queueSessionRecordIDs.contains(id) && generalSettings.verifiedCardAction == .paraShoot
