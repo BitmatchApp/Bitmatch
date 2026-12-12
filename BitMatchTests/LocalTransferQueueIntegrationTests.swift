@@ -2586,6 +2586,27 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(starts.isEmpty)
     }
 
+    func testPreparedRetryOfMissingBackupReturnsNoAttemptAndKeepsTheError() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(), generateASCMHL: false)
+        try journal.fail(id: id, summary: "Backup disconnected")
+        try FileManager.default.removeItem(at: f.destination)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared
+            )),
+            transferJournal: journal, defaults: f.defaults
+        )
+        let attempt = await coordinator.retryTransferPrepared(id)
+        XCTAssertNil(attempt)
+        XCTAssertFalse(coordinator.queueMessage?.isEmpty ?? true)
+        XCTAssertEqual(journal.records.map(\.id), [id])
+        XCTAssertFalse(coordinator.queueIsRunning)
+    }
+
     /// An unexplained first failure is unknown territory: the retry's own
     /// backup verifies, but nothing may call the card safe to erase.
     func testRetryAfterUnexplainedFailureNeverCallsTheCardSafe() async throws {
@@ -2785,6 +2806,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             defaults: f.defaults
         )
         let model = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        // The model owns the observers that persist setup changes throughout this test.
+        defer { withExtendedLifetime(model) {} }
         coordinator.verificationMode = .paranoid
         coordinator.destinationURLs = [userBackup]
         XCTAssertEqual(f.defaults.stringArray(forKey: "lastUsedDestinations"), [userBackup.path])

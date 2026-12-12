@@ -981,7 +981,9 @@ struct TransferQueueSection: View {
         guard retryTask == nil else { return }
         retryTask = Task { @MainActor in
             defer { retryTask = nil }
-            await coordinator.retryTransferPrepared(id)
+            let retryID = await coordinator.retryTransferPrepared(id)
+            guard !Task.isCancelled else { return }
+            if retryID == nil { alertError = coordinator.queueMessage }
         }
     }
     private func removePausedCard(_ id: UUID) { perform { try coordinator.removePausedCardFromQueue(id) } }

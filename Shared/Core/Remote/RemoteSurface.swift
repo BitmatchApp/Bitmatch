@@ -57,7 +57,7 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     func pauseOperation(reason: PauseInfo.PauseReason) async
     func resumeOperation() async
     func cancelOperation(ifCurrentTargetID targetID: UUID, origin: TransferCancelOrigin) -> Bool
-    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool?) async
+    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool?) async -> UUID?
     func removeQueuedTransfer(_ id: UUID) throws
     #if os(macOS)
     /// Cards whose unmount is running. `ejectQueueSource` returns nil both on

@@ -450,8 +450,9 @@ struct TransferLibraryView: View {
         guard retryTask == nil else { return }
         retryTask = Task { @MainActor in
             defer { retryTask = nil }
-            await coordinator.retryTransferPrepared(id, generateASCMHL: generateASCMHL)
-            guard !Task.isCancelled else { return }
+            let retryID = await coordinator.retryTransferPrepared(id, generateASCMHL: generateASCMHL)
+            // Keep the error and Reconnect action on screen if admission failed.
+            guard !Task.isCancelled, retryID != nil else { return }
             onBack?()
         }
     }

@@ -20,7 +20,7 @@ struct RemoteCommandExecutorTests {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RemoteCommandExecutorTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let surface = FakeRemoteSurface()
+        let surface = FakeRemoteSurface(journal: LocalTransferJournal(fileURL: directory.appendingPathComponent("history.json")))
         let host = RemoteHostState(revisions: revisions)
         let admission = try RemoteAdmissionStore(fileURL: directory.appendingPathComponent("admissions.json"))
         let executor = RemoteCommandExecutor(surface: surface, host: host, admission: admission, safeToErase: safeToErase)
@@ -339,6 +339,35 @@ struct RemoteCommandExecutorTests {
             reportSettings: ReportPrefs(), generateASCMHL: false)
         let result = await h.executor.execute(command(.requestExport(recordID: id, format: "json")))
         #expect(result == .rejected(.hostRefused(wording: "The transfer is still in progress.")))
+    }
+
+    @Test func retryOnlyAcknowledgesTheAttemptAdmittedForThisRequest() async throws {
+        for admitted in [false, true] {
+            let h = try makeHarness()
+            defer { try? FileManager.default.removeItem(at: h.directory) }
+            let journal = h.surface.transferJournal
+            let original = try journal.enqueue(
+                sourceURL: try makeFolder("A001", in: h), destinationURLs: [try makeFolder("Backup", in: h)],
+                verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+                reportSettings: ReportPrefs(), generateASCMHL: false)
+            try journal.fail(id: original, summary: "Backup disconnected")
+            h.surface.onRetry = { id in
+                // Another operator can retry this same record while the host waits.
+                let attempt = try? journal.requeue(id: id)
+                return admitted ? attempt : nil
+            }
+            let request = command(.retry(recordID: original, queueRevision: 2))
+            let result = await h.executor.execute(request)
+            #expect(journal.records.filter { $0.retryOf == original }.count == 1)
+            if admitted {
+                #expect(result == done(request, h.host))
+            } else {
+                #expect(result == .rejected(.hostRefused(wording: "This request did not queue a retry. Check History on the Mac.")))
+            }
+            let replay = await h.executor.execute(request)
+            #expect(replay == result)
+            #expect(h.surface.calls == [.retry(original)])
+        }
     }
 
     @Test func aProjectRetryUsesTheSameReviewPolicyAsTheMac() async throws {

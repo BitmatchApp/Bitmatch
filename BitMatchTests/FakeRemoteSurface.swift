@@ -109,7 +109,11 @@ final class FakeRemoteSurface: RemoteSurface, ObservableObject {
         return true
     }
 
-    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool?) async { calls.append(.retry(id)) }
+    var onRetry: ((UUID) -> UUID?)?
+    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool?) async -> UUID? {
+        calls.append(.retry(id))
+        return onRetry?(id)
+    }
     func removeQueuedTransfer(_ id: UUID) throws { calls.append(.removeQueued(id)) }
 
     #if os(macOS)

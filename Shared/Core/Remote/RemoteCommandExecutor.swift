@@ -184,10 +184,9 @@ final class RemoteCommandExecutor {
             guard TransferLibraryPresentation.actions(for: record).retry else {
                 return refused(record.projectID == nil ? "This transfer cannot be retried." : "Review this card in its project on the Mac.")
             }
-            let attemptsBefore = retryAttempts(of: recordID)
-            await surface.retryTransferPrepared(recordID, generateASCMHL: nil)
-            guard retryAttempts(of: recordID) > attemptsBefore else {
-                return refused(surface.queueMessage ?? "no retry attempt was queued")
+            guard let retryID = await surface.retryTransferPrepared(recordID, generateASCMHL: nil),
+                  surface.transferJournal.records.contains(where: { $0.id == retryID && $0.retryOf == recordID }) else {
+                return refused(surface.queueMessage ?? "This request did not queue a retry. Check History on the Mac.")
             }
             return done(request)
 
@@ -366,10 +365,6 @@ final class RemoteCommandExecutor {
 
     private static func jobKey(_ request: RequestID, _ kind: String) -> String {
         "remote.\(request.rawValue.uuidString).\(kind)"
-    }
-
-    private func retryAttempts(of recordID: UUID) -> Int {
-        surface.transferJournal.records.filter { $0.retryOf == recordID }.count
     }
 
     private func eject(cardID: String, media: MediaIncarnation, recordID: UUID,

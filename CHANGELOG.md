@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- If Retry fails, History stays open and Queue shows the error. Remote confirms the specific retry it requested, even when another operator retries the same transfer.
+
 - Reconnect now shows how many folders still need access before Retry. A delayed folder selection can no longer put a running transfer back in the queue or undo a newer edit.
 
 - Fixed a light mode issue on iPhone and iPad that made toggle labels, help text and the Import and Export buttons disappear in Settings.

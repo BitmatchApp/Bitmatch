@@ -2285,14 +2285,17 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     private var pendingRetryIDs = Set<UUID>()
-    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool? = nil) async {
-        guard pendingRetryIDs.insert(id).inserted else { return }
+    /// Only an admitted retry has a new attempt ID. A refusal, cancellation
+    /// or project setup must leave the caller on the current screen.
+    @discardableResult
+    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool? = nil) async -> UUID? {
+        guard pendingRetryIDs.insert(id).inserted else { return nil }
         defer { pendingRetryIDs.remove(id) }
         // Project retry prepares an in-memory card setup, then Start performs
         // its ordinary worker preflight. It does not enqueue a new attempt yet.
         if let record = transferJournal.records.first(where: { $0.id == id }), record.projectID != nil {
             retryTransfer(id, generateASCMHL: generateASCMHL)
-            return
+            return nil
         }
         do {
             let retryID = try await transferJournal.requeue(id: id, generateASCMHL: generateASCMHL,
@@ -2308,10 +2311,12 @@ class SharedAppCoordinator: ObservableObject {
             queueMessage = nil
             persistQueueSession()
             startQueue()
+            return retryID
         } catch is CancellationError {
             // Nothing was admitted; a later durable save reports its actual
             // outcome through LocalTransferJournal's mutation wrapper.
         } catch { queueMessage = error.localizedDescription }
+        return nil
     }
 
     private func processNextQueuedTransfer() async {
