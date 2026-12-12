@@ -324,6 +324,11 @@ struct SettingsSheetView: View {
                     LocalCrashEvidenceSettingView(settings: generalSettings)
                 }
 
+                Section("Privacy and support") {
+                    Link("Privacy policy", destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/PRIVACY.md")!)
+                    Link("BitMatch guide", destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!)
+                }
+
                 Section(GeneralSettingsPresentation.notificationsSection) {
                     Toggle(GeneralSettingsPresentation.notifyAttention, isOn: $generalSettings.notifyWhenCardNeedsAttention)
                     Toggle(GeneralSettingsPresentation.notifyFinish, isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
