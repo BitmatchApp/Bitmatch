@@ -4,7 +4,9 @@ December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting 
 
 ## Handoff
 
-**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,043 passes, 207 skips and zero failures. The Mac run covers `37ffa261`. The last mobile app changes were in `582174ff`. The engine is unchanged since `22226a65`. The unsigned Mac, iOS device and iOS simulator Release builds passed with the latest app sources. No distribution build was uploaded.
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,043 passes, 207 skips and zero failures. The last Mac, mobile and engine changes covered by those full runs were `37ffa261`, `582174ff` and `22226a65`, respectively. The unsigned Mac, iOS device and iOS simulator Release builds passed at that point. **Those totals predate the [final saved-checksum changes](#checking-a-backup-again).** Run the full local checks again before distribution. No distribution build was uploaded.
+
+**Final code at `04b48467`.** The last focused checks passed 133 engine tests, 79 Mac tests and 54 offline script tests. These overlap earlier runs. The changed Swift files passed targeted iOS checks. No linked mobile build or full suite was repeated after the final fix. The last changes keep a recovered clip in subsequent checks, refuse stale reports or files and refresh the saved checksums when the operator picks the same folder again.
 
 The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
 
@@ -218,20 +220,53 @@ Five isolated script tests exposed eight failed checks and an unreadable options
 
 At `8977b1e2` all 19 release entry tests passed with a fake home, fake credentials, stubbed tools and scratch products. Each run uses a private folder. The script checks the commit and requested build before export. Dry runs check the local package, including missing, unreadable, multiple and mismatched products. The updated checker accepted the unsigned device app and refused the simulator. The paired check also passed with `--unsigned`. No Apple signing or upload command ran against a real account. A real signed IPA and the signed Mac entitlements remain open.
 
+### Mac packaging and update feed
+
+At `17d55f21` I forced failures during signing, notarization, DMG creation and Gatekeeper assessment. The original script lost the earlier archive, symbols and exports in all four cases. A successful rebuild also discarded the prior files. The revised script stages each attempt separately and verifies the image and checksum before moving the products. Six focused packaging tests passed. They include forcing each of the eight file moves to fail independently and checking that the previous set returns. Power loss during replacement may still require manual recovery from the run folder and its `previous` directory. The archive, ZIP, image and checksum can be at different stages of replacement after a hard stop.
+
+At `8db8f33d` the feed script compares the published GitHub DMG to that completed local build before signing the private download. The original accepted a missing checksum, the wrong filename, changed local bytes, a missing download, different same-size bytes and an incorrect signed length. All 13 focused feed checks passed after the change, including a local rebuild after the initial snapshot. These tests used disposable fixtures and simulated Apple, GitHub, Git and Sparkle commands. No feed, release or signing account changed.
+
+### Physical test isolation
+
+At `e0778d46` the physical runner now checks the Mac and mobile plans before contacting hardware. Seven original failures covered an unexpected dependency, another test bundle, an extra UI target, destination artifacts, the normal Mac app, a non-isolated embedded test and simulator metadata in a device folder. All 14 guard tests passed. The [offline check](physical-remote-2026-12-11.md#reproduction) passed on saved native Mac and iOS development products. They predate the revision markers, so their common source revision remains unconfirmed. I also checked the new build script with a disposable Git revision and stubbed Xcode. Both markers matched. This did not rebuild or reinstall either app.
+
+The final targeted offline run passed all 54 release, appcast and cart-runner tests with system Python.
+
+### Checking a backup again
+
+At `b5e889e8` the engine checks for a change in the JSON report set, the bytes of the reports and the presence and contents of their checksum files before and after reading the media. It also checks that the files just read still have the same identity, size and change times at the last check. This adds reads of the evidence and metadata. It does not hash all the media twice or monitor it after returning a verdict.
+
+The old code returned intact in 15 disposable cases. I changed, removed or added a JSON report or companion checksum file before Check or after the media read, and separately overwrote, replaced or removed a clip after its digest was calculated. The first fix caught all 15 changes but gave a generic error on both manifest removals. Refreshing the retained URL metadata fixed that. All 71 focused tests in the saved checksum, classic MHL and ASC chain suites passed. They include a new report superseding a previously selected inventory, a fresh discovery after a companion appeared and a stable content change that still reports the affected clip.
+
+### Recovered clips in a later check
+
+A two-clip JSON reproduction exposed a second false match. When the first copy failed readback but a retry verified, the old report added the first failure to the final status. Check treated the recovered clip as an unrecorded extra. I changed only its contents and Check still called the backup intact. The original three focused tests failed 18 expectations, including cases with conflicting retry or readback evidence.
+
+The JSON now records the first copy’s marking and retry outcome separately from the final status. A later Check must include a verified retry. An older status that combines verification with a failed-copy note lacks a reliable final outcome. Check asks for another comparison instead of declaring the smaller set intact. The original reports remain unchanged. For a fresh selection after any change, choose the same folder again in [Check](../GUIDE.md#check-existing-backups).
+
+At `d2649a78` all 133 focused Swift Testing tests in 12 engine suites passed. This run includes the stale-report checks, a real retry with a one-time injected corruption in a temporary file, later detection of a changed recovered file, unresolved failure evidence, the manifest and CSV checks, Finder metadata, completion, classic MHL and ASC chains. It overlaps the earlier 71 tests. The engine build still reports existing test warnings and a warning about the native build-system option.
+
+At `04b48467` Xcode recorded 79 passes, no skips and no failures across the five selected Mac suites (17 XCTest and 62 Swift Testing). The result bundle lists `choosingTheSameFolderRefreshesChangedChecksums()` as passed. That test updates a scratch JSON report after discovery, requires the first check to stop without a verdict and chooses the same URL again. The new check matches the clip and leaves it unchanged. The other cases cover compare flows, measured bytes, report examples and status presentation.
+
+I also type-checked the three changed engine files and the shared coordinator with Xcode’s Swift frontend using the project’s arm64 iOS simulator source lists. That coordinator check used the existing Debug engine module. For the arm64 device SDK I then generated a temporary module from all 66 current engine sources, skipping non-inlinable function bodies without type declarations, and type-checked the coordinator against it. My first direct frontend invocation lacked the Xcode macro plug-ins. Using the Swift driver and its plug-in paths fixed the invocation. Neither step signed or installed an app. Repeat the linked mobile builds, iPhone and iPad suites and physical drive check on the final branch.
+
 ### Reproduction
 
 Run the longer suites separately on a Mac with Xcode. The package tests use disposable disk images. The script tests use stub commands and scratch folders. Substitute your own disposable, unpaired simulator names and installed OS version. Choose a Python with descriptor-relative filesystem support. Recomputing xxh64 also requires the xxhash module.
 
 ```sh
+arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --jobs 1 --no-parallel --disable-xctest --filter 'SavedChecksumCheckTests|ClassicMHLCheckTests|ASCMHLChainValidationTests|TransferCompletionVerdictTests|FanOutTests/recopy|IssueNinetyFiveTests|IssueNinetyThreeTests|FinderMetadataJournalTests'
 arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --jobs 1 --no-parallel --disable-xctest
 arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --jobs 1 --no-parallel --disable-swift-testing
 ./test.sh mac-test
+xcodebuild -project BitMatch.xcodeproj -scheme BitMatch -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -jobs 1 CODE_SIGNING_ALLOWED=NO test -only-testing:BitMatchTests/ComparePresentationTests -only-testing:BitMatchTests/SharedCompareFlowTests -only-testing:BitMatchTests/ReportEvidenceBytesTests -only-testing:BitMatchTests/EvidenceGoldenTests -only-testing:BitMatchTests/ResultStatusPresentationTests
 IOS_SIMULATOR_DESTINATION='platform=iOS Simulator,name=BitMatch iPad,OS=27.0' ./test.sh ipad-test
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot --change-start-plan
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot-timeout --change-start-plan
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot --drop-start-reply
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot-timeout --drop-start-reply
 python3 -B -m unittest discover -s Scripts -p 'test_*.py'
+/usr/bin/python3 -B -m unittest Scripts.test_release_entrypoints Scripts.test_appcast_minimum Scripts.test_physical_cart_guard Scripts.test_remote_cart_guard
 ```
 
 Use a private build folder for these compile-only checks. No connected devices or Apple credentials are needed.
