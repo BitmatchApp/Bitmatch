@@ -238,14 +238,26 @@ public struct ResultRow: Identifiable, Sendable {
         return !failureMarkers.contains { lowercased.contains($0) }
     }
 
+    /// A failed first readback can coexist with verification only when
+    /// the retry is explicitly recorded as having recovered.
+    static func hasUnresolvedCopyFailure(marking: String?, retry: String?, reason: String?,
+                                         detail: String?, priorChecksum: String?) -> Bool {
+        reason != nil || detail != nil || priorChecksum != nil
+            || ((marking != nil || retry != nil) && retry != "recovered")
+    }
+
+    var hasUnresolvedCopyFailure: Bool {
+        Self.hasUnresolvedCopyFailure(marking: failedOutputMarking, retry: recopyOutcome,
+            reason: failureReason, detail: failureDetail, priorChecksum: recordedChecksumBeforeFailure)
+    }
+
     /// A verification label in a saved transfer is only a claim. The
     /// selected file must carry its readback evidence and no unresolved
     /// failure. A successful re-copy can retain the original marking.
     /// Compare has its own semantics and may lack a transfer checksum.
     public var hasVerifiedCopyEvidence: Bool {
         guard isVerifiedStatus, !path.isEmpty, size >= 0,
-              failureReason == nil, recordedChecksumBeforeFailure == nil,
-              recopyOutcome == nil || recopyOutcome == "recovered",
+              !hasUnresolvedCopyFailure,
               let checksum, !checksum.isEmpty else { return false }
         return !checksum.contains(where: \.isWhitespace)
     }

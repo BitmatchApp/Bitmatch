@@ -543,6 +543,16 @@ public struct EnhancedJSONReport<Project: Codable & Sendable>: Codable, Sendable
     }
 }
 
+private extension ResultRow {
+    /// Keep the final status machine-readable. Appending "failed" to a
+    /// successful retry hid the verified clip from the saved-checksum reader.
+    var reportStatus: String {
+        if isSuccessStatus && hasUnresolvedCopyFailure { return ResultOutcome.failed.statusText }
+        if recopyOutcome == "recovered" && hasVerifiedCopyEvidence { return status }
+        return markingNote.map { status + " · " + $0 } ?? status
+    }
+}
+
 // MARK: - JSON Report Item Structure
 public struct JSONReportItem: Codable, Sendable {
     public let path: String
@@ -554,20 +564,24 @@ public struct JSONReportItem: Codable, Sendable {
     public let clipIntegrity: ClipIntegrityFinding?
     public let failureReason: String?
     public let failureDetail: String?
+    public let failedOutputMarking: String?
+    public let recopyOutcome: String?
     /// A failed row's earlier readback checksum (see `ResultRow`); never on a success.
     public let recordedChecksumBeforeFailure: String?
 
     public init(from row: ResultRow) {
         self.path = row.path
         self.target = row.destinationPath ?? row.destination
-        self.status = row.status.isEmpty ? "Unknown" : (row.markingNote.map { row.status + " · " + $0 } ?? row.status)
+        self.status = row.status.isEmpty ? "Unknown" : row.reportStatus
+        self.failedOutputMarking = row.failedOutputMarking
+        self.recopyOutcome = row.recopyOutcome
         self.fileExtension = URL(fileURLWithPath: row.path).pathExtension.uppercased()
         self.checksum = row.checksum
         self.byteCount = row.size
         self.clipIntegrity = row.clipIntegrity
-        self.failureReason = row.isSuccessStatus ? nil : row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.rawValue
-        self.failureDetail = row.isSuccessStatus ? nil : row.failureDetail
-        self.recordedChecksumBeforeFailure = row.isSuccessStatus ? nil : row.recordedChecksumBeforeFailure
+        self.failureReason = row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.rawValue
+        self.failureDetail = row.failureDetail
+        self.recordedChecksumBeforeFailure = row.recordedChecksumBeforeFailure
     }
 }
 
@@ -1118,7 +1132,7 @@ public enum EvidenceWriter: Sendable {
         dateFormatter.formatOptions = [.withInternetDateTime]
         
         for result in results {
-            let status = result.markingNote.map { result.status + " · " + $0 } ?? result.status
+            let status = result.reportStatus
             let path = result.path
             let target = result.destinationPath ?? result.destination ?? "—"
             let job = project?.job ?? ""
@@ -1126,9 +1140,15 @@ public enum EvidenceWriter: Sendable {
             let camera = project?.camera ?? ""
             let card = project?.card ?? ""
             let packagePath = project?.packagePath ?? ""
-            let verified = result.isVerifiedStatus && result.checksum?.isEmpty == false && prefs?.verificationMode != .quick
-            let reason = result.isSuccessStatus ? nil : result.failureReason.flatMap(ResultFailureReason.init(rawValue:))
-            let details = verified ? "Verified" : (result.failureDetail.map { result.status + " · " + $0 } ?? reason.map { result.status + " · " + $0.rowNote } ?? result.status)
+            let details: String
+            if result.hasVerifiedCopyEvidence && prefs?.verificationMode != .quick {
+                details = result.recopyOutcome == "recovered"
+                    ? "Verified after one re-copy" + (result.markingNote.map { " · " + $0 } ?? "")
+                    : "Verified"
+            } else {
+                let reason = result.failureDetail ?? result.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.rowNote
+                details = reason.map { status + " · " + $0 } ?? status
+            }
             
             // Per-file times are not measured; the column stays for existing
             // spreadsheets but is empty rather than interpolated (Promise 3).
@@ -1163,8 +1183,13 @@ public enum EvidenceWriter: Sendable {
         csvContent += csvRow(["Finished", dateFormatter.string(from: started.addingTimeInterval(duration))])
         // Verified and copied-but-unverified are counted apart (Promise 2):
         // a Quick copy is not a match.
-        csvContent += csvRow(["Verified", String(results.filter { $0.isVerifiedStatus }.count)])
-        csvContent += csvRow(["Copied, not verified", String(results.filter { isMatchStatus($0.status) && !$0.isVerifiedStatus }.count)])
+        let verified = results.filter { row in
+            if prefs?.verificationMode == nil { return row.isVerifiedStatus && !row.hasUnresolvedCopyFailure }
+            return prefs?.verificationMode != .quick && row.hasVerifiedCopyEvidence
+        }.count
+        let copied = results.filter { $0.isSuccessStatus && !$0.hasUnresolvedCopyFailure }.count
+        csvContent += csvRow(["Verified", String(verified)])
+        csvContent += csvRow(["Copied, not verified", String(copied - verified)])
         csvContent += csvRow(["Issues", String(results.filter { isReportIssue($0, skipsProven: skipsProven) }.count)])
         if let scope {
             csvContent += csvRow(["Selected Mode", scope.selectedMode.rawValue])
@@ -1457,7 +1482,7 @@ public enum EvidenceWriter: Sendable {
         var content = "# BitMatch Checksum Manifest\n# Algorithm: \(algorithm.rawValue)\n# Format: CHECKSUM  FILENAME\n\n"
         for row in results where row.isSuccessStatus {
             try Task.checkCancellation()
-            guard let checksum = row.checksum, !checksum.isEmpty else {
+            guard !row.hasUnresolvedCopyFailure, let checksum = row.checksum, !checksum.isEmpty else {
                 throw ReportExportError.missingChecksum(row.path)
             }
             let path = row.destinationPath ?? row.path
@@ -1497,15 +1522,11 @@ public enum EvidenceWriter: Sendable {
     }
     
     private static func isReportIssue(_ row: ResultRow, skipsProven: Bool) -> Bool {
-        !isMatchStatus(row.status)
+        (!row.isSuccessStatus || row.hasUnresolvedCopyFailure)
             && ResultOutcome(statusText: row.status) != .excludedAppleDouble
             && !(row.isSkippedFinderMetadata && skipsProven)
     }
 
-    private static func isMatchStatus(_ status: String) -> Bool {
-        ResultRow.isSuccessStatus(status)
-    }
-    
     private static func normalizedStatus(_ status: String) -> String {
         status.isEmpty ? "Unknown" : status
     }

@@ -129,6 +129,89 @@ struct SavedChecksumCheckTests {
         #expect(changed.changedPaths == ["clip.mov"])
     }
 
+    /// A failed first readback can leave a marked copy next to a successful
+    /// retry. Its note must not silently remove that clip from a later Check.
+    @Test func aRecoveredFileIsStillCheckedAlongsideUninterruptedFiles() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("first.mov", text: "original", under: root)
+        let retry = try writeFile("retry.mov", text: "original", under: root)
+        let digest = sha256("original")
+        let report = try writeReport(root: root, target: first, checksum: digest, date: date(2026, 2, 1))
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any])
+        var items = try #require(object["results"] as? [[String: Any]])
+        let recovered = ResultRow(path: "/card/retry.mov", status: ResultOutcome.verified.statusText, size: 8,
+                                  checksum: digest, destination: "Backup", destinationPath: retry.path,
+                                  failedOutputMarking: "marked", recopyOutcome: "recovered")
+        let bytes = try JSONEncoder().encode(JSONReportItem(from: recovered))
+        let item = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(item["status"] as? String == ResultOutcome.verified.statusText)
+        #expect(item["failedOutputMarking"] as? String == "marked")
+        #expect(item["recopyOutcome"] as? String == "recovered")
+        items.append(item)
+        object["results"] = items
+        try JSONSerialization.data(withJSONObject: object).write(to: report)
+        let intact = try await run(root)
+        #expect(intact.matchingPaths == ["first.mov", "retry.mov"])
+        try Data("tampered".utf8).write(to: retry)
+        let changed = try await run(root)
+        #expect(!changed.isIntact)
+        #expect(changed.changedPaths == ["retry.mov"])
+        #expect(changed.matchingPaths == ["first.mov"])
+        #expect(changed.newPaths.isEmpty)
+    }
+
+    @Test(arguments: ["legacy-note", "still-failed", "missing-retry", "read-failure", "prior-digest"])
+    func ambiguousRetryCannotReduceTheRecordedSelection(change: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("first.mov", text: "original", under: root)
+        let retry = try writeFile("retry.mov", text: "tampered", under: root)
+        let report = try writeReport(root: root, target: first, checksum: sha256("original"), date: date(2026, 2, 1))
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any])
+        var items = try #require(object["results"] as? [[String: Any]])
+        var other = items[0]
+        other["target"] = retry.path
+        switch change {
+        case "legacy-note": other["status"] = "✅ Verified · failed file renamed with .bitmatch-failed suffix"
+        case "still-failed": other["recopyOutcome"] = "stillFailed"
+        case "missing-retry": other["failedOutputMarking"] = "marked"
+        case "read-failure": other["failureDetail"] = "source could not be read"
+        default: other["recordedChecksumBeforeFailure"] = sha256("old")
+        }
+        items.append(other)
+        object["results"] = items
+        try JSONSerialization.data(withJSONObject: object).write(to: report)
+        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+            _ = try await makeChecker().discover(under: root)
+        }
+    }
+
+    @Test func reportedRetryAndUnresolvedMarkingStayDistinct() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func row(retry: String?) -> ResultRow {
+            ResultRow(path: "/card/clip.mov", status: ResultOutcome.verified.statusText, size: 8,
+                      checksum: sha256("original"), destination: "Backup", destinationPath: "/backup/clip.mov",
+                      failedOutputMarking: "marked", recopyOutcome: retry)
+        }
+        let recovered = row(retry: "recovered")
+        let unresolved = row(retry: nil)
+        let csv = try EvidenceWriter.makeEnhancedCSV(results: [recovered, unresolved], started: Date(),
+            duration: 1, filesPerSecond: 2, project: nil, prefs: ReportPrefs(verificationMode: .standard))
+        #expect(csv.contains("Verified after one re-copy"))
+        #expect(csv.contains("Verified,1\n"))
+        #expect(csv.contains("Issues,1\n"))
+        #expect(JSONReportItem(from: unresolved).status == ResultOutcome.failed.statusText)
+        let manifest = root.appendingPathComponent("checksums.txt")
+        #expect(throws: ReportExportError.self) {
+            try EvidenceWriter.writeRecordedChecksumManifest(results: [unresolved], algorithm: .sha256, to: manifest)
+        }
+        #expect(!FileManager.default.fileExists(atPath: manifest.path))
+        try EvidenceWriter.writeRecordedChecksumManifest(results: [recovered], algorithm: .sha256, to: manifest)
+        #expect(try String(contentsOf: manifest, encoding: .utf8).contains(sha256("original")))
+    }
+
     @Test func unprovenWithdrawnReportIsDisclosed() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

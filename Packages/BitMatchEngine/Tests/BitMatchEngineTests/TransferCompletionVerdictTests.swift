@@ -47,17 +47,22 @@ struct TransferCompletionVerdictTests {
 
     @Test func unresolvedFailuresOutweighAChecksumAndASuccessLabel() {
         let verified = row(fileA, at: shuttleA)
-        func candidate(recopy: String? = nil, failure: String? = nil, prior: String? = nil) -> ResultRow {
+        func candidate(recopy: String? = nil, failure: String? = nil, prior: String? = nil,
+                       detail: String? = nil, marking: String? = nil) -> ResultRow {
             ResultRow(path: verified.path, status: verified.status, size: verified.size, checksum: verified.checksum,
-                      destination: verified.destination, destinationPath: verified.destinationPath, recopyOutcome: recopy,
-                      failureReason: failure, recordedChecksumBeforeFailure: prior)
+                      destination: verified.destination, destinationPath: verified.destinationPath,
+                      failedOutputMarking: marking, recopyOutcome: recopy, failureReason: failure,
+                      failureDetail: detail, recordedChecksumBeforeFailure: prior)
         }
         for damaged in [candidate(recopy: "stillFailed"), candidate(failure: "sourceReadFailed"),
-                        candidate(failure: "unsupportedSourceEntry"), candidate(prior: "earlier")] {
+                        candidate(failure: "unsupportedSourceEntry"), candidate(prior: "earlier"),
+                        candidate(detail: "could not read"), candidate(marking: "marked"),
+                        candidate(recopy: "recovered", detail: "could not read")] {
             #expect(!damaged.hasVerifiedCopyEvidence)
             #expect(!verdict([damaged], destinations: [shuttleA]).success)
         }
         #expect(verdict([candidate(recopy: "recovered")], destinations: [shuttleA]).success)
+        #expect(verdict([candidate(recopy: "recovered", marking: "marked")], destinations: [shuttleA]).success)
     }
 
     private func verdict(

@@ -409,6 +409,25 @@ public struct SavedChecksumCheck: Sendable {
             let target: String?
             let status: String
             let checksum: String?
+            let failedOutputMarking: String?
+            let recopyOutcome: String?
+            let failureReason: String?
+            let failureDetail: String?
+            let recordedChecksumBeforeFailure: String?
+
+            func validateRetry() throws {
+                // Older JSON combined the success label and the failed-copy
+                // note without saving the retry outcome. Never drop the row
+                // and declare the remaining subset intact.
+                if status.hasPrefix(ResultOutcome.verified.statusText + " · failed file ") {
+                    throw CheckError.unreadableEvidence
+                }
+                if ResultRow.isVerifiedStatus(status),
+                   ResultRow.hasUnresolvedCopyFailure(marking: failedOutputMarking, retry: recopyOutcome,
+                       reason: failureReason, detail: failureDetail, priorChecksum: recordedChecksumBeforeFailure) {
+                    throw CheckError.unreadableEvidence
+                }
+            }
         }
     }
 
@@ -431,6 +450,10 @@ public struct SavedChecksumCheck: Sendable {
         guard payload.mode == nil || payload.mode == "copy-and-verify" else { return [] }
         let algorithm = reportAlgorithm(payload.verification?.algorithm)
         let record = Record(url: url, date: payload.timestamp, kind: .bitMatchReport)
+        for item in payload.results {
+            try Task.checkCancellation()
+            try item.validateRetry()
+        }
         let hasVerifiedFile = payload.results.contains { ResultRow.isVerifiedStatus($0.status) }
         let manifest = try readAdjacentManifest(for: url, root: root, hasVerifiedFile: hasVerifiedFile, evidence: &evidence)
         var paths = Set<String>()
