@@ -1085,6 +1085,8 @@ private func settle() async {
     @Test func aReRegisteredCardWithANewURLBumpsTheSelectionRevision() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.surface.objectWillChange.send()
+        h.surface.sourceURL = h.card.appendingPathComponent("DCIM", isDirectory: true)
         try await h.connect()
         let snapshot = try #require(h.view.snapshot)
         let seen = snapshot.revisions.selection
@@ -1097,6 +1099,7 @@ private func settle() async {
         #expect(await eventually { h.view.snapshot?.revisions.selection == seen + 1 })
         #expect(h.view.snapshot?.selectedCardID == "card-1")
         #expect(h.view.snapshot?.cards == snapshot.cards)
+        #expect(h.view.snapshot?.controls?.selectedSourceName == snapshot.controls?.selectedSourceName)
         let request = RequestID()
         try await send(.selectSource(cardID: "card-1", selectionRevision: seen), request: request,
                        session: h.session, client: h.client, on: h.clientEnd)
@@ -1148,6 +1151,76 @@ private func settle() async {
         #expect(h.host.revisions.selection == seen + 1)
         #expect(outcomes(h.clientEnd)[request] == .rejected(.staleRevision(current: h.host.revisions)))
         #expect(h.surface.calls.isEmpty)
+    }
+
+    enum StartChange: CaseIterable {
+        case quick, report, mhl, finderFiles, paraShoot, queuedEject, queuedParaShoot, extraCard
+    }
+
+    // Plant: let verification or the post-verification action bump only
+    // settings. The old Start reaches the surface with the Mac's new choice.
+    @Test(arguments: StartChange.allCases)
+    func aStartInFlightCannotUseAnUnseenTransferPlan(_ change: StartChange) async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.hostCore.attach(h.hostEnd, session: h.session, authenticatedClient: h.client)
+        let seen = h.host.revisions
+        let body: RemoteCommandBody
+        switch change {
+        case .queuedEject, .queuedParaShoot: body = .startQueue(queueRevision: seen.queue)
+        case .finderFiles, .report: body = .enqueue(selectionRevision: seen.selection)
+        default: body = .start(selectionRevision: seen.selection)
+        }
+        let request = RequestID()
+        let command = RemoteCommand(client: h.client, request: request, session: h.session, body: body)
+        let envelope = try JSONEncoder().encode(RemoteEnvelope(message: .command(command)))
+        h.hostCore.receive(encoded: envelope, session: h.session)
+        // Stay in this turn so the earlier request races the pending update.
+        h.surface.objectWillChange.send()
+        switch change {
+        case .quick: h.surface.verificationMode = .quick
+        case .report: h.surface.reportSettings.makeReport.toggle()
+        case .mhl: h.surface.generateASCMHL.toggle()
+        case .finderFiles: h.surface.generalSettings.skipFinderViewFiles.toggle()
+        case .paraShoot, .queuedParaShoot: h.surface.generalSettings.verifiedCardAction = .paraShoot
+        case .queuedEject: h.surface.generalSettings.verifiedCardAction = .eject
+        case .extraCard:
+            let id = try h.surface.transferJournal.enqueue(sourceURL: h.card, destinationURLs: [h.raid],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            h.surface.queueSessionRecordIDs = [id]
+        }
+        #expect(await eventually { outcomes(h.clientEnd)[request] != nil })
+        #expect(outcomes(h.clientEnd)[request] == .rejected(.staleRevision(current: h.host.revisions)))
+        #expect(h.surface.calls.isEmpty)
+    }
+
+    // Plant: diff only the visible queue rows. A destination edit can
+    // keep the same row ID, title, verification mode and backup count.
+    @Test(arguments: [true, false])
+    func editingAWaitingBackupInvalidatesBothStartButtons(_ queue: Bool) async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let journal = h.surface.transferJournal
+        let id = try journal.enqueue(sourceURL: h.card, destinationURLs: [h.raid],
+            verificationMode: .quick, cameraSettings: .init(), reportSettings: .init())
+        h.surface.queueSessionRecordIDs = [id]
+        try await h.connect()
+        let snapshot = try #require(h.view.snapshot)
+        let label = try #require(snapshot.queue.first?.stateLabel)
+        #expect(label.contains("Quick"))
+        #expect(label.contains("sizes only"))
+        #expect(label.contains("1 backup"))
+        let seen = snapshot.revisions
+        let request = RequestID()
+        let body: RemoteCommandBody = queue ? .startQueue(queueRevision: seen.queue) : .start(selectionRevision: seen.selection)
+        try journal.replaceQueued(id: id, sourceURL: h.card, destinationURLs: [h.shuttle],
+            verificationMode: .quick, cameraSettings: .init(), reportSettings: .init(), generateASCMHL: true)
+        try await send(body, request: request, session: h.session, client: h.client, on: h.clientEnd)
+        #expect(await eventually { outcomes(h.clientEnd)[request] != nil })
+        #expect(outcomes(h.clientEnd)[request] == .rejected(.staleRevision(current: h.host.revisions)))
+        #expect(h.surface.calls.isEmpty)
+        #expect(h.view.snapshot?.revisions.selection == seen.selection + 1)
+        #expect(h.view.snapshot?.revisions.queue == seen.queue + 1)
     }
 
     @Test func doneCarriesPostEffectRevisions() async throws {

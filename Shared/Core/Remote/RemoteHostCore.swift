@@ -54,9 +54,21 @@ final class RemoteHostCore {
     /// a change made offline still moves the revisions and a command from
     /// before a disconnect is stale after it.
     private var published: RemoteSnapshot
-    /// `host.registrationGeneration` when `published` was built.
     private var publishedSelectionGeneration: Int?
     private var publishedGeneration: Int
+    /// A saved backup edit can keep the same title and record ID. Compare
+    /// journal revisions on the Mac without sending resource URLs or tokens.
+    private var publishedWaitingRevisions: [UUID: UInt64]
+
+    private static func waitingRevisions(_ surface: any RemoteSurface) -> [UUID: UInt64] {
+        let ids = surface.queueSessionRecordIDs
+        guard !ids.isEmpty else { return [:] }
+        var revisions: [UUID: UInt64] = [:]
+        for record in surface.transferJournal.records where record.state == .queued && ids.contains(record.id) {
+            revisions[record.id] = record.revision ?? 0
+        }
+        return revisions
+    }
     private var changes: AnyCancellable?
     private var flushScheduled = false
     private var heartbeat: RemoteScheduledAction?
@@ -80,6 +92,7 @@ final class RemoteHostCore {
             .snapshot(now: now())
         publishedSelectionGeneration = surface.projectStation?.remoteSelectionGeneration
         publishedGeneration = host.registrationGeneration
+        publishedWaitingRevisions = Self.waitingRevisions(surface)
         // A card or backup registered in `host` changes the snapshot as a
         // surface change does. Both are main-actor isolated, so their
         // `objectWillChange` is sent on the main actor; this traps if that
@@ -294,9 +307,13 @@ final class RemoteHostCore {
         let builder = builder(for: published.session)
         let now = now()
         let generation = host.registrationGeneration
-        guard let update = builder.patch(from: published, registrationsChanged: generation != publishedGeneration ||
-            publishedSelectionGeneration != surface.projectStation?.remoteSelectionGeneration,
+        let waiting = Self.waitingRevisions(surface)
+        let changed = generation != publishedGeneration ||
+            publishedSelectionGeneration != surface.projectStation?.remoteSelectionGeneration
+        guard let update = builder.patch(from: published, registrationsChanged: changed,
+                                         waitingPlansChanged: waiting != publishedWaitingRevisions,
                                          now: now) else { return }
+        publishedWaitingRevisions = waiting
         self.published = builder.snapshot(now: now)
         publishedSelectionGeneration = surface.projectStation?.remoteSelectionGeneration
         publishedGeneration = generation

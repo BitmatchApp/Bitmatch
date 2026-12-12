@@ -26,19 +26,22 @@ struct RemoteSnapshotBuilder {
 
     /// Nil when nothing a client sees has changed. Otherwise each changed
     /// field is set, the revision of each resource that changed is bumped
-    /// (selection: cards, backups, selection and readiness; queue: rows;
-    /// operation: the operation IDs, so a phase change never stales a queue
-    /// command; settings: settings and verification mode), `state` is
+    /// including the plans behind both Start buttons. An operation phase
+    /// change alone must not invalidate a queue command. The state revision is
     /// bumped, and the new revisions are stored in `RemoteHostState`.
     /// `registrationsChanged` (a card or backup ID re-registered since
     /// `previous`) bumps selection even when no field differs: the ID may
     /// name another folder now, so a command from before must be stale.
-    func patch(from previous: RemoteSnapshot, registrationsChanged: Bool = false, now: Date) -> RemoteStateUpdate? {
+    func patch(from previous: RemoteSnapshot, registrationsChanged: Bool = false,
+               waitingPlansChanged: Bool = false, now: Date) -> RemoteStateUpdate? {
         // Built at the previous revisions so an unchanged claim compares equal.
         let current = make(revisions: previous.revisions, now: now)
         var patch = RemoteSnapshotPatch(host: current.host, session: current.session,
                                         takenAt: now, revisions: previous.revisions)
-        var selection = registrationsChanged, queue = false, operation = false, settings = false, other = false
+        // Start also runs the waiting cards. Both Start commands must
+        // agree with the last plan the requesting controller could see.
+        var selection = registrationsChanged || waitingPlansChanged
+        var queue = waitingPlansChanged, operation = false, settings = false, other = false
 
         if current.cards != previous.cards { patch.cards = current.cards; selection = true }
         if current.backups != previous.backups { patch.backups = current.backups; selection = true }
@@ -63,14 +66,21 @@ struct RemoteSnapshotBuilder {
             if current.controls?.project != previous.controls?.project { selection = true }
             if current.controls?.cameraLabel != previous.controls?.cameraLabel ||
                 current.controls?.appleDoubleEnabled != previous.controls?.appleDoubleEnabled ||
-                current.controls?.appleDoubleSummary != previous.controls?.appleDoubleSummary { selection = true; settings = true }
+                current.controls?.appleDoubleSummary != previous.controls?.appleDoubleSummary ||
+                current.controls?.appleDoublePaths != previous.controls?.appleDoublePaths { selection = true; settings = true }
             if current.controls?.paused != previous.controls?.paused { operation = true }
             if current.controls?.selectedSourceName != previous.controls?.selectedSourceName { selection = true }
             if current.controls?.pausedCard != previous.controls?.pausedCard ||
                 current.controls?.runningQueue != previous.controls?.runningQueue ||
                 current.controls?.message != previous.controls?.message { queue = true }
         }
-        if current.queue != previous.queue { patch.queue = current.queue; queue = true }
+        if current.queue != previous.queue {
+            patch.queue = current.queue
+            queue = true
+            if current.queue.filter({ $0.stateRaw == "queued" }) != previous.queue.filter({ $0.stateRaw == "queued" }) {
+                selection = true
+            }
+        }
 
         if current.operationID != previous.operationID {
             patch.operationID = .set(current.operationID); operation = true
@@ -79,9 +89,28 @@ struct RemoteSnapshotBuilder {
             patch.cancellationTargetID = .set(current.cancellationTargetID); operation = true
         }
 
-        if current.settings != previous.settings { patch.settings = current.settings; settings = true }
+        if current.settings != previous.settings {
+            let old = previous.settings, new = current.settings
+            patch.settings = new
+            settings = true
+            // Start and Enqueue carry the selection revision. Refuse an
+            // earlier tap if the Mac changed what the transfer will prove.
+            if old.generateASCMHL != new.generateASCMHL || old.reportSettingsJSON != new.reportSettingsJSON ||
+                old.skipFinderViewFiles != new.skipFinderViewFiles {
+                selection = true
+            }
+            // Queued transfers keep their saved settings but consult the
+            // Mac's current verification schedule and verified-card action.
+            if old.verifyWhileCopying != new.verifyWhileCopying || old.autoEjectWhenSafe != new.autoEjectWhenSafe ||
+                old.paraShootEnabled != new.paraShootEnabled {
+                selection = true
+                queue = true
+            }
+        }
         if current.verificationMode != previous.verificationMode {
-            patch.verificationMode = current.verificationMode; settings = true
+            patch.verificationMode = current.verificationMode
+            selection = true
+            settings = true
         }
 
         if current.hostName != previous.hostName { patch.hostName = current.hostName; other = true }
@@ -117,13 +146,13 @@ struct RemoteSnapshotBuilder {
 
     private func make(revisions: ResourceRevisions, now: Date) -> RemoteSnapshot {
         let cards = host.cards.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
-        let backups = host.backups.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+        let registered = host.backups.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
         // Selection display uses the registered lexical path. Avoid resolving a slow mount on the UI thread.
         let selectedCardID = surface.sourceURL.flatMap { source in
             cards.first { host.url(forCard: $0.id).map { source.standardizedFileURL.pathComponents.starts(with: $0.standardizedFileURL.pathComponents) } ?? false }?.id
         }
         let selectedBackupIDs = surface.destinationURLs.compactMap { destination in
-            backups.first { host.url(forBackup: $0.id).map { Self.same($0, destination) } ?? false }?.id
+            registered.first { host.url(forBackup: $0.id).map { Self.same($0, destination) } ?? false }?.id
         }
         let readiness = surface.transferReadiness
         let assessment = OperationReadinessAssessment(readiness, hasDestinations: !surface.destinationURLs.isEmpty)
@@ -131,7 +160,7 @@ struct RemoteSnapshotBuilder {
             host: host.id, hostName: hostName, session: session, takenAt: now,
             revisions: revisions, mode: surface.currentMode.rawValue,
             verificationMode: surface.verificationMode,
-            cards: cards, backups: backups,
+            cards: cards, backups: backupLabels(registered, selected: selectedBackupIDs),
             selectedCardID: selectedCardID, selectedBackupIDs: selectedBackupIDs,
             readinessWording: surface.projectStation?.outputFolderPreview.map { assessment.statusMessage + " · New backup folder " + $0 } ?? assessment.statusMessage,
             readinessStatus: String(describing: readiness.status),
@@ -144,7 +173,8 @@ struct RemoteSnapshotBuilder {
             unmanagedDestinationCount: surface.destinationURLs.count - selectedBackupIDs.count)
         snapshot.controls = RemoteTransferControlsState(paused: surface.stateService.currentState.isPaused,
             runningQueue: surface.queueIsRunning, pausedCard: surface.queuePausedRecordID,
-            message: surface.queueMessage ?? surface.projectStation?.activeOutputFolderMessage, selectedSourceName: surface.sourceURL?.lastPathComponent)
+            message: surface.queueMessage ?? surface.projectStation?.activeOutputFolderMessage,
+            selectedSourceName: selectedSourceName(cardID: selectedCardID))
         if let coordinator = surface.projectStation {
             snapshot.controls?.project = coordinator.remoteProjectState
             snapshot.controls?.appleDoubleEnabled = coordinator.appleDoubleSelection.enabled
@@ -155,6 +185,39 @@ struct RemoteSnapshotBuilder {
             snapshot.controls?.cameraLabel = coordinator.cameraLabels.settings.label
         }
         return snapshot
+    }
+
+    /// The mobile view hides a selected name that matches the card.
+    /// Preserve the distinction even for a folder called A001 on card A001.
+    private func selectedSourceName(cardID: String?) -> String? {
+        guard let source = surface.sourceURL else { return nil }
+        guard let cardID, let root = host.url(forCard: cardID) else { return source.lastPathComponent }
+        if Self.same(source, root) { return host.cards[cardID]?.name }
+        return source.lastPathComponent + " (folder only)"
+    }
+
+    private func volume(_ item: RemoteBackupSummary) -> String? {
+        guard let url = host.url(forBackup: item.id) else { return nil }
+        return DestinationVolumeLabel.mountedVolumeName(for: url)
+    }
+
+    /// Show a drive label only when needed to distinguish registered
+    /// backups. Never read a volume here or send private parent directories.
+    private func backupLabels(_ backups: [RemoteBackupSummary], selected: [String]) -> [RemoteBackupSummary] {
+        let groups = Dictionary(grouping: backups, by: \.name)
+        return backups.map { backup in
+            guard let group = groups[backup.name], group.count > 1 else { return backup }
+            let label: String
+            if let drive = volume(backup), !group.contains(where: { $0.id != backup.id && volume($0) == drive }) {
+                label = backup.name + " · " + drive
+            } else if let index = selected.firstIndex(of: backup.id) {
+                label = backup.name + " · Backup \(index + 1)"
+            } else {
+                return backup
+            }
+            return RemoteBackupSummary(id: backup.id, name: label, freeBytes: backup.freeBytes,
+                                       policyVerdict: backup.policyVerdict)
+        }
     }
 
     /// The queue session's records in the Mac's run order
@@ -183,8 +246,14 @@ struct RemoteSnapshotBuilder {
     static func row(_ record: LocalTransferRecord, history: [LocalTransferRecord]) -> RemoteQueueRow {
         // The queue can outlive a live claim or its connection lease.
         let verified = TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase
+        var label = verified ? "Verified at transfer" : TransferLibraryPresentation.stateLabel(for: record, in: history).title
+        if record.state == .queued {
+            let mode = record.verificationMode == .quick ? "Quick (sizes only)" : record.verificationMode.rawValue
+            let count = record.destinations.count
+            label += " · " + mode + " · " + (count == 1 ? "1 backup" : "\(count) backups")
+        }
         var row = RemoteQueueRow(recordID: record.id, title: record.title,
-            stateLabel: verified ? "Verified at transfer" : TransferLibraryPresentation.stateLabel(for: record, in: history).title,
+            stateLabel: label,
             summary: historicalSummary(record, verified: verified), stateRaw: record.state.rawValue)
         let actions = TransferLibraryPresentation.actions(for: record)
         row.canRetry = actions.retry

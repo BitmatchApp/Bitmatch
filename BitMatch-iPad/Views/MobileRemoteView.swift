@@ -92,6 +92,7 @@ private struct RemoteTransferControls: View {
     @State private var editingLabel = false
     @State private var label = ""
     @State private var showHistory = false
+    @State private var reviewChangedStart = false
     @State private var confirmCancel = false
     @State private var cancelID: UUID?
 
@@ -174,9 +175,19 @@ private struct RemoteTransferControls: View {
                         })) {
                             ForEach(VerificationMode.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        if snapshot.verificationMode == .quick {
+                            Label("Quick checks file sizes only. Keep the source.", systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                        }
+                        let waitingCards = snapshot.queue.filter { $0.stateRaw == "queued" }.count
+                        if waitingCards > 0, snapshot.controls?.project?.enabled != true {
+                            Text(waitingCards == 1 ? "Starting this copy also starts the waiting card." :
+                                    "Starting this copy also starts the \(waitingCards) waiting cards.")
+                                .font(.footnote)
+                        }
                         Button("Start copy on Mac") { run(starting: true) { await remote.startSetupTransfersPrepared() } }
                             .disabled(remote.startBlocked || snapshot.readinessStatus != "ready" || (snapshot.controls?.project?.enabled == true && snapshot.controls?.project?.prepared != true))
-                        if snapshot.queue.contains(where: { $0.stateRaw == "queued" }) {
+                        if waitingCards > 0 {
                             Button("Start queue") { run(starting: true) { await remote.startQueue() } }
                                 .disabled(remote.startBlocked)
                         }
@@ -272,6 +283,11 @@ private struct RemoteTransferControls: View {
             if let name { lastConnectedName = name }
         }
         .disabled(waiting)
+        .alert("The Mac declined Start", isPresented: $reviewChangedStart) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The setup changed. Review the waiting cards, backups and verification settings before starting again.")
+        }
         .alert("Camera label", isPresented: $editingLabel) {
             TextField("Label", text: $label)
             Button("Save") {
@@ -365,7 +381,11 @@ private struct RemoteTransferControls: View {
             case .rejected(let cause):
                 switch cause {
                 case .hostRefused(let text), .unsupported(let text), .notSafeToErase(let text): feedback = text
-                case .staleRevision, .mediaChanged: feedback = "The selection changed on the Mac. Review it and try again."
+                case .staleRevision, .mediaChanged:
+                    // The general feedback row is below the queue, often off
+                    // screen on a phone. A refused Start needs a visible answer.
+                    if starting { reviewChangedStart = true }
+                    else { feedback = "The selection changed on the Mac. Review it and try again." }
                 case .unauthorized, .contentMismatch: feedback = "The Mac refused this command."
                 }
             }

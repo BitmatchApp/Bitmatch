@@ -125,6 +125,68 @@ import BitMatchEngine
         #expect(builder.snapshot(now: now).selectedCardID == "card-1")
     }
 
+    // Plant: use a source's last path component alone for the selected
+    // folder. A001/A001 then looks like a whole-card choice on the controller.
+    @Test func aSameNamedSubfolderIsDistinguishedFromTheCardRoot() throws {
+        let (surface, _, builder) = arranged()
+        let root = builder.snapshot(now: now)
+        #expect(root.controls?.selectedSourceName == "A001")
+        surface.sourceURL = cardURL.appendingPathComponent("A001", isDirectory: true)
+        let folder = builder.snapshot(now: now)
+        #expect(folder.selectedCardID == "card-1")
+        #expect(folder.controls?.selectedSourceName == "A001 (folder only)")
+        let update = try #require(builder.patch(from: root, now: now))
+        #expect(update.snapshotPatch.revisions.selection == root.revisions.selection + 1)
+    }
+
+    // Plant: present both selected folders by their leaf name alone.
+    @Test func duplicateFolderNamesShowTheVolumeWithoutThePrivatePath() throws {
+        let (surface, host, builder) = arranged()
+        let urls = [raidURL, shuttleURL].map {
+            $0.deletingLastPathComponent().appendingPathComponent("PrivateClient/Shoot", isDirectory: true)
+        }
+        for (index, url) in urls.enumerated() {
+            let backup = RemoteBackupSummary(id: "backup-\(index + 1)", name: "Shoot", freeBytes: nil, policyVerdict: "ok")
+            host.registerBackup(backup, url: url)
+        }
+        surface.destinationURLs = urls.reversed()
+        let snapshot = builder.snapshot(now: now)
+        #expect(snapshot.backups.map(\.name) == ["Shoot · RAID", "Shoot · Shuttle"])
+        #expect(snapshot.selectedBackupIDs == ["backup-2", "backup-1"])
+        #expect(host.backups.values.allSatisfy { $0.name == "Shoot" })
+        let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        #expect(!json.contains("PrivateClient"))
+        #expect(!json.contains("Volumes"))
+        #expect(builder.patch(from: snapshot, now: now) == nil)
+    }
+
+    @Test func duplicateLocalFoldersUseMacBackupOrderWithoutDirectoryNames() throws {
+        let (surface, host, builder) = arranged()
+        let urls = ["LeftPrivate", "RightPrivate"].map {
+            URL(fileURLWithPath: "/Users/Example/\($0)/Shoot", isDirectory: true)
+        }
+        for (index, url) in urls.enumerated() {
+            let backup = RemoteBackupSummary(id: "backup-\(index + 1)", name: "Shoot", freeBytes: 10, policyVerdict: "ok")
+            host.registerBackup(backup, url: url)
+        }
+        surface.destinationURLs = urls.reversed()
+        let snapshot = builder.snapshot(now: now)
+        #expect(snapshot.backups.map(\.name) == ["Shoot · Backup 2", "Shoot · Backup 1"])
+        #expect(snapshot.backups.allSatisfy { $0.freeBytes == 10 && $0.policyVerdict == "ok" })
+        #expect(!String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).contains("Private"))
+    }
+
+    @Test func changingTheVerifiedCardActionRefreshesBothStartsAndSettings() throws {
+        let (surface, _, builder) = arranged()
+        let first = builder.snapshot(now: now)
+        surface.generalSettings.autoEjectWhenSafe.toggle()
+        let patch = try #require(builder.patch(from: first, now: now)).snapshotPatch
+        #expect(patch.settings?.autoEjectWhenSafe == surface.generalSettings.autoEjectWhenSafe)
+        #expect(patch.revisions == ResourceRevisions(selection: 4, queue: 3, operation: 1, settings: 5, state: 10))
+        #expect(patch.queue == nil)
+        #expect(patch.selectedCardID == .unchanged)
+    }
+
     @Test func anUnchangedSurfaceProducesNoPatch() {
         let (_, host, builder) = arranged()
         let first = builder.snapshot(now: now)
@@ -135,10 +197,10 @@ import BitMatchEngine
         #expect(host.revisions == first.revisions)
     }
 
-    @Test func changingOnlySettingsBumpsSettingsAndStateRevisions() throws {
+    @Test func aNewCardPreferenceOnlyBumpsSettingsAndStateRevisions() throws {
         let (surface, host, builder) = arranged()
         let first = builder.snapshot(now: now)
-        surface.generalSettings.autoEjectWhenSafe.toggle()
+        surface.generalSettings.queueNewCardsAutomatically.toggle()
 
         let update = try #require(builder.patch(from: first, now: now.addingTimeInterval(5)))
 
@@ -147,7 +209,7 @@ import BitMatchEngine
         #expect(update.newRevision == 10)
         #expect(update.snapshotPatch.revisions == expected)
         #expect(host.revisions == expected)
-        #expect(update.snapshotPatch.settings?.autoEjectWhenSafe == surface.generalSettings.autoEjectWhenSafe)
+        #expect(update.snapshotPatch.settings?.queueNewCardsAutomatically == surface.generalSettings.queueNewCardsAutomatically)
         #expect(update.snapshotPatch.cards == nil)
         #expect(update.snapshotPatch.selectedBackupIDs == nil)
         #expect(update.snapshotPatch.queue == nil)
