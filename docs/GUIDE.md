@@ -10,6 +10,10 @@ Notifications say when a card is safe to erase, when something needs you, and wh
 
 A verified transfer stays in History. If a waiting or running transfer still needs the same volume as a source or backup, the Mac holds off on ejection and ParaShoot. Remote hides the live card verdict and Eject button until the volume is free. Check the latest result before removing the card.
 
+**Verified at transfer** describes the files BitMatch checked at the time of the copy. If a later attempt encounters a read error, hiding its row cannot make the card safe again. If a file changes or a backup becomes unavailable, keep the card and run a fresh verified transfer. Reopening a saved queue after relaunch preserves the original results in History. It cannot authorize ejection.
+
+BitMatch checks the file list and the identities of the source and verified backup files when you reselect the source, reconnect Remote, or request a verified eject or handoff. These checks can detect many changes without reading all the footage again. They cannot detect every kind of silent storage damage. If you suspect corruption, check the contents again before you reuse the card.
+
 On Mac, the menu bar shows a running transfer's stage and destination status. Close the main window if you need it out of the way; the transfer keeps going. **Open BitMatch** in the menu brings that same window back. Quitting still asks before stopping active work. The idle menu shows the most recent transfer, but open the app to review its full result.
 
 Expand a running transfer to see how much each backup has written and read back. Its live rates measure active file I/O, so use them to spot which part of the work is taking time; they aren't a drive-health test or the final verification result.

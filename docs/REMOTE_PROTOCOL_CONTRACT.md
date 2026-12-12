@@ -18,6 +18,8 @@ Updates carry the host/session identity and revision. Coalesce progress updates 
 
 The Mac withdraws the current card claim while any queued or running transfer uses that volume, including a backup destination outside the displayed session. A volume ID or mount path can block an action. A matching path alone can never establish identity. At tap time the controller requires a fresh safe claim for that record and mount. The Mac checks again after resolving the saved source bookmark.
 
+The newest ended attempt for this mount must itself be in the visible session. A tie or a hidden newer attempt withholds the claim. A verified historical row is labeled **Verified at transfer**. A positive live claim also requires the original in-memory file identities. A later read attempt or write to that card retires them. Reconnecting asks the Mac to check the original selections and files again before restoring the positive claim. These checks grant no new authority to an old queue or a reinserted card.
+
 Host sleep, quit, disconnection, network changes, and client suspension mark information stale without changing Mac work. Networks that block Bonjour or peer traffic need a clear connection error; direct USB networking is not promised without public-API evidence.
 
 After TLS connects, a paired client allows ten seconds for the first usable snapshot. The client checks freshness while Remote is active, including when a sheet covers the controls. More than ten seconds without current state or a matching heartbeat, or a clock moving behind the last update, ends the link. A progress sample or an old patch cannot restore a verdict. The mobile client retries after three seconds and requires a fresh snapshot.
@@ -27,6 +29,8 @@ A stalled command write also has a ten-second deadline. Disconnecting releases t
 ### When Start has no answer
 
 Start copy and Start queue share one outstanding request on each controller. A second tap cannot create a new request while the previous one is waiting or unconfirmed. A definite failure before transmission allows another attempt. A lost reply, pending answer or uncertain delivery keeps both Start actions paused while leaving transfer progress and history available.
+
+The Mac admits one new Start at a time across paired controllers. A different request arriving during preparation or while the transfer is running receives a refusal. A retry of the original request still gets its stored answer or pending status.
 
 The Mac remembers the latest Start request for each authenticated client while the station runs. After sending a fresh snapshot, the Mac can send that client the existing journal answer for its request ID and content hash. If Start finishes during reconnection, the answer follows it to the replacement link. Old-session commands can only read an existing answer. They never enter the executor. The controller ignores receipts for other requests. Acceptance means the Mac accepted Start. Only the transfer result can establish verification.
 
