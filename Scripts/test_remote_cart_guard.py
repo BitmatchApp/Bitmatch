@@ -53,6 +53,27 @@ class SimulatorCartTests(unittest.TestCase):
                 build.assert_not_called()
                 launch.assert_not_called()
 
+    def test_start_plan_change_and_lost_reply_are_separate_walkthroughs(self):
+        args = ["cart", "--destination", "platform=iOS Simulator,name=Cart", "--change-start-plan"]
+        process = Mock(returncode=0)
+        process.poll.return_value = process.wait.return_value = 0
+        with patch.object(sys, "argv", args), patch("subprocess.run"), \
+                patch("subprocess.Popen", return_value=process) as launch, \
+                patch("subprocess.check_output", return_value=passed), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cart["main"]()
+        self.assertEqual(launch.call_count, 2)
+        for call in launch.call_args_list:
+            env = call.kwargs["env"]
+            self.assertEqual(env["TEST_RUNNER_BITMATCH_REMOTE_UI_CHANGE_PLAN"], "1")
+            self.assertEqual(env["TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY"], "0")
+        with patch.object(sys, "argv", args + ["--drop-start-reply"]), \
+                patch("subprocess.run") as build, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as stopped:
+                cart["main"]()
+            self.assertEqual(stopped.exception.code, 2)
+            build.assert_not_called()
+
     def test_both_mobile_phases_use_the_simulator_sdk(self):
         for destination in ("platform=iOS Simulator,name=BitMatch iPad,OS=27.0",
                             "platform=iOS Simulator,id=SIMULATOR-ID"):

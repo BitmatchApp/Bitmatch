@@ -95,21 +95,39 @@ final class BitMatch_iPadUITests: XCTestCase {
         if systemAllow.waitForExistence(timeout: 3) { systemAllow.tap() }
         else if appAllow.exists { appAllow.tap() }
         let start = app.buttons["Start copy on Mac"]
-        XCTAssertTrue(start.waitForExistence(timeout: 20), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " · "))
+        // A two-target warning can push Start beyond the lazy iPhone
+        // form. Use live station identity to check connection instead.
         let status = app.descendants(matching: .any)["remoteConnectionStatus"].firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.label, "Connected to Cart walkthrough")
+        let connected = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label == %@", "remoteConnectionStatus", "Connected to Cart walkthrough")
+        ).firstMatch
+        XCTAssertTrue(connected.waitForExistence(timeout: 20))
         let lostReply = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_DROP_START_REPLY"] == "1"
         // The loss fixture needs its first command to be Start.
         if !lostReply { checkLiveConnection(app) }
         app.buttons["Close"].tap()
         app.buttons["Remote"].tap()
-        XCTAssertTrue(start.waitForExistence(timeout: 15),
+        XCTAssertTrue(connected.waitForExistence(timeout: 15),
                       "Reopen should reconnect without a new invitation. Status: " + (status.exists ? status.label : "absent"))
         XCTAssertEqual(status.label, "Connected to Cart walkthrough")
         let folderPreview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "New backup folder card-02")).firstMatch
         XCTAssertTrue(folderPreview.waitForExistence(timeout: 12))
+        for number in 1...2 {
+            let choice = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shoot · Backup \(number)")).firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            XCTAssertTrue(choice.isSelected)
+        }
+        for _ in 0..<3 where !start.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(start.isHittable)
         start.tap()
+        if ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_CHANGE_PLAN"] == "1" {
+            let declined = app.alerts["The Mac declined Start"]
+            XCTAssertTrue(declined.waitForExistence(timeout: 12))
+            declined.buttons["OK"].tap()
+            XCTAssertTrue(declined.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(start.isEnabled)
+            start.tap()
+        }
         let reconnecting = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier == %@ AND label == %@", "remoteConnectionStatus", "Reconnecting to Cart walkthrough…")
         ).firstMatch
@@ -123,6 +141,7 @@ final class BitMatch_iPadUITests: XCTestCase {
         #endif
         let warning = app.staticTexts["remoteStartUnconfirmed"]
         if lostReply {
+            for _ in 0..<3 where !warning.exists { app.swipeUp(velocity: .slow) }
             XCTAssertTrue(warning.waitForExistence(timeout: 10))
             // The review rows push Start below the iPhone's lazy form viewport.
             for _ in 0..<4 where !start.exists { app.swipeUp(velocity: .slow) }

@@ -25,6 +25,30 @@ private final class LostStartReplyLink: RemoteLink {
     }
 }
 
+/// Change an actual station preference between receipt and admission.
+/// Forward the original authenticated command and require a real refusal.
+private final class ChangedPlanLink: RemoteLink {
+    private let link: NetworkRemoteLink
+    let incoming: AsyncStream<RemoteEnvelope>
+
+    init(_ connection: NWConnection, beforeStart: @escaping @MainActor @Sendable () -> Void) {
+        let transport = NetworkRemoteLink(connection)
+        let (stream, output) = AsyncStream<RemoteEnvelope>.makeStream(bufferingPolicy: .bufferingOldest(32))
+        link = transport
+        incoming = stream
+        Task { @MainActor in
+            defer { output.finish(); transport.close() }
+            for await envelope in transport.incoming {
+                if case .command(let command) = envelope.message, case .start = command.body { beforeStart() }
+                guard case .enqueued = output.yield(envelope) else { return }
+            }
+        }
+    }
+
+    func send(_ envelope: RemoteEnvelope) async throws { try await link.send(envelope) }
+    func close() { link.close() }
+}
+
 @MainActor
 final class RemoteNetworkTests: XCTestCase {
     func testMacHostDeclaresTheAdvertisedServiceAndLocalNetworkPrompt() throws {
@@ -126,9 +150,18 @@ final class RemoteNetworkTests: XCTestCase {
         let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
         var savedPairs: [RemotePair] = []
         let loseReply = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_DROP_START_REPLY"] == "1"
+        let changePlan = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_CHANGE_PLAN"] == "1"
+        var startCount = 0
         var lossyLink: LostStartReplyLink?
         let station = MacRemoteStation(coordinator: coordinator, volumes: volumes,
             loadPairs: { savedPairs }, savePairs: { savedPairs = $0 }, makeLink: { socket in
+                if changePlan {
+                    return ChangedPlanLink(socket) {
+                        startCount += 1
+                        if startCount == 1 { coordinator.generateASCMHL = false }
+                        XCTAssertTrue(journal.records.isEmpty)
+                    }
+                }
                 guard loseReply, lossyLink?.didDrop != true else { return NetworkRemoteLink(socket) }
                 let link = LostStartReplyLink(socket)
                 lossyLink = link
@@ -136,14 +169,21 @@ final class RemoteNetworkTests: XCTestCase {
             })
         station.enable(alias: "Cart walkthrough")
         defer { station.disable() }
-        let previousFolder = folders.primary.appendingPathComponent(folders.source.lastPathComponent)
+        // Both backup folders have the same name. Only the second has
+        // an earlier card, so the shared suffix must account for both.
+        let targets = try [folders.primary, folders.secondary].map { parent in
+            let folder = parent.appendingPathComponent("Shoot", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            return folder.resolvingSymlinksInPath()
+        }
+        let previousFolder = targets[1].appendingPathComponent(folders.source.lastPathComponent)
         try FileManager.default.createDirectory(at: previousFolder, withIntermediateDirectories: false)
         let original = previousFolder.appendingPathComponent("A.ARW")
         try Data("first card".utf8).write(to: original)
         let source = try folders.physicalCardRoot()
         coordinator.sourceURL = source
-        coordinator.destinationURLs = [folders.primary]
-        coordinator.generateASCMHL = false
+        coordinator.destinationURLs = targets
+        coordinator.generateASCMHL = changePlan
         // Use an in-memory receiver only. Never connect a UI
         // walkthrough to ParaShoot or any mounted test or camera volume.
         let simulate = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_PARASHOOT"] == "1"
@@ -172,6 +212,13 @@ final class RemoteNetworkTests: XCTestCase {
         XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: journal.records), .safeToErase)
         XCTAssertEqual(record.outputReservation?.components, [source.lastPathComponent + "-02"])
         XCTAssertEqual(try Data(contentsOf: original), Data("first card".utf8))
+        XCTAssertEqual(record.results.count, 2)
+        XCTAssertFalse(record.generateASCMHL)
+        if changePlan { XCTAssertEqual(startCount, 2) }
+        for backup in targets {
+            let clip = backup.appendingPathComponent(source.lastPathComponent + "-02/A.ARW")
+            XCTAssertEqual(try Data(contentsOf: clip), Data("card".utf8))
+        }
         if loseReply { try await waitFor { lossyLink?.didDrop == true } }
         // Keep the station offline long enough for the controller to render the loss.
         station.disable()

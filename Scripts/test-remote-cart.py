@@ -54,8 +54,11 @@ def main():
     parser.add_argument("--destination", required=True, type=simulator_destination,
                         help="An iOS Simulator destination with no paired Mac in BitMatch")
     parser.add_argument("--jobs", type=int, help="Limit concurrent Xcode build tasks on a shared Mac")
-    parser.add_argument("--drop-start-reply", action="store_true",
-                        help="Lose the Mac's first Start reply and check the controller's review step")
+    start = parser.add_mutually_exclusive_group()
+    start.add_argument("--drop-start-reply", action="store_true",
+                       help="Lose the Mac's first Start reply and check the controller's review step")
+    start.add_argument("--change-start-plan", action="store_true",
+                       help="Change the Mac setup while Start is in flight and require a fresh tap")
     parser.add_argument("--parashoot", action="store_true",
                         help="Check a single simulated ParaShoot request after the Mac verifies the card")
     args = parser.parse_args()
@@ -82,7 +85,9 @@ def main():
     # only in this private directory. No code is passed on the command line.
     with tempfile.TemporaryDirectory(prefix="bitmatch-cart-") as directory:
         invitation = Path(directory) / "invitation"
-        env = dict(os.environ, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION_FILE=str(invitation),
+        clean = {key: value for key, value in os.environ.items() if not key.startswith("TEST_RUNNER_BITMATCH_")}
+        env = dict(clean, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION_FILE=str(invitation),
+                   TEST_RUNNER_BITMATCH_REMOTE_UI_CHANGE_PLAN="1" if args.change_start_plan else "0",
                    TEST_RUNNER_BITMATCH_REMOTE_UI_PARASHOOT="1" if args.parashoot else "0",
                    TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY="1" if args.drop_start_reply else "0")
         results = {side: Path(directory) / (side + ".xcresult") for side in ("Mac", "Simulator")}

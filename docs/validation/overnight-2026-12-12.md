@@ -4,7 +4,7 @@ December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting 
 
 ## Handoff
 
-**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,015 passes, 207 skips and zero failures. These are test executions across several revisions. The final preview change has separate, focused checks. No distribution build was uploaded.
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,021 passes, 207 skips and zero failures. These are test executions across several revisions. The latest app suites cover `d812654e`. The unsigned Release builds below predate that Remote update. No distribution build was uploaded.
 
 The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
 
@@ -74,8 +74,11 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 | iPhone 14 simulator, iOS 27.0, revised app | 4 / 26 | 104 / 6 | 0 |
 | iPad simulator, iOS 27.0, route fallback | 4 / 26 | 105 / 6 | 0 |
 | iPhone 14 simulator, iOS 27.0, route fallback | 4 / 26 | 105 / 6 | 0 |
+| Mac, arm64, Remote setup changes | 370 / 40 | 1,448 / 3 | 0 |
+| iPad Pro 11-inch simulator, iOS 27.0, Remote setup changes | 4 / 26 | 105 / 6 | 0 |
+| iPhone 14 simulator, iOS 27.0, Remote setup changes | 4 / 26 | 105 / 6 | 0 |
 
-The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. The final run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
+The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. That run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
 
 Each simulator ran 140 tests of the revised app, including the installed app’s discovery and camera declarations. The iPhone reused the iPad simulator products via `test-without-building`. Both Xcode result summaries confirmed 108 passes, 32 skipped and zero failures. The additional Mac tests injected a denied network, a temporary wait and repeated discovery failures, including revocation and cancellation. This measures the state transitions without changing either device’s system permissions.
 
@@ -92,6 +95,24 @@ The controller network log showed that the second discovery advertised a wired i
 The repeat used the same iPad simulator and a fresh invitation. A one-run test step removed the failed walkthrough’s own temporary pairing via **Forget this Mac**. That step was removed from the source. Both Xcode result bundles confirmed one passing test each. The UI began waiting for Start at 37.97 seconds and found it by 40.05 seconds. The walkthrough reopened the saved pairing, checked History, preserved the previous card’s file, made one verified copy in a new folder, survived a station restart and confirmed one simulated ParaShoot request. This measures the controller UI under simulator conditions. It is not a cable speed measurement.
 
 The iPhone 14 simulator ran `7695fa2b` with the Mac’s first Start reply deliberately dropped. The controller kept Start disabled, recovered after a station restart, offered **Review Mac history** and cleared the warning after acknowledgment. Mac and iPhone each ran and passed one test. The Mac verified one copy in a new folder and preserved the original file. The receiver was simulated and received exactly one request. Both simulator runs finished by forgetting their test pairing.
+
+### Remote setup changes in flight
+
+The original Mac host forwarded eight simulated requests to its coordinator after the setup shown on the controller had changed. The test changed verification to Quick, toggled reports, ASC MHL or Finder file handling, selected ParaShoot or ejection, or added a waiting card. A second test changed the backup behind a waiting row without changing its title, ID or backup count. Both Start buttons reached the simulated coordinator using the old revision. These tests used scratch folders and a simulated coordinator.
+
+The revised host checks the settings used by each action. Both Start buttons account for changes to the waiting plans, including saved edits that leave the screen text identical. Two display cases now distinguish a same-named subfolder from the card root and identical backup folder names on different drives. Local folders can use their Mac backup position without disclosing parent directories.
+
+The first regression run found 19 failed expectations. With the waiting-row edit cases included, the second found 33. The first revised build caught an actor isolation error in the drive label lookup. After the fix, all 59 in-process and snapshot cases passed. The full Mac run passed 1,818 tests with 43 skips and zero failures. After strengthening the re-registration test and expanding the paired fixture, 67 targeted Mac checks passed with one opt-in walkthrough skipped. The walkthrough ran separately.
+
+On clean iPhone 14 and 11-inch iPad Pro simulators, the updated mobile test bundle passed 109 tests per device with 32 skips and no failures. On the iPad, the station changed its ASC MHL setting after receiving Start and before admitting the command. The iPad showed **The Mac declined Start**. Dismissal did not start a transfer. A second tap started one verified transfer to two temporary folders called `Shoot` on the same disk. Only the second contained an earlier `card`. The test checked both selected backup labels, `card-02/A.ARW` and its contents on each target, unchanged earlier bytes, a station restart, History and one simulated ParaShoot request. Each side passed one UI or host case. These folders exercise naming and selection. They do not demonstrate independent backup drives.
+
+The first iPhone 14 walkthrough stopped before Start. The same-drive warning and second backup pushed Start outside the lazy form’s visible rows. The diagnostics showed the connected station, both selected labels and `card-02`. The station timed out without a completed transfer. The revised UI test checks live station identity on first connection and on reopening Remote, then scrolls to the actual button. It still requires Start to be reachable, both labels selected, and the proposed folder visible before tapping.
+
+The repeat used a fresh iPhone 14 simulator and dropped the Mac’s successful reply to Start. It passed one case on each side. The phone waited for a live reply after reconnection, withheld another Start, opened **Review Mac history** and accepted acknowledgment. The Mac verified both new files, unchanged earlier bytes, one transfer and one simulated request. The iPad and iPhone runs covered different failure cases. Neither used a real receiver or measured physical USB behavior. All three disposable simulators were removed.
+
+The simulator script now accepts `--change-start-plan` or `--drop-start-reply`, never both. The expanded offline script suite covered 120 distinct tests. Python 3.12.16 passed 119 with one skip. Python 3.9.7 passed all nine single-algorithm tests including the skipped xxhash case.
+
+**Follow-up for same-drive folders.** The iPhone run exposed ambiguous wording in the shared drive warning when both folders are called Shoot. The controller's buttons were distinct, but the warning repeated the name. Use the backup positions to distinguish those folders in the warning and describe the queue count as folders. Keep the single-drive warning and independence calculation intact.
 
 ### Release checks
 
@@ -120,7 +141,7 @@ arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system nat
 arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --jobs 1 --no-parallel --disable-swift-testing
 ./test.sh mac-test
 IOS_SIMULATOR_DESTINATION='platform=iOS Simulator,name=BitMatch iPad,OS=27.0' ./test.sh ipad-test
-python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot
+python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot --change-start-plan
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot --drop-start-reply
 python3 -B -m unittest discover -s Scripts -p 'test_*.py'
 ```
