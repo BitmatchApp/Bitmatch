@@ -14,6 +14,35 @@ struct PersistedQueueSession: Codable, Equatable, Sendable {
     var ended: Bool
     /// Nil in queue-session files written before this field existed.
     var started: Bool? = nil
+    /// An acknowledgement belongs to one settled attempt, never to a card
+    /// name or to a later retry. Older session files have no acknowledgements.
+    var reviewedRecordIDs: Set<UUID>? = nil
+
+    /// Restore only the saved session. A pause from another session has no
+    /// visible row here, so it must never be allowed to block Start.
+    func restored(against records: [LocalTransferRecord]) -> Self {
+        let existing = Set(records.map(\.id))
+        var members = Set<UUID>()
+        let order = recordIDs.filter { existing.contains($0) && members.insert($0).inserted }
+        let session = records.filter { members.contains($0.id) }
+        let settled = Set(session.lazy.filter { !$0.state.showsInQueue }.map(\.id))
+        let skipped = skippedRecordIDs.intersection(settled)
+        let reviewed = (reviewedRecordIDs ?? []).intersection(settled)
+        let hasStarted = started ?? session.contains { $0.state != .queued }
+        let finished = ended && !session.contains { $0.state.showsInQueue }
+        func needsReview(_ record: LocalTransferRecord) -> Bool {
+            !skipped.contains(record.id) && !reviewed.contains(record.id)
+                && QueueCommandPolicy.needsReview(record, in: records)
+        }
+        var pause = pausedRecordID.flatMap { id in
+            session.first { $0.id == id && needsReview($0) }?.id
+        }
+        if pause == nil && !finished {
+            pause = session.first(where: needsReview)?.id
+        }
+        return Self(recordIDs: order, skippedRecordIDs: skipped, pausedRecordID: pause,
+                    ended: finished, started: hasStarted, reviewedRecordIDs: reviewed)
+    }
 }
 
 /// The app's observable view of the transfer journal. Every call goes to the

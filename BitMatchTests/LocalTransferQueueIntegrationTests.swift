@@ -2236,6 +2236,79 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNil(coordinator.queuePausedRecordID)
     }
 
+    func testRelaunchKeepsTheInterruptedAttemptVisibleWithinItsOwnSession() throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let unrelated: UUID, interrupted: UUID, waiting: UUID
+        do {
+            let writer = TransferJournal(fileURL: f.journalURL)
+            func enqueue() throws -> UUID {
+                try writer.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+                                   verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            }
+            unrelated = try enqueue()
+            try writer.fail(id: unrelated, summary: "Earlier session failed")
+            interrupted = try enqueue()
+            waiting = try enqueue()
+            try writer.markRunning(id: interrupted)
+        }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        XCTAssertNil(journal.persistenceError)
+        try journal.saveQueueSession(PersistedQueueSession(
+            recordIDs: [interrupted, waiting, waiting, UUID()], skippedRecordIDs: [UUID()],
+            pausedRecordID: unrelated, ended: false, started: true
+        ))
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
+            transferJournal: journal, defaults: f.defaults
+        )
+        XCTAssertEqual(journal.records.count, 3)
+        XCTAssertEqual(journal.records.first { $0.id == interrupted }?.state, .interrupted)
+        XCTAssertEqual(coordinator.queueSessionRecordOrder, [interrupted, waiting])
+        XCTAssertEqual(coordinator.queuePausedRecordID, interrupted)
+        XCTAssertEqual(coordinator.queuePresentation.pausedCardID, interrupted)
+        XCTAssertEqual(coordinator.queuePresentation.rows.map(\.id), [interrupted, waiting])
+        XCTAssertTrue(coordinator.hasUnresolvedQueueRecords)
+        XCTAssertFalse(coordinator.queueRunCommandEnabled)
+        XCTAssertFalse(coordinator.queueIsRunning)
+    }
+
+    func testRelaunchRemembersReviewButNeverAppliesItToTheNextFailure() throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        func enqueue() throws -> UUID {
+            try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+                                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        }
+        let failed = try enqueue()
+        try journal.fail(id: failed, summary: "Card failed")
+        let next = try enqueue()
+        try journal.saveQueueSession(PersistedQueueSession(
+            recordIDs: [failed, next], skippedRecordIDs: [], pausedRecordID: failed, ended: false
+        ))
+        func restore() -> SharedAppCoordinator {
+            SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
+                                 transferJournal: journal, defaults: f.defaults)
+        }
+        let first = restore()
+        XCTAssertTrue(first.hasUnresolvedQueueRecords)
+        first.markQueueTransferReviewed(failed)
+        XCTAssertEqual(journal.loadQueueSession()?.reviewedRecordIDs, [failed])
+        let reviewed = restore()
+        XCTAssertNil(reviewed.queuePausedRecordID)
+        XCTAssertTrue(reviewed.queueRunCommandEnabled)
+        XCTAssertFalse(reviewed.queueIsRunning)
+        XCTAssertEqual(journal.records.first { $0.id == failed }?.state, .failed)
+
+        try journal.markRunning(id: next)
+        try journal.fail(id: next, summary: "Second attempt failed")
+        let stopped = restore()
+        XCTAssertEqual(stopped.queuePausedRecordID, next)
+        XCTAssertTrue(stopped.hasUnresolvedQueueRecords)
+        XCTAssertFalse(stopped.queueIsRunning)
+    }
+
     /// Plant: restore the no-session journal fallback in
     /// `SharedAppCoordinator.init`; the old interrupted record pauses Setup.
     func testRelaunchWithoutSessionKeepsInterruptedHistoryOutOfQueue() async throws {

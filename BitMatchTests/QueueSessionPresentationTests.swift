@@ -987,6 +987,51 @@ struct QueueSessionPresentationTests {
         ).isEmpty)
     }
 
+    @Test func aWaitingAttemptDoesNotHideTheInterruptedCardHoldingTheQueue() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let paused = try fixture.record(name: "A001", state: .interrupted, at: 1)
+        let waiting = try fixture.record(name: "A001", state: .queued, at: 2)
+        let queue = QueueSessionPresentation.make(
+            records: [waiting, paused], sessionIDs: [paused.id, waiting.id],
+            sessionRecordIDsInOrder: [paused.id, waiting.id], progress: nil,
+            mountedSourceIDs: [], pausedRecordID: paused.id
+        )
+        #expect(queue.rows.map(\.id) == [paused.id, waiting.id])
+        #expect(queue.pausedCardID == paused.id)
+        #expect(queue.hasWaitingCards)
+    }
+
+    @Test func restoringAQueueScopesReviewAndSkipToSettledMembers() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let outside = try fixture.record(name: "A000", state: .failed, at: 0)
+        let failed = try fixture.record(name: "A001", state: .failed, at: 1)
+        let interrupted = try fixture.record(name: "A002", state: .interrupted, at: 2)
+        let waiting = try fixture.record(name: "A003", state: .queued, at: 3)
+        let records = [outside, failed, interrupted, waiting]
+        let saved = PersistedQueueSession(
+            recordIDs: [failed.id, interrupted.id, UUID(), waiting.id, failed.id],
+            skippedRecordIDs: [outside.id, waiting.id], pausedRecordID: failed.id, ended: true,
+            reviewedRecordIDs: [outside.id, failed.id, waiting.id]
+        )
+        let data = try JSONEncoder().encode(saved)
+        let restored = try JSONDecoder().decode(PersistedQueueSession.self, from: data).restored(against: records)
+        #expect(restored.recordIDs == [failed.id, interrupted.id, waiting.id])
+        #expect(restored.reviewedRecordIDs == [failed.id])
+        #expect(restored.skippedRecordIDs.isEmpty)
+        #expect(restored.pausedRecordID == interrupted.id)
+        #expect(restored.started == true)
+        #expect(!restored.ended)
+
+        let legacy = PersistedQueueSession(recordIDs: [failed.id, waiting.id], skippedRecordIDs: [],
+                                           pausedRecordID: nil, ended: false)
+        let oldData = try JSONEncoder().encode(legacy)
+        let old = try JSONDecoder().decode(PersistedQueueSession.self, from: oldData).restored(against: records)
+        #expect(old.pausedRecordID == failed.id)
+        #expect(old.started == true)
+    }
+
     @Test func repeatedAttemptsOfOneCardCollapseToLatestRow() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }

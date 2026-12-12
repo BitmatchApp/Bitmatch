@@ -1111,49 +1111,16 @@ class SharedAppCoordinator: ObservableObject {
         self.cameraLabels = CameraLabelModel(defaults: defaults)
         let selectedJournal = transferJournal ?? LocalTransferJournal(fileURL: testJournalURL)
         self.transferJournal = selectedJournal
-        let existingIDs = Set(selectedJournal.records.map(\.id))
-        let persistedSession = selectedJournal.loadQueueSession()
-        // Computed in locals first: self cannot be read before every stored
-        // property is set.
-        let recoveredOrder: [UUID]
-        var skippedIDs: Set<UUID> = []
-        var pausedID: UUID?
-        var sessionEnded = false
-        var sessionStarted = false
-        if let persistedSession {
-            recoveredOrder = persistedSession.recordIDs.filter(existingIDs.contains)
-            skippedIDs = persistedSession.skippedRecordIDs.intersection(existingIDs)
-            pausedID = persistedSession.pausedRecordID.flatMap { existingIDs.contains($0) ? $0 : nil }
-            sessionEnded = persistedSession.ended
-            sessionStarted = persistedSession.started ?? selectedJournal.records.contains {
-                recoveredOrder.contains($0.id) && $0.state != .queued
-            }
-        } else {
-            // Queue membership is session state, not transfer-history state.
-            // Without a session file, old queued/interrupted records remain
-            // visible in History but cannot silently become today's queue.
-            recoveredOrder = []
-        }
+        // A journal alone cannot establish membership of the current queue.
+        let restoredSession = selectedJournal.loadQueueSession()?.restored(against: selectedJournal.records)
+        let recoveredOrder = restoredSession?.recordIDs ?? []
         let recoveredSessionIDs = Set(recoveredOrder)
-        if persistedSession == nil {
-            pausedID = selectedJournal.records.first {
-                recoveredSessionIDs.contains($0.id) && Self.isQueueProblem($0, in: selectedJournal.records)
-            }?.id
-        } else {
-            let skipped = skippedIDs
-            let savedPauseIsStillValid = pausedID.flatMap { paused in
-                selectedJournal.records.first {
-                    $0.id == paused && Self.isQueueProblem($0, in: selectedJournal.records) && !skipped.contains($0.id)
-                }
-            } != nil
-            if !savedPauseIsStillValid && !sessionEnded {
-                pausedID = selectedJournal.records.first {
-                    recoveredSessionIDs.contains($0.id) && Self.isQueueProblem($0, in: selectedJournal.records)
-                        && !skipped.contains($0.id)
-                }?.id
-            }
-        }
+        let skippedIDs = restoredSession?.skippedRecordIDs ?? []
+        let pausedID = restoredSession?.pausedRecordID
+        let sessionEnded = restoredSession?.ended ?? false
+        let sessionStarted = restoredSession?.started ?? false
         self.skippedQueueAttentionIDs = skippedIDs
+        self.reviewedQueueAttentionIDs = restoredSession?.reviewedRecordIDs ?? []
         self.queuePausedRecordID = pausedID
         self.queueSessionEnded = sessionEnded
         self.queueSessionStarted = sessionStarted
@@ -1977,6 +1944,9 @@ class SharedAppCoordinator: ObservableObject {
         }
         let waiting = allWaiting.filter { queueSessionRecordIDs.contains($0.id) }
         guard !waiting.isEmpty else { return }
+        if let paused = queuePausedRecordID, reviewedQueueAttentionIDs.contains(paused) {
+            queuePausedRecordID = nil
+        }
         queueFinishNotificationWasPosted = false
         queueSessionEnded = false
         queueStopWasRequested = false
@@ -1995,7 +1965,7 @@ class SharedAppCoordinator: ObservableObject {
     func skipPausedCardAndContinue(_ expectedID: UUID) {
         guard queuePausedRecordID == expectedID,
               let record = transferJournal.records.first(where: { $0.id == expectedID }),
-              Self.isQueueProblem(record, in: transferJournal.records) else { return }
+              QueueCommandPolicy.needsReview(record, in: transferJournal.records) else { return }
         skippedQueueAttentionIDs.insert(expectedID)
         queuePausedRecordID = nil
         queueMessage = nil
@@ -2151,6 +2121,7 @@ class SharedAppCoordinator: ObservableObject {
               let state = TransferOutcomePresentation.settledLiveState(for: record) else { return }
         reviewedQueueAttentionIDs.insert(id)
         standaloneAttentionRecordIDsSinceLaunch.remove(id)
+        if queueSessionRecordIDs.contains(id) { persistQueueSession() }
         reviewedQueueRecordID = id
         activeJournalRecordID = id
         if reviewedSelectionSnapshot == nil {
@@ -2198,7 +2169,7 @@ class SharedAppCoordinator: ObservableObject {
               !skippedQueueAttentionIDs.contains(pausedID),
               !reviewedQueueAttentionIDs.contains(pausedID) else { return false }
         return transferJournal.records.contains {
-            $0.id == pausedID && Self.isQueueProblem($0, in: transferJournal.records)
+            $0.id == pausedID && QueueCommandPolicy.needsReview($0, in: transferJournal.records)
         }
     }
 
@@ -2500,12 +2471,6 @@ class SharedAppCoordinator: ObservableObject {
         var info: [String: Any] = [NSLocalizedDescriptionKey: message, ResultFailureReason.userInfoKey: reason.rawValue]
         if let underlying { info[NSUnderlyingErrorKey] = underlying as NSError }
         return NSError(domain: "SharedAppCoordinator.queuePreparation", code: 1, userInfo: info)
-    }
-
-    private static func isQueueProblem(_ record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Bool {
-        let safety = TransferLibraryPresentation.safetyState(for: record, in: records)
-        return (safety == .needsAttention || safety == .failed || safety == .interrupted)
-            && !TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: records)
     }
 
     func startOperation(
@@ -3264,13 +3229,20 @@ class SharedAppCoordinator: ObservableObject {
         guard !queueSessionRecordIDs.isEmpty else { return }
         let knownIDs = queueSessionRecordIDs
         let orderedIDs = queueSessionRecordOrder.filter(knownIDs.contains)
+        // A journal write failure can leave the paused row running. If the
+        // app exits it will become a new interruption requiring fresh review.
+        let reviewed = reviewedQueueAttentionIDs.intersection(knownIDs)
+        let settledReviews = reviewed.isEmpty ? reviewed : reviewed.intersection(
+            transferJournal.records.lazy.filter { !$0.state.showsInQueue }.map(\.id)
+        )
         do {
             try transferJournal.saveQueueSession(PersistedQueueSession(
                 recordIDs: orderedIDs,
                 skippedRecordIDs: skippedQueueAttentionIDs,
                 pausedRecordID: queuePausedRecordID,
                 ended: queueSessionEnded,
-                started: queueSessionStarted
+                started: queueSessionStarted,
+                reviewedRecordIDs: settledReviews
             ))
         } catch {
             queueMessage = "Could not save queue session: \(error.localizedDescription)"

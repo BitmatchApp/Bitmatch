@@ -354,7 +354,10 @@ struct QueueSessionPresentation: Equatable, Sendable {
         var lastAttempt: [String: Int] = [:]
         for record in session {
             let key = attemptKey(for: record)
-            if let index = lastAttempt[key], collapsesIntoLaterAttempt(attempts[index].record, in: records) {
+            // A later attempt for this same card must not hide the row that
+            // holds the queue. Its review and skip controls are still needed.
+            if let index = lastAttempt[key], attempts[index].record.id != pausedRecordID,
+               collapsesIntoLaterAttempt(attempts[index].record, in: records) {
                 attempts[index] = (record, attempts[index].earlier + [attempts[index].record.id])
             } else {
                 attempts.append((record, []))
@@ -741,6 +744,12 @@ extension CardSafetyState {
 }
 
 enum QueueCommandPolicy {
+    static func needsReview(_ record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Bool {
+        let safety = TransferLibraryPresentation.safetyState(for: record, in: records)
+        return (safety == .needsAttention || safety == .failed || safety == .interrupted)
+            && !TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: records)
+    }
+
     static func canRunQueue(isPausedOnProblem: Bool, waitingCount: Int) -> Bool {
         !isPausedOnProblem && waitingCount > 0
     }
