@@ -2,6 +2,7 @@
 import Foundation
 import CoreGraphics
 import CoreImage
+import Synchronization
 import CoreMedia
 import VideoToolbox
 
@@ -100,13 +101,16 @@ enum ProResFrameDecoder {
                                                imageBufferAttributes: attributes as CFDictionary, outputCallback: nil,
                                                decompressionSessionOut: &session) == noErr, let session else { return nil }
             defer { VTDecompressionSessionInvalidate(session) }
-            var decoded: CVPixelBuffer?
-            // Empty flags: synchronous, no temporal processing, so the handler runs before this returns.
+            // Keep the callback's pixel buffer inside its isolation domain.
+            // The image retains the backing storage until rendering finishes.
+            let decoded = Mutex<CIImage?>(nil)
             let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { status, _, buffer, _, _ in
-                if status == noErr { decoded = buffer }
+                guard status == noErr, let buffer else { return }
+                let image = CIImage(cvPixelBuffer: buffer)
+                decoded.withLock { $0 = image }
             }
-            guard status == noErr, VTDecompressionSessionWaitForAsynchronousFrames(session) == noErr, let decoded else { return nil }
-            let ciImage = CIImage(cvPixelBuffer: decoded)
+            guard status == noErr, VTDecompressionSessionWaitForAsynchronousFrames(session) == noErr,
+                  let ciImage = decoded.withLock({ $0 }) else { return nil }
             let context = CIContext(options: [.cacheIntermediates: false])
             guard let full = context.createCGImage(ciImage, from: ciImage.extent) else { return nil }
             if full.width == outputWidth && full.height == outputHeight { return full }

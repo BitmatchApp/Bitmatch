@@ -1158,7 +1158,7 @@ public final class DestinationWriter {
     private final class SpacePauseTracker: Sendable {
         private let exhausted = Mutex<Set<Int>>([])
         func isPaused(_ index: Int) -> Bool { exhausted.withLock { $0.contains(index) } }
-        func pause(_ index: Int) { exhausted.withLock { $0.insert(index) } }
+        func pause(_ index: Int) { _ = exhausted.withLock { $0.insert(index) } }
     }
 
     /// Once a destination reports ENOSPC it is paused for the rest of the
