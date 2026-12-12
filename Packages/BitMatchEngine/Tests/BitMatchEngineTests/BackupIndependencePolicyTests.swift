@@ -28,6 +28,26 @@ struct BackupIndependencePolicyTests {
         #expect(result.warnings == ["SHUTTLE A and SHUTTLE B appear to be on the same drive — they count as one backup"])
     }
 
+    // Plant: use unqualified folder labels. An operator then sees
+    // “Shoot and Shoot” and cannot identify which selection to change.
+    @Test func matchingFolderNamesUseTheirActualBackupPositions() {
+        let folders = ["/first/Shoot", "/second/Shoot", "/third/Shoot", "/fourth/Review"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let provider = FakeProvider(identities: [folders[0].path: "disk1", folders[1].path: "disk2",
+                                                 folders[2].path: "disk1", folders[3].path: "disk2"])
+        let result = BackupIndependencePolicy.assess(destinations: folders, provider: provider)
+        #expect(result.selectedDestinationCount == 4)
+        #expect(result.independentCopyCount == 2)
+        #expect(result.warnings == [
+            "Shoot (Backup 1) and Shoot (Backup 3) appear to be on the same drive — they count as one backup",
+            "Shoot (Backup 2) and Review appear to be on the same drive — they count as one backup"
+        ])
+        let unresolved = BackupIndependencePolicy.assess(destinations: folders, provider: FakeProvider(identities: [:]))
+        #expect(unresolved.warnings.isEmpty)
+        #expect(unresolved.resolvedIdentityCopyCount == 0)
+        #expect(unresolved.physicalSeparationNote != nil)
+    }
+
     @Test func distinctOrUnknownPhysicalDrivesDoNotCollapse() {
         let first = URL(fileURLWithPath: "/Volumes/A")
         let second = URL(fileURLWithPath: "/Volumes/B")

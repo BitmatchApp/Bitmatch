@@ -250,7 +250,7 @@ struct RemoteSnapshotBuilder {
         if record.state == .queued {
             let mode = record.verificationMode == .quick ? "Quick (sizes only)" : record.verificationMode.rawValue
             let count = record.destinations.count
-            label += " · " + mode + " · " + (count == 1 ? "1 backup" : "\(count) backups")
+            label += " · " + mode + " · " + (count == 1 ? "1 backup folder" : "\(count) backup folders")
         }
         var row = RemoteQueueRow(recordID: record.id, title: record.title,
             stateLabel: label,

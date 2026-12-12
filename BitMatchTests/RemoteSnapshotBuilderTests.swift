@@ -73,6 +73,26 @@ import BitMatchEngine
         #expect(builder.snapshot(now: now).safetyClaim == nil)
     }
 
+    // Plant: describe two selected folders as two backups before
+    // BitMatch knows whether they share a drive.
+    @Test func waitingCardsCountBackupFoldersWithoutClaimingSeparateCopies() throws {
+        let (directory, journal) = try journal { source in
+            var record = try savedRecord(from: source, volumeID: media.volumeIdentity, endedAt: now)
+            record.state = .queued
+            record.endedAt = nil
+            let other = source.deletingLastPathComponent().appendingPathComponent("second", isDirectory: true)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            record.destinations.append(try LocalTransferResource(url: other))
+            return [record]
+        }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let record = try #require(journal.records.first)
+        #expect(record.destinations.count == 2)
+        let row = RemoteSnapshotBuilder.row(record, history: [record])
+        #expect(row.stateLabel.contains("2 backup folders"))
+        #expect(!row.stateLabel.contains("2 backups"))
+    }
+
     @Test func aSnapshotCarriesTheSkipFinderViewFilesSetting() throws {
         let (surface, _, builder) = arranged()
         #expect(builder.snapshot(now: now).settings.skipFinderViewFiles == true)

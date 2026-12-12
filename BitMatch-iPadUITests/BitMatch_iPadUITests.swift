@@ -112,6 +112,12 @@ final class BitMatch_iPadUITests: XCTestCase {
         XCTAssertEqual(status.label, "Connected to Cart walkthrough")
         let folderPreview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "New backup folder card-02")).firstMatch
         XCTAssertTrue(folderPreview.waitForExistence(timeout: 12))
+        // The fixture uses sibling folders. Some hosts cannot resolve their
+        // drive identity, but any warning must identify both selections.
+        if folderPreview.label.contains("appear to be on the same drive") {
+            XCTAssertTrue(folderPreview.label.contains("Shoot (Backup 1) and Shoot (Backup 2)"))
+            XCTAssertTrue(folderPreview.label.contains("they count as one backup"))
+        }
         for number in 1...2 {
             let choice = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shoot · Backup \(number)")).firstMatch
             XCTAssertTrue(choice.waitForExistence(timeout: 5))

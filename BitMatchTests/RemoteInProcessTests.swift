@@ -1209,7 +1209,7 @@ private func settle() async {
         let label = try #require(snapshot.queue.first?.stateLabel)
         #expect(label.contains("Quick"))
         #expect(label.contains("sizes only"))
-        #expect(label.contains("1 backup"))
+        #expect(label.contains("1 backup folder"))
         let seen = snapshot.revisions
         let request = RequestID()
         let body: RemoteCommandBody = queue ? .startQueue(queueRevision: seen.queue) : .start(selectionRevision: seen.selection)

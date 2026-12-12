@@ -136,10 +136,14 @@ public enum BackupIndependencePolicy: Sendable {
                 unknownCount += 1
             }
         }
+        let occurrences = Dictionary(grouping: labels, by: { $0 }).mapValues(\.count)
         let warnings = knownGroups.values
             .filter { $0.count > 1 }
             .map { indexes in
-                let groupNames = indexes.map { labels[$0] }
+                let groupNames = indexes.map { index in
+                    let name = labels[index]
+                    return occurrences[name] == 1 ? name : "\(name) (Backup \(index + 1))"
+                }
                 // "Appear to be": a resolved identifier can still name composite or
                 // RAID storage, so this is what BitMatch can tell, not a proof.
                 return "\(joined(groupNames)) appear to be on the same drive — they count as one backup"
