@@ -13,31 +13,86 @@ import subprocess
 import tempfile
 import time
 import uuid
+from xml.parsers.expat import ExpatError
 
 
 APP = "BitMatchiOS.BitMatch-iPad.CartTest"
-RUNNER = APP + "UITests.xctrunner"
 
 
-def verify_build(plan):
-    """Refuse an ordinary app build even if it has the expected filename."""
-    data = plistlib.loads(plan.read_bytes())
-    configurations = data["TestConfigurations"]
-    if len(configurations) != 1:
-        raise ValueError("Expected one test configuration")
-    targets = configurations[0]["TestTargets"]
-    expected = {"BitMatch-iPadTests": APP, "BitMatch-iPadUITests": RUNNER}
-    if len(targets) != 2 or {t["BlueprintName"]: t["TestHostBundleIdentifier"] for t in targets} != expected:
-        raise ValueError("The physical tests require the isolated Cart Test app and UI runner")
+def read_metadata(path):
+    try:
+        data = plistlib.loads(path.read_bytes())
+    except (ValueError, plistlib.InvalidFileException, ExpatError) as error:
+        raise ValueError(f"Unreadable cart test metadata in {path.name}") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a dictionary in {path.name}")
+    return data
+
+
+def verify_build(plan, *, mac=False):
+    """Validate the host, UI runner and embedded tests built by build-physical-cart.sh."""
+    plan = plan.resolve(strict=True)
+    data = read_metadata(plan)
+    configs = data.get("TestConfigurations")
+    if not isinstance(configs, list) or len(configs) != 1 or not isinstance(configs[0], dict):
+        raise ValueError("Expected one cart test configuration")
+    targets = configs[0].get("TestTargets")
+    if not isinstance(targets, list) or len(targets) != 2 or not all(isinstance(t, dict) for t in targets):
+        raise ValueError("Expected one unit and one UI test target")
+    platform = "macosx" if mac else "iphoneos"
+    product = "BitMatch" if mac else "BitMatch-iPad"
+    app_id = "BitMatchApp.BitMatch.CartTest" if mac else APP
+    prefix = "__TESTROOT__/Debug/" if mac else "__TESTROOT__/Debug-iphoneos/"
+    contents = "Contents/" if mac else ""
+    app = prefix + product + ".app"
+    runner = prefix + product + "UITests-Runner.app"
+    required = {product + "Tests": app, product + "UITests": runner}
+    if (not all(isinstance(t.get("BlueprintName"), str) for t in targets)
+            or {t["BlueprintName"] for t in targets} != set(required)):
+        raise ValueError(f"Expected the {product} cart tests")
+    bundles = {app: app_id, runner: app_id + "UITests.xctrunner"}
     for target in targets:
-        paths = [(target["TestHostPath"], expected[target["BlueprintName"]])]
-        if target["BlueprintName"] == "BitMatch-iPadUITests":
-            paths.append((target["UITargetAppPath"], APP))
-        for path, identifier in paths:
-            app = Path(path.replace("__TESTROOT__", str(plan.parent)))
-            info = plistlib.loads((app / "Info.plist").read_bytes())
-            if info["CFBundleIdentifier"] != identifier or app.parent.name != "Debug-iphoneos":
-                raise ValueError("Unexpected physical test bundle. Stopping before installation.")
+        name = target["BlueprintName"]
+        host = required[name]
+        ui = host == runner
+        unit = host == app
+        plugin = contents + "PlugIns/" + name + ".xctest"
+        bundles[host + "/" + plugin] = app_id + ("UITests" if ui else "Tests")
+        if (target.get("TestHostPath") != host or target.get("TestHostBundleIdentifier") != bundles[host]
+                or target.get("TestBundlePath") != "__TESTHOST__/" + plugin
+                or target.get("UITargetAppPath") != (app if ui else None)
+                or target.get("UITargetAppBundleIdentifier") not in ((None, app_id) if ui else (None,))
+                or target.get("UseDestinationArtifacts", False) is not False
+                or target.get("IsUITestBundle", False) is not ui
+                or target.get("IsXCTRunnerHostedTestBundle", False) is not ui
+                or target.get("IsAppHostedTestBundle", False) is not unit):
+            raise ValueError(f"{name} must run only against the isolated Cart Test build")
+    for target in targets:
+        dependencies = target.get("DependentProductPaths", [])
+        if not isinstance(dependencies, list) or any(
+                not isinstance(path, str) or path not in bundles for path in dependencies):
+            raise ValueError(f"Unexpected {product} test dependency. Check both Cart Test products.")
+    for path, identifier in bundles.items():
+        info = plan.parent / path.removeprefix("__TESTROOT__/") / contents / "Info.plist"
+        if info.resolve() != info:
+            raise ValueError(f"{product} test product points outside the expected build path")
+        values = read_metadata(info)
+        if (values.get("CFBundleIdentifier") != identifier or values.get("DTPlatformName") != platform
+                or values.get("CFBundlePackageType") != ("APPL" if path.endswith(".app") else "BNDL")):
+            raise ValueError(f"Unexpected {product} test bundle. Stopping before installation.")
+
+
+def build_revision(plan):
+    marker = plan.parent / "BitMatchCartRevision"
+    if marker.is_symlink():
+        raise ValueError("Expected a regular Cart Test revision file")
+    try:
+        revision = marker.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return None  # Older Cart Test builds did not record their revision.
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Invalid Cart Test revision. Rebuild both ends together.")
+    return revision
 
 
 def usb_interfaces():
@@ -152,15 +207,30 @@ def run(args, root):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--device", required=True, help="Physical device UDID")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--check-only", action="store_true", help="Inspect both builds without contacting a device")
+    parser.add_argument("--device", help="Physical device UDID")
     parser.add_argument("--mobile-run", type=Path, required=True, help="Isolated Debug iphoneos .xctestrun")
     parser.add_argument("--mac-run", type=Path, required=True, help="Matching Debug macOS .xctestrun")
-    parser.add_argument("--case", required=True, choices=["walkthrough", "lost-reply", "routes", "usb-bridge"])
+    parser.add_argument("--case", choices=["walkthrough", "lost-reply", "routes", "usb-bridge"])
     args = parser.parse_args()
-    if not re.fullmatch(r"[a-fA-F0-9-]{20,40}", args.device):
-        parser.error("Use a physical iPhone or iPad UDID")
-    verify_build(args.mobile_run.resolve())
+    if not args.check_only:
+        if not args.case or not re.fullmatch(r"(?=.{20,40}$)[a-fA-F0-9]+(?:-[a-fA-F0-9]+)?", args.device or ""):
+            parser.error("Provide --case and a physical iPhone or iPad --device UDID, or use --check-only")
+    try:
+        args.mobile_run = args.mobile_run.resolve(strict=True)
+        args.mac_run = args.mac_run.resolve(strict=True)
+        verify_build(args.mobile_run)
+        verify_build(args.mac_run, mac=True)
+        revision = build_revision(args.mac_run)
+        if revision != build_revision(args.mobile_run):
+            raise ValueError("Mac and mobile Cart Test revisions differ. Rebuild both ends together.")
+    except (ValueError, OSError, RuntimeError) as error:
+        parser.error(str(error))
+    print(f"Cart Test revision {revision}" if revision else "Older builds have no revision markers. Source match unconfirmed.")
+    if args.check_only:
+        print("Isolated Cart Test hosts, runners and test bundles checked. No device contacted.")
+        return
     # XCTest logs and results are local diagnostics. Never commit these.
     root = Path(tempfile.mkdtemp(prefix="bitmatch-cart-device-"))
     print("Private diagnostics in", root, flush=True)

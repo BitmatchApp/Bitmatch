@@ -1,4 +1,5 @@
 """Local guard checks. No Xcode processes or iOS devices are involved."""
+import io
 from pathlib import Path
 import plistlib
 import runpy
@@ -9,7 +10,6 @@ from unittest.mock import patch
 
 cart = runpy.run_path(str(Path(__file__).with_name("test-physical-cart.py")))
 APP = cart["APP"]
-RUNNER = cart["RUNNER"]
 
 
 class PhysicalCartGuardTests(unittest.TestCase):
@@ -18,19 +18,46 @@ class PhysicalCartGuardTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.plan = self.root / "tests.xctestrun"
-        self.unit = {"BlueprintName": "BitMatch-iPadTests", "TestHostBundleIdentifier": APP,
-                     "TestHostPath": "__TESTROOT__/Debug-iphoneos/app.app"}
-        self.ui = {"BlueprintName": "BitMatch-iPadUITests", "TestHostBundleIdentifier": RUNNER,
-                   "TestHostPath": "__TESTROOT__/Debug-iphoneos/runner.app",
-                   "UITargetAppPath": self.unit["TestHostPath"]}
-        for name, identifier in [("app", APP), ("runner", RUNNER), ("store", APP.removesuffix(".CartTest"))]:
-            bundle = self.root / "Debug-iphoneos" / (name + ".app")
+        self.unit, self.ui = self.fixture()
+        self.mac = self.root / "station.xctestrun"
+        self.mac_targets = self.fixture(mac=True)
+        self.write_plan(self.mac, self.mac_targets)
+
+    def fixture(self, mac=False):
+        base = "BitMatch" if mac else "BitMatch-iPad"
+        identifier = "BitMatchApp.BitMatch.CartTest" if mac else APP
+        platform = "macosx" if mac else "iphoneos"
+        directory = "Debug" if mac else "Debug-iphoneos"
+        prefix = "__TESTROOT__/" + directory + "/"
+        contents = "Contents/" if mac else ""
+        app = prefix + base + ".app"
+        runner = prefix + base + "UITests-Runner.app"
+        unit_test = contents + "PlugIns/" + base + "Tests.xctest"
+        ui_test = contents + "PlugIns/" + base + "UITests.xctest"
+        bundles = {app: identifier, runner: identifier + "UITests.xctrunner",
+                   app + "/" + unit_test: identifier + "Tests",
+                   runner + "/" + ui_test: identifier + "UITests"}
+        for path, bundle_id in {**bundles, prefix + "store.app": identifier.removesuffix(".CartTest")}.items():
+            bundle = self.root / path.split("/", 1)[1] / contents
             bundle.mkdir(parents=True)
-            (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": identifier}))
+            (bundle / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleIdentifier": bundle_id, "DTPlatformName": platform,
+                "CFBundlePackageType": "APPL" if path.endswith(".app") else "BNDL"}))
+        return (
+            dict(BlueprintName=base + "Tests", TestHostBundleIdentifier=identifier,
+                 TestHostPath=app, IsAppHostedTestBundle=True, DependentProductPaths=list(bundles),
+                 TestBundlePath="__TESTHOST__/" + unit_test),
+            dict(BlueprintName=base + "UITests", TestHostBundleIdentifier=bundles[runner],
+                 TestHostPath=runner, UITargetAppPath=app, IsUITestBundle=True, IsXCTRunnerHostedTestBundle=True,
+                 DependentProductPaths=list(bundles), TestBundlePath="__TESTHOST__/" + ui_test),
+        )
+
+    @staticmethod
+    def write_plan(plan, targets):
+        plan.write_bytes(plistlib.dumps({"TestConfigurations": [{"TestTargets": list(targets)}]}))
 
     def check(self, *targets):
-        data = {"TestConfigurations": [{"TestTargets": list(targets)}]}
-        self.plan.write_bytes(plistlib.dumps(data))
+        self.write_plan(self.plan, targets)
         cart["verify_build"](self.plan)
 
     def test_isolated_app_and_runner(self):
@@ -50,6 +77,99 @@ class PhysicalCartGuardTests(unittest.TestCase):
         for targets in [(self.ui,), (self.unit, self.ui, self.unit)]:
             with self.assertRaises(ValueError):
                 self.check(*targets)
+
+    def test_indirect_production_reference_or_foreign_test_bundle(self):
+        for change in ({"DependentProductPaths": self.unit["DependentProductPaths"] + ["__TESTROOT__/Debug-iphoneos/store.app"]},
+                       {"UseDestinationArtifacts": True}, {"TestBundlePath": "__TESTHOST__/PlugIns/Other.xctest"},
+                       {"UITargetAppPath": "__TESTROOT__/Debug-iphoneos/store.app"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check(dict(self.unit, **change), self.ui)
+
+    def test_device_folder_name_alone_does_not_prove_the_platform(self):
+        info = self.root / "Debug-iphoneos/BitMatch-iPad.app/Info.plist"
+        data = plistlib.loads(info.read_bytes())
+        info.write_bytes(plistlib.dumps(dict(data, DTPlatformName="iphonesimulator")))
+        with self.assertRaises(ValueError):
+            self.check(self.unit, self.ui)
+
+    def test_test_plugin_must_be_the_isolated_build(self):
+        info = self.root / "Debug-iphoneos/BitMatch-iPad.app/PlugIns/BitMatch-iPadTests.xctest/Info.plist"
+        data = plistlib.loads(info.read_bytes())
+        info.write_bytes(plistlib.dumps(dict(data, CFBundleIdentifier=APP.removesuffix(".CartTest") + "Tests")))
+        with self.assertRaises(ValueError):
+            self.check(self.unit, self.ui)
+
+    def test_normal_mac_host_cannot_launch_either_side(self):
+        self.write_plan(self.plan, [self.unit, self.ui])
+        info = self.root / "Debug/BitMatch.app/Contents/Info.plist"
+        data = plistlib.loads(info.read_bytes())
+        info.write_bytes(plistlib.dumps(dict(data, CFBundleIdentifier="BitMatchApp.BitMatch")))
+        args = ["cart", "--mobile-run", str(self.plan), "--mac-run", str(self.mac),
+                "--device", "12345678-123456789abcdef0", "--case", "walkthrough"]
+        with patch("sys.argv", args), patch("sys.stderr", new=io.StringIO()), \
+                patch("tempfile.mkdtemp", side_effect=AssertionError("Started a run")):
+            with self.assertRaises(SystemExit):
+                cart["main"]()
+
+    def test_offline_check_cannot_launch_even_with_a_device(self):
+        self.write_plan(self.plan, [self.unit, self.ui])
+        for extra in ([], ["--case", "routes", "--device", "12345678-123456789abcdef0"]):
+            argv = ["cart", "--check-only", "--mobile-run", str(self.plan), "--mac-run", str(self.mac)] + extra
+            with self.subTest(extra=extra), patch("sys.argv", argv), patch("sys.stdout", new=io.StringIO()) as output, \
+                    patch("subprocess.Popen", side_effect=AssertionError("Started a subprocess")), \
+                    patch("tempfile.mkdtemp", side_effect=AssertionError("Created diagnostics")):
+                cart["main"]()
+                self.assertIn("No device contacted", output.getvalue())
+
+    def test_check_requires_valid_mac_and_mobile_plans(self):
+        self.write_plan(self.plan, [self.unit, self.ui])
+        for replacement in (b"<plist><data>", plistlib.dumps([])):
+            for plan in (self.mac, self.plan):
+                saved = plan.read_bytes()
+                plan.write_bytes(replacement)
+                argv = ["cart", "--check-only", "--mobile-run", str(self.plan), "--mac-run", str(self.mac)]
+                with self.subTest(plan=plan, replacement=replacement), patch("sys.argv", argv), \
+                        patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                    cart["main"]()
+                self.assertEqual(stopped.exception.code, 2)
+                plan.write_bytes(saved)
+
+    def test_wrong_ui_target_identifier_or_host_kind(self):
+        for changes in ({"UITargetAppBundleIdentifier": APP.removesuffix(".CartTest")},
+                        {"IsXCTRunnerHostedTestBundle": False}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.check(self.unit, dict(self.ui, **changes))
+
+    def test_mixed_cart_revisions_cannot_start_a_test(self):
+        self.write_plan(self.plan, [self.unit, self.ui])
+        other = self.root / "mobile"
+        other.mkdir()
+        mobile = self.plan.rename(other / self.plan.name)
+        (self.root / "Debug-iphoneos").rename(other / "Debug-iphoneos")
+        marker = "BitMatchCartRevision"
+        (self.root / marker).write_text("a" * 40 + "\n")
+        argv = ["cart", "--mobile-run", str(mobile), "--mac-run", str(self.mac),
+                "--device", "12345678-123456789abcdef0", "--case", "walkthrough"]
+        for revision in (None, "b" * 40, "bad"):
+            if revision:
+                (other / marker).write_text(revision)
+            with self.subTest(revision=revision), patch("sys.argv", argv), patch("sys.stderr", new=io.StringIO()), \
+                    patch("tempfile.mkdtemp", side_effect=AssertionError("Created diagnostics")):
+                with self.assertRaises(SystemExit) as stopped:
+                    cart["main"]()
+                self.assertEqual(stopped.exception.code, 2)
+        (other / marker).write_text("a" * 40)
+        with patch("sys.argv", argv + ["--check-only"]), patch("sys.stdout", new=io.StringIO()) as output:
+            cart["main"]()
+            self.assertIn("a" * 40, output.getvalue())
+
+    def test_app_symlink_cannot_redirect_the_tests(self):
+        app = self.root / "Debug-iphoneos/BitMatch-iPad.app"
+        other = self.root / "Elsewhere.app"
+        app.rename(other)
+        app.symlink_to(other)
+        with self.assertRaises(ValueError):
+            self.check(self.unit, self.ui)
 
     def test_only_active_usb_network_interfaces_are_candidates(self):
         sample = ("en1: flags\n\ttype: USB Ethernet\n\tstatus: inactive\n"

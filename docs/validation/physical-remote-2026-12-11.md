@@ -35,15 +35,22 @@ Xcode result bundles for the standalone runs showed 226 passes, 52 skips and zer
 
 ## Reproduction
 
-Use the same committed revision for both ends, a local Apple Development profile covering the device, a trusted cable, an unlocked device and an English UI. The build script archives HEAD into a private temporary directory and changes bundle identifiers there. It never requests provisioning updates. The runner checks the mobile test plan and the built app and runner identifiers before installation. Use the directory printed at the end of the build.
+Use the same committed revision for both ends, a local Apple Development profile covering the device, a trusted cable, an unlocked device and an English UI. The build script archives HEAD into a private temporary directory and changes bundle identifiers there. It never requests provisioning updates. The build now runs an offline check on both products. Set `WORK` to the directory printed at the end of the build. You can repeat the check before connecting either device.
 
 ```sh
 DEVELOPMENT_TEAM="$TEAM_ID" Scripts/build-physical-cart.sh
-python3 Scripts/test-physical-cart.py --device "$UDID" \
+python3 -B Scripts/test-physical-cart.py --check-only \
+  --mobile-run "$WORK"/mobile/Build/Products/*iphoneos*.xctestrun \
+  --mac-run "$WORK"/mac/Build/Products/*macosx*.xctestrun
+
+# Only on an authorized development device
+python3 -B Scripts/test-physical-cart.py --device "$UDID" \
   --mobile-run "$WORK"/mobile/Build/Products/*iphoneos*.xctestrun \
   --mac-run "$WORK"/mac/Build/Products/*macosx*.xctestrun \
   --case walkthrough
 ```
+
+The runner checks both plans, the isolated app and UI runner identifiers, both embedded test bundles per platform and recorded Git revisions. A missing marker on just one side or a revision mismatch stops the run. If both markers are missing, rebuild the older pair before collecting release evidence. This checks build metadata only. It cannot establish a working USB route or validate a distribution signature.
 
 Run `walkthrough` first for local network access, then repeat with `lost-reply`, `routes` and optionally `usb-bridge`. The last case requires `iproxy`. The route case needs both Wi-Fi and an active USB network. For a sandboxed run of the two transport cases, add `MAC_CART_SANDBOX=1` to the build command and use the resulting Mac test plan. The runner fails if either side skips its selected test. Diagnostic directories and Xcode results are private. Keep them out of Git. The separate BitMatch Cart Test app and its runner can be removed after testing.
 

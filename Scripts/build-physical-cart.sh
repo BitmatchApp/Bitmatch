@@ -26,4 +26,10 @@ xcodebuild "${options[@]}" -scheme BitMatch -destination 'platform=macOS,arch=ar
     -derivedDataPath "$work/mac" "${signing[@]}" build-for-testing
 xcodebuild "${options[@]}" -scheme BitMatch-iPad -destination 'generic/platform=iOS' \
     -derivedDataPath "$work/mobile" DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" build-for-testing
+for platform in mac mobile; do
+    printf '%s\n' "$revision" > "$work/$platform/Build/Products/BitMatchCartRevision"
+done
+/usr/bin/python3 -B Scripts/test-physical-cart.py --check-only \
+    --mac-run "$work"/mac/Build/Products/*macosx*.xctestrun \
+    --mobile-run "$work"/mobile/Build/Products/*iphoneos*.xctestrun
 echo "Cart build directory: $work"
