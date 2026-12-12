@@ -22,6 +22,74 @@ final class PreparedJournalResourceTests: XCTestCase {
         func cleanup() { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testRepeatedBackupCannotEnterOrReplaceAWaitingTransfer() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let destination = try LocalTransferResource(url: fixture.destination)
+        let source = try LocalTransferResource(url: fixture.source)
+        XCTAssertThrowsError(try fixture.journal.enqueue(sourceURL: fixture.source,
+            destinationURLs: [fixture.destination, fixture.destination], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init()))
+        XCTAssertThrowsError(try fixture.journal.enqueue(source: source, destinations: [destination, destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init()))
+        XCTAssertTrue(fixture.journal.records.isEmpty)
+        let id = try fixture.journal.enqueue(source: source, destinations: [destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        XCTAssertThrowsError(try fixture.journal.replaceQueued(id: id, source: source,
+            destinations: [destination, destination], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init(), generateASCMHL: false))
+        let access = try fixture.journal.prepareToRun(id: id)
+        defer { access.release() }
+        XCTAssertEqual(access.destinationURLs.count, 1)
+    }
+
+    func testInvalidLegacyBackupListBlocksOnlyTheAffectedQueueEntry() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let id = try fixture.journal.enqueue(sourceURL: fixture.source, destinationURLs: [fixture.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        let good = try XCTUnwrap(fixture.journal.records.first)
+        let otherID = try fixture.journal.enqueue(sourceURL: fixture.source, destinationURLs: [fixture.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        var bad = try XCTUnwrap(fixture.journal.records.first { $0.id == otherID })
+        for (index, destinations) in [[], good.destinations + good.destinations].enumerated() {
+            bad.destinations = destinations
+            let file = fixture.root.appendingPathComponent("legacy-\(index).json")
+            let data = try JSONEncoder().encode([bad, good])
+            try data.write(to: file)
+            let journal = TransferJournal(fileURL: file)
+            XCTAssertTrue(journal.historyAvailable)
+            XCTAssertThrowsError(try journal.prepareToRun(id: otherID))
+            XCTAssertThrowsError(try journal.prepareToRun(id: otherID, expectedResources: [bad.source] + bad.destinations))
+            let access = try journal.prepareToRun(id: id)
+            access.release()
+            XCTAssertEqual(try Data(contentsOf: file), data)
+        }
+    }
+
+    func testDistinctSavedURLsCannotResolveToOneBackupDuringEdit() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let id = try fixture.journal.enqueue(sourceURL: fixture.source, destinationURLs: [fixture.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        var record = try XCTUnwrap(fixture.journal.records.first)
+        let destination = try XCTUnwrap(record.destinations.first)
+        // A second saved path, with a bookmark that resolves to the same folder.
+        let encoded = try JSONEncoder().encode(destination)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object["url"] = fixture.root.appendingPathComponent("old-name").absoluteString
+        let renamed = try JSONDecoder().decode(LocalTransferResource.self,
+            from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNotEqual(destination.url, renamed.url)
+        record.destinations.append(renamed)
+        let file = fixture.root.appendingPathComponent("remount.json")
+        try JSONEncoder().encode([record]).write(to: file)
+        let journal = TransferJournal(fileURL: file)
+        XCTAssertThrowsError(try journal.prepareToRun(id: id)) { error in
+            XCTAssertEqual(error as? FileOperationError, .unsafeOperation("Destination folders must be unique"))
+        }
+    }
+
     func testPreparedEnqueuePersistsSuppliedBookmarksAndOriginalIdentities() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

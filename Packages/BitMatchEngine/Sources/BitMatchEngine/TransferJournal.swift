@@ -1742,7 +1742,7 @@ public final class TransferJournal: Sendable {
     public func enqueue(sourceURL: URL, destinationURLs: [URL], verificationMode: VerificationMode,
                  cameraSettings: CameraLabelSettings, reportSettings: ReportPrefs, generateASCMHL: Bool = true,
                  projectID: UUID? = nil, projectCardID: UUID? = nil, estimatedSourceBytes: Int64? = nil) throws -> UUID {
-        guard !destinationURLs.isEmpty else { throw LocalTransferJournalError.missingDestinations }
+        try Self.checkDestinationList(destinationURLs)
         var record = LocalTransferRecord(id: UUID(), createdAt: Date(), source: try LocalTransferResource(url: sourceURL),
                                          destinations: try destinationURLs.map(LocalTransferResource.init(url:)),
                                          verificationMode: verificationMode, cameraSettings: cameraSettings, reportSettings: reportSettings,
@@ -1762,7 +1762,7 @@ public final class TransferJournal: Sendable {
                         reportSettings: ReportPrefs, generateASCMHL: Bool = true,
                         projectID: UUID? = nil, projectCardID: UUID? = nil,
                         estimatedSourceBytes: Int64? = nil) throws -> UUID {
-        guard !destinations.isEmpty else { throw LocalTransferJournalError.missingDestinations }
+        try Self.checkDestinationList(destinations.map(\.url))
         let resources = [source] + destinations
         let scopedURLs = resources.map(\.url).filter { $0.startAccessingSecurityScopedResource() }
         defer { scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() } }
@@ -1813,7 +1813,18 @@ public final class TransferJournal: Sendable {
         return try prepareToRun(record: record)
     }
 
+    /// Queue editing indexes the original and resolved selections by URL.
+    /// Refuse repeated keys before Edit, including two bookmarks that now
+    /// resolve to one folder. Full filesystem preflight still runs on Start.
+    private static func checkDestinationList(_ urls: [URL]) throws {
+        guard !urls.isEmpty else { throw LocalTransferJournalError.missingDestinations }
+        guard Set(urls).count == urls.count else {
+            throw FileOperationError.unsafeOperation("Destination folders must be unique")
+        }
+    }
+
     private func prepareToRun(record: LocalTransferRecord) throws -> LocalTransferAccess {
+        try Self.checkDestinationList(record.destinations.map(\.url))
         var scopedURLs: [URL] = []
         do {
             let resources = [record.source] + record.destinations
@@ -1825,7 +1836,9 @@ public final class TransferJournal: Sendable {
                 try resource.validateIdentity(at: resolved)
                 resolvedURLs.append(resolved)
             }
-            return LocalTransferAccess(sourceURL: resolvedURLs[0], destinationURLs: Array(resolvedURLs.dropFirst()), scopedURLs: scopedURLs)
+            let destinations = Array(resolvedURLs.dropFirst())
+            try Self.checkDestinationList(destinations)
+            return LocalTransferAccess(sourceURL: resolvedURLs[0], destinationURLs: destinations, scopedURLs: scopedURLs)
         } catch {
             scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
             throw error
@@ -2157,7 +2170,7 @@ public final class TransferJournal: Sendable {
         generateASCMHL: Bool,
         estimatedSourceBytes: Int64? = nil
     ) throws {
-        guard !destinationURLs.isEmpty else { throw LocalTransferJournalError.missingDestinations }
+        try Self.checkDestinationList(destinationURLs)
         let source = try LocalTransferResource(url: sourceURL)
         let destinations = try destinationURLs.map(LocalTransferResource.init(url:))
         try commit { records in
@@ -2194,7 +2207,7 @@ public final class TransferJournal: Sendable {
         generateASCMHL: Bool,
         estimatedSourceBytes: Int64? = nil
     ) throws {
-        guard !destinations.isEmpty else { throw LocalTransferJournalError.missingDestinations }
+        try Self.checkDestinationList(destinations.map(\.url))
         let resources = [source] + destinations
         let scopedURLs = resources.map(\.url).filter { $0.startAccessingSecurityScopedResource() }
         defer { scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() } }
