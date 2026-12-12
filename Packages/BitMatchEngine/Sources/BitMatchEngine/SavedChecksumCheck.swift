@@ -79,6 +79,9 @@ public struct SavedChecksumCheck: Sendable {
         var chainEvidence: [ASCMHLChainValidator.Snapshot] = []
         var classicEvidence: [ClassicMHLReader.Snapshot] = []
         var ascEvidence: [ASCInventoryEvidence] = []
+        // Present only for disk discovery. An empty snapshot also matters
+        // when an ASC or classic inventory was chosen in the absence of reports.
+        var reportEvidence: ReportEvidence?
 
         public init(root: URL, expectedFiles: [String: ExpectedFile], records: [Record], publicationStatuses: [URL] = []) {
             self.root = root
@@ -88,6 +91,21 @@ public struct SavedChecksumCheck: Sendable {
         }
 
         public var newestRecordDate: Date { records.map(\.date).max() ?? .distantPast }
+    }
+
+    struct ReportEvidence: Equatable, Sendable {
+        var reports: [URL: Data] = [:]
+        // Keep the positions of absent companions too. A newly added
+        // manifest can change which checksum the operator is checking.
+        enum Companion: Equatable, Sendable {
+            case missing
+            case sha256(Data)
+
+            init(_ data: Data?) {
+                self = data.map { .sha256(Data(SHA256.hash(data: $0))) } ?? .missing
+            }
+        }
+        var companions: [URL: Companion] = [:]
     }
 
     struct ASCInventoryEvidence: Equatable, Sendable {
@@ -133,11 +151,13 @@ public struct SavedChecksumCheck: Sendable {
         case notFound
         case unreadableEvidence
         case unsupportedEvidence
+        case changedDuringCheck
 
         public var errorDescription: String? {
             switch self {
             case .notFound: "No saved checksums found here."
             case .unreadableEvidence: "Some saved checksums are damaged or inconsistent. Compare with another folder instead."
+            case .changedDuringCheck: "The backup or its saved checksums changed. Select the folder again and run Check."
             case .unsupportedEvidence: "Some saved checksums use a format or history detail BitMatch can't check yet. Compare with another folder instead."
             }
         }
@@ -176,12 +196,15 @@ public struct SavedChecksumCheck: Sendable {
         let statuses = try Self.validPublicationStatuses(in: files, under: canonicalRoot)
         let reports = files.filter { Self.isBitMatchReport($0, under: canonicalRoot) }
         var reportEntries: [ExpectedFile] = []
+        var reportEvidence = ReportEvidence()
         for reportURL in reports {
             try Task.checkCancellation()
-            reportEntries.append(contentsOf: try Self.readReport(reportURL, root: canonicalRoot))
+            reportEntries.append(contentsOf: try Self.readReport(reportURL, root: canonicalRoot, evidence: &reportEvidence))
         }
         if !reportEntries.isEmpty {
-            return Self.makeDiscovery(root: canonicalRoot, entries: reportEntries, publicationStatuses: statuses)
+            var discovery = Self.makeDiscovery(root: canonicalRoot, entries: reportEntries, publicationStatuses: statuses)
+            discovery.reportEvidence = reportEvidence
+            return discovery
         }
 
         let histories = files.filter { Self.isMHLHistory($0, under: canonicalRoot) }
@@ -205,7 +228,9 @@ public struct SavedChecksumCheck: Sendable {
             // Empty/unsupported ASC evidence must not be silently bypassed in
             // favour of a standalone inventory with a narrower selection.
             guard histories.isEmpty, chains.isEmpty else { throw CheckError.notFound }
-            return try Self.discoverClassic(in: files, under: canonicalRoot, publicationStatuses: statuses)
+            var discovery = try Self.discoverClassic(in: files, under: canonicalRoot, publicationStatuses: statuses)
+            discovery.reportEvidence = reportEvidence
+            return discovery
         }
         // A history may add algorithms in later generations, and a nested
         // history may describe the same file as its parent, but two values
@@ -230,6 +255,7 @@ public struct SavedChecksumCheck: Sendable {
             }
         }
         var discovery = Self.makeDiscovery(root: canonicalRoot, entries: mhlEntries, publicationStatuses: statuses)
+        discovery.reportEvidence = reportEvidence
         discovery.chainEvidence = chains
         discovery.ascEvidence = ascEvidence
         return discovery
@@ -251,6 +277,7 @@ public struct SavedChecksumCheck: Sendable {
         guard statuses == discovery.publicationStatuses else {
             throw CheckError.unreadableEvidence
         }
+        try Self.requireUnchangedReports(discovery, files: files)
         try Self.requireUnchangedChains(discovery, files: files)
         try Self.requireUnchangedASCInventories(discovery, files: files)
         try Self.requireUnchangedClassic(discovery, files: files)
@@ -290,7 +317,7 @@ public struct SavedChecksumCheck: Sendable {
         var matching: [String] = []
         var changed: [String] = []
         var missing: [String] = []
-        var checkedInventoryMedia: [URL: ClassicMHLFile.Identity] = [:]
+        var checkedMedia: [URL: (identity: ClassicMHLFile.Identity, onChange: CheckError)] = [:]
         await progress(Self.progress(processed: 0, total: paths.count, path: nil))
 
         for (index, path) in paths.enumerated() {
@@ -306,11 +333,13 @@ public struct SavedChecksumCheck: Sendable {
                 // filesystem that does not fold Unicode forms they can differ.
                 let mediaURL = file
                 let checked = try await checkInventoryFile(mediaURL, entry: entry)
-                checkedInventoryMedia[mediaURL] = checked.identity
+                checkedMedia[mediaURL] = (checked.identity, .unreadableEvidence)
                 if checked.matches { matching.append(path) }
                 else { changed.append(path) }
             } else {
+                let identity = try ClassicMHLFile.currentIdentity(at: file)
                 let actualChecksum = try await checksumForFile(file, algorithm: entry.algorithm)
+                checkedMedia[file] = (identity, .changedDuringCheck)
                 if actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame {
                     matching.append(path)
                 } else {
@@ -326,14 +355,19 @@ public struct SavedChecksumCheck: Sendable {
         guard try Self.validPublicationStatuses(in: finalFiles, under: root) == discovery.publicationStatuses else {
             throw CheckError.unreadableEvidence
         }
+        try Self.requireUnchangedReports(discovery, files: finalFiles)
         try Self.requireUnchangedChains(discovery, files: finalFiles)
         try Self.requireUnchangedASCInventories(discovery, files: finalFiles)
         try Self.requireUnchangedClassic(discovery, files: finalFiles)
-        for (url, identity) in checkedInventoryMedia {
+        for (url, checked) in checkedMedia {
             try Task.checkCancellation()
-            guard try ClassicMHLFile.currentIdentity(at: url) == identity else {
-                throw CheckError.unreadableEvidence
+            let current: ClassicMHLFile.Identity
+            do {
+                current = try ClassicMHLFile.currentIdentity(at: url)
+            } catch CheckError.unreadableEvidence {
+                throw checked.onChange
             }
+            guard current == checked.identity else { throw checked.onChange }
         }
         let stagingEntries = try workingEntries.nonFileStagingEntries(files: files, root: root)
         let newPaths = Set(actual.keys).union(stagingEntries.keys).subtracting(expected.keys).sorted()
@@ -386,10 +420,11 @@ public struct SavedChecksumCheck: Sendable {
         return parts.count >= 2 && parts[parts.count - 2].caseInsensitiveCompare("Reports") == .orderedSame
     }
 
-    private static func readReport(_ url: URL, root: URL) throws -> [ExpectedFile] {
+    private static func readReport(_ url: URL, root: URL, evidence: inout ReportEvidence) throws -> [ExpectedFile] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let data = try boundedEvidenceData(url)
+        evidence.reports[url] = Data(SHA256.hash(data: data))
         guard let payload = try? decoder.decode(ReportPayload.self, from: data) else {
             throw CheckError.unreadableEvidence
         }
@@ -397,7 +432,7 @@ public struct SavedChecksumCheck: Sendable {
         let algorithm = reportAlgorithm(payload.verification?.algorithm)
         let record = Record(url: url, date: payload.timestamp, kind: .bitMatchReport)
         let hasVerifiedFile = payload.results.contains { ResultRow.isVerifiedStatus($0.status) }
-        let manifest = try readAdjacentManifest(for: url, root: root, hasVerifiedFile: hasVerifiedFile)
+        let manifest = try readAdjacentManifest(for: url, root: root, hasVerifiedFile: hasVerifiedFile, evidence: &evidence)
         var paths = Set<String>()
         return try payload.results.compactMap { item in
             guard ResultRow.isVerifiedStatus(item.status), let target = item.target,
@@ -439,22 +474,54 @@ public struct SavedChecksumCheck: Sendable {
         }
     }
 
-    private static func readAdjacentManifest(for report: URL, root: URL, hasVerifiedFile: Bool) throws -> [String: (checksum: String, algorithm: Algorithm)] {
+    private static func companionData(_ url: URL) throws -> Data? {
+        // A URL retained since discovery can still carry the old file size.
+        // Inspect its current presence before deciding a companion is optional.
+        var url = url
+        url.removeAllCachedResourceValues()
+        do {
+            return try EvidenceReader.boundedData(from: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw CheckError.unreadableEvidence
+        }
+    }
+
+    /// Recheck the bytes used at discovery, without decoding potentially
+    /// large reports again. The selected inventory and its precedence must
+    /// still describe this folder before and after we read its media.
+    private static func requireUnchangedReports(_ discovery: Discovery, files: [URL]) throws {
+        guard let evidence = discovery.reportEvidence else { return }
+        var remaining = evidence.reports
+        for url in files {
+            try Task.checkCancellation()
+            guard isBitMatchReport(url, under: discovery.root) else { continue }
+            guard let expected = remaining.removeValue(forKey: url),
+                  Data(SHA256.hash(data: try boundedEvidenceData(url))) == expected else {
+                throw CheckError.changedDuringCheck
+            }
+        }
+        guard remaining.isEmpty else { throw CheckError.changedDuringCheck }
+        for (url, expected) in evidence.companions {
+            try Task.checkCancellation()
+            let data = try companionData(url)
+            guard ReportEvidence.Companion(data) == expected else { throw CheckError.changedDuringCheck }
+        }
+    }
+
+    private static func readAdjacentManifest(for report: URL, root: URL, hasVerifiedFile: Bool,
+                                             evidence: inout ReportEvidence) throws -> [String: (checksum: String, algorithm: Algorithm)] {
         let base = report.deletingPathExtension()
         let choices: [(String, Algorithm)] = [("sha-256.txt", .sha256), ("md5.txt", .md5), ("xxh64.txt", .xxh64)]
         var selected: [String: (checksum: String, algorithm: Algorithm)] = [:]
         for (suffix, algorithm) in choices {
             let url = base.appendingPathExtension(suffix)
-            let data: Data
-            do {
-                data = try EvidenceReader.boundedData(from: url)
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-                continue // No companion is normal; an existing damaged one is not.
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw CheckError.unreadableEvidence
-            }
+            let data = try companionData(url)
+            evidence.companions[url] = ReportEvidence.Companion(data)
+            guard let data else { continue }
             guard let decoded = String(data: data, encoding: .utf8) else { throw CheckError.unreadableEvidence }
             let text = decoded.hasPrefix("\u{feff}") ? String(decoded.dropFirst()) : decoded
             var values: [String: (String, Algorithm)] = [:]

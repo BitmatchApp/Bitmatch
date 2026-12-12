@@ -28,6 +28,107 @@ struct SavedChecksumCheckTests {
         #expect(result.missingPaths.isEmpty)
     }
 
+    /// Discovery can finish well before the operator taps Check. A different
+    /// report, including a new or withdrawn companion, needs a fresh selection.
+    @Test(arguments: ["edit-json", "add-json", "remove-json", "edit-manifest", "add-manifest", "remove-manifest"], [false, true])
+    func savedReportChangedBeforeOrDuringCheck(change: String, afterRead: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try writeFile("clip.mov", text: "original", under: root)
+        let digest = sha256("original")
+        let report = try writeReport(root: root, target: file, checksum: digest, date: date(2026, 2, 1))
+        let manifest = report.deletingPathExtension().appendingPathExtension("sha-256.txt")
+        if change != "add-manifest" {
+            try Data("\(digest)  \(file.path)\n".utf8).write(to: manifest)
+        }
+        let checker = makeChecker()
+        let discovery = try await checker.discover(under: root)
+        let replacement = sha256("tampered")
+        let updated = try String(contentsOf: report, encoding: .utf8).replacingOccurrences(of: digest, with: replacement)
+        let amend: @Sendable () throws -> Void = {
+            switch change {
+            case "edit-json": try Data(updated.utf8).write(to: report)
+            case "add-json": try Data(updated.utf8).write(to: report.deletingLastPathComponent().appendingPathComponent("BitMatch_Report_two.json"))
+            case "remove-json": try FileManager.default.removeItem(at: report)
+            case "remove-manifest": try FileManager.default.removeItem(at: manifest)
+            default: try Data("\(replacement)  \(file.path)\n".utf8).write(to: manifest)
+            }
+        }
+        if !afterRead { try amend() }
+        await #expect(throws: SavedChecksumCheck.CheckError.changedDuringCheck) {
+            let result = try await checker.check(discovery) { progress in
+                if !afterRead { Issue.record("Stale report reached media hashing") }
+                if afterRead && progress.filesProcessed == 1 {
+                    do { try amend() } catch { Issue.record("Could not change fixture: \(error)") }
+                }
+            }
+            #expect(!result.isIntact)
+        }
+        #expect(try Data(contentsOf: file) == Data("original".utf8))
+    }
+
+    @Test(arguments: ["rewrite", "replace", "remove"])
+    func reportMediaCannotChangeAfterItsDigestWasRead(change: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try writeFile("clip.mov", text: "original", under: root)
+        let report = try writeReport(root: root, target: file, checksum: sha256("original"), date: date(2026, 2, 1))
+        let saved = try Data(contentsOf: report)
+        let checker = makeChecker()
+        let discovery = try await checker.discover(under: root)
+        await #expect(throws: SavedChecksumCheck.CheckError.changedDuringCheck) {
+            let result = try await checker.check(discovery) { progress in
+                guard progress.filesProcessed == 1 else { return }
+                do {
+                    switch change {
+                    case "remove": try FileManager.default.removeItem(at: file)
+                    case "replace": try Data("original".utf8).write(to: file, options: .atomic)
+                    default: try Data("tampered".utf8).write(to: file)
+                    }
+                } catch { Issue.record("Could not change test file: \(error)") }
+            }
+            #expect(!result.isIntact)
+        }
+        #expect(try Data(contentsOf: report) == saved)
+    }
+
+    @Test func freshReportDiscoveryAllowsTheOperatorToRetryAfterAChange() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try writeFile("clip.mov", text: "original", under: root)
+        let report = try writeReport(root: root, target: file, checksum: sha256("original"), date: date(2026, 2, 1))
+        let checker = makeChecker()
+        let discovery = try await checker.discover(under: root)
+        let manifest = report.deletingPathExtension().appendingPathExtension("md5.txt")
+        let digest = Insecure.MD5.hash(data: Data("original".utf8)).map { String(format: "%02x", $0) }.joined()
+        try Data("\(digest)  \(file.path)\n".utf8).write(to: manifest)
+        await #expect(throws: SavedChecksumCheck.CheckError.changedDuringCheck) {
+            _ = try await checker.check(discovery) { _ in }
+        }
+        let current = try await checker.discover(under: root)
+        let match = try await checker.check(current) { _ in }
+        #expect(match.matchingPaths == ["clip.mov"])
+        try Data("tampered".utf8).write(to: file)
+        let changed = try await checker.check(current) { _ in }
+        #expect(changed.changedPaths == ["clip.mov"])
+        #expect(!changed.isIntact)
+    }
+
+    @Test func newReportRequiresRediscoveryWhenAnInventoryWasSelected() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try writeFile("clip.mov", text: "original", under: root)
+        try writeMHL(root: root, path: "clip.mov", sha256: sha256("original"))
+        let checker = makeChecker()
+        let discovery = try await checker.discover(under: root)
+        _ = try writeReport(root: root, target: file, checksum: sha256("different"), date: date(2026, 2, 1))
+        await #expect(throws: SavedChecksumCheck.CheckError.changedDuringCheck) {
+            _ = try await checker.check(discovery) { _ in }
+        }
+        let changed = try await run(root)
+        #expect(changed.changedPaths == ["clip.mov"])
+    }
+
     @Test func unprovenWithdrawnReportIsDisclosed() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
