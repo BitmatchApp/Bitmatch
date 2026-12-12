@@ -182,6 +182,52 @@ struct ComparePresentationTests {
         #expect(result.records == records)
     }
 
+    /// Re-selecting the very same URL must start fresh discovery. Otherwise
+    /// the recovery instruction just repeats the old error indefinitely.
+    @Test func choosingTheSameFolderRefreshesChangedChecksums() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let reports = folders.primary.appendingPathComponent("Reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        let file = folders.primary.appendingPathComponent("clip.mov")
+        try Data("abc".utf8).write(to: file)
+        let report = reports.appendingPathComponent("BitMatch_Report_refresh.json")
+        func writeReport(_ digest: String) throws {
+            let body: [String: Any] = [
+                "timestamp": "2026-01-15T00:00:00Z", "mode": "copy-and-verify",
+                "verification": ["algorithm": "SHA-256"],
+                "results": [["target": file.path, "status": ResultOutcome.verified.statusText, "checksum": digest]]
+            ]
+            try JSONSerialization.data(withJSONObject: body).write(to: report, options: .atomic)
+        }
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        coordinator.currentMode = .compareFolders
+        func choose() async throws {
+            coordinator.leftURL = folders.primary
+            #expect(coordinator.savedChecksumAvailability == .checking)
+            #expect(coordinator.lastCompareEnd == nil)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while coordinator.savedChecksumAvailability == .checking, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(coordinator.checkAgainst == .savedChecksums)
+        }
+        try writeReport(String(repeating: "f", count: 64))
+        try await choose()
+        try writeReport("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        await coordinator.compareFolders()
+        #expect(coordinator.lastCompareEnd == .failed(SavedChecksumCheck.CheckError.changedDuringCheck.localizedDescription))
+        #expect(coordinator.lastSavedChecksumResult == nil)
+        try await choose()
+        await coordinator.compareFolders()
+        #expect(coordinator.lastCompareEnd == .completed)
+        #expect(coordinator.lastSavedChecksumResult?.matchingPaths == ["clip.mov"])
+        #expect(try Data(contentsOf: file) == Data("abc".utf8))
+    }
+
     /// Plant: report failed discovery as .notFound in SharedAppCoordinator.
     @Test func unreadableSavedEvidenceIsExplainedInCheck() async throws {
         let folders = try CoordinatorFolders()

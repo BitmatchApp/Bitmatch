@@ -944,7 +944,9 @@ class SharedAppCoordinator: ObservableObject {
     }
     @Published var leftURL: URL? { // For folder comparison
         didSet {
-            if oldValue != leftURL {
+            // Choosing the same folder again is how an operator refreshes
+            // evidence that changed after discovery. Drop the old verdict too.
+            if oldValue != leftURL || (leftURL != nil && !isOperationInProgress) {
                 clearCompareOutcome()
                 beginSavedChecksumDiscovery(at: leftURL)
             }
