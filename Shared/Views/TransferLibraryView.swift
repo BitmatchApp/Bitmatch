@@ -726,7 +726,6 @@ struct TransferRecoveryDetails: View {
     let record: LocalTransferRecord
     let history: [LocalTransferRecord]
 
-    private var summaries: [TransferRecoverySummary] { TransferRecoverySummary.make(record) }
     private var isRecovery: Bool {
         record.retryOf != nil || record.results.contains(where: \.wasReused)
             || [.interrupted, .cancelled, .failed, .issues].contains(record.state)
@@ -734,6 +733,7 @@ struct TransferRecoveryDetails: View {
 
     var body: some View {
         if isRecovery {
+            let summaries = TransferRecoverySummary.make(record)
             VStack(alignment: .leading, spacing: 8) {
                 if let previousID = record.retryOf {
                     if let previous = history.first(where: { $0.id == previousID }) {
@@ -747,8 +747,14 @@ struct TransferRecoveryDetails: View {
                 ForEach(summaries) { summary in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(summary.title).font(.caption.weight(.semibold))
+                        if let note = summary.reviewNote {
+                            Label(note, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        }
                         Text("Verified: \(summary.reused) reused · \(summary.copied) copied")
-                        if summary.unverified > 0 { Text("\(summary.unverified) copied, unverified") }
+                        if summary.unverified > 0 {
+                            if summary.reviewNote == nil { Text("\(summary.unverified) copied, unverified") }
+                            else { Text("\(summary.unverified) unverified") }
+                        }
                         Text("\(summary.failed) failed · \(summary.pending.map(String.init) ?? "—") pending")
                         if summary.excluded > 0 { Text("\(summary.excluded) excluded") }
                         if summary.skipped > 0 {
@@ -761,7 +767,7 @@ struct TransferRecoveryDetails: View {
                 }
                 if summaries.contains(where: { $0.pending == nil || ($0.pending ?? 0) > 0 }) {
                     Text(summaries.contains(where: { $0.pending == nil })
-                         ? "Pending: no saved result. — means the file count wasn’t recorded."
+                         ? "Pending files have no saved result. A dash means the pending count can’t be confirmed."
                          : "Pending files have no saved result.")
                         .font(.caption).foregroundStyle(.secondary)
                 }

@@ -89,6 +89,65 @@ struct TransferLibraryPresentationTests {
         }
     }
 
+    // A row count alone cannot authorize MHL or automatic reports. This
+    // runs before the final journal verdict and uses the live rows.
+    @MainActor @Test func livePlanRequiresOneDistinctOutputPerFileOnEveryBackup() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        var record = PresentationTestSupport.record(state: .running)
+        record.destinations = try [folders.primary, folders.secondary].map(LocalTransferResource.init(url:))
+        let first = URL(fileURLWithPath: "/tmp/Run/A", isDirectory: true)
+        let second = URL(fileURLWithPath: "/tmp/Run/B", isDirectory: true)
+        func row(_ source: String, _ output: String) -> ResultRow {
+            ResultRow(path: "/Card/" + source, status: ResultOutcome.verified.statusText,
+                size: 4, checksum: "abcd", destination: "Backup", destinationPath: output)
+        }
+        let a = row("a", "/private/tmp/Run/A/a")
+        let b = row("a", "/tmp/Run/B/a")
+        func check(_ paths: [URL], _ plan: [Int], _ rows: [ResultRow]) throws {
+            record.runDestinationURLs = paths
+            record.plannedFileCounts = plan
+            try SavedTransferPlanGate.requireSavedPlan(record, destinationCount: 2,
+                authoritativeRows: rows, priorWriteError: nil)
+        }
+        try check([first, second], [1, 1], [a, b])
+        // Planned and live attempts can have the same counts but different files.
+        #expect(throws: TransferPlanPersistenceError.self) {
+            try check([first, second], [1, 1], [a, row("b", "/tmp/Run/B/b")])
+        }
+        #expect(throws: TransferPlanPersistenceError.self) {
+            try check([first, second], [2, 2], [a, row("b", "/tmp/Run/A/a"), b, row("b", "/tmp/Run/B/b")])
+        }
+        #expect(throws: TransferPlanPersistenceError.self) {
+            try check([first, first], [1, 1], [a])
+        }
+        #expect(throws: TransferPlanPersistenceError.self) {
+            try check([first, URL(fileURLWithPath: "/private/tmp/Run/A")], [0, 0], [])
+        }
+        #expect(throws: TransferPlanPersistenceError.self) {
+            try check([first], [1, 1], [a, b])
+        }
+        #expect(throws: TransferPlanPersistenceError.self) {
+            try check([first, second], [1, 1], [row("a", first.path), b])
+        }
+        #expect(throws: TransferPlanPersistenceError.self) {
+            try check([first, first.appendingPathComponent("Inside")], [1, 1],
+                [a, row("a", "/tmp/Run/A/Inside/a")])
+        }
+        // The late failure is outside the live plan only if skipped at Start.
+        let finder = ResultRow(path: "/Card/.DS_Store", status: ResultOutcome.failed.statusText,
+            size: 4, checksum: nil, destination: "Backup", destinationPath: "/tmp/Run/A/.DS_Store")
+        try check([first, second], [1, 1], [a, b])
+        record.skippedFinderMetadataPaths = [".DS_Store"]
+        #expect(throws: TransferPlanPersistenceError.self) {
+            try check([first, second], [1, 1], [a, b, finder])
+        }
+        try SavedTransferPlanGate.requireSavedPlan(record, destinationCount: 2,
+            authoritativeRows: [a, b, finder], skippedAtStartSourcePaths: [finder.path], priorWriteError: nil)
+        #expect(record.results.isEmpty)
+        #expect(record.skippedFinderMetadataPaths == [".DS_Store"])
+    }
+
     @Test func savedPlanUsesTheRunBackupPath() throws {
         var record = PresentationTestSupport.record(state: .running)
         let moved = URL(fileURLWithPath: "/remounted/Backup", isDirectory: true)

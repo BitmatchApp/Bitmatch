@@ -21,7 +21,8 @@ struct OutcomeFileCounts: Equatable, Sendable {
 
     var total: Int { verified + copiedNotVerified + needsAttention + excluded + skipped }
 
-    static func make(rows: [ResultRow], verificationMode: VerificationMode? = nil) -> Self {
+    static func make(rows: [ResultRow], verificationMode: VerificationMode? = nil,
+                     unconfirmed: Set<UUID> = []) -> Self {
         var verified = 0
         var copied = 0
         var attention = 0
@@ -34,7 +35,7 @@ struct OutcomeFileCounts: Equatable, Sendable {
                 skipped += 1
             } else if !row.isSuccessStatus {
                 attention += 1
-            } else if verificationMode != .quick && TransferOutcomePresentation.isVerified(row) {
+            } else if verificationMode != .quick && !unconfirmed.contains(row.id) && TransferOutcomePresentation.isVerified(row) {
                 verified += 1
             } else {
                 copied += 1
@@ -224,6 +225,12 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         // owns the empty-name fallback and its "The card" / "the card"
         // casing, so it must see "" here, not an already-capitalized default.
         let card = sourceName.isEmpty ? "The card" : sourceName
+        let groups = DestinationResultSummary.make(rows: rows, destinations: destinations, verificationMode: verificationMode)
+        var unconfirmed: Set<UUID> = []
+        for group in groups where !group.hasKnownBackup || !group.conflictingPaths.isEmpty {
+            for row in group.rows where !group.confirms(row) { unconfirmed.insert(row.id) }
+        }
+        let hasErrors = hasErrors || !unconfirmed.isEmpty
         let resolved = CompletionVerdict.resolve(
             state: state,
             rows: rows,
@@ -249,7 +256,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         // to erase. Only an otherwise safe verdict is downgraded.
         let safetyState = (priorSourceFault || lineageIncomplete) && resolvedSafetyState == .safeToErase
             ? CardSafetyState.needsAttention : resolvedSafetyState
-        let counts = OutcomeFileCounts.make(rows: rows, verificationMode: verificationMode)
+        let counts = OutcomeFileCounts.make(rows: rows, verificationMode: verificationMode, unconfirmed: unconfirmed)
         // History may contain a reversed clock or a finite interval outside
         // the integer range. Omit that measurement on every surface.
         let duration = duration.flatMap { wholeSeconds($0) == nil ? nil : $0 }
@@ -264,7 +271,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         let selectedEvidence = Self.sourceEvidence(rows.filter { !$0.isOmittedBySelection })
 
         let verifiedBytes = TransferByteCount.total(
-            rows.lazy.filter { verificationMode != .quick && Self.isVerified($0) }.map(\.size)
+            rows.lazy.filter { verificationMode != .quick && !unconfirmed.contains($0.id) && Self.isVerified($0) }.map(\.size)
         )
 
         let needsRetry = safetyState == .failed
@@ -276,7 +283,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         let sourceEvidence = sourceEvidence(copiedRows)
         let skippedFileCount = Set(rows.filter(\.isSkippedFinderMetadata).map(\.path)).count
         let algorithm = algorithmLabel(verificationMode)
-        let destinationNames = destinations.map(destinationDriveName)
+        let destinationNames = groups.prefix(destinations.count).map { $0.issueTitle ?? $0.title }
         let allFilesReused = safetyState == .safeToErase
             && !copiedRows.isEmpty
             && copiedRows.allSatisfy { $0.isVerifiedStatus && $0.wasReused }
@@ -288,7 +295,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             warningCount: warningCount,
             completionReason: completionReason,
             rows: rows,
-            destinations: destinations
+            groups: groups
         )
         let allowsRetry = canRetry && !selectedFilesVerified && (
             safetyState == .needsAttention || safetyState == .failed || safetyState == .interrupted
@@ -354,7 +361,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             counts: counts,
             bytesVerified: counts.verified > 0 ? verifiedBytes : nil,
             verificationModeLabel: algorithm,
-            destinations: makeDestinationLines(rows: rows, destinations: destinations,
+            destinations: makeDestinationLines(groups: groups,
                 interrupted: safetyState == .interrupted, verificationMode: verificationMode,
                 selectedFilesVerified: selectedFilesVerified,
                 skipsUnproven: Self.verdictNamesSkipMismatch(state: state, completionReason: completionReason)),
@@ -559,26 +566,26 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     }
 
     private static func makeDestinationLines(
-        rows: [ResultRow], destinations: [URL], interrupted: Bool, verificationMode: VerificationMode?,
+        groups: [DestinationResultSummary], interrupted: Bool, verificationMode: VerificationMode?,
         selectedFilesVerified: Bool, skipsUnproven: Bool = false
     ) -> [OutcomeDestinationLine] {
-        let displayedRows = selectedFilesVerified ? rows.filter {
-            ResultOutcome(statusText: $0.status) != .excludedAppleDouble
-        } : rows
-        return DestinationResultSummary.make(rows: displayedRows, destinations: destinations, verificationMode: verificationMode).map { summary in
+        groups.map { group in
+            let summary = selectedFilesVerified ? group.hidingExclusions : group
             guard interrupted else {
                 return OutcomeDestinationLine(
                     id: summary.id,
-                    title: destinationLabel(URL(fileURLWithPath: summary.id, isDirectory: true)),
+                    title: summary.title,
                     detail: summary.detail,
                     // A skip the verdict could not prove is not a calm line.
                     needsAttention: summary.needsAttention || (skipsUnproven && summary.skippedCount > 0)
                 )
             }
-            let verified = summary.rows.filter { verificationMode != .quick && Self.isVerified($0) }.count
+            let verified = summary.rows.filter { verificationMode != .quick && summary.confirms($0) && Self.isVerified($0) }.count
             let copiedRows = summary.rows.filter { !$0.isSkippedFinderMetadata }
             let detail: String
-            if copiedRows.isEmpty {
+            if !summary.hasKnownBackup || !summary.conflictingPaths.isEmpty {
+                detail = "Interrupted. " + summary.detail
+            } else if copiedRows.isEmpty {
                 if summary.skippedCount > 0 {
                     let skips = summary.skippedCount == 1 ? "1 Finder view file skipped" : "\(summary.skippedCount) Finder view files skipped"
                     detail = "Interrupted before any files were copied; \(skips)"
@@ -593,7 +600,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             }
             return OutcomeDestinationLine(
                 id: summary.id,
-                title: destinationLabel(URL(fileURLWithPath: summary.id, isDirectory: true)),
+                title: summary.title,
                 detail: detail,
                 needsAttention: true
             )
@@ -651,7 +658,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         warningCount: Int,
         completionReason: String?,
         rows: [ResultRow],
-        destinations: [URL]
+        groups: [DestinationResultSummary]
     ) -> String? {
         let recordedReason = completionReason?.trimmingCharacters(in: .whitespacesAndNewlines)
         switch safetyState {
@@ -663,18 +670,16 @@ struct TransferOutcomePresentation: Equatable, Sendable {
                 if rows.contains(where: { !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue }) {
                     return "The card could not be read · Review all backups"
                 }
-                let summaries = DestinationResultSummary.make(rows: rows, destinations: destinations)
-                    .filter { $0.issueCount > 0 }
+                let summaries = groups.filter { $0.issueCount > 0 }
                 if summaries.count == 1, let summary = summaries.first {
-                    let name = shortenedDestinationName(
-                        destinationDriveName(URL(fileURLWithPath: summary.id, isDirectory: true))
-                    )
+                    let name = shortenedDestinationName(summary.issueTitle ?? summary.title)
                     let files = summary.issueCount == 1 ? "1 file failed" : "\(summary.issueCount) files failed"
                     if let reason = summary.sharedFailureReason { return "\(reason.backupLead(name)) · \(files)" }
                     return "\(files) on \(name)"
                 }
                 return counts.needsAttention == 1 ? "1 file failed" : "\(counts.needsAttention) files failed"
             }
+            if groups.contains(where: { $0.reviewNote != nil }) { return "Backup results don’t agree. Keep the card." }
             if recordedReason?.isEmpty == false { return recordedReason }
             if errorCount > 0 { return errorCount == 1 ? "1 reported error" : "\(errorCount) reported errors" }
             if warningCount > 0 { return warningCount == 1 ? "1 warning" : "\(warningCount) warnings" }

@@ -434,6 +434,27 @@ struct DestinationResultSummary: Identifiable {
     let title: String
     let rows: [ResultRow]
     var verificationMode: VerificationMode? = nil
+    var issueTitle: String? = nil
+    var hasKnownBackup = true
+    var conflictingPaths: Set<String> = []
+
+    /// The raw rows remain available for diagnostics. Only unambiguous
+    /// copies may contribute to the verification totals.
+    func confirms(_ row: ResultRow) -> Bool {
+        hasKnownBackup && !conflictingPaths.contains(row.path)
+    }
+
+    var reviewNote: String? {
+        if !hasKnownBackup { return "Couldn’t match these results to one backup." }
+        if !conflictingPaths.isEmpty { return "Conflicting results. Review this backup." }
+        return nil
+    }
+
+    var hidingExclusions: Self {
+        let selected = rows.filter { ResultOutcome(statusText: $0.status) != .excludedAppleDouble }
+        return Self(id: id, title: title, rows: selected, verificationMode: verificationMode,
+                    issueTitle: issueTitle, hasKnownBackup: hasKnownBackup, conflictingPaths: conflictingPaths)
+    }
 
     var issueCount: Int { rows.filter { !$0.isSuccessStatus && !$0.isOmittedBySelection }.count }
     var excludedCount: Int { rows.filter { ResultOutcome(statusText: $0.status) == .excludedAppleDouble }.count }
@@ -442,7 +463,7 @@ struct DestinationResultSummary: Identifiable {
     var skippedCount: Int { rows.filter(\.isSkippedFinderMetadata).count }
     var unverifiedCount: Int {
         rows.filter {
-            $0.isSuccessStatus && (verificationMode == .quick || !$0.hasVerifiedCopyEvidence)
+            $0.isSuccessStatus && (verificationMode == .quick || !confirms($0) || !$0.hasVerifiedCopyEvidence)
         }.count
     }
     /// Non-nil only when issueCount > 0 and every failing row carries the same known reason.
@@ -461,6 +482,7 @@ struct DestinationResultSummary: Identifiable {
         let skipped = skippedCount
         let skipSuffix = skipped == 0 ? "" : " · \(skipped) Finder view \(skipped == 1 ? "file" : "files") skipped"
         if issueCount > 0 { return (issueCount == 1 ? "1 file failed" : "\(issueCount) files failed") + skipSuffix }
+        if let reviewNote { return reviewNote }
         if excludedCount > 0 {
             let verified = rows.count - issueCount - excludedCount - skipped - unverifiedCount
             return "\(verified) verified, \(unverifiedCount) unverified, \(excludedCount) intentionally excluded" + skipSuffix
@@ -476,28 +498,89 @@ struct DestinationResultSummary: Identifiable {
     }
 
     static func make(rows: [ResultRow], destinations: [URL], verificationMode: VerificationMode? = nil) -> [Self] {
-        // Compare resolved paths: `/var/...` and `/private/var/...` are the
-        // same folder, and a mismatch would list the backup's rows elsewhere.
+        // Match path text only. History must still work when the drives
+        // are gone, including /var and /private/var spellings of one root.
         let resolved = ResultPathMatch.comparablePath
-        let roots = destinations
-            .map { (original: $0.path, resolved: resolved($0.path)) }
-            .sorted { $0.resolved.count > $1.resolved.count }
-        var assigned: [String: [ResultRow]] = [:]
-        var remaining: [ResultRow] = []
-        for row in rows {
-            if let path = row.destinationPath.map(resolved),
-               let root = roots.first(where: { path == $0.resolved || path.hasPrefix($0.resolved + "/") }) {
-                assigned[root.original, default: []].append(row)
-            } else {
-                remaining.append(row)
+        let roots = destinations.map { resolved($0.path) }
+        let occurrences = Dictionary(grouping: roots.indices, by: { roots[$0] })
+        let titles = destinations.map(TransferOutcomePresentation.destinationLabel)
+        let drives = destinations.map(TransferOutcomePresentation.destinationDriveName)
+        let prefixes = occurrences.compactMap { root, indices in
+            indices.first.map { (index: $0, prefix: root == "/" ? root : root + "/") }
+        }
+        func owner(of path: String) -> Int? {
+            var owner: Int?
+            for item in prefixes where path != roots[item.index] && path.hasPrefix(item.prefix) {
+                guard owner == nil else { return nil }
+                owner = item.index
             }
+            return owner
         }
-        var summaries = destinations.map { root in
-            Self(id: root.path, title: root.lastPathComponent, rows: assigned[root.path] ?? [], verificationMode: verificationMode)
+
+        var assigned = Array(repeating: [ResultRow](), count: roots.count)
+        var remaining: [String: [ResultRow]] = [:]
+        var outputs: [String: String] = [:]
+        var firstCopy: [String: Int] = [:]
+        var disagreements: Set<String> = []
+        var conflicts = Array(repeating: Set<String>(), count: roots.count)
+
+        for (index, row) in rows.enumerated() {
+            // Compare only successful readbacks. A failed second copy
+            // does not erase evidence for the first.
+            if verificationMode != .quick, row.hasVerifiedCopyEvidence {
+                if let previous = firstCopy[row.path] {
+                    let first = rows[previous]
+                    if (first.size != row.size || first.checksum != row.checksum)
+                        && !TransferCompletion.verifiedEvidenceAgrees([first, row]) {
+                        disagreements.insert(row.path)
+                    }
+                } else {
+                    firstCopy[row.path] = index
+                }
+            }
+            if let output = row.destinationPath, output.hasPrefix("/") {
+                let path = resolved(output)
+                if let owner = owner(of: path) {
+                    assigned[owner].append(row)
+                    if let other = outputs[path], other != row.path {
+                        conflicts[owner].insert(other)
+                        conflicts[owner].insert(row.path)
+                    } else {
+                        outputs[path] = row.path
+                    }
+                    continue
+                }
+            }
+            remaining[row.destination ?? "Other results", default: []].append(row)
         }
-        let groups = Dictionary(grouping: remaining) { $0.destination ?? "Other results" }
-        summaries += groups.keys.sorted().map { name in
-            Self(id: "reported:" + name, title: name, rows: groups[name] ?? [], verificationMode: verificationMode)
+
+        var summaries: [Self] = []
+        for index in roots.indices {
+            guard let indices = occurrences[roots[index]], indices.first == index else { continue }
+            let repeated = indices.count > 1
+            let title = titles[index]
+            let heading: String
+            if repeated {
+                heading = "Repeated backup · \(title)"
+            } else if titles.firstIndex(of: title) != titles.lastIndex(of: title) {
+                heading = "Backup \(index + 1) · \(title)"
+            } else {
+                heading = title
+            }
+            let drive = drives[index]
+            let short = !repeated && drives.firstIndex(of: drive) == drives.lastIndex(of: drive) ? drive : heading
+            if !disagreements.isEmpty {
+                for row in assigned[index] where disagreements.contains(row.path) {
+                    conflicts[index].insert(row.path)
+                }
+            }
+            summaries.append(Self(id: destinations[index].path, title: heading, rows: assigned[index],
+                                  verificationMode: verificationMode, issueTitle: short, hasKnownBackup: !repeated,
+                                  conflictingPaths: conflicts[index]))
+        }
+        for name in remaining.keys.sorted() {
+            summaries.append(Self(id: "reported:" + name, title: "Unassigned · \(name)", rows: remaining[name] ?? [],
+                                  verificationMode: verificationMode, hasKnownBackup: false))
         }
         return summaries
     }
@@ -516,10 +599,12 @@ struct TransferRecoverySummary: Identifiable {
     /// Skipped Finder view files: outside the saved plan, like exclusions,
     /// but never called excluded.
     var skipped: Int = 0
+    var reviewNote: String? = nil
 
     static func make(_ record: LocalTransferRecord) -> [Self] {
-        let groups = DestinationResultSummary.make(rows: record.results, destinations: record.resultDestinationURLs)
-        let hasUnassigned = groups.count > record.destinations.count
+        let groups = DestinationResultSummary.make(rows: record.results, destinations: record.resultDestinationURLs,
+                                                   verificationMode: record.verificationMode)
+        let hasUnassigned = groups.count != record.destinations.count || groups.contains { !$0.hasKnownBackup }
         return groups.enumerated().map { index, group in
             // Duplicate/conflicting evidence must not inflate success or hide an issue.
             let files = Dictionary(grouping: group.rows, by: \.path).values
@@ -534,7 +619,7 @@ struct TransferRecoverySummary: Identifiable {
                     unsupported += 1
                 } else if !rows.allSatisfy(\.isSuccessStatus) {
                     failed += 1
-                } else if record.verificationMode == .quick || !rows.allSatisfy(\.hasVerifiedCopyEvidence) {
+                } else if record.verificationMode == .quick || !rows.allSatisfy({ group.confirms($0) && $0.hasVerifiedCopyEvidence }) {
                     unverified += 1
                 } else if rows.allSatisfy(\.wasReused) {
                     reused += 1
@@ -546,11 +631,12 @@ struct TransferRecoverySummary: Identifiable {
             // the saved plan, so they must not make the pending count come up short.
             let settled = reused + copied + unverified + failed - unsupported
             let plan = record.plannedFileCounts
-            let expected = !hasUnassigned && plan?.count == record.destinations.count && index < record.destinations.count
+            let expected = !hasUnassigned && group.conflictingPaths.isEmpty && plan?.count == record.destinations.count
                 ? plan?[index] : nil
             return Self(id: group.id, title: group.title, reused: reused, copied: copied,
                         unverified: unverified, failed: failed, excluded: excluded,
-                        pending: expected.flatMap { $0 >= settled ? $0 - settled : nil }, skipped: skipped)
+                        pending: expected.flatMap { $0 >= settled ? $0 - settled : nil }, skipped: skipped,
+                        reviewNote: group.reviewNote)
         }
     }
 }

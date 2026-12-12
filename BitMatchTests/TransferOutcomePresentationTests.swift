@@ -513,13 +513,27 @@ struct TransferOutcomePresentationTests {
     @Test func bytesAreVerifiedNotEverything() {
         let rows = [
             row("A001.mov", .verified, size: 100, backup: backupA),
-            row("A001.mov", .verified, size: 200, backup: backupB),
+            row("A004.mov", .verified, size: 200, backup: backupB),
             row("A002.mov", .failed, size: 50, backup: backupA),
             row("A003.mov", .copiedUnverified, size: 25, backup: backupB),
         ]
         let outcome = make(state: .completed(OperationCompletionInfo(success: false, message: "1 file failed")), rows: rows)
         #expect(outcome.bytesVerified == 300)
         #expect(outcome.counts == OutcomeFileCounts(verified: 2, copiedNotVerified: 1, needsAttention: 1))
+    }
+
+    @Test func conflictingCopiesAreNotIncludedInVerifiedBytes() {
+        let result = make(state: done, rows: [
+            row("A001.mov", .verified, size: 100, backup: backupA),
+            row("A001.mov", .verified, size: 200, backup: backupB),
+            row("A002.mov", .verified, size: 12, backup: backupB)
+        ], completionReason: "Verified")
+        #expect(result.bytesVerified == 12)
+        #expect(result.counts.verified == 1)
+        #expect(result.destinations.allSatisfy { $0.needsAttention && $0.detail.contains("Conflicting results") })
+        #expect(result.safetyState == .needsAttention)
+        #expect(!result.canEject)
+        #expect(result.verdict.detail.contains("Keep the card"))
     }
 
     // Plant: in `OutcomeFileCounts.make`, count every success row as verified.

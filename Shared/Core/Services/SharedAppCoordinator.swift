@@ -125,7 +125,7 @@ enum TransferPlanPersistenceError: LocalizedError {
     case missingSavedPlan
 
     var errorDescription: String? {
-        "BitMatch could not save the selected-file plan. Keep the source and review the partial results."
+        "BitMatch couldn’t confirm that the saved plan matches every backup. Keep the card and review the results."
     }
 }
 
@@ -138,26 +138,22 @@ enum SavedTransferPlanGate {
         priorWriteError: Error?
     ) throws {
         guard priorWriteError == nil,
-              let record,
+              var record,
               record.state == .running,
-              let plan = record.plannedFileCounts,
-              plan.count == destinationCount else {
+              record.destinations.count == destinationCount else {
             throw TransferPlanPersistenceError.missingSavedPlan
         }
         // A Finder view file skipped at Start was never planned. If the final
         // gate failed it (it stopped being one mid-run), its failed row still
         // is not a planned file; the verdict reports the changed card.
-        let selectedRows = authoritativeRows.filter {
-            $0.isInSelectedPlan && !(!$0.isSuccessStatus && skippedAtStartSourcePaths.contains($0.path))
+        // Check the current evidence against the durable plan with the same
+        // rules as history. Only the live Start snapshot can establish a
+        // skipped file here. Never borrow skips or results from the journal.
+        record.skippedFinderMetadataPaths = nil
+        record.results = skippedAtStartSourcePaths.isEmpty ? authoritativeRows : authoritativeRows.filter {
+            $0.isSuccessStatus || !skippedAtStartSourcePaths.contains($0.path)
         }
-        let groups = DestinationResultSummary.make(
-            rows: selectedRows, destinations: record.resultDestinationURLs
-        )
-        guard groups.count == destinationCount,
-              zip(plan, groups).allSatisfy({ expected, group in
-                  expected == group.rows.count
-                      && Set(group.rows.map(\.path)).count == expected
-              }) else {
+        guard TransferJournal.hasCompletePlannedResults(record) else {
             throw TransferPlanPersistenceError.missingSavedPlan
         }
     }

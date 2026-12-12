@@ -90,6 +90,75 @@ struct TransferRecoverySummaryTests {
         #expect(saved.copyDurationSeconds == .greatestFiniteMagnitude)
     }
 
+    @MainActor @Test func recoveredCopiesMustAgreeAndHaveTheirOwnOutput() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let backups = [folders.primary, folders.secondary].map { $0.appendingPathComponent("Shoot") }
+        for url in backups { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        var record = LocalTransferRecord(id: UUID(), createdAt: Date(),
+            source: try LocalTransferResource(url: folders.source),
+            destinations: try backups.map(LocalTransferResource.init(url:)), verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), retryOf: nil)
+        record.state = .interrupted
+        record.plannedFileCounts = [2, 2]
+        func row(_ source: String, _ backup: Int, output: String? = nil,
+                 size: Int64 = 4, digest: String = "abc") -> ResultRow {
+            ResultRow(path: source, status: ResultOutcome.verified.statusText, size: size, checksum: digest,
+                destination: "Shoot", destinationPath: backups[backup].path + "/" + (output ?? source),
+                wasReused: backup == 0)
+        }
+        let a = row("a", 0)
+        let b = row("a", 1, digest: "ABC")
+        record.results = [a, a, b]
+        var groups = TransferRecoverySummary.make(record)
+        #expect(groups.map(\.reused) == [1, 0])
+        #expect(groups.map(\.copied) == [0, 1])
+        #expect(groups.map(\.pending) == [1, 1])
+        #expect(Set(groups.map(\.title)).count == 2)
+        #expect(groups.allSatisfy { $0.title.contains("Shoot") && !$0.title.contains(folders.root.path) })
+
+        for other in [row("a", 1, digest: "bad"), row("a", 1, size: 7)] {
+            record.results = [a, other]
+            groups = TransferRecoverySummary.make(record)
+            #expect(groups.allSatisfy { $0.reused + $0.copied == 0 && $0.unverified == 1 })
+            let outcome = try #require(QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+                progress: nil, mountedSourceIDs: []).rows.first?.outcome)
+            #expect(Set(outcome.destinations.map(\.title)).count == 2)
+            #expect(outcome.destinations.allSatisfy { !$0.detail.contains("1 of 1 files verified") })
+            #expect(outcome.counts.verified == 0)
+            #expect(outcome.bytesVerified == nil)
+            #expect(!outcome.canEject)
+        }
+
+        // One output is claimed twice on the first backup. The other
+        // backup's two distinct, consistent files still have evidence.
+        record.results = [a, row("z", 0, output: "folder/../a"), b, row("z", 1)]
+        groups = TransferRecoverySummary.make(record)
+        #expect(groups.map(\.reused) == [0, 0])
+        #expect(groups.map(\.copied) == [0, 2])
+        #expect(groups.map(\.unverified) == [2, 0])
+        #expect(groups[0].pending == nil)
+        #expect(groups[1].pending == 0)
+        #expect(record.results.count == 4)
+
+        // A saved root repeated under two aliases cannot give credit twice.
+        for other in [backups[0], backups[0].appendingPathComponent("sub/..")] {
+            record.runDestinationURLs = [backups[0], other]
+            record.results = [a]
+            groups = TransferRecoverySummary.make(record)
+            #expect(Set(groups.map(\.id)).count == groups.count)
+            #expect(groups.allSatisfy { $0.reused + $0.copied == 0 && $0.pending == nil })
+            #expect(groups.map(\.unverified).reduce(0, +) == 1)
+        }
+        record.runDestinationURLs = nil
+        record.results = [ResultRow(path: "a", status: ResultOutcome.verified.statusText, size: 4,
+            checksum: "abc", destination: "Shoot")]
+        groups = TransferRecoverySummary.make(record)
+        #expect(Set(groups.map(\.title)).count == groups.count)
+        #expect(groups.allSatisfy { $0.copied == 0 && $0.pending == nil })
+        #expect(groups.last?.unverified == 1)
+    }
+
     @Test func savedEvidenceSeparatesDestinationsAndDoesNotInflateDuplicates() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("recovery-counts-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

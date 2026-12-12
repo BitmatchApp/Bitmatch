@@ -674,9 +674,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
             if issues.count == 1, let issue = issues.first {
                 let count = issue.issueCount
                 let files = count == 1 ? "1 file failed" : "\(count) files failed"
-                let drive = TransferOutcomePresentation.destinationDriveName(
-                    URL(fileURLWithPath: issue.id, isDirectory: true)
-                )
+                let drive = issue.issueTitle ?? issue.title
                 if let reason = issue.sharedFailureReason { return "\(reason.backupLead(drive)) · \(files)" }
                 return "\(files) on \(drive)"
             }

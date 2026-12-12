@@ -4,7 +4,8 @@ import Testing
 import BitMatchEngine
 
 struct TransferMenuPresentationTests {
-    private func outcome(_ state: OperationState, checksum: String? = "fixture") -> TransferOutcomePresentation {
+    private func outcome(_ state: OperationState, checksum: String? = "fixture",
+                         output: String? = "/Volumes/Shuttle A/card/clip.mov") -> TransferOutcomePresentation {
         // A completed claim with no successful rows has nothing verified
         // and must not read as safe (assurance audit P2), so the fixture
         // carries the one verified row a real safe transfer would have.
@@ -15,7 +16,8 @@ struct TransferMenuPresentationTests {
                 status: ResultOutcome.verified.statusText,
                 size: 1,
                 checksum: checksum,
-                destination: "Shuttle A"
+                destination: "Shuttle A",
+                destinationPath: output
             )],
             destinations: [URL(fileURLWithPath: "/Volumes/Shuttle A")],
             hasErrors: false,
@@ -34,6 +36,16 @@ struct TransferMenuPresentationTests {
         let missing = outcome(.completed(.init(success: true, message: "Verified")), checksum: nil)
         #expect(TransferMenuPresentation.make(isTransferRunning: false, outcome: missing,
             sourceName: "A001", sourceIsEjectable: true).ejectTitle == nil)
+    }
+
+    @Test func aDestinationNameAloneCannotEnableEject() {
+        for output: String? in [nil, "/Volumes/Shuttle A", "/Volumes/Shuttle A2/card/clip.mov"] {
+            let ambiguous = outcome(.completed(.init(success: true, message: "Verified")), output: output)
+            #expect(ambiguous.safetyState == .needsAttention)
+            #expect(ambiguous.bytesVerified == nil)
+            #expect(TransferMenuPresentation.make(isTransferRunning: false, outcome: ambiguous,
+                sourceName: "A001", sourceIsEjectable: true).ejectTitle == nil)
+        }
     }
 
     /// The File menu calls the outcome presentation's existing eject gate.

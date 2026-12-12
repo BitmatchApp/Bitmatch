@@ -1018,6 +1018,21 @@ final class WorkflowSnapshotTests: XCTestCase {
         try await capture(TransferRecoveryDetails(record: retry, history: [retry, previous])
             .padding().frame(maxWidth: .infinity, alignment: .leading),
             size: CGSize(width: 820, height: 600), name: "ipad-recovery-details")
+
+        // Same-named backup folders with contradictory saved results.
+        let folders = [fixture.backup, fixture.secondBackup].map { $0.appendingPathComponent("Shoot") }
+        retry.runDestinationURLs = folders
+        retry.results = folders.enumerated().map { index, folder in
+            ResultRow(path: "a.mov", status: ResultOutcome.verified.statusText, size: 1,
+                checksum: index == 0 ? "abc" : "def", destination: "Shoot",
+                destinationPath: folder.appendingPathComponent("a.mov").path)
+        }
+        for width in [320.0, 760.0] {
+            try await capture(TransferRecoveryDetails(record: retry, history: [retry, previous])
+                .padding().frame(maxHeight: .infinity, alignment: .top),
+                size: CGSize(width: width, height: 520), name: "ios-recovery-conflict-\(Int(width))",
+                expectedText: ["Backup 1", "Backup 2", "Conflicting results", "unverified", "pending count"])
+        }
     }
 
     private func settle() async {
