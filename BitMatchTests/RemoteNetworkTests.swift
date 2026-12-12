@@ -65,6 +65,96 @@ final class RemoteNetworkTests: XCTestCase {
         XCTAssertFalse(RemoteSocket.needsLocalNetworkAccess(.posix(.ENETDOWN)))
     }
 
+    func testListenerCreationFailureOnlyDelaysTheAffectedDevice() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        let first = RemotePair(client: ClientID(), key: RemoteNetworkKey(), name: "Phone")
+        let second = RemotePair(client: ClientID(), key: RemoteNetworkKey(), name: "iPad")
+        let scheduler = ManualRemoteScheduler(start: Date())
+        var attempts = 0
+        var listeners: [NWListener] = []
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes,
+            loadPairs: { [first, second] }, savePairs: { _ in }, retryScheduler: scheduler,
+            makeListener: { parameters in
+                attempts += 1
+                switch attempts {
+                case 1: throw NWError.posix(.ENETDOWN)
+                case 3: throw NWError.dns(Int32(kDNSServiceErr_PolicyDenied))
+                case 5: throw NWError.posix(.EPERM)
+                default: return try NWListener(using: parameters)
+                }
+            }, startListener: { listeners.append($0) })
+        station.enable(alias: "Cart")
+        defer { station.disable() }
+        XCTAssertTrue(station.enabled)
+        XCTAssertTrue(folders.defaults.bool(forKey: "BitMatchRemoteEnabled"))
+        XCTAssertEqual(listeners.count, 1)
+        XCTAssertTrue(listeners.first?.service?.name == second.key.name)
+        XCTAssertTrue(station.networkMessage?.contains("restarting") == true)
+        scheduler.advance(by: 3)
+        XCTAssertTrue(station.networkMessage?.contains("Privacy") == true)
+        scheduler.advance(by: 5)
+        XCTAssertEqual(attempts, 3)
+        scheduler.advance(by: 1)
+        XCTAssertEqual(listeners.count, 2)
+        XCTAssertTrue(listeners.last?.service?.name == first.key.name)
+        listeners.last?.stateUpdateHandler?(.ready)
+        XCTAssertNil(station.networkMessage)
+        station.invite()
+        XCTAssertNotNil(station.invitation)
+        XCTAssertTrue(station.networkMessage?.contains("restarting") == true)
+        station.endInvitation()
+        scheduler.advance(by: 45)
+        XCTAssertEqual(attempts, 5)
+        XCTAssertNil(station.networkMessage)
+    }
+
+    func testPairingReplySurvivesDelayedDiscoveryOfTheNewPair() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        let scheduler = ManualRemoteScheduler(start: Date())
+        var stored: [RemotePair] = []
+        var attempts = 0
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes,
+            loadPairs: { stored }, savePairs: { stored = $0 }, retryScheduler: scheduler,
+            makeListener: { parameters in
+                attempts += 1
+                if attempts == 2 { throw NWError.posix(.ENETDOWN) }
+                return try NWListener(using: parameters)
+            })
+        station.enable(alias: "Pairing fixture")
+        defer { station.disable() }
+        station.invite()
+        let invitation = try XCTUnwrap(station.invitation)
+        let socket = NWConnection(to: invitation.endpoint, using: invitation.parameters())
+        socket.start(queue: .main)
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(15))
+            socket.cancel()
+        }
+        defer { deadline.cancel(); socket.cancel() }
+        try await RemoteWire.write("Cart iPad", on: socket)
+        try await waitFor { station.requestedName == "Cart iPad" }
+        station.approve()
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertTrue(station.networkMessage?.contains("restarting") == true)
+        let pair = try await RemoteWire.read(RemotePair.self, on: socket)
+        XCTAssertTrue(stored == [pair])
+        scheduler.advance(by: 3)
+        try await waitFor { station.networkMessage == nil }
+        XCTAssertEqual(attempts, 3)
+        XCTAssertNil(station.invitation)
+        XCTAssertTrue(station.pairs == [pair])
+    }
+
     func testStationRecoversOneAdvertisementWithoutReopeningRevokedOrExpiredAccess() throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }

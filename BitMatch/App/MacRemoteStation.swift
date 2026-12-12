@@ -27,6 +27,7 @@ final class MacRemoteStation: ObservableObject {
         return listenerIssues.isEmpty ? nil : "Waiting for a local network. Check the network connection on this Mac."
     }
     private let retryScheduler: any RemoteScheduler
+    private let makeListener: (NWParameters) throws -> NWListener
     private let startListener: (NWListener) -> Void
     private var retries: [String: (ticket: UUID, action: RemoteScheduledAction)] = [:]
     private var retryDelays: [String: TimeInterval] = [:]
@@ -46,9 +47,11 @@ final class MacRemoteStation: ObservableObject {
          loadPairs: @escaping () throws -> [RemotePair] = RemotePairStore.load,
          savePairs: @escaping ([RemotePair]) throws -> Void = RemotePairStore.save,
          retryScheduler: any RemoteScheduler = RemoteTaskScheduler(),
+         makeListener: @escaping (NWParameters) throws -> NWListener = { try NWListener(using: $0) },
          startListener: @escaping (NWListener) -> Void = { $0.start(queue: .main) },
          makeLink: @escaping (NWConnection) -> any RemoteLink = NetworkRemoteLink.init) {
         self.retryScheduler = retryScheduler
+        self.makeListener = makeListener
         self.startListener = startListener
         self.makeLink = makeLink
         self.loadPairs = loadPairs
@@ -83,7 +86,7 @@ final class MacRemoteStation: ObservableObject {
             enabled = true
             status = ""
             observeStation()
-            for pair in pairs { try listen(key: pair.key, paired: pair) }
+            for pair in pairs { listen(key: pair.key, paired: pair) }
             coordinator.defaults.set(true, forKey: "BitMatchRemoteEnabled")
             coordinator.defaults.set(name, forKey: "BitMatchStationAlias")
         } catch { disable(); status = error.localizedDescription }
@@ -114,16 +117,14 @@ final class MacRemoteStation: ObservableObject {
         guard enabled, pairs.count < 12 else { status = "Remove a paired device before adding another."; return }
         endInvitation()
         let key = RemoteNetworkKey()
-        do {
-            try listen(key: key, paired: nil)
-            attempts = 0
-            invitation = key
-            expiresAt = .now + .seconds(120)
-            expiry = Task {
-                do { try await Task.sleep(for: .seconds(120)) } catch { return }
-                endInvitation()
-            }
-        } catch { status = error.localizedDescription }
+        attempts = 0
+        invitation = key
+        expiresAt = .now + .seconds(120)
+        expiry = Task {
+            do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            endInvitation()
+        }
+        listen(key: key, paired: nil)
     }
 
     func revoke(_ pair: RemotePair) {
@@ -172,14 +173,28 @@ final class MacRemoteStation: ObservableObject {
             } else {
                 guard self.invitation == key, let expires = self.expiresAt, ContinuousClock.now < expires else { return }
             }
-            do { try self.listen(key: key, paired: paired) }
-            catch { self.retryListener(key: key, paired: paired) }
+            self.listen(key: key, paired: paired)
         }
         retries[name] = (ticket, action)
     }
 
-    private func listen(key: RemoteNetworkKey, paired: RemotePair?) throws {
-        let listener = try NWListener(using: key.parameters())
+    // A transient creation failure is equivalent to a failed listener.
+    // It must not disable other pairings or interrupt an approval reply
+    // after the new key is already saved.
+    private func listenerFailed(_ error: Error, key: RemoteNetworkKey, paired: RemotePair?) {
+        let denied = (error as? NWError).map { RemoteSocket.needsLocalNetworkAccess($0) } ?? false
+        listenerIssues[key.name] = denied ? .permission : .retrying
+        retryListener(key: key, paired: paired)
+    }
+
+    private func listen(key: RemoteNetworkKey, paired: RemotePair?) {
+        let listener: NWListener
+        do {
+            listener = try makeListener(key.parameters())
+        } catch {
+            listenerFailed(error, key: key, paired: paired)
+            return
+        }
         listener.service = NWListener.Service(name: key.name, type: RemoteNetworkKey.service)
         listeners[key.name] = listener
         listener.stateUpdateHandler = { [weak self, weak listener] state in
@@ -194,8 +209,7 @@ final class MacRemoteStation: ObservableObject {
                 case .failed(let error):
                     self.listeners[key.name] = nil
                     listener.cancel()
-                    self.listenerIssues[key.name] = RemoteSocket.needsLocalNetworkAccess(error) ? .permission : .retrying
-                    self.retryListener(key: key, paired: paired)
+                    self.listenerFailed(error, key: key, paired: paired)
                 default: break
                 }
             }
@@ -274,7 +288,7 @@ final class MacRemoteStation: ObservableObject {
         do {
             try savePairs(pairs + [pair])
             pairs.append(pair)
-            try listen(key: pair.key, paired: pair)
+            listen(key: pair.key, paired: pair)
             Task {
                 defer { connection.cancel() }
                 do { try await RemoteWire.write(pair, on: connection) }
