@@ -2,6 +2,12 @@
 
 December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting at `74713abb`
 
+## Handoff
+
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,015 passes, 207 skips and zero failures. These are test executions across several revisions. The final preview change has separate, focused checks. No distribution build was uploaded.
+
+The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
+
 ## What the tests found
 
 | Scenario | Reproduction and expected result |
@@ -51,7 +57,7 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 
 - Engine revision `2b09a165` passed 415 XCTest cases with 93 skips and 566 Swift Testing cases with seven skips. Zero failures. These totals include the added bookmark, verdict and journal regressions. XCTest used disposable disk images for remounts. Opt-in physical, large-file and external-verifier checks are outside this result.
 - At `82ffe18c` all 569 non-skipped Swift Testing cases passed and seven were skipped. The first XCTest run had 414 passes, 93 skips and one unexpected refusal in `testLegacyRecordGainsFileIDThroughSameMountReauthorize`. After renewing an older record on the original mount, BitMatch refused the remounted exFAT image as unavailable. All three single-test repeats and the complete 508-case XCTest rerun passed with the same binary, including the different-card checks. The refusal remains unexplained. No volume, folder or creation-time checks were relaxed. Repeat this case on a disposable physical card before release.
-- The final engine run includes the verification scope check and new failure diagnostics for the exFAT fixture. Swift Testing passed 570 of 577 cases with seven skips. XCTest passed 415 of 508 cases with 93 skips. The previously intermittent remount test passed in 8.037 seconds. This confirms the refusal did not repeat in those runs. It does not establish a cause.
+- The final engine run includes the verification scope check and new failure diagnostics for the exFAT fixture. Swift Testing passed 570 of 577 cases with seven skips. XCTest passed 415 of 508 cases with 93 skips. The previously intermittent remount test passed in 8.037 seconds. Ten further single-case runs with the new diagnostics each mounted fresh disposable disk images, ran the named test and passed. The refusal has not repeated. Its cause remains unknown.
 - A legacy Quick result marked “Match” without a digest exposed a missing PDF warning after the checksum rule changed. Quick reports explain the size-only check independently of the checksum. A saved Standard result without evidence keeps its original status in the raw export. History withholds the verification claim.
 - Six simulated clean exits with missing, skipped or failing controller or station tests previously went undetected. The simulator runner now reads the two independent Xcode result summaries and requires exactly one passing case on each side.
 - The update-feed tests originally failed at a missing fake GitHub command. The revised fixtures exercise both fetching and rendering the notes. The publisher also refused blank notes in both places after two whitespace-only cases exposed the gap. These tests stub GitHub, signing, the site checkout and pushes.
@@ -87,6 +93,24 @@ The repeat used the same iPad simulator and a fresh invitation. A one-run test s
 
 The iPhone 14 simulator ran `7695fa2b` with the Mac’s first Start reply deliberately dropped. The controller kept Start disabled, recovered after a station restart, offered **Review Mac history** and cleared the warning after acknowledgment. Mac and iPhone each ran and passed one test. The Mac verified one copy in a new folder and preserved the original file. The receiver was simulated and received exactly one request. Both simulator runs finished by forgetting their test pairing.
 
+### Release checks
+
+The first device build exposed warnings in the ProRes preview callback and the handling of a space-pause result. At `d27fcebe` the decoder passed isolated Swift 6 checks with warnings treated as errors against the macOS and iOS SDKs. Two workers decoded 32 frames on the Mac with the expected color and size. ProRes LT, HQ and 4444 fixtures at 64 × 64 produced 32 × 32 previews. The 64 × 48 LT fixture produced 32 × 24 previews. All 36 FanOut tests passed, including the space-pause check.
+
+All three unsigned Release builds of the app code at `d27fcebe` succeeded. Each used one Xcode build job. The only warning in each log came from the App Intents metadata tool skipping extraction because the app has no App Intents dependency.
+
+| Product | Architectures | Checks on the built product |
+| --- | --- | --- |
+| Mac | arm64 | Remote settings text, local network purpose and Bonjour service present. |
+| iOS simulator | arm64 and x86_64 | Both device families, Remote declarations and **Check connection** present. The device archive checker correctly rejected the simulator platform. |
+| iOS device | arm64 | The device checker accepted the product ID, both device families, version fields, Remote and background declarations, and readable privacy manifest. **Check connection** was present. |
+
+Spot checks of the executables found none of the selected Debug path log formats or UI test invitation variable. This was a compilation and bundle check. It does not establish signing, distribution, Intel Mac compatibility or operation on a physical device with Developer Mode off.
+
+Before `ce3dcf14`, simulated invocations showed a mistyped dry run could select upload and Git failures could still allow the export to proceed. Eight new offline tests cover these paths, previous export preservation on checkout failures, unexpected device metadata, Mac version mismatch and local review labels. Only stub commands were used for Git, archiving, signing, export and notarization. The TestFlight script still uploads when invoked without arguments. See the [release instructions](../../DEVELOPMENT.md#iphone-and-ipad-release-checks).
+
+The expanded offline script suite ran 119 tests with Python 3.12.16. 118 passed and one xxhash case skipped. The nine single-algorithm checks then passed with Python 3.9.7, including that case. This covers all 119 distinct script tests.
+
 ### Reproduction
 
 Run the longer suites separately on a Mac with Xcode. The package tests use disposable disk images. The script tests use stub commands and scratch folders. Substitute your own disposable, unpaired simulator names and installed OS version. Choose a Python with descriptor-relative filesystem support. Recomputing xxh64 also requires the xxhash module.
@@ -99,4 +123,14 @@ IOS_SIMULATOR_DESTINATION='platform=iOS Simulator,name=BitMatch iPad,OS=27.0' ./
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot --drop-start-reply
 python3 -B -m unittest discover -s Scripts -p 'test_*.py'
+```
+
+Use a private build folder for these compile-only checks. No connected devices or Apple credentials are needed.
+
+```sh
+builds=$(mktemp -d /private/tmp/bitmatch-release-check.XXXXXXXX)
+xcodebuild -project BitMatch.xcodeproj -scheme BitMatch -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath "$builds/mac" -jobs 1 CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project BitMatch.xcodeproj -scheme BitMatch-iPad -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$builds/simulator" -jobs 1 CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project BitMatch.xcodeproj -scheme BitMatch-iPad -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$builds/device" -jobs 1 CODE_SIGNING_ALLOWED=NO build
+/usr/bin/python3 -B Scripts/check_ios_release.py "$builds/device/Build/Products/Release-iphoneos/BitMatch-iPad.app"
 ```
