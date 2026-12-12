@@ -69,7 +69,7 @@ extension TransferOutcomePresentation {
         // The lineage wording says "this backup verified"; only say it when
         // this record's own evidence would have called the card safe.
         let thisBackupVerified = record.map { TransferLibraryPresentation.safetyStateIgnoringLineage(for: $0) == .safeToErase } ?? false
-        return make(
+        let presentation = make(
             // The journal is the durable terminal outcome. An unexpected
             // interruption may leave the live state `.failed`, but its saved
             // record is `.interrupted`; Finish and History must agree.
@@ -104,6 +104,9 @@ extension TransferOutcomePresentation {
             priorSourceFault: priorSourceFault,
             lineageIncomplete: lineageIncomplete
         )
+        guard let record, !coordinator.ejectedQueueSourceIDs.contains(record.id),
+              !coordinator.hasLiveCardCheck(record.id) else { return presentation }
+        return presentation.withholdingLiveClaim()
     }
 
     /// Translate a saved attempt into presentation state without treating an

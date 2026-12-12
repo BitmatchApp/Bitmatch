@@ -173,7 +173,7 @@ struct MainScreenQueueTests {
             results: [ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText,
                                 size: 4, checksum: "abc", destination: backup.lastPathComponent,
                                 destinationPath: backup.appendingPathComponent("clip.mov").path)],
-            summary: "Verified", hadIssues: false
+            summary: "Verified", hadIssues: false, liveCheck: LiveCardCheck { _, _ in true }
         )
         let record = try #require(journal.records.first { $0.id == id })
         return (fixture, coordinator, record)

@@ -95,13 +95,15 @@ struct ParaShootHandoff {
                   let current = records.first(where: { $0.id == id }),
                   current.revision == record.revision,
                   TransferLibraryPresentation.safetyState(for: current, in: records) == .safeToErase else { return false }
-            return !coordinator.transferJournal.busySourceIDs.contains(id)
+            return coordinator.hasLiveCardCheck(id)
         }
 
         guard stillEligible() else { return Failure.changed.message }
         do {
             let deliver = try await prepare(record.source, root)
-            guard stillEligible() else { return Failure.changed.message }
+            guard stillEligible(), await coordinator.recheckCard(id), stillEligible() else {
+                return Failure.changed.message
+            }
             try deliver()
             return "Request sent to ParaShoot. Review it on the Mac."
         } catch let failure as Failure {

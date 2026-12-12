@@ -103,6 +103,8 @@ public struct FileOperation: Sendable {
     public let sourceManifest: [URL]?
     /// Canonical path/size/modification-date fingerprint of the manifest.
     public let sourceFingerprint: String?
+    /// Bound to this verification, never reconstructed from a History row.
+    public internal(set) var liveEvidence: LiveTransferEvidence?
     public let verificationMode: VerificationMode
     public let settings: CameraLabelSettings
     /// Classifier-backed paths for this run. Public/manual operations have no

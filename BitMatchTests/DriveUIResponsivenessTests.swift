@@ -73,7 +73,7 @@ struct DriveUIResponsivenessTests {
             path: "A.ARW", status: ResultOutcome.verified.statusText,
             size: 4, checksum: "abc", destination: "backup",
             destinationPath: folders.primary.appendingPathComponent("A.ARW").path
-        )], summary: "Verified", hadIssues: false)
+        )], summary: "Verified", hadIssues: false, liveCheck: LiveCardCheck { _, _ in true })
         coordinator.reviewQueuedTransfer(id)
         return id
     }

@@ -2924,7 +2924,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
                     size: 4, checksum: isSafe ? "abc" : nil, destination: "backup",
                     destinationPath: f.destination.appendingPathComponent("clip.mov").path
                 )],
-                summary: isSafe ? "Verified" : "Mismatch", hadIssues: !isSafe
+                summary: isSafe ? "Verified" : "Mismatch", hadIssues: !isSafe, liveCheck: LiveCardCheck { _, _ in true }
             )
         }
         let availabilitySettled = await waitUntil {
@@ -2974,7 +2974,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             results: [ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText,
                                 size: 4, checksum: "abc", destination: "backup",
                                 destinationPath: f.destination.appendingPathComponent("clip.mov").path)],
-            summary: "Verified", hadIssues: false
+            summary: "Verified", hadIssues: false, liveCheck: LiveCardCheck { _, _ in true }
         )
         let coordinator = SharedAppCoordinator(
             platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
@@ -2983,6 +2983,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         )
         coordinator.reviewQueuedTransfer(id)
         coordinator.sourceURL = other
+        let ready = await waitUntil { coordinator.hasLiveCardCheck(id) }
+        XCTAssertTrue(ready)
         let recorder = EjectRecorder()
 
         let error = await coordinator.ejectOutcomeSource { url in await recorder.record(url) }

@@ -81,6 +81,20 @@ public struct VerifiedFileIdentity: Codable, Equatable, Sendable {
     }
 }
 
+#if canImport(Darwin)
+extension VerifiedFileIdentity {
+    init(_ info: stat) {
+        self.init(
+            device: UInt64(info.st_dev), inode: UInt64(info.st_ino), size: Int64(info.st_size),
+            modificationSeconds: Int64(info.st_mtimespec.tv_sec),
+            modificationNanoseconds: Int64(info.st_mtimespec.tv_nsec),
+            changeSeconds: Int64(info.st_ctimespec.tv_sec),
+            changeNanoseconds: Int64(info.st_ctimespec.tv_nsec)
+        )
+    }
+}
+#endif
+
 // MARK: - BitMatch Error Types
 public enum BitMatchError: LocalizedError, Sendable {
     case fileAccessDenied(URL)

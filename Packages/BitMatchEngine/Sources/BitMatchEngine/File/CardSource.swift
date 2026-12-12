@@ -12,6 +12,8 @@ public struct FileEntry: Sendable {
     public let relativePath: String
     public let size: Int64
     public let modificationDate: Date?
+    // From the directory walk itself. Never rebaseline a file after it verified.
+    var identity: VerifiedFileIdentity?
 
     public init(url: URL, relativePath: String, size: Int64, modificationDate: Date? = nil) {
         self.url = url
@@ -198,6 +200,7 @@ public enum CardSource: Sendable {
         let kind: TreeEntryKind
         let size: Int64
         let modificationDate: Date?
+        var identity: VerifiedFileIdentity? = nil
     }
     /// macOS volume metadata directories written to the root of removable media. They are
     /// not user data and are frequently unreadable without Full Disk Access, so descending
@@ -285,12 +288,10 @@ public enum CardSource: Sendable {
                 datalessPaths.append(entry.relativePath)
                 continue
             }
-            entries.append(FileEntry(
-                url: entry.url,
-                relativePath: entry.relativePath,
-                size: entry.size,
-                modificationDate: entry.modificationDate
-            ))
+            var file = FileEntry(url: entry.url, relativePath: entry.relativePath,
+                                 size: entry.size, modificationDate: entry.modificationDate)
+            file.identity = entry.identity
+            entries.append(file)
         }
         if let first = datalessPaths.min() {
             throw CloudSourceFilesError(
@@ -466,7 +467,8 @@ public enum CardSource: Sendable {
                     relativePath: relativePath,
                     kind: .regularFile,
                     size: Int64(info.st_size),
-                    modificationDate: modificationDate(info)
+                    modificationDate: modificationDate(info),
+                    identity: VerifiedFileIdentity(info)
                 ))
             } else {
                 // Every other kind is recorded, never opened or followed.

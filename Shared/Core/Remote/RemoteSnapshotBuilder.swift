@@ -171,9 +171,11 @@ struct RemoteSnapshotBuilder {
     }
 
     static func row(_ record: LocalTransferRecord, history: [LocalTransferRecord]) -> RemoteQueueRow {
+        // The queue can outlive a live claim or its connection lease.
+        let verified = TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase
         var row = RemoteQueueRow(recordID: record.id, title: record.title,
-            stateLabel: TransferLibraryPresentation.stateLabel(for: record, in: history).title,
-            summary: record.summary, stateRaw: record.state.rawValue)
+            stateLabel: verified ? "Verified at transfer" : TransferLibraryPresentation.stateLabel(for: record, in: history).title,
+            summary: verified ? "Verified at transfer" : record.summary, stateRaw: record.state.rawValue)
         let actions = TransferLibraryPresentation.actions(for: record)
         row.canRetry = actions.retry
         row.canExport = actions.export
@@ -186,7 +188,8 @@ struct RemoteSnapshotBuilder {
             surface.queueSessionRecordIDs.contains($0.id) && $0.endedAt != nil
         }
         guard let record = ended.max(by: { $0.endedAt! < $1.endedAt! }) else { return nil }
-        var message = record.summary
+        var message = TransferLibraryPresentation.safetyState(for: record, in: surface.transferJournal.records) == .safeToErase
+            ? "Verified at transfer" : record.summary
         #if os(macOS)
         if let notice = surface.projectStation?.paraShootNotices[record.id] { message += " " + notice }
         #endif
@@ -194,9 +197,9 @@ struct RemoteSnapshotBuilder {
                              isSuccess: record.state == .completed)
     }
 
-    /// The verdict the Mac currently presents for the selected card, and only
-    /// that: the card's latest ended record in the queue session (the rows the
-    /// Mac shows), with the card's volume identity (never its path: another
+    /// Look up the newest attempt on this mount across the whole journal,
+    /// then require that attempt to be visible and still backed by live checks.
+    /// Match the volume identity (never just its path: another
     /// card can mount at the same path), created at or after this mount was
     /// registered (volume identity survives eject and re-insert, so an older
     /// record says nothing about what is on the card now). While any attempt
@@ -206,15 +209,20 @@ struct RemoteSnapshotBuilder {
         guard let cardID, let media = host.media(forCard: cardID),
               let registeredAt = host.registeredAt(card: cardID) else { return nil }
         let records = surface.transferJournal.records
-        let attempts = records.filter {
-            surface.queueSessionRecordIDs.contains($0.id) && $0.source.volumeID == media.volumeIdentity
+        let current = records.filter {
+            $0.source.volumeID == media.volumeIdentity && $0.endedAt != nil && $0.createdAt >= registeredAt
         }
-        let current = attempts.filter { $0.endedAt != nil && $0.createdAt >= registeredAt }
         guard let record = current.max(by: { $0.endedAt! < $1.endedAt! }),
+              !current.contains(where: { $0.id != record.id && $0.endedAt == record.endedAt }),
+              surface.queueSessionRecordIDs.contains(record.id),
               !surface.transferJournal.busySourceIDs.contains(record.id),
               let cardRoot = host.url(forCard: cardID),
               Self.same(record.source.url, cardRoot), surface.sourceURL.map({ Self.same($0, cardRoot) }) == true else { return nil }
         let verdict = TransferLibraryPresentation.safetyState(for: record, in: records)
+        if verdict == .safeToErase && !surface.hasLiveCardCheck(record.id) {
+            return RemoteSafetyClaim(recordID: record.id, media: media, isSafeToErase: false,
+                                     wording: "Keep the card. Verify again before erasing.", revision: revision)
+        }
         return RemoteSafetyClaim(recordID: record.id, media: media, isSafeToErase: verdict == .safeToErase,
                                  wording: verdict.title, revision: revision)
     }

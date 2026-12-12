@@ -108,6 +108,11 @@ final class RemoteHostCore {
 
     func attach(_ link: any RemoteLink, session: SessionID, authenticatedClient: ClientID) {
         detach(session: session)
+        // A reconnect needs fresh evidence even when registration and the
+        // selected path look identical to the previous connection.
+        if let source = surface.sourceURL {
+            surface.transferJournal.refreshLiveChecks(for: source, using: surface.selectionWorker)
+        }
         // A change made earlier in this turn moves the revisions first, so
         // the snapshot never pairs new values with the old revisions. Its
         // update goes only to the links already attached.

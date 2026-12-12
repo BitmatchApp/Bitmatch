@@ -22,13 +22,23 @@ struct PersistedQueueSession: Codable, Equatable, Sendable {
 @MainActor
 final class LocalTransferJournal: ObservableObject {
     @Published private(set) var records: [LocalTransferRecord] = [] {
-        didSet { busySourceIDs = Self.sourcesOnBusyVolumes(in: records) }
+        didSet {
+            busySourceIDs = Self.sourcesOnBusyVolumes(in: records)
+            guard !liveChecks.isEmpty else { return }
+            let prior = Dictionary(oldValue.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
+            for job in records where prior[job.id] != job.state && job.state != .queued {
+                retireChecksUsed(by: job)
+            }
+        }
     }
 
     /// Eject and ParaShoot affect an entire mount. A verified row may share
     /// it with a waiting source or backup, even outside the visible session.
     /// Derive this once per journal snapshot, without touching the drives.
     private(set) var busySourceIDs: Set<UUID> = []
+    var liveChecks: [UUID: LiveCardCheck] = [:]
+    var pendingChecks: [UUID: UUID] = [:]
+    var observations: [UUID: LiveCardObservation] = [:]
 
     private static func sourcesOnBusyVolumes(in records: [LocalTransferRecord]) -> Set<UUID> {
         var volumes = Set<String>()
@@ -253,6 +263,7 @@ final class LocalTransferJournal: ObservableObject {
         ejectingSourceIDs: Set<UUID> = [],
         removedSourceIDs: Set<UUID> = [],
         pausedRecordID: UUID? = nil,
+        requireLiveChecks: Bool = false,
         now: Date = Date()
     ) -> QueueSessionPresentation {
         // @Published sends synchronously before replacing its value. A
@@ -286,6 +297,7 @@ final class LocalTransferJournal: ObservableObject {
             removedSourceIDs: removedSourceIDs,
             pausedRecordID: pausedRecordID,
             now: now,
+            unconfirmedIDs: requireLiveChecks ? sessionIDs.filter { !hasLiveCheck($0) || busySourceIDs.contains($0) } : [],
             completedRows: isRefreshingRecords ? [:] : completedQueueRows,
             onCompletedRowBuilt: { self.completedQueueRowBuildCount += 1 }
         )
@@ -717,7 +729,10 @@ final class LocalTransferJournal: ObservableObject {
         }
     }
 
-    func applicationWillEnterForeground() { retryAllPendingReportWithdrawals() }
+    func applicationWillEnterForeground() {
+        refreshLiveChecks(using: .shared)
+        retryAllPendingReportWithdrawals()
+    }
 
     func retryAllPendingReportWithdrawals() {
         if !persistencePending.isEmpty { refresh() }
@@ -844,6 +859,7 @@ final class LocalTransferJournal: ObservableObject {
         verifyDurationSeconds: TimeInterval? = nil,
         performanceTelemetry: TransferPerformanceTelemetry? = nil,
         sourceFingerprint: String? = nil,
+        liveCheck: LiveCardCheck? = nil,
         skippedFinderMetadataPaths: [String]? = nil,
         projectCardSnapshot: Data? = nil,
         cleanupOnlyStagingPaths: [String] = [],
@@ -867,6 +883,7 @@ final class LocalTransferJournal: ObservableObject {
             cleanupOnlyStagingPaths: cleanupOnlyStagingPaths,
             pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths
         )
+        if !hadIssues, let liveCheck { liveChecks[id] = liveCheck }
     }
 
     func recordReportPublicationFailure(id: UUID, summary: String, pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []) throws {

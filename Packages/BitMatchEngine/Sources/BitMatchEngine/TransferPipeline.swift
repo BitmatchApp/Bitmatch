@@ -346,6 +346,7 @@ private func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> S
     let changed = before.keys.filter { path in
         guard let old = before[path], let new = after[path] else { return false }
         return old.size != new.size || old.modificationDate != new.modificationDate
+            || old.identity != new.identity || !old.relativePath.utf8.elementsEqual(new.relativePath.utf8)
     }.sorted()
     guard !added.isEmpty || !removed.isEmpty || !changed.isEmpty else { return nil }
 
@@ -1663,6 +1664,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             }
         }
 
+        var readback = Array(repeating: [VerifiedFileIdentity](), count: operation.destinationURLs.count)
         for (destIndex, destinationURL) in operation.destinationURLs.enumerated() {
             guard let pinned = pinnedDestinations[destIndex] else { continue }
             let actual: [String: FileEntry]
@@ -1733,7 +1735,9 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     let currentIdentity: VerifiedFileIdentity?
                     do { currentIdentity = try pinned.currentRegularFileIdentity(at: entry.relativePath) }
                     catch { currentIdentity = nil; lookupError = error }
-                    if verifiedIdentity == nil || currentIdentity != verifiedIdentity {
+                    if let verifiedIdentity, currentIdentity == verifiedIdentity {
+                        readback[destIndex].append(verifiedIdentity)
+                    } else {
                         SharedLogger.destinationIdentityRejected(
                             run: TransferDiagnostics.runID ?? operation.id, destinationIndex: destIndex,
                             sourceOrdinal: entryIndex + 1, bytes: entry.size, wasReused: verifiedRow?.wasReused ?? false,
@@ -1890,6 +1894,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             settings: operation.settings,
             estimatedTotalBytes: operation.estimatedTotalBytes
         )
+        if selectedFilesSucceeded, operation.verificationMode != .quick,
+           excluded.isEmpty, unsupportedEntries.isEmpty {
+            completed.liveEvidence = LiveTransferEvidence(
+                files: sourceManifest, readback: readback, destinations: operation.destinationURLs,
+                roots: pinnedDestinations.compactMap { $0?.logicalRootURL },
+                skipFinderFiles: operation.settings.skipFinderViewFiles)
+        }
         completed.reviewedAppleDoubleExclusionPaths = excluded.map(\.relativePath)
         completed.skippedFinderMetadataPaths = operation.settings.skipFinderViewFiles ? skipped.map(\.relativePath) : nil
         completed.concurrency = recordedConcurrency

@@ -42,7 +42,7 @@ private final class SourceControlCaptureBounds: @unchecked Sendable {
 /// perform an engine transfer or contact a remote service.
 @MainActor
 final class WorkflowSnapshotTests: XCTestCase {
-    func testSeededProgressAndCompletionMatchCurrentRoutes() throws {
+    func testSeededProgressAndCompletionMatchCurrentRoutes() async throws {
         let running = try SnapshotFixture()
         defer { running.restoreGlobalPreferences() }
         try running.seedRunning()
@@ -51,7 +51,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let finished = try SnapshotFixture()
         defer { finished.restoreGlobalPreferences() }
         try finished.seedCompletion()
-        try finished.assertCompletionRoute()
+        try await finished.assertCompletionRoute()
     }
 
     func testCaptureMacWorkflowSnapshots() async throws {
@@ -70,7 +70,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let finished = try SnapshotFixture()
         defer { finished.restoreGlobalPreferences() }
         try finished.seedCompletion()
-        try finished.assertCompletionRoute()
+        try await finished.assertCompletionRoute()
         await settle()
         try capture(ContentView(environment: finished.environment), size: CGSize(width: 680, height: 900), name: "mac-completion-workbench")
         let recordID = try XCTUnwrap(finished.sharedCoordinator.outcomeRecord?.id)
@@ -839,7 +839,7 @@ private final class SnapshotFixture {
                         destinationPath: destination.appendingPathComponent(card.lastPathComponent)
                             .appendingPathComponent("clip.mov").path)
                 }
-                try journal.finish(id: id, results: results, summary: "Copied and verified", hadIssues: false)
+                try journal.finish(id: id, results: results, summary: "Copied and verified", hadIssues: false, liveCheck: LiveCardCheck { _, _ in true })
             }
         }
         try seedRunning()
@@ -935,7 +935,7 @@ private final class SnapshotFixture {
         let id = try sharedCoordinator.enqueue(source: source, destinations: [backup, secondBackup], verificationMode: .standard)
         try journal.markRunning(id: id)
         try journal.recordPlan(id: id, fileCounts: [1, 1], selectedSourceBytes: 11)
-        try journal.finish(id: id, results: rows, summary: "Copied and verified 1 file to 2 destinations", hadIssues: false)
+        try journal.finish(id: id, results: rows, summary: "Copied and verified 1 file to 2 destinations", hadIssues: false, liveCheck: LiveCardCheck { _, _ in true })
         sharedCoordinator.reviewQueuedTransfer(id)
     }
 
@@ -951,7 +951,12 @@ private final class SnapshotFixture {
         XCTAssertEqual(QueueAccessoryPresentation.make(queue: sharedCoordinator.queuePresentation).tone, .progress, file: file, line: line)
     }
 
-    func assertCompletionRoute(file: StaticString = #filePath, line: UInt = #line) throws {
+    func assertCompletionRoute(file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !journal.pendingChecks.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(journal.pendingChecks.isEmpty, file: file, line: line)
         let record = try XCTUnwrap(sharedCoordinator.outcomeRecord, file: file, line: line)
         XCTAssertEqual(record.plannedFileCounts, [1, 1], file: file, line: line)
         XCTAssertEqual(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record), true, file: file, line: line)

@@ -1,0 +1,75 @@
+import Foundation
+
+/// A short-lived change detector for a successful readback. These identities
+/// can *revoke* a verified result, never verify a transfer on their own.
+/// Keep no open descriptors or security scopes between checks. In particular,
+/// a saved History entry cannot recreate this after relaunch.
+public struct LiveTransferEvidence: Sendable {
+    private let paths: [String]
+    private let source: [String: VerifiedFileIdentity]
+    private let roots: [[String]]
+    private let readback: [[VerifiedFileIdentity]]
+    private let skipFinderFiles: Bool
+
+    init?(files: [FileEntry], readback: [[VerifiedFileIdentity]], destinations: [URL],
+          roots: [URL], skipFinderFiles: Bool) {
+        guard !files.isEmpty, !destinations.isEmpty, destinations.count == roots.count,
+              readback.count == roots.count, readback.allSatisfy({ $0.count == files.count }) else { return nil }
+        var identities = [String: VerifiedFileIdentity]()
+        for file in files {
+            guard let identity = file.identity,
+                  identities.updateValue(identity, forKey: file.relativePath) == nil else { return nil }
+        }
+        var components = [[String]]()
+        for (parent, root) in zip(destinations, roots) {
+            let prefix = parent.pathComponents
+            guard root.pathComponents.starts(with: prefix) else { return nil }
+            components.append(Array(root.pathComponents.dropFirst(prefix.count)))
+        }
+        self.paths = files.map(\.relativePath)
+        self.source = identities
+        self.roots = components
+        self.readback = readback
+        self.skipFinderFiles = skipFinderFiles
+    }
+
+    /// Blocking. Run on the bounded drive worker. Reopen the original
+    /// selections and walk relative to pinned roots without creating anything.
+    public func unchanged(source resource: LocalTransferResource, destinations: [LocalTransferResource],
+                          checkCancellation: @Sendable () throws -> Void) throws -> Bool {
+        guard destinations.count == roots.count else { return false }
+        for (index, destination) in destinations.enumerated() {
+            try checkCancellation()
+            let access = try destination.beginReadAccess()
+            defer { access.release() }
+            let directory = try PinnedDestinationDirectory.open(
+                destination: access.url, rootComponents: roots[index], createMissing: false)
+            for (path, expected) in zip(paths, readback[index]) {
+                try checkCancellation()
+                guard try directory.currentRegularFileIdentity(at: path) == expected else { return false }
+            }
+            guard directory.logicalRootStillMatchesPinnedDirectory() else { return false }
+        }
+
+        try checkCancellation()
+        let access = try resource.beginReadAccess()
+        defer { access.release() }
+        let scan = try CardSource.enumerateSource(base: access.url, checkCancellation: checkCancellation)
+        guard scan.unsupported.isEmpty else { return false }
+        var seen = Set<String>()
+        for file in scan.files {
+            try checkCancellation()
+            if let stored = source.index(forKey: file.relativePath) {
+                guard source[stored].key.utf8.elementsEqual(file.relativePath.utf8),
+                      source[stored].value == file.identity,
+                      seen.insert(file.relativePath).inserted else { return false }
+            } else {
+                guard skipFinderFiles, file.url.lastPathComponent == ".DS_Store",
+                      try TransferPipeline.isStillFinderViewFile(file, checkCancellation: checkCancellation)
+                else { return false }
+            }
+        }
+        try resource.validateIdentity(at: access.url)
+        return seen.count == source.count
+    }
+}

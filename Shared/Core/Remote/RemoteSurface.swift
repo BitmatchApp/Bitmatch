@@ -19,6 +19,7 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     var currentOperation: FileOperation? { get }
     var queueIsRunning: Bool { get }
     var queueMessage: String? { get }
+    func hasLiveCardCheck(_ id: UUID) -> Bool
     var queueSessionRecordIDs: Set<UUID> { get }
     /// The queue session's run order; `moveQueuedTransfer` indexes its waiting cards.
     var queueSessionRecordOrder: [UUID] { get }

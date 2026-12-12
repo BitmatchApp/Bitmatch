@@ -468,6 +468,7 @@ class SharedAppCoordinator: ObservableObject {
         didSet {
             if oldValue != sourceURL && !isLoadingSetupTransfer { endSetupTransferEdit() }
             selectedSourceIdentity = nil
+            if let sourceURL { transferJournal.refreshLiveChecks(for: sourceURL, using: driveAccessWorker) }
             scheduleSelectionPreparation()
         }
     }
@@ -640,6 +641,7 @@ class SharedAppCoordinator: ObservableObject {
     /// Mount events invalidate hints immediately. Reconciliation reads the
     /// latest journal only after its @Published change has finished.
     func refreshSourceAvailability() {
+        transferJournal.refreshLiveChecks(using: driveAccessWorker)
         sourceAvailability.invalidate()
         scheduleSourceAvailability()
         // A mount change can replace or remove a selected destination. Re-prepare
@@ -659,7 +661,7 @@ class SharedAppCoordinator: ObservableObject {
             let ids = self.queueSessionRecordIDs.union([self.activeJournalRecordID].compactMap { $0 })
             let eligible = self.transferJournal.queuePresentation(
                 sessionIDs: ids, progress: nil, mountedSourceIDs: ids.subtracting(self.transferJournal.busySourceIDs),
-                ejectedSourceIDs: self.ejectedQueueSourceIDs
+                ejectedSourceIDs: self.ejectedQueueSourceIDs, requireLiveChecks: true
             ).ejectableCardIDs
             let eligibleIDs = Set(eligible)
             self.sourceAvailability.update(resources: Dictionary(uniqueKeysWithValues:
@@ -2052,6 +2054,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     private func removeQueueSessionRows(_ ids: Set<UUID>) {
+        for id in ids { transferJournal.retireCheck(id) }
         queueSessionRecordIDs.subtract(ids)
         queueSessionRecordOrder.removeAll { ids.contains($0) }
         reviewedQueueAttentionIDs.subtract(ids)
@@ -2177,7 +2180,8 @@ class SharedAppCoordinator: ObservableObject {
             ejectedSourceIDs: ejectedQueueSourceIDs,
             ejectingSourceIDs: ejectingQueueSourceIDs,
             removedSourceIDs: removedQueueSourceIDs,
-            pausedRecordID: queuePausedRecordID
+            pausedRecordID: queuePausedRecordID,
+            requireLiveChecks: true
         )
     }
 
@@ -3066,6 +3070,19 @@ class SharedAppCoordinator: ObservableObject {
                     }
                 }
                 if startCancellationRequested { throw CancellationError() }
+                // Report and MHL generation may have taken minutes since
+                // readback. Check the original identities before publishing
+                // a terminal success or committing a project card.
+                let liveCheck = currentOperation?.liveEvidence.map(LiveCardCheck.init)
+                if publicationFailure == nil, info.success, let liveCheck {
+                    guard let running = transferJournal.storedRecord(id: recordID),
+                          try await liveCheck.validate(running, using: driveAccessWorker,
+                              jobKey: driveJobNamespace + ".settle.\(recordID)") else {
+                        throw FileOperationError.unsafeOperation(
+                            "The source or a backup changed after verification. Keep the card and verify again.")
+                    }
+                    if startCancellationRequested { throw CancellationError() }
+                }
                 if publicationFailure == nil, (info.success || info.expectedExclusionQueueQualification != nil),
                    let finalize = pendingProjectFinalization {
                     do {
@@ -3108,12 +3125,14 @@ class SharedAppCoordinator: ObservableObject {
                     verifyDurationSeconds: durations.verifySeconds,
                     performanceTelemetry: copyVerifyExecutor.completedPerformanceTelemetry,
                     sourceFingerprint: currentOperation?.sourceFingerprint,
+                    liveCheck: liveCheck,
                     skippedFinderMetadataPaths: currentOperation?.skippedFinderMetadataPaths,
                     projectCardSnapshot: pendingProjectCardSnapshot,
                     cleanupOnlyStagingPaths: publicationFailure == nil ? Array(copyVerifyExecutor.stagingCleanupNotes.keys) : [],
                     pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths()
                 )
                 attemptingJournalFinish = false
+                transferJournal.observeVerifiedFiles(recordID, using: driveAccessWorker)
                 pendingProjectFinalization = nil
                 if publicationFailure == nil, let projectIdentity,
                    let finished = transferJournal.records.first(where: { $0.id == recordID }),
@@ -3248,6 +3267,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     private func clearQueueSessionState() {
+        for id in queueSessionRecordIDs { transferJournal.retireCheck(id) }
         queueSessionRecordIDs.removeAll()
         queueSessionRecordOrder.removeAll()
         reviewedQueueAttentionIDs.removeAll()
@@ -3339,18 +3359,34 @@ class SharedAppCoordinator: ObservableObject {
 
     func markQueueSourceEjected(_ id: UUID) {
         ejectedQueueSourceIDs.insert(id)
+        transferJournal.retireCheck(id)
     }
 
     /// The card's volume left the reader. Rows already ejected, or still
     /// ejecting (the volume can vanish before the ejector returns), read
     /// "Removed". The row itself stays until the user clears it.
     func markQueueSourceRemoved(volumeID: String) {
+        for record in transferJournal.records where record.source.volumeID == volumeID
+            || record.destinations.contains(where: { $0.volumeID == volumeID }) {
+            transferJournal.retireCheck(record.id)
+        }
         let matching = transferJournal.records.filter {
             $0.source.volumeID == volumeID
                 && (ejectedQueueSourceIDs.contains($0.id) || ejectingQueueSourceIDs.contains($0.id))
         }.map(\.id)
         guard !matching.isEmpty else { return }
         removedQueueSourceIDs.formUnion(matching)
+    }
+
+    func hasLiveCardCheck(_ id: UUID) -> Bool {
+        transferJournal.hasLiveCheck(id) && !ejectedQueueSourceIDs.contains(id)
+            && !removedQueueSourceIDs.contains(id) && !transferJournal.busySourceIDs.contains(id)
+    }
+
+    func recheckCard(_ id: UUID) async -> Bool {
+        guard hasLiveCardCheck(id), await transferJournal.recheck(id, using: driveAccessWorker),
+              !Task.isCancelled, hasLiveCardCheck(id) else { return false }
+        return true
     }
 
     #if os(macOS)
@@ -3367,6 +3403,8 @@ class SharedAppCoordinator: ObservableObject {
         }
         let busyMessage = "Another transfer needs this volume. Wait for it to finish before ejecting."
         guard !transferJournal.busySourceIDs.contains(id) else { return busyMessage }
+        let changed = "The card or a backup may have changed. Verify again before ejecting."
+        guard hasLiveCardCheck(id) else { return changed }
         // Claim the card before the first await so a second call arriving
         // during prepare is refused; every exit path clears the flag.
         ejectingQueueSourceIDs.insert(id)
@@ -3389,6 +3427,11 @@ class SharedAppCoordinator: ObservableObject {
         defer { access.release() }
         // Bookmark resolution may have waited behind another drive job.
         guard !transferJournal.busySourceIDs.contains(id) else { return busyMessage }
+        guard await recheckCard(id),
+              let latest = transferJournal.records.first(where: { $0.id == id }),
+              latest.revision == record.revision,
+              TransferLibraryPresentation.safetyState(for: latest, in: transferJournal.records) == .safeToErase
+        else { return changed }
         let ejectError = await ejector(access.sourceURL)
         if let error = ejectError {
             removedQueueSourceIDs.remove(id)
@@ -3429,7 +3472,7 @@ class SharedAppCoordinator: ObservableObject {
     var outcomeSourceIsEjectable: Bool {
         guard let id = outcomeRecord?.id else { return false }
         return sourceAvailability.availableIDs.contains(id) && !ejectedQueueSourceIDs.contains(id)
-            && !transferJournal.busySourceIDs.contains(id)
+            && hasLiveCardCheck(id)
     }
     #endif
 

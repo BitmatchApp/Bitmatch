@@ -100,6 +100,7 @@ struct ParaShootTests {
 
     enum Scenario: CaseIterable {
         case verified, queued, disabled, quick, folder, replaced, preferenceChanged, noListener, wrongVolume, stillQueued
+        case newFile, changedBackup, laterReadFailure
     }
 
     @Test(arguments: Scenario.allCases)
@@ -129,6 +130,23 @@ struct ParaShootTests {
                     sourceURL: source, destinationURLs: [folders.secondary],
                     verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
             }
+            if scenario == .newFile {
+                try Data("new".utf8).write(to: source.appendingPathComponent("B.ARW"))
+            }
+            if scenario == .changedBackup {
+                let backup = try #require(record.results.first?.destinationPath)
+                let path = try folders.physicalDirectory(URL(fileURLWithPath: backup))
+                let primary = try folders.physicalDirectory(folders.primary)
+                try #require(path.hasPrefix(primary + "/"))
+                try Data("diff".utf8).write(to: URL(fileURLWithPath: path))
+            }
+            if scenario == .laterReadFailure {
+                let journal = try #require(coordinator?.transferJournal)
+                let next = try journal.enqueue(sourceURL: source, destinationURLs: [folders.secondary],
+                    verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+                try journal.markRunning(id: next)
+                try journal.interrupt(id: next, summary: "Read failed", reason: .sourceReadFailed)
+            }
             if scenario == .replaced { detected = card() }
             if scenario == .preferenceChanged { coordinator?.generalSettings.verifiedCardAction = .none }
             return { sent.append(url) }
@@ -150,11 +168,12 @@ struct ParaShootTests {
         } else {
             await coordinator.startOperation()
         }
-        let record = try #require(coordinator.transferJournal.records.first { $0.endedAt != nil })
+        let record = try #require(coordinator.transferJournal.records.first { $0.endedAt != nil && $0.failureReason != ResultFailureReason.sourceReadFailed.rawValue })
         let verdict = TransferLibraryPresentation.safetyState(for: record, in: coordinator.transferJournal.records)
         #expect(verdict == (scenario == .quick ? .copiedNotVerified : .safeToErase))
         #expect(sent == ([.verified, .queued].contains(scenario) ? [source] : []))
-        #expect(preparations == ([.verified, .queued, .replaced, .preferenceChanged, .noListener, .stillQueued].contains(scenario) ? 1 : 0))
+        #expect(preparations == ([.verified, .queued, .replaced, .preferenceChanged, .noListener, .stillQueued,
+                                .newFile, .changedBackup, .laterReadFailure].contains(scenario) ? 1 : 0))
         let message = coordinator.paraShootNotices[record.id]
         if scenario == .quick || scenario == .disabled { #expect(message == nil) }
         else { #expect(message != nil) }

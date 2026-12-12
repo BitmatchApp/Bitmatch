@@ -36,6 +36,7 @@ final class FakeRemoteSurface: RemoteSurface, ObservableObject {
     var currentOperation: FileOperation?
     var queueIsRunning = false
     var queueMessage: String?
+    func hasLiveCardCheck(_ id: UUID) -> Bool { true }
     var queueSessionRecordIDs: Set<UUID> = []
     var queueSessionRecordOrder: [UUID] = []
     var queuePausedRecordID: UUID?

@@ -21,12 +21,12 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     let cardName: String
     let evidence: String?
     let destinations: String
-    let safetyState: CardSafetyState
+    private(set) var safetyState: CardSafetyState
     let progressFraction: Double?
     private(set) var action: QueueRowAction?
-    let cause: String?
-    let copySummary: String
-    let outcome: TransferOutcomePresentation?
+    private(set) var cause: String?
+    private(set) var copySummary: String
+    private(set) var outcome: TransferOutcomePresentation?
     let destinationNames: [String]
     let verificationModeName: String
     /// Progress estimate only; nil for old or unmeasured queue records.
@@ -191,6 +191,17 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         return "\(waitingText) · Waiting"
     }
 
+    fileprivate func withholdingLiveClaim() -> Self {
+        guard safetyState == .safeToErase, action != .ejected, action != .removed else { return self }
+        var row = self
+        row.safetyState = .needsAttention
+        row.outcome = outcome?.withholdingLiveClaim()
+        row.cause = "Verify again before erasing"
+        row.copySummary = row.outcome?.copySummary ?? "Keep the card"
+        row.action = .review
+        return row
+    }
+
     fileprivate func withEarlierAttempts(_ ids: [UUID]) -> Self {
         var row = self
         row.earlierAttemptIDs = ids
@@ -221,11 +232,13 @@ struct QueueRowTransitionState: Equatable, Sendable {
     let id: UUID
     let isRunning: Bool
     let showsSafeHero: Bool
+    let isFinished: Bool
 
     init(_ row: QueueSessionRow) {
         id = row.id
         isRunning = row.isRunning
         showsSafeHero = row.showsSafeHero
+        isFinished = row.isFinished
     }
 }
 
@@ -317,6 +330,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
         now: Date = Date(),
         /// Terminal rows derived from this exact journal snapshot. The journal
         /// owns invalidation; ordinary callers keep the pure uncached path.
+        unconfirmedIDs: Set<UUID> = [],
         completedRows: [UUID: QueueSessionRow] = [:],
         onCompletedRowBuilt: (() -> Void)? = nil
     ) -> Self {
@@ -345,7 +359,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
                 lastAttempt[key] = attempts.count - 1
             }
         }
-        let rows = attempts.map { attempt -> QueueSessionRow in
+        let results = attempts.map { attempt -> QueueSessionRow in
             let record = attempt.record
             if record.state != .queued, record.state != .running,
                let completed = completedRows[record.id] {
@@ -371,6 +385,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
                 earlierAttemptIDs: attempt.earlier
             )
         }
+        let rows = results.map { unconfirmedIDs.contains($0.id) ? $0.withholdingLiveClaim() : $0 }
         var tally = QueueTally()
         for row in rows {
             if row.selectedFilesVerified {

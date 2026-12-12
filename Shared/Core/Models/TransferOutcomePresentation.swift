@@ -64,13 +64,13 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     /// The file list shows at most this many rows; the export has them all.
     static let fileListLimit = 1_000
 
-    let verdict: CompletionVerdictPresentation
-    let safetyState: CardSafetyState
+    private(set) var verdict: CompletionVerdictPresentation
+    private(set) var safetyState: CardSafetyState
     /// The selected-file plan verified with only recognized metadata omitted.
     /// Presentation only: whole-card safety and eject permission stay unchanged.
     let selectedFilesVerified: Bool
     /// The one sentence about the source card. Exactly one source of truth.
-    let guidance: String
+    private(set) var guidance: String
     /// The card's display name ("The card" when unknown), for the eject
     /// button's label.
     let cardName: String
@@ -96,9 +96,23 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     let primaryAction: OutcomePrimaryAction
     let showsNewTransfer: Bool
     let newTransferHelp: String?
-    let copySummary: String
+    private(set) var copySummary: String
     /// The hero's one evidence sentence. Claims exactly what the mode did.
     let heroSubtitle: String
+
+    /// Keep the original file counts and destination results in the detail,
+    /// but never repeat a historical green verdict as current guidance.
+    func withholdingLiveClaim() -> Self {
+        guard safetyState == .safeToErase else { return self }
+        var value = self
+        value.safetyState = .needsAttention
+        value.guidance = "Keep the card. Verify again before erasing."
+        value.verdict = CompletionVerdictPresentation(
+            title: value.finishTitle, detail: "At transfer · \(verdict.detail)",
+            symbol: value.safetyState.symbol, sourceGuidance: value.guidance)
+        value.copySummary = "\(cardName) · \(value.verdict.detail) · \(value.guidance)"
+        return value
+    }
 
     var isInterrupted: Bool { safetyState == .interrupted }
 

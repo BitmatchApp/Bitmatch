@@ -272,13 +272,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
             throw Self.posixError("Unable to inspect destination file")
         }
         guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
-        return VerifiedFileIdentity(
-            device: UInt64(info.st_dev), inode: UInt64(info.st_ino), size: Int64(info.st_size),
-            modificationSeconds: Int64(info.st_mtimespec.tv_sec),
-            modificationNanoseconds: Int64(info.st_mtimespec.tv_nsec),
-            changeSeconds: Int64(info.st_ctimespec.tv_sec),
-            changeNanoseconds: Int64(info.st_ctimespec.tv_nsec)
-        )
+        return VerifiedFileIdentity(info)
     }
 
     /// Outcome of trying to make a failed-readback file unmistakable on disk.

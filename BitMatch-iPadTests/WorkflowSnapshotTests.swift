@@ -77,7 +77,51 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
-    func testSeededProgressAndCompletionMatchCurrentRoutes() throws {
+    /// Run the standalone iOS pipeline without a Mac. Replace bytes on
+    /// just one of the two backups while the app is away from the card.
+    func testForegroundWithdrawsTheVerdictWhenOneBackupChanges() async throws {
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        fixture.seedSetup()
+        let app = fixture.coordinator
+        app.generateASCMHL = false
+        app.reportSettings.makeReport = false
+        let deadline = ContinuousClock.now + .seconds(25)
+        while (!app.transferReadiness.isReady || app.isAnalysingSource), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try Task.checkCancellation()
+        XCTAssertTrue(app.transferReadiness.isReady)
+        await app.startOperation()
+        let record = try XCTUnwrap(fixture.journal.records.first)
+        XCTAssertEqual(record.state, .completed)
+        XCTAssertTrue(app.hasLiveCardCheck(record.id))
+        XCTAssertEqual(app.queuePresentation.rows.first?.safetyState, .safeToErase)
+        let paths = record.results.compactMap(\.destinationPath)
+        XCTAssertEqual(paths.count, 2)
+        let first = URL(fileURLWithPath: try XCTUnwrap(paths.first)).resolvingSymlinksInPath()
+        let last = URL(fileURLWithPath: try XCTUnwrap(paths.last)).resolvingSymlinksInPath()
+        let root = fixture.root.resolvingSymlinksInPath().path + "/"
+        guard last.path.hasPrefix(root), first != last else { return XCTFail("Expected two scratch copies") }
+        let original = Data("seeded clip".utf8)
+        XCTAssertEqual(try Data(contentsOf: first), original)
+        XCTAssertEqual(try Data(contentsOf: last), original)
+        try Data("edited clip".utf8).write(to: last)
+        fixture.journal.applicationWillEnterForeground()
+        XCTAssertFalse(app.hasLiveCardCheck(record.id))
+        let settled = ContinuousClock.now + .seconds(10)
+        while !fixture.journal.pendingChecks.isEmpty, ContinuousClock.now < settled {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(fixture.journal.pendingChecks.isEmpty)
+        XCTAssertFalse(app.hasLiveCardCheck(record.id))
+        XCTAssertEqual(app.queuePresentation.rows.first?.safetyState, .needsAttention)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: fixture.journal.records), .safeToErase)
+        XCTAssertEqual(try Data(contentsOf: first), original)
+        XCTAssertEqual(try Data(contentsOf: fixture.source.appendingPathComponent("DCIM/clip.txt")), original)
+    }
+
+    func testSeededProgressAndCompletionMatchCurrentRoutes() async throws {
         let running = try SnapshotFixture()
         defer { running.restoreGlobalPreferences() }
         try running.seedRunning()
@@ -87,7 +131,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let finished = try SnapshotFixture()
         defer { finished.restoreGlobalPreferences() }
         try finished.seedCompletion()
-        try finished.assertCompletionRoute()
+        try await finished.assertCompletionRoute()
     }
 
     func testCapturePhoneAndIPadWorkflowSnapshots() async throws {
@@ -131,7 +175,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let finished = try SnapshotFixture()
         defer { finished.restoreGlobalPreferences() }
         try finished.seedCompletion()
-        try finished.assertCompletionRoute()
+        try await finished.assertCompletionRoute()
         await settle()
         try await capture(ContentView(coordinator: finished.coordinator), size: CGSize(width: 393, height: 852),
                     name: "iphone-completion-workbench")
@@ -1231,7 +1275,7 @@ private final class SnapshotFixture {
             id: id,
             results: rows,
             summary: "Copied and verified 1 file to 2 destinations",
-            hadIssues: false
+            hadIssues: false, liveCheck: LiveCardCheck { _, _ in true }
         )
         coordinator.reviewQueuedTransfer(id)
     }
@@ -1264,7 +1308,12 @@ private final class SnapshotFixture {
         XCTAssertEqual(QueueAccessoryPresentation.make(queue: coordinator.queuePresentation).tone, .progress, file: file, line: line)
     }
 
-    func assertCompletionRoute(file: StaticString = #filePath, line: UInt = #line) throws {
+    func assertCompletionRoute(file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !journal.pendingChecks.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(journal.pendingChecks.isEmpty, file: file, line: line)
         let record = try XCTUnwrap(coordinator.outcomeRecord, file: file, line: line)
         XCTAssertEqual(record.plannedFileCounts, [1, 1], file: file, line: line)
         XCTAssertEqual(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record), true, file: file, line: line)
