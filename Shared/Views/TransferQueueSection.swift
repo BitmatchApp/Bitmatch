@@ -884,7 +884,7 @@ struct TransferQueueSection: View {
 
     private func expand(_ id: UUID) {
         if reduceMotion { expandedIDs.insert(id) }
-        else { withAnimation(Motion.settle) { expandedIDs.insert(id) } }
+        else { withAnimation(Motion.settle) { _ = expandedIDs.insert(id) } }
     }
 
     /// The commit choreography plays only for a row that lands while it is
@@ -954,7 +954,7 @@ struct TransferQueueSection: View {
         heroDismissTask = nil
         heroID = nil
         if reduceMotion { expandedIDs.remove(id) }
-        else { withAnimation(Motion.settle) { expandedIDs.remove(id) } }
+        else { withAnimation(Motion.settle) { _ = expandedIDs.remove(id) } }
     }
 
     private func remove(_ id: UUID) { perform { try coordinator.removeQueuedTransfer(id) } }

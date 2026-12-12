@@ -174,20 +174,17 @@ enum MenuBarStatusIcon {
         }
         if let image = images[state] { return image }
 
-        let brandPath = state == .idle
-            ? MenuBarBrandMark().path(in: CGRect(x: 0, y: 0, width: 18, height: 18)).cgPath
-            : nil
-        // AppKit may draw on another thread; capture only immutable values,
-        // with no actor-isolated SwiftUI work inside the callback.
+        // AppKit can draw on a background thread. Capture only the
+        // sendable state and build the small path on the drawing thread.
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { @Sendable rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.setLineCap(.round)
             context.setLineJoin(.round)
 
-            if let brandPath {
+            if state == .idle {
                 context.setStrokeColor(CGColor(gray: 0, alpha: 1))
                 context.setLineWidth(1.7)
-                context.addPath(brandPath)
+                context.addPath(brandPath(in: rect))
                 context.strokePath()
             } else {
                 let ring = rect.insetBy(dx: 2, dy: 2)
@@ -218,12 +215,9 @@ enum MenuBarStatusIcon {
         images[state] = image
         return image
     }
-}
 
-/// Two copies and a check, drawn as a single-color menu bar template. The
-/// normal app icon loses its fine segmented ring at this size.
-private struct MenuBarBrandMark: Shape {
-    func path(in rect: CGRect) -> Path {
+    /// Two copies and a check, drawn as a single-color menu bar template.
+    private nonisolated static func brandPath(in rect: CGRect) -> CGPath {
         let side = min(rect.width, rect.height)
         let origin = CGPoint(x: rect.midX - side / 2, y: rect.midY - side / 2)
         let unit = side / 18
@@ -231,7 +225,7 @@ private struct MenuBarBrandMark: Shape {
             CGPoint(x: origin.x + x * unit, y: origin.y + y * unit)
         }
 
-        var mark = Path()
+        let mark = CGMutablePath()
         // Only the exposed edges of the rear copy are drawn; lines do not show
         // through the foreground copy when macOS changes the menu bar color.
         mark.move(to: point(4.9, 13.1))
@@ -246,7 +240,7 @@ private struct MenuBarBrandMark: Shape {
         mark.addRoundedRect(
             in: CGRect(x: origin.x + 5 * unit, y: origin.y + 5 * unit,
                        width: 10.5 * unit, height: 10.5 * unit),
-            cornerSize: CGSize(width: 1.35 * unit, height: 1.35 * unit)
+            cornerWidth: 1.35 * unit, cornerHeight: 1.35 * unit
         )
         mark.move(to: point(7.4, 10.2))
         mark.addLine(to: point(9.4, 12.2))

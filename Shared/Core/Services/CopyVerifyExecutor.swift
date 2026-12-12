@@ -440,7 +440,7 @@ final class CopyVerifyExecutor {
             SharedLogger.transferPhase(progressUpdate.currentStage, run: diagnosticRun)
         }
 
-        if lastDiagnosticProgress.map { Date().timeIntervalSince($0) >= 10 } ?? true {
+        if lastDiagnosticProgress.map({ Date().timeIntervalSince($0) >= 10 }) ?? true {
             lastDiagnosticProgress = Date()
             SharedLogger.transferProgress(progressUpdate, run: diagnosticRun)
         }

@@ -5,7 +5,7 @@ import Foundation
 
 /// Owns BitMatch's single Sparkle updater and keeps update UI out of active transfers.
 @MainActor
-final class UpdaterController: NSObject, ObservableObject, @preconcurrency SPUUpdaterDelegate, @preconcurrency SPUStandardUserDriverDelegate {
+final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDelegate, @preconcurrency SPUStandardUserDriverDelegate {
     @Published private(set) var canCheckForUpdates = false
     @Published private(set) var automaticallyChecksForUpdates = false
 
