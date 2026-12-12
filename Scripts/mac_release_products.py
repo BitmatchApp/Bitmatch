@@ -1,4 +1,4 @@
-"""Move one complete Mac build into dist, retaining any previous build."""
+"""Install a complete Mac build, or read its metadata for a Sparkle update."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -21,19 +21,37 @@ def verify_image(image):
         raise ValueError(f"Missing or empty disk image at {image}")
     if checksum.is_symlink() or not checksum.is_file():
         raise ValueError(f"Missing checksum for {image}")
-    if checksum.read_text().strip() != f"{digest(image)}  {image.name}":
+    value = digest(image)
+    if checksum.read_text().strip() != f"{value}  {image.name}":
         raise ValueError(f"Checksum does not match {image}")
+    return value
+
+
+def artifact_stem(version):
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]*", version):
+        raise ValueError("Invalid release label")
+    return "BitMatch-" + version
+
+
+def snapshot(dist, version, output):
+    """Read the DMG digest and app metadata from a single completed build."""
+    stem = artifact_stem(version)
+    with (dist / ".bitmatch-products.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        expected = verify_image(dist / (stem + ".dmg"))
+        info = dist / (stem + ".xcarchive") / "Products/Applications/BitMatch.app/Contents/Info.plist"
+        with output.open("xb") as destination:
+            destination.write(info.read_bytes())
+        return expected
 
 
 def install(run, version):
-    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]*", version):
-        raise ValueError("Invalid release label")
-    stem = "BitMatch-" + version
+    stem = artifact_stem(version)
     dist = run.parent
     if run.is_symlink() or not run.is_dir() or not run.name.startswith(stem + ".run."):
         raise ValueError(f"Expected a private build folder for {stem}")
     # The checksum marks a complete set. Remove it first, install it last.
-    archive, package, image, checksum = products = [
+    archive, package, image, _ = products = [
         run / (stem + suffix) for suffix in (".xcarchive", ".app.zip", ".dmg", ".dmg.sha256")
     ]
     if archive.is_symlink() or not (archive / "Products/Applications/BitMatch.app").is_dir():
@@ -65,10 +83,14 @@ def install(run, version):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("run", type=Path)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--snapshot", type=Path, help="Read dist into a private appcast plist and print its DMG hash")
     parser.add_argument("version")
     args = parser.parse_args()
     try:
-        install(args.run, args.version)
+        if args.snapshot is None:
+            install(args.directory, args.version)
+        else:
+            print(snapshot(args.directory, args.version, args.snapshot))
     except (OSError, ValueError) as error:
         parser.error(str(error))

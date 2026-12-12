@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests only: fake archives, signing tools, GitHub, Git and Xcode."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -28,9 +29,28 @@ args = sys.argv[1:]
 with open(os.environ["APPCAST_TEST_COMMAND_LOG"], "a") as stream:
     stream.write(json.dumps([name, *args]) + "\\n")
 if name == "sign_update":
-    if args != ["--account", "bitmatch", os.environ["APPCAST_TEST_DMG"]]:
-        raise SystemExit("Unexpected signing arguments")
-    print('sparkle:edSignature="FAKE-SIGNATURE+/=" length="42"')
+    original = pathlib.Path(os.environ["APPCAST_TEST_DMG"])
+    download = pathlib.Path(args[-1])
+    if (args[:-1] != ["--account", "bitmatch"] or download.name != original.name
+            or not download.parent.name.startswith("bitmatch-appcast.")
+            or download.read_bytes() != b"x" * 42):
+        raise SystemExit("Signing did not use the verified private download")
+    size = os.environ.get("APPCAST_TEST_LENGTH", "42")
+    print(f'sparkle:edSignature="FAKE-SIGNATURE+/=" length="{size}"')
+elif name == "gh" and args[:2] == ["release", "download"]:
+    original = pathlib.Path(os.environ["APPCAST_TEST_DMG"])
+    if args[2:-1] != ["v9.9.9", "--repo", "BitmatchApp/Bitmatch", "--pattern", original.name, "--dir"]:
+        raise SystemExit("Unexpected download arguments")
+    published = pathlib.Path(args[-1]) / original.name
+    if os.environ.get("APPCAST_TEST_MISSING"):
+        raise SystemExit("No release image")
+    if os.environ.get("APPCAST_TEST_WRONG_DMG"):
+        published.write_bytes(b"y" * 42)
+    else:
+        shutil.copyfile(original, published)
+    if os.environ.get("APPCAST_TEST_REBUILD"):
+        original.write_bytes(b"y" * 42)
+        pathlib.Path(os.environ["APPCAST_TEST_ARCHIVE"]).write_bytes(b"new metadata")
 elif name == "gh" and args == ["release", "view", "v9.9.9", "--repo", "BitmatchApp/Bitmatch", "--json", "body", "--jq", ".body"]:
     print(os.environ["APPCAST_TEST_BODY"])
 elif name == "gh" and args == ["api", "markdown", "-f", "text=" + os.environ["APPCAST_TEST_BODY"],
@@ -58,13 +78,15 @@ class AppcastMinimumTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         scripts = self.root / "Scripts"
         scripts.mkdir()
-        for name in ("publish_appcast.sh", "appcast_minimum.py"):
+        for name in ("publish_appcast.sh", "appcast_minimum.py", "mac_release_products.py"):
             shutil.copyfile(SCRIPTS / name, scripts / name)
         self.plist = (self.root / "dist" / f"BitMatch-{VERSION}.xcarchive" / "Products"
                       / "Applications" / "BitMatch.app" / "Contents" / "Info.plist")
         self.plist.parent.mkdir(parents=True)
         self.dmg = self.root / "dist" / f"BitMatch-{VERSION}.dmg"
         self.dmg.write_bytes(b"x" * 42)
+        self.checksum = self.dmg.with_suffix(".dmg.sha256")
+        self.checksum.write_text(hashlib.sha256(self.dmg.read_bytes()).hexdigest() + f"  {self.dmg.name}\n")
         self.info = {"CFBundleShortVersionString": VERSION, "CFBundleVersion": "123",
                      "LSMinimumSystemVersion": "15.5"}
         self.write_info()
@@ -95,6 +117,7 @@ class AppcastMinimumTests(unittest.TestCase):
                         APPCAST_TEST_BODY="## BitMatch\n\nCopy & verify on **two** backups.",
                         APPCAST_TEST_HTML="<h2>BitMatch</h2>\n<p>Copy &amp; verify on <strong>two</strong> backups.</p>",
                         APPCAST_TEST_COMMAND_LOG=str(self.commands), APPCAST_TEST_DMG=str(self.dmg),
+                        APPCAST_TEST_ARCHIVE=str(self.plist),
                         APPCAST_TEST_INPUT=str(self.input_appcast), APPCAST_TEST_OUTPUT=str(self.output))
 
     def tearDown(self):
@@ -137,7 +160,7 @@ class AppcastMinimumTests(unittest.TestCase):
                     tuple(content(child) for child in element))
         self.assertEqual(content(old), content(original_old))
         commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-        self.assertEqual([command[0] for command in commands], ["sign_update", "gh", "gh", "gh", "git", "git", "git"])
+        self.assertEqual([command[0] for command in commands], ["gh", "sign_update", "gh", "gh", "gh", "git", "git", "git"])
         self.assertFalse(any(command[0] == "xcodebuild" for command in commands))
         self.assertFalse(list(self.root.glob("bitmatch-appcast.*")), "Script left its temporary site behind")
 
@@ -185,6 +208,52 @@ class AppcastMinimumTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(SCRIPTS / "appcast_minimum.py"), str(self.plist)],
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 65)
+
+    def test_changed_local_dmg_or_lost_checksum_stops_before_network(self):
+        for failure in ("changed", "wrong name", "missing"):
+            with self.subTest(failure=failure):
+                self.commands.unlink(missing_ok=True)
+                self.output.unlink(missing_ok=True)
+                self.dmg.write_bytes(b"x" * 42)
+                if failure == "changed":
+                    self.dmg.write_bytes(b"y" * 42)
+                elif failure == "wrong name":
+                    self.checksum.write_text(self.checksum.read_text().replace(self.dmg.name, "Other.dmg"))
+                else:
+                    self.checksum.unlink()
+                result = self.run_shell()
+                self.assertNotEqual(result.returncode, 0)
+                self.assert_no_external_commands()
+
+    def test_missing_or_different_published_dmg_never_reaches_signing(self):
+        for case in ("APPCAST_TEST_MISSING", "APPCAST_TEST_WRONG_DMG"):
+            with self.subTest(case=case):
+                self.commands.unlink(missing_ok=True)
+                self.output.unlink(missing_ok=True)
+                self.env[case] = "1"
+                try:
+                    result = self.run_shell()
+                finally:
+                    del self.env[case]
+                self.assertNotEqual(result.returncode, 0)
+                calls = [json.loads(line) for line in self.commands.read_text().splitlines()]
+                self.assertEqual([cmd[:3] for cmd in calls], [["gh", "release", "download"]])
+                self.assertFalse(self.output.exists())
+
+    def test_another_local_build_cannot_replace_the_verified_download(self):
+        self.env["APPCAST_TEST_REBUILD"] = "1"
+        self.assert_valid_appcast("15.5")
+        self.assertEqual(self.dmg.read_bytes(), b"y" * 42)
+        self.assertEqual(self.plist.read_bytes(), b"new metadata")
+
+    def test_wrong_signed_length_stops_before_site_checkout(self):
+        self.env["APPCAST_TEST_LENGTH"] = "41"
+        result = self.run_shell()
+        self.assertNotEqual(result.returncode, 0)
+        commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
+        self.assertTrue(any(cmd[0] == "sign_update" for cmd in commands))
+        self.assertFalse(any(cmd[:3] == ["gh", "repo", "clone"] for cmd in commands))
+        self.assertFalse(self.output.exists())
 
     def test_empty_notes_never_reach_site_checkout(self):
         for key, message in (("APPCAST_TEST_BODY", "has no notes"), ("APPCAST_TEST_HTML", "Could not render")):

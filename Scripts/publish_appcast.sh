@@ -39,6 +39,9 @@ if [[ ! -f "$APP_PLIST" ]]; then
   exit 66
 fi
 
+# Take one consistent local snapshot before starting any network operation.
+APP_PLIST="$TEMP_DIR/Info.plist"
+EXPECTED_SHA=$(/usr/bin/python3 -B "$ROOT_DIR/Scripts/mac_release_products.py" "$ROOT_DIR/dist" "$VERSION" --snapshot "$APP_PLIST")
 SHORT_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PLIST")
 BUNDLE_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PLIST")
 
@@ -48,6 +51,20 @@ if [[ "$SHORT_VERSION" != "$VERSION" ]]; then
 fi
 
 MINIMUM_SYSTEM_VERSION=$(/usr/bin/python3 "$ROOT_DIR/Scripts/appcast_minimum.py" "$APP_PLIST")
+
+# Sign the exact download users will receive, only after matching the
+# completed local build. A later rebuild cannot replace this private file.
+gh release download "v$VERSION" --repo BitmatchApp/Bitmatch --pattern "BitMatch-$VERSION.dmg" --dir "$TEMP_DIR"
+DMG_PATH="$TEMP_DIR/BitMatch-$VERSION.dmg"
+if [[ ! -f "$DMG_PATH" || -L "$DMG_PATH" || ! -s "$DMG_PATH" ]]; then
+  echo "GitHub release v$VERSION has no usable BitMatch disk image." >&2
+  exit 66
+fi
+PUBLISHED_SHA=$(shasum -a 256 "$DMG_PATH" | cut -d' ' -f1)
+if [[ "$PUBLISHED_SHA" != "$EXPECTED_SHA" ]]; then
+  echo "The GitHub disk image differs from the local build. The update feed was left unchanged." >&2
+  exit 65
+fi
 
 resolved_sparkle_version() {
   /usr/bin/python3 - "$@" <<'PY'
@@ -127,6 +144,11 @@ FILE_LENGTH=$(sed -n 's/.*length="\([0-9]*\)".*/\1/p' <<<"$SIGN_OUTPUT")
 
 if [[ -z "$ED_SIGNATURE" || -z "$FILE_LENGTH" ]]; then
   echo "sign_update did not return an EdDSA signature and file length." >&2
+  exit 65
+fi
+
+if [[ "$FILE_LENGTH" != "$(stat -f %z "$DMG_PATH")" ]]; then
+  echo "The Sparkle signature length differs from the published disk image size." >&2
   exit 65
 fi
 

@@ -172,7 +172,9 @@ After publishing the GitHub release, run `Scripts/bump_cask.sh <version>` for Ho
 Scripts/publish_appcast.sh 0.2.11
 ```
 
-The script reads the archived app's build, short version and minimum macOS version, signs the matching DMG with Sparkle's `sign_update` and the `bitmatch` key in the login Keychain, updates `appcast.xml` in [BitmatchApp/bitmatchapp.github.io](https://github.com/BitmatchApp/bitmatchapp.github.io), then commits and pushes the newest entry. Missing or incompatible minimum-version metadata stops the script before signing or network access. It uses the resolved Sparkle package's tool when available and downloads the matching Sparkle release tools otherwise. It never exports the private key.
+The script checks the local DMG against its checksum and takes a copy of the archived app’s version metadata while holding the same lock used to replace the products. It downloads the DMG for the requested GitHub tag into a private folder and requires the bytes to match the verified local build. Only then does it sign that download with Sparkle’s `sign_update` and the `bitmatch` key in the login Keychain. It checks the reported byte length before updating and pushing `appcast.xml` in [BitmatchApp/bitmatchapp.github.io](https://github.com/BitmatchApp/bitmatchapp.github.io).
+
+Missing or incompatible minimum-version metadata stops the script before signing or network access. It uses the resolved Sparkle package's tool when available and downloads the matching Sparkle release tools otherwise. It never exports the private key.
 
 Run `python3 Scripts/test_appcast_minimum.py` for offline metadata and script checks. These use disposable fixtures and stub every signing, GitHub, Git and Xcode command; they do not publish an update or change the app's deployment target.
 
