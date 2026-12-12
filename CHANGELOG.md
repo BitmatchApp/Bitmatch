@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Fixed a light mode issue on iPhone and iPad that made toggle labels, help text and the Import and Export buttons disappear in Settings.
+
 - Quitting BitMatch on the Mac during drive checks now waits for the pending Start to stop. If the queue entry is already being saved, it stays in the queue for a later start.
 
 - BitMatch keeps a card mounted while another queued or running transfer needs that volume as a source or backup. Remote withholds the live card verdict during that time and rechecks it when you tap Eject.

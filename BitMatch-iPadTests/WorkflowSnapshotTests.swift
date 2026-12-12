@@ -365,6 +365,29 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
+    /// A Form with isolated rows misses styling inherited from the sheet.
+    /// Check the rendered text because invisible labels still have accessibility names.
+    func testCaptureSettingsSheetAppearance() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let size = phone ? CGSize(width: 390, height: 844) : CGSize(width: 1158, height: 756)
+        let device = phone ? "iphone" : "ipad-mini"
+        for appearance in [UIUserInterfaceStyle.light, .dark] {
+            let style = appearance == .light ? "light" : "dark"
+            let sheet = Color(uiColor: .systemBackground).sheet(isPresented: .constant(true)) {
+                SettingsSheetView(coordinator: fixture.coordinator)
+            }
+            try await capture(
+                sheet, size: size, name: "\(device)-settings-\(style)",
+                expectedText: ["metadata files", "sidecars", "Skip Finder", "Finder writes",
+                               "Export settings", "Import settings"],
+                appearance: appearance
+            )
+        }
+    }
+
     func testCaptureAppleDoubleSettings() async throws {
         try requireCaptureConfiguration()
         let suite = "AppleDoubleCapture-\(UUID().uuidString)"

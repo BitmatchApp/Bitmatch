@@ -309,7 +309,7 @@ struct SettingsSheetView: View {
     }
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Form {
                 Section("File handling") {
                     AppleDoubleSelectionView(review: coordinator.appleDoubleSelection)
@@ -437,14 +437,11 @@ struct SettingsSheetView: View {
                 }
                 #endif
             }
-            .scrollContentBackground(.hidden)
-            .background(Color.black)
-            .foregroundColor(.white)
-            .navigationBarTitle("Settings", displayMode: .inline)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
-                        .foregroundColor(.blue)
                 }
             }
         }
