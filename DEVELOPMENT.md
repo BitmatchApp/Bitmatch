@@ -174,9 +174,21 @@ Run `python3 Scripts/test_appcast_minimum.py` for offline metadata and script ch
 
 `Scripts/bump_cask.sh <version>` checks the published DMG against the local checksum, updates `Casks/bitmatch.rb` in [BitmatchApp/homebrew-tap](https://github.com/BitmatchApp/homebrew-tap), pushes it, and runs `brew audit`. `brew upgrade bitmatch` sees the release from then on.
 
+## Check the Remote and ParaShoot builds together
+
+Run this read-only check on the Mac app after re-signing and the iOS device app from the corresponding archive. Neither app is launched. No keys or network access are needed.
+
+```sh
+/usr/bin/python3 -B Scripts/check_remote_pair.py "/path/to/BitMatch.app" "/path/to/BitMatch-iPad.app"
+```
+
+The check reads both products’ local network and Bonjour declarations and runs the iOS checks below. It verifies the Mac code signature and inspects its entitlements for sandboxing, inbound and outbound connections, folder access and a single temporary file exception for the ParaShoot pipe. It does not check notarization, publisher identity, the iOS signature, receiver behavior or cable routing.
+
+For an unsigned compile check only, append `--unsigned`. This reads `BitMatch/BitMatch.entitlements` from the checkout. Recheck the actual signed product before the [cart test](docs/validation/remote-parashoot-cart.md).
+
 ## iPhone and iPad release checks
 
-Use `/usr/bin/python3 -B Scripts/check_ios_release.py "/path/to/BitMatch-iPad.app"` on the **device** build for a local, read-only check. It checks the bundle ID, device families, version fields, pairing and background declarations, and whether the privacy manifest can be read. It requires neither signing nor an upload. A simulator build or a Cart Test build should fail this check.
+Use `/usr/bin/python3 -B Scripts/check_ios_release.py "/path/to/BitMatch-iPad.app"` on the **device** build for a local, read-only check. It checks the app and executable, device families, version fields, pairing and background declarations, and the privacy manifest. The manifest check expects BitMatch’s current empty tracking and collection lists, tracking disabled and reasons for all four declared API categories. It checks those fields without auditing the app’s actual API use. It requires neither signing nor an upload. A simulator build or a Cart Test build should fail this check.
 
 `Scripts/release_ios_testflight.sh --dry-run` signs and exports an IPA locally using the configured Apple credentials. Invoking the script **without arguments uploads to App Store Connect**. Both modes require a clean checkout with a known commit and check the device archive before export. Unknown or extra arguments stop before credentials are read. Verify the [combined cart checklist](docs/validation/remote-parashoot-cart.md) before shipping Remote and ParaShoot.
 

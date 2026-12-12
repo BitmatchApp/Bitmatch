@@ -9,6 +9,7 @@ Reader ______ · Cards A / B ______ · Backup drives and filesystems ______ · N
 ## Before starting
 
 - [ ] Use an external reader, two disposable camera cards both named `A001`, and two separate scratch backup drives. Physically label the cards A and B. Use the same clip name with different contents. Save independent SHA-256 hashes. Follow the [hardware precautions](../HARDWARE_TESTING.md#before-each-run), including two verified offline copies before any drive removal. Disconnect production media.
+- [ ] [Check both app bundles and the signed Mac entitlements](../../DEVELOPMENT.md#check-the-remote-and-parashoot-builds-together). Save the result with the tested revision.
 - [ ] Verify the installed ParaShoot signature and the [candidate build](parashoot-2026-12-11.md#limits-to-verify-before-distribution). Configure both backup destinations, leave Prep Mode off, then quit ParaShoot. **Cancel every ParaShoot prompt. Never confirm an erase.**
 
 ## Morning · connection and control

@@ -4,7 +4,7 @@ December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting 
 
 ## Handoff
 
-**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,026 passes, 207 skips and zero failures. The app runs cover `2f37a35a`. The engine is unchanged since `22226a65`. The unsigned Release builds below predate the project report, ParaShoot and Remote updates. No distribution build was uploaded.
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,026 passes, 207 skips and zero failures. The app runs cover `2f37a35a`. The engine is unchanged since `22226a65`. The unsigned Mac, iOS device and iOS simulator Release builds also passed on this app revision. No distribution build was uploaded.
 
 The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
 
@@ -153,19 +153,23 @@ I repeated both paired checks with the folder labels change. The iPad run change
 
 The first device build exposed warnings in the ProRes preview callback and the handling of a space-pause result. At `d27fcebe` the decoder passed isolated Swift 6 checks with warnings treated as errors against the macOS and iOS SDKs. Two workers decoded 32 frames on the Mac with the expected color and size. ProRes LT, HQ and 4444 fixtures at 64 × 64 produced 32 × 32 previews. The 64 × 48 LT fixture produced 32 × 24 previews. All 36 FanOut tests passed, including the space-pause check.
 
-All three unsigned Release builds of the app code at `d27fcebe` succeeded. Each used one Xcode build job. The only warning in each log came from the App Intents metadata tool skipping extraction because the app has no App Intents dependency.
+All three unsigned Release builds succeeded at `d27fcebe` and again at `2f37a35a`. Each used one Xcode build job. The only warning in each log came from the App Intents metadata tool skipping extraction because the app has no App Intents dependency.
 
 | Product | Architectures | Checks on the built product |
 | --- | --- | --- |
 | Mac | arm64 | Remote settings text, local network purpose and Bonjour service present. |
 | iOS simulator | arm64 and x86_64 | Both device families, Remote declarations and **Check connection** present. The device archive checker correctly rejected the simulator platform. |
-| iOS device | arm64 | The device checker accepted the product ID, both device families, version fields, Remote and background declarations, and readable privacy manifest. **Check connection** was present. |
+| iOS device | arm64 | The device checker accepted the product ID, both device families, version fields, Remote and background declarations, and the tracking, collection and API reason declarations in the privacy manifest. **Check connection** was present. |
 
 Spot checks of the executables found none of the selected Debug path log formats or UI test invitation variable. This was a compilation and bundle check. It does not establish signing, distribution, Intel Mac compatibility or operation on a physical device with Developer Mode off.
 
 Before `ce3dcf14`, simulated invocations showed a mistyped dry run could select upload and Git failures could still allow the export to proceed. Eight new offline tests cover these paths, previous export preservation on checkout failures, unexpected device metadata, Mac version mismatch and local review labels. Only stub commands were used for Git, archiving, signing, export and notarization. The TestFlight script still uploads when invoked without arguments. See the [release instructions](../../DEVELOPMENT.md#iphone-and-ipad-release-checks).
 
 The expanded offline script suite ran 119 tests with Python 3.12.16. 118 passed and one xxhash case skipped. The nine single-algorithm checks then passed with Python 3.9.7, including that case. This covers all 119 distinct script tests.
+
+**Paired product inspection.** With fake archive and export commands the original iOS checker accepted ten bad cases. They included a Boolean in place of a device family, wrong platform or package metadata, a wrong or missing executable and incomplete privacy declarations. All 13 focused tests passed under both Homebrew and system Python after the fix. The latest full offline run covered 126 distinct tests. Python 3.12.16 passed 125 with one skip and Python 3.9.7 passed all nine single-algorithm tests, including the skipped case.
+
+The [paired checker](../../DEVELOPMENT.md#check-the-remote-and-parashoot-builds-together) accepted the rebuilt Mac and device products with the explicit `--unsigned` option. Both checkers rejected the simulator as a device build. The default paired check rejected the unsigned Mac app. Stubbed signature output covered missing sandbox or network access, a broad file exception, a debug entitlement and missing or unreadable entitlements. Actual signed products still need testing. No release script was run against a real signing identity or export destination.
 
 ### Reproduction
 
@@ -190,4 +194,5 @@ xcodebuild -project BitMatch.xcodeproj -scheme BitMatch -configuration Release -
 xcodebuild -project BitMatch.xcodeproj -scheme BitMatch-iPad -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$builds/simulator" -jobs 1 CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project BitMatch.xcodeproj -scheme BitMatch-iPad -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$builds/device" -jobs 1 CODE_SIGNING_ALLOWED=NO build
 /usr/bin/python3 -B Scripts/check_ios_release.py "$builds/device/Build/Products/Release-iphoneos/BitMatch-iPad.app"
+/usr/bin/python3 -B Scripts/check_remote_pair.py "$builds/mac/Build/Products/Release/BitMatch.app" "$builds/device/Build/Products/Release-iphoneos/BitMatch-iPad.app" --unsigned
 ```

@@ -6,6 +6,12 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+
+if __package__:
+    from . import check_remote_pair as pair
+else:
+    import check_remote_pair as pair
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -61,10 +67,14 @@ fi
         self.app.mkdir()
         self.info = dict(CFBundleIdentifier=APP, CFBundleShortVersionString="1.2.3", CFBundleVersion="44",
                          CFBundleSupportedPlatforms=["iPhoneOS"], UIDeviceFamily=[1, 2],
+                         DTPlatformName="iphoneos", CFBundlePackageType="APPL", CFBundleExecutable="BitMatch-iPad",
                          NSCameraUsageDescription="Scan a pairing code", NSLocalNetworkUsageDescription="Pair a Mac",
                          NSBonjourServices=["_bitmatch._tcp"], UIBackgroundModes=["processing"],
                          BGTaskSchedulerPermittedIdentifiers=[APP + ".transfer.*"])
-        (self.app / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps(dict(NSPrivacyTracking=False)))
+        binary = self.app / "BitMatch-iPad"
+        binary.write_bytes(b"fixture")
+        binary.chmod(0o700)
+        shutil.copyfile(SCRIPTS.parent / "BitMatch-iPad" / "PrivacyInfo.xcprivacy", self.app / "PrivacyInfo.xcprivacy")
         (self.root / "mac.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.2")))
 
     def stub(self, name, body):
@@ -110,7 +120,9 @@ fi
     def test_bad_device_build_stops_before_export(self):
         for key, value in (("CFBundleIdentifier", APP + ".CartTest"),
                            ("CFBundleSupportedPlatforms", ["iPhoneSimulator"]),
-                           ("UIDeviceFamily", [1]), ("UIDeviceFamily", [2]),
+                           ("UIDeviceFamily", [1]), ("UIDeviceFamily", [2]), ("UIDeviceFamily", [True, 2]),
+                           ("DTPlatformName", "iphonesimulator"), ("CFBundlePackageType", "BNDL"),
+                           ("CFBundleExecutable", "CartTest"),
                            ("NSCameraUsageDescription", " "), ("NSLocalNetworkUsageDescription", ""),
                            ("NSBonjourServices", "_bitmatch._tcp"), ("NSBonjourServices", ["_wrong._tcp"]),
                            ("UIBackgroundModes", []), ("BGTaskSchedulerPermittedIdentifiers", ["other.transfer.*"])):
@@ -123,12 +135,84 @@ fi
                 self.assertIn(key, result.stderr)
                 self.assertNotIn("xcodebuild -exportArchive", self.calls.read_text())
 
+    def test_missing_executable_stops_before_export(self):
+        (self.app / "BitMatch-iPad").unlink()
+        result = self.run_script(IOS)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CFBundleExecutable", result.stderr)
+        self.assertNotIn("xcodebuild -exportArchive", self.calls.read_text())
+
+    def test_readable_but_incomplete_privacy_declarations_stop_before_export(self):
+        path = self.app / "PrivacyInfo.xcprivacy"
+        original = plistlib.loads(path.read_bytes())
+        categories = original["NSPrivacyAccessedAPITypes"]
+        blank = dict(categories[0], NSPrivacyAccessedAPITypeReasons=[" "])
+        for change in ({}, dict(original, NSPrivacyTracking=True), dict(original, NSPrivacyTracking=0),
+                       dict(original, NSPrivacyAccessedAPITypes=categories[1:]),
+                       dict(original, NSPrivacyAccessedAPITypes=[blank] + categories[1:])):
+            with self.subTest(keys=list(change)):
+                path.write_bytes(plistlib.dumps(change))
+                result = self.run_script(IOS, "--dry-run")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PrivacyInfo.xcprivacy", result.stderr)
+                self.assertNotIn("xcodebuild -exportArchive", self.calls.read_text())
+
     def test_missing_privacy_manifest_stops_even_a_dry_run(self):
         (self.app / "PrivacyInfo.xcprivacy").unlink()
         result = self.run_script(IOS, "--dry-run")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("PrivacyInfo.xcprivacy", result.stderr)
         self.assertNotIn("xcodebuild -exportArchive", self.calls.read_text())
+
+    def build_pair(self):
+        (self.app / "Info.plist").write_bytes(plistlib.dumps(self.info))
+        mac = self.root / "BitMatch.app"
+        contents = mac / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        shutil.copy(self.app / "BitMatch-iPad", contents / "MacOS" / "BitMatch")
+        info = dict(self.info, CFBundleIdentifier="BitMatchApp.BitMatch", CFBundleSupportedPlatforms=["MacOSX"],
+                    CFBundleExecutable="BitMatch", DTPlatformName="macosx")
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        return mac
+
+    def test_offline_pair_check_does_not_inspect_a_signature(self):
+        mac = self.build_pair()
+        with patch("subprocess.run") as run:
+            pair.check_pair(mac, self.app, unsigned=True)
+            run.assert_not_called()
+        path = mac / "Contents" / "Info.plist"
+        path.write_bytes(plistlib.dumps(dict(pair.read_plist(path), NSBonjourServices=["_other._tcp"])))
+        with self.assertRaisesRegex(ValueError, "NSBonjourServices"):
+            pair.check_pair(mac, self.app, unsigned=True)
+
+    def test_pair_check_never_falls_back_to_source_if_signature_or_entitlements_fail(self):
+        mac = self.build_pair()
+        ok = subprocess.CompletedProcess([], 0, b"")
+        error = subprocess.CompletedProcess([], 1, b"")
+        for results in ([error], [ok, error], [ok, ok], [ok, subprocess.CompletedProcess([], 0, b"<plist>")]):
+            with patch("subprocess.run", side_effect=results), self.assertRaises(ValueError):
+                pair.check_pair(mac, self.app)
+
+    def test_signed_pair_checks_both_remote_roles_and_only_the_expected_file_exception(self):
+        mac = self.build_pair()
+        entitlements = pair.read_plist(pair.SOURCE)
+        def inspect(values):
+            with patch("subprocess.run", side_effect=[subprocess.CompletedProcess([], 0, b""),
+                       subprocess.CompletedProcess([], 0, plistlib.dumps(values))]) as run:
+                pair.check_pair(mac, self.app)
+                commands = [call.args[0] for call in run.call_args_list]
+                self.assertEqual([args[1] for args in commands], ["--verify", "--display"])
+                self.assertTrue(all(args[-1] == str(mac.resolve()) for args in commands))
+        inspect(entitlements)
+        for key in ("app-sandbox", "network.client", "network.server", "files.bookmarks.app-scope",
+                    "files.user-selected.read-write"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                inspect({**entitlements, "com.apple.security." + key: False})
+        for change in ({pair.EXCEPTION: []}, {pair.EXCEPTION: ["/Library/Application Support/ParaShoot/"]},
+                       {pair.EXCEPTION: [pair.PIPE, "/"]}, {"com.apple.security.get-task-allow": True},
+                       {"com.apple.security.temporary-exception.files.absolute-path.read-write": ["/"]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                inspect({**entitlements, **change})
 
     def test_notarization_setting_is_explicit(self):
         result = self.run_script(MAC, "1.2.3", SKIP_NOTARIZE="yes")

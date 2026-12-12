@@ -1,20 +1,71 @@
 """Inspect an already built BitMatch iOS device app without signing or exporting."""
 import argparse
+import os
 from pathlib import Path
 import plistlib
+from xml.parsers.expat import ExpatError
 
 
 BUNDLE_ID = "BitMatchiOS.BitMatch-iPad"
 
 
+def parse_plist(payload, label):
+    try:
+        data = plistlib.loads(payload)
+    except (ValueError, ExpatError, plistlib.InvalidFileException) as error:
+        raise ValueError(f"Cannot read {label}") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a dictionary in {label}")
+    return data
+
+
 def read_plist(path):
     try:
-        data = plistlib.loads(path.read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException) as error:
+        return parse_plist(path.read_bytes(), path.name)
+    except OSError as error:
         raise ValueError(f"Cannot read {path.name}") from error
-    if not isinstance(data, dict):
-        raise ValueError(f"Expected a dictionary in {path.name}")
-    return data
+
+
+def check_product(info, executable, platform):
+    if info.get("DTPlatformName") != platform:
+        raise ValueError(f"DTPlatformName must be {platform}")
+    if info.get("CFBundlePackageType") != "APPL":
+        raise ValueError("CFBundlePackageType must be APPL")
+    if (info.get("CFBundleExecutable") != executable.name or executable.is_symlink()
+            or not executable.is_file() or not executable.stat().st_size or not os.access(executable, os.X_OK)):
+        raise ValueError(f"CFBundleExecutable must identify the executable {executable.name}")
+    for key in ("CFBundleVersion", "CFBundleShortVersionString", "NSLocalNetworkUsageDescription"):
+        text = info.get(key)
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"Missing or blank {key}")
+    services = info.get("NSBonjourServices")
+    if not isinstance(services, list) or "_bitmatch._tcp" not in services:
+        raise ValueError("NSBonjourServices must include _bitmatch._tcp")
+
+
+def check_privacy(path):
+    # Match the app's reviewed declarations. This checks structure and
+    # coverage, not whether the reasons describe every call the app makes.
+    privacy = read_plist(path)
+    if privacy.get("NSPrivacyTracking") is not False or privacy.get("NSPrivacyTrackingDomains") != []:
+        raise ValueError(f"{path.name} must declare no tracking or tracking domains")
+    if privacy.get("NSPrivacyCollectedDataTypes") != []:
+        raise ValueError(f"{path.name} must declare the current empty data collection list")
+    categories = privacy.get("NSPrivacyAccessedAPITypes")
+    if not isinstance(categories, list):
+        raise ValueError(f"{path.name} is missing NSPrivacyAccessedAPITypes")
+    required = {"NSPrivacyAccessedAPICategory" + name for name in
+                ("FileTimestamp", "DiskSpace", "SystemBootTime", "UserDefaults")}
+    for entry in categories:
+        if not isinstance(entry, dict) or not isinstance(entry.get("NSPrivacyAccessedAPIType"), str):
+            raise ValueError(f"{path.name} contains an invalid API category")
+        category = entry["NSPrivacyAccessedAPIType"]
+        reasons = entry.get("NSPrivacyAccessedAPITypeReasons")
+        if not isinstance(reasons, list) or not reasons or not all(isinstance(r, str) and r.strip() for r in reasons):
+            raise ValueError(f"{path.name} is missing reasons for {category}")
+        required.discard(category)
+    if required:
+        raise ValueError(f"{path.name} is missing {', '.join(sorted(required))}")
 
 
 def check_app(app):
@@ -23,21 +74,20 @@ def check_app(app):
         raise ValueError(f"Expected CFBundleIdentifier {BUNDLE_ID}")
     if info.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]:
         raise ValueError("CFBundleSupportedPlatforms must identify an iOS device build")
+    check_product(info, app / "BitMatch-iPad", "iphoneos")
     families = info.get("UIDeviceFamily")
-    if not isinstance(families, list) or not all(device in families for device in (1, 2)):
+    if (not isinstance(families, list) or any(type(device) is not int for device in families)
+            or not {1, 2}.issubset(families)):
         raise ValueError("UIDeviceFamily must include iPhone and iPad")
-    for key in ("CFBundleVersion", "CFBundleShortVersionString", "NSCameraUsageDescription",
-                "NSLocalNetworkUsageDescription"):
-        text = info.get(key)
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError(f"Missing or blank {key}")
-    for key, value in (("NSBonjourServices", "_bitmatch._tcp"),
-                       ("UIBackgroundModes", "processing"),
+    camera = info.get("NSCameraUsageDescription")
+    if not isinstance(camera, str) or not camera.strip():
+        raise ValueError("Missing or blank NSCameraUsageDescription")
+    for key, value in (("UIBackgroundModes", "processing"),
                        ("BGTaskSchedulerPermittedIdentifiers", BUNDLE_ID + ".transfer.*")):
         entries = info.get(key)
         if not isinstance(entries, list) or value not in entries:
             raise ValueError(f"{key} must include {value}")
-    read_plist(app / "PrivacyInfo.xcprivacy")
+    check_privacy(app / "PrivacyInfo.xcprivacy")
 
 
 if __name__ == "__main__":
@@ -46,6 +96,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         check_app(args.app)
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         parser.error(str(error))
-    print("BitMatch iOS bundle, Remote and background declarations checked. Privacy manifest is readable.")
+    print("BitMatch iOS bundle, Remote and background declarations checked. Privacy declarations checked.")
