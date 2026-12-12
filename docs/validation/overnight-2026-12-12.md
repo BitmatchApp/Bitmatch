@@ -4,7 +4,7 @@ December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting 
 
 ## Handoff
 
-**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,025 passes, 207 skips and zero failures. These runs cover the code at `22226a65`. The unsigned Release builds below predate the project report and Remote updates. No distribution build was uploaded.
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,026 passes, 207 skips and zero failures. The app runs cover `2f37a35a`. The engine is unchanged since `22226a65`. The unsigned Release builds below predate the project report, ParaShoot and Remote updates. No distribution build was uploaded.
 
 The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
 
@@ -38,6 +38,24 @@ On the same synthetic two-backup project I changed the second copy of a RAW file
 A second reproduction changed a Finder skip added after the initial scan. Export had retained a safe card in eight cases, including a missing row on one or both backups, duplicate rows or saved paths, a different backup or folder, an unrelated movie and the wrong counted total. The saved list now needs a matching row on every backup. The test keeps the original result rows available for diagnosis. Neither check reads a disconnected disk.
 
 The first focused Mac run failed 50 expectations across the project checks and the waiting labels. The revised run passed all 83 tests. The separate Finder check initially failed 22 expectations and passed all 98 tests after the fix. Both runs include controls for previously valid evidence.
+
+### ParaShoot at `7efc5bc5`
+
+Four injected cases failed eight expectations. An extra callback during receiver setup could run the same handoff twice. A scratch pipe accepted a second write and an open reader received a write even after its pipe was removed and replaced. A simulated blocked final check kept the caller waiting after receiver preparation. The previous live sender already refused a late write, but its timer no longer covered that final wait.
+
+The Mac now reserves the running attempt before waiting and allows one write on a still-linked pipe. Receiver preparation and the final check of the card and backups share a five-second deadline. A timed-out check leaves the recorded verification intact and instructs the operator to review the card. The worker retains its drive slot until the blocked call actually returns.
+
+The focused and full Mac checks passed. The full run covered 16 handoff scenarios plus separate tests with disposable pipes. A delayed successful reply after cancellation produced no request. These checks use an in-memory receiver or local scratch pipe. The [receiver limits and physical checks](parashoot-2026-12-11.md#limits-to-verify-before-distribution) still apply.
+
+### Seeing the result after reconnect
+
+The paired simulator runner now accepts `--parashoot-timeout` to delay the simulated receiver for twelve seconds. It cannot run alongside the simulated success flag. The desktop test checks for zero requests and the Mac timeout message. The controller checks the verification and handoff messages after reconnecting. Python 3.12.16 passed 120 of 121 offline tests with one skip. Python 3.9.7 passed all nine single-algorithm tests, including that skipped case.
+
+The first iPhone 14 simulator test dropped the reply to Start. The Mac verified the copies, sent nothing and passed. The controller reconnected and its connection check succeeded. The test could not find the verification message in the visible part of the form within eight seconds.
+
+Remote now puts **Last finished transfer** beside the connection and History controls while the Mac is idle. A live operation takes priority. A handoff notice starts on its own line. On a fresh iPhone 14 simulator the same stalled-receiver and lost-reply test passed on both sides. The phone found the verification and “Nothing sent” messages before scrolling. Start stayed disabled until the operator reviewed History and acknowledged the lost reply. The Mac confirmed one verified transfer, unchanged earlier bytes, a timeout notice and zero requests.
+
+The iPad Pro simulator ran the changed-plan case with a responsive simulated receiver. After the new Start, the controller reconnected and showed verification plus “Request sent to ParaShoot” without scrolling. The Mac confirmed one request. Both sides passed one test. All three temporary simulators from these checks were removed. No physical device or installed ParaShoot app was involved.
 
 ## Remote on a distribution build
 
@@ -89,6 +107,9 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 | Mac, arm64, project proof and folder labels | 370 / 40 | 1,451 / 3 | 0 |
 | iPad Pro 11-inch simulator, iOS 27.0, project proof and folder labels | 4 / 26 | 105 / 6 | 0 |
 | iPhone 14 simulator, iOS 27.0, project proof and folder labels | 4 / 26 | 105 / 6 | 0 |
+| Mac, arm64, ParaShoot deadline and Remote result | 370 / 40 | 1,452 / 3 | 0 |
+| iPad Pro 11-inch simulator, iOS 27.0, Remote result | 4 / 26 | 105 / 6 | 0 |
+| iPhone 14 simulator, iOS 27.0, Remote result | 4 / 26 | 105 / 6 | 0 |
 
 The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. That run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
 
@@ -157,6 +178,7 @@ arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system nat
 IOS_SIMULATOR_DESTINATION='platform=iOS Simulator,name=BitMatch iPad,OS=27.0' ./test.sh ipad-test
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot --change-start-plan
 python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot --drop-start-reply
+python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot-timeout --drop-start-reply
 python3 -B -m unittest discover -s Scripts -p 'test_*.py'
 ```
 
