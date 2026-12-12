@@ -1402,16 +1402,13 @@ class SharedAppCoordinator: ObservableObject {
         if let context = activeRunContext {
             if context.cameraLabelSettings.excludedAppleDoublePaths?.isEmpty == false,
                prog.currentStage == .copying || prog.currentStage == .verifying {
-                plannedTotalBytes = prog.totalBytes.flatMap { total in
-                    let (bytes, overflow) = total.multipliedReportingOverflow(by: Int64(context.destinationURLs.count))
-                    return overflow ? nil : bytes
-                }
+                plannedTotalBytes = TransferByteCount.planned(sourceBytes: prog.totalBytes, destinations: context.destinationURLs.count)
             } else {
                 plannedTotalBytes = context.plannedTotalBytes
-                    ?? prog.totalBytes.map { $0 * Int64(context.destinationURLs.count) }
+                    ?? TransferByteCount.planned(sourceBytes: prog.totalBytes, destinations: context.destinationURLs.count)
             }
         } else {
-            plannedTotalBytes = sourceFolderInfo.map { $0.totalSize * Int64(destinationURLs.count) }
+            plannedTotalBytes = TransferByteCount.planned(sourceBytes: sourceFolderInfo?.totalSize, destinations: destinationURLs.count)
         }
         presentation.setPlannedTotalBytes(plannedTotalBytes)
         presentation.fileCountCompleted = prog.filesProcessed
@@ -1792,7 +1789,7 @@ class SharedAppCoordinator: ObservableObject {
         mode: VerificationMode, settings: CameraLabelSettings, reports: ReportPrefs, mhl: Bool
     ) async throws -> UUID {
         let key = driveJobNamespace + ".snapshot." + UUID().uuidString
-        let originals = Dictionary(uniqueKeysWithValues: originalDestinations.map { ($0.url, $0) })
+        let originals = try TransferSelectionPreparation.indexDestinations(originalDestinations)
         let prepared = try await driveAccessWorker.perform(
             mountKeys: Set(([source] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: key
         ) {
@@ -2413,7 +2410,7 @@ class SharedAppCoordinator: ObservableObject {
             guard !sourceManifest.isEmpty else {
                 throw FileOperationError.unsafeOperation("Source folder is empty. Choose a source that contains files.")
             }
-            let sourceBytes = sourceManifest.reduce(into: Int64(0)) { $0 += max(0, $1.size) }
+            let sourceBytes = try sourceManifest.reduce(Int64(0)) { try TransferByteCount.adding($1.size, to: $0) }
             let destinationNames = access.destinationURLs.map { DestinationIdentityPresentation.title(for: $0) }
             let independence = await resolveDestinationIndependence(
                 destinations: access.destinationURLs,
@@ -2433,7 +2430,7 @@ class SharedAppCoordinator: ObservableObject {
                 journalRecordID: record.id,
                 estimatedFiles: sourceManifest.count,
                 estimatedBytes: sourceBytes,
-                plannedTotalBytes: sourceBytes * Int64(access.destinationURLs.count),
+                plannedTotalBytes: TransferByteCount.planned(sourceBytes: sourceBytes, destinations: access.destinationURLs.count),
                 sourceIsKnownEmpty: sourceManifest.isEmpty,
                 independentDestinationCount: independence.independentCopyCount,
                 photographerReportFinalizer: nil
@@ -2597,7 +2594,7 @@ class SharedAppCoordinator: ObservableObject {
             journalRecordID: nil,
             estimatedFiles: sourceInfo?.fileCount ?? 100,
             estimatedBytes: sourceInfo?.totalSize ?? 1_000_000_000,
-            plannedTotalBytes: sourceInfo.map { $0.totalSize * Int64(destinationURLs.count) },
+            plannedTotalBytes: TransferByteCount.planned(sourceBytes: sourceInfo?.totalSize, destinations: destinationURLs.count),
             sourceIsKnownEmpty: sourceInfo?.fileCount == 0,
             independentDestinationCount: independence.independentCopyCount,
             photographerReportFinalizer: selectedReportFinalizer

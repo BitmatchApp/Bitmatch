@@ -19,13 +19,7 @@ enum TransferHistoryMetrics {
             return formatter.string(from: seconds) ?? "—"
         }
         let files = Dictionary(grouping: record.results, by: \.path).values.compactMap(\.first)
-        var bytes: Int64 = 0
-        var validSize = true
-        for row in files {
-            let sum = bytes.addingReportingOverflow(max(0, row.size))
-            if sum.overflow { validSize = false; break }
-            bytes = sum.partialValue
-        }
+        let bytes = TransferByteCount.total(files.lazy.map(\.size))
         let speed: String
         if let copyBytes = record.performanceTelemetry?.copyBytes, copyBytes >= 0,
            let seconds = record.copyDurationSeconds, seconds.isFinite, seconds > 0 {
@@ -35,7 +29,7 @@ enum TransferHistoryMetrics {
             .init(title: "Started", value: date(record.startedAt)),
             .init(title: "Finished", value: date(record.endedAt)),
             .init(title: "Recorded source files", value: files.count.formatted()),
-            .init(title: "Recorded source size", value: validSize ? ByteCountPresentation.fileSize(bytes) : "—"),
+            .init(title: "Recorded source size", value: bytes.map(ByteCountPresentation.fileSize) ?? "—"),
             .init(title: "Copy", value: duration(record.copyDurationSeconds)),
             .init(title: "Verify", value: record.verificationMode == .quick ? "Not performed (Quick)" : duration(record.verifyDurationSeconds)),
             .init(title: "Average copy speed (all backups)", value: speed)

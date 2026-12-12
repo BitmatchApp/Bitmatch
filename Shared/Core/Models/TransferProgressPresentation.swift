@@ -249,7 +249,10 @@ struct TransferProgressPresentation: Equatable, Sendable {
         let isCreatingASCMHL = isASCMHL && phase == .writingReports
         // The engine can finish file work before ASC MHL, report writing and
         // the saved verdict settle. A running transfer must never show 100%.
-        let fraction = progress.map { min(isRunning ? 0.99 : 1, max(0, $0.overallProgress)) }
+        let fraction = progress.flatMap { value -> Double? in
+            guard value.overallProgress.isFinite else { return nil }
+            return min(isRunning ? 0.99 : 1, max(0, value.overallProgress))
+        }
         let controls = ProgressControls(
             canPause: Self.canPause(state: state, stage: progress?.currentStage),
             canResume: state.canResume,

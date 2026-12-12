@@ -15,6 +15,14 @@ enum TransferSelectionPreparation {
         var destinationCapacities: [URL: SetupLocationsPresentation.Capacity] = [:]
     }
 
+    /// A running queue can still hold an older template. Refuse conflicting
+    /// identities before reusing its backups for a newly detected card.
+    static func indexDestinations(_ destinations: [LocalTransferResource]) throws -> [URL: LocalTransferResource] {
+        try Dictionary(destinations.map { ($0.url, $0) }, uniquingKeysWith: { _, _ in
+            throw FileOperationError.unsafeOperation("Destination folders must be unique")
+        })
+    }
+
     static func prepare(
         source: URL?,
         destinations: [URL],

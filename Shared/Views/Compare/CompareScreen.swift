@@ -468,7 +468,7 @@ private struct CompareProgressSection: View {
             Text("Checking…")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            ProgressView(value: min(max(progress.fraction, 0), 1)) {
+            ProgressView(value: progress.displayFraction) {
                 Text(progress.countText)
                     .font(.subheadline)
             } currentValueLabel: {

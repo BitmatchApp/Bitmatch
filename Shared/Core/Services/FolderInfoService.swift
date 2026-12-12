@@ -285,7 +285,7 @@ final class FolderInfoService: ObservableObject {
             var totalSize: Int64 = 0
             for entry in entries {
                 try checkCancellation()
-                totalSize += entry.size
+                totalSize = try TransferByteCount.adding(entry.size, to: totalSize)
             }
 
             let folderModified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
@@ -325,7 +325,7 @@ final class FolderInfoService: ObservableObject {
             for entry in entries {
                 try checkCancellation()
                 fileCount += 1
-                totalSize += max(0, entry.size)
+                totalSize = try TransferByteCount.adding(entry.size, to: totalSize)
                 let fileExtension = entry.url.pathExtension.uppercased()
                 let displayExtension = fileExtension.isEmpty ? "No Extension" : fileExtension
                 fileTypeBreakdown[displayExtension, default: 0] += 1

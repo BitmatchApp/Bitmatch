@@ -363,7 +363,10 @@ struct CompareProgressPresentation: Equatable, Sendable {
 
     static let starting = Self(fraction: 0, filesProcessed: 0, totalFiles: 0, currentFile: nil)
 
-    var percentText: String { "\(Int((min(max(fraction, 0), 1) * 100).rounded(.down)))%" }
+    var displayFraction: Double? { fraction.isFinite ? min(max(fraction, 0), 1) : nil }
+    var percentText: String {
+        displayFraction.map { "\(Int(($0 * 100).rounded(.down)))%" } ?? "Checking…"
+    }
 
     var countText: String {
         totalFiles == 0 ? "Listing files…" : "\(filesProcessed) of \(totalFiles) files checked"

@@ -31,6 +31,18 @@ struct TransferSelectionPreparationTests {
         #expect(prepared.destinationNames.count == 2)
     }
 
+    @Test func repeatedBackupsInAQueueTemplateAreRejectedBeforeReuse() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let selection = try LocalTransferResource(url: folder)
+        let index = try TransferSelectionPreparation.indexDestinations([selection])
+        #expect(index[folder]?.bookmark == selection.bookmark)
+        #expect(throws: FileOperationError.unsafeOperation("Destination folders must be unique")) {
+            try TransferSelectionPreparation.indexDestinations([selection, selection])
+        }
+    }
+
     @Test func admissionValidationRejectsSamePathSourceReplacement() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("BitMatchSelectionIdentity-\(UUID().uuidString)", isDirectory: true)
