@@ -567,8 +567,7 @@ public enum TransferCompletion: Sendable {
         var files: [String: (size: Int64, digest: String)] = [:]
         var total: Int64 = 0
         for row in rows where !row.isOmittedBySelection {
-            guard row.isVerifiedStatus, row.size >= 0, let digest = row.checksum,
-                  !digest.isEmpty, !digest.contains(where: \.isWhitespace) else { return false }
+            guard row.hasVerifiedCopyEvidence, let digest = row.checksum else { return false }
             if let first = files[row.path] {
                 guard row.size == first.size,
                       digest == first.digest || digest.lowercased() == first.digest.lowercased() else { return false }

@@ -258,6 +258,53 @@ import Testing
         #expect(journal.matchingVerifiedRecord(sourceFingerprint: "gate-failed") == nil)
     }
 
+    @Test func damagedReadbackCannotAdvertiseAnEarlierBackup() throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        do {
+            let journal = TransferJournal(fileURL: f.journalURL)
+            let rows = f.destinations.map { f.verified("A001.mov", on: $0) }
+            let completed = try f.finish(journal, rows: rows, proven: nil, fingerprint: "card")
+            #expect(journal.matchingVerifiedRecord(sourceFingerprint: "card")?.id == completed.id)
+        }
+        let data = try Data(contentsOf: f.journalURL)
+        let original = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        for change in ["missing", "conflict", "duplicateRoot", "failedRecopy", "readFailure", "missingRoot"] {
+            var edited = original
+            var saved = try #require(edited[0]["results"] as? [[String: Any]])
+            switch change {
+            case "missing": saved[1].removeValue(forKey: "checksum")
+            case "conflict": saved[1]["checksum"] = "different"
+            case "failedRecopy": saved[1]["recopyOutcome"] = "stillFailed"
+            case "readFailure": saved[1]["failureReason"] = "sourceReadFailed"
+            case "duplicateRoot": edited[0]["runDestinationURLs"] = Array(repeating: f.destinations[0].absoluteString, count: 2)
+            default:
+                edited[0]["runDestinationURLs"] = [f.destinations[0].absoluteString]
+                edited[0]["plannedFileCounts"] = [1]
+                saved.removeLast()
+            }
+            edited[0]["results"] = saved
+            try JSONSerialization.data(withJSONObject: edited).write(to: f.journalURL)
+            let restored = TransferJournal(fileURL: f.journalURL)
+            #expect(restored.records.first?.state == .completed)
+            #expect(restored.matchingVerifiedRecord(sourceFingerprint: "card") == nil, "Unexpected match after \(change)")
+        }
+    }
+
+    @Test func distinctSourcesCannotClaimOneOutputTwice() throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        let journal = TransferJournal(fileURL: f.journalURL)
+        let rows = f.destinations.flatMap { destination -> [ResultRow] in
+            let first = f.verified("A001.mov", on: destination)
+            let second = f.verified("A002.mov", on: destination)
+            return [first, ResultRow(path: second.path, status: second.status, size: second.size,
+                                     checksum: second.checksum, destination: second.destination,
+                                     destinationPath: first.destinationPath)]
+        }
+        let record = try f.finish(journal, rows: rows, plan: [2, 2], proven: nil, fingerprint: "card")
+        #expect(record.state == .issues)
+        #expect(journal.matchingVerifiedRecord(sourceFingerprint: "card") == nil)
+    }
+
     @Test func aHandEditedCompletedRecordWithoutProofDoesNotMatch() throws {
         let f = try Fixture(); defer { f.cleanup() }
         do {

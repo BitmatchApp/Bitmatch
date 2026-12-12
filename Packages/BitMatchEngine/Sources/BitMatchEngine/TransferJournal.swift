@@ -2467,27 +2467,10 @@ public final class TransferJournal: Sendable {
     /// while `finderMetadataSkipsProven(record)` holds; the per-backup and
     /// planned-count checks apply to the other rows.
     private static func hasCompleteVerifiedResults(_ record: LocalTransferRecord) -> Bool {
-        let rows = record.results.filter { !$0.isSkippedFinderMetadata }
-        guard !rows.isEmpty,
-              rows.allSatisfy(\.isVerifiedStatus),
-              !record.destinations.isEmpty,
-              finderMetadataSkipsProven(record) else { return false }
-        let groups = record.resultDestinationURLs.map { destination in
-            rows.filter { row in
-                guard let path = row.destinationPath else { return false }
-                return PathContainment.isWithin(path, root: destination.path)
-            }
-        }
-        guard groups.allSatisfy({ !$0.isEmpty && Set($0.map(\.path)).count == $0.count }),
-              groups.reduce(0, { $0 + $1.count }) == rows.count,
-              let expectedPaths = groups.first.map({ Set($0.map(\.path)) }),
-              !expectedPaths.isEmpty else { return false }
-        guard let plan = record.plannedFileCounts,
-              plan.count == groups.count,
-              zip(plan, groups).allSatisfy({ expected, rows in
-                  expected > 0 && Set(rows.map(\.path)).count == expected
-              }) else { return false }
-        return groups.allSatisfy { Set($0.map(\.path)) == expectedPaths }
+        record.results.allSatisfy { $0.isVerifiedStatus || $0.isSkippedFinderMetadata }
+            && TransferCompletion.verifiedEvidenceAgrees(record.results)
+            && hasCompletePlannedResults(record)
+            && finderMetadataSkipsProven(record)
     }
 
     /// Match the recorded selected-file count for each destination. Reviewed
@@ -2503,25 +2486,32 @@ public final class TransferJournal: Sendable {
         }
     }
 
-    private static func hasCompletePlannedResults(_ record: LocalTransferRecord) -> Bool {
-        guard let plan = record.plannedFileCounts else { return false }
-        guard plan.count == record.destinations.count, plan.count == record.resultDestinationURLs.count else { return false }
-        // A proven skip the final gate failed was skipped at Start, so the
-        // plan never counted it; its failure still makes the record unsafe.
-        let selected = plannedRows(record)
-        let groups = record.resultDestinationURLs.map { destination in
-            selected.filter { row in
-                guard let path = row.destinationPath else { return false }
-                return PathContainment.isWithin(path, root: destination.path)
+    /// Partition the selected rows exactly once. Counting the matches in
+    /// aggregate allowed a row under two roots to hide an unassigned row.
+    /// Distinct source files must also identify distinct output files.
+    /// Use lexical paths so checking a journal never reopens a card.
+    public static func hasCompletePlannedResults(_ record: LocalTransferRecord) -> Bool {
+        let roots = record.resultDestinationURLs.map { PathContainment.comparableComponents($0.path) }
+        guard let plan = record.plannedFileCounts, !plan.isEmpty,
+              plan.count == record.destinations.count, plan.count == roots.count,
+              Set(roots).count == roots.count else { return false }
+        var sources = Array(repeating: Set<String>(), count: plan.count)
+        var outputs = Set<String>()
+        for row in plannedRows(record) {
+            guard let path = row.destinationPath, path.hasPrefix("/"), !row.path.isEmpty else { return false }
+            let parts = PathContainment.comparableComponents(path)
+            var owner: Int?
+            for index in roots.indices where parts.count > roots[index].count && parts.starts(with: roots[index]) {
+                guard owner == nil else { return false }
+                owner = index
             }
+            guard let index = owner,
+                  outputs.insert(parts.dropFirst().joined(separator: "/")).inserted,
+                  sources[index].insert(row.path).inserted else { return false }
         }
-        guard groups.reduce(0, { $0 + $1.count }) == selected.count,
-              zip(plan, groups).allSatisfy({ expected, rows in
-                  expected >= 0 && rows.count == expected
-                      && Set(rows.map(\.path)).count == expected
-              }) else { return false }
-        guard let expectedPaths = groups.first.map({ Set($0.map(\.path)) }) else { return false }
-        return groups.allSatisfy { Set($0.map(\.path)) == expectedPaths }
+        return zip(plan, sources).allSatisfy { count, paths in
+            paths.count == count && paths == sources[0]
+        }
     }
 
     /// A provisional report was written before settlement, but replacing it

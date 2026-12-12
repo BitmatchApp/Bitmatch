@@ -238,6 +238,18 @@ public struct ResultRow: Identifiable, Sendable {
         return !failureMarkers.contains { lowercased.contains($0) }
     }
 
+    /// A verification label in a saved transfer is only a claim. The
+    /// selected file must carry its readback evidence and no unresolved
+    /// failure. A successful re-copy can retain the original marking.
+    /// Compare has its own semantics and may lack a transfer checksum.
+    public var hasVerifiedCopyEvidence: Bool {
+        guard isVerifiedStatus, !path.isEmpty, size >= 0,
+              failureReason == nil, recordedChecksumBeforeFailure == nil,
+              recopyOutcome == nil || recopyOutcome == "recovered",
+              let checksum, !checksum.isEmpty else { return false }
+        return !checksum.contains(where: \.isWhitespace)
+    }
+
     public var isVerifiedStatus: Bool {
         Self.isVerifiedStatus(status)
     }
