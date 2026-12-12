@@ -18,6 +18,19 @@ On Mac, the menu bar shows a running transfer's stage and destination status. Cl
 
 Expand a running transfer to see how much each backup has written and read back. Its live rates measure active file I/O, so use them to spot which part of the work is taking time; they aren't a drive-health test or the final verification result.
 
+## Use an iPad or iPhone as a Mac remote · development builds
+
+Connect the card and backup drives to the Mac. Keep the Mac awake with BitMatch running. Start with both devices on the same local network and allow Local Network access when prompted.
+
+1. On the Mac, open **BitMatch → Settings → Remote**. Give the station a name you’ll recognize on the cart, turn on **Allow paired devices to control this Mac** and choose **Pair a device**.
+2. On the iPad or iPhone, open **Remote** and name the device. Choose **Scan invitation** or enter the code and tap **Pair**. The invitation lasts two minutes.
+3. Check the device name on the Mac before choosing **Allow device**. Approve access to the card and backup folders on the Mac. Confirm the station name, source and backups in Remote before starting.
+4. Close the Mac window to work in another app. The copy runs on the Mac even if you put the controller to sleep. Use **Open BitMatch** in the Mac menu bar to bring the window back.
+
+Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Revoke** in Mac settings to remove a controller when the cart changes hands.
+
+**Check the link before a job.** Tap the waveform in Remote, then **Check connection**. This reads a fresh page of History without starting a transfer. A USB-C data cable can provide a connection if the devices expose a working network over USB. Charging alone doesn’t confirm this. A working Wi-Fi session can stay on Wi-Fi after you plug in. Keep Wi-Fi available for a job unless you’ve [tested the cable on your setup](REMOTE_PROTOCOL_CONTRACT.md#will-it-work-on-an-ordinary-ipad).
+
 ## ParaShoot on Mac · development builds
 
 To use the [optional ParaShoot workflow](https://github.com/BitmatchApp/Bitmatch/discussions/101), install and open [ParaShoot](https://ottomatic.io/o/parashoot/) on the Mac. Set its [backup destinations](https://help.ottomatic.io/en/articles/15156312-backup-destinations) and leave Prep Mode off. Try the workflow with a spare card and disposable files first.
