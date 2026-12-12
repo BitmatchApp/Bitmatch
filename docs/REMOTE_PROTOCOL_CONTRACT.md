@@ -38,20 +38,34 @@ The mobile session keeps the request across sleep and reopening Remote in the sa
 
 ## First device check
 
-Install the current Debug build on the iPad and run the matching Mac app. Use a data-capable USB-C cable and leave all camera cards disconnected. This test needs no project, source media or backup drive.
+Install a build that includes Remote on the iPad and run the matching Mac app. Use a data-capable USB-C cable and leave all camera cards disconnected. This test needs no project, source media or backup drive.
 
 1. On the Mac, enable Remote and choose **Pair a device**. Open Remote on the iPad, scan the invitation and approve the device name on the Mac. If you cancel or the approval times out, start with a new invitation.
 2. With Wi-Fi on and the cable unplugged, open **Connection test** from the waveform button on the iPad. Tap **Check connection**. Record the reply time and the interfaces shown. The button reads and discards the first page of Mac history. It does not start or modify a transfer.
 3. Keep the test sheet open. Connect the cable and approve any system trust prompts. Turn off Wi-Fi on both ends and isolate the cable from any other network route. If the session drops, wait for a fresh connection. Tap **Check connection** again. Record whether the Mac answered and the interfaces shown. If the app stays disconnected, record that result and restore wireless. Do not forget the pairing.
 4. For a reverse test, unplug the cable with wireless still off. Restore Wi-Fi and wait for the station to reappear without a new invitation. Check again. The recovery time starts when the controller detects the disconnect, so it excludes the time spent detecting a silent connection.
 
-A reply confirms that the Mac answered a read-only request. It establishes no transfer verdict. The test sheet only appears in Debug builds. If the interface list changes during a check, repeat it once the connection settles.
+A reply confirms that the Mac answered a read-only request. It establishes no transfer verdict. The sheet is available in distribution builds too. A valid empty History page counts as a reply. Missing, unreadable and stale replies do not. If the interface list changes during a check, repeat it once the connection settles.
 
 ## USB-C on the cart
 
 When reopening a saved pairing, the controller briefly looks for the paired service on a wired interface. It scopes both the Bonjour endpoint and the socket to that interface if found. After losing the wired session it looks for Wi-Fi. After losing a working Wi-Fi session it prefers wired again. Discovery falls back to normal network selection, including peer-to-peer, when the preferred route does not appear within 350 ms. A healthy session keeps its current path. Only an authenticated connection and fresh Mac state enable the controls.
 
 [Physical iPad and iPhone tests](validation/physical-remote-2026-12-11.md) exercised USB networking, Wi-Fi and USB networking again with the same pairing. The test closed sockets with both interfaces present. Test actual unplugging, a silent path failure and a wireless-off cold start on distribution builds separately.
+
+### Will it work on an ordinary iPad?
+
+[Apple’s Developer Mode guide](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) covers ordinary TestFlight and App Store installations. They do not need Developer Mode. [Apple’s USB networking note](https://developer.apple.com/documentation/technotes/tn3158-resolving-xcode-15-device-connection-issues) describes Xcode using a network interface over USB. It makes no guarantee that the same path will be available to a paired app on every iPad. BitMatch uses an available network directly. The separate forwarding utility used in the lab is not a customer prerequisite.
+
+Run this check before making a plain-cable claim. Leave all cameras and backups disconnected.
+
+1. Use an iPad that already has Developer Mode off, a distribution build with Remote and a Mac running the matching signed app. Quit Xcode. Leave USB forwarding, Internet Sharing and content caching off. Record the OS and build versions.
+2. Pair on Wi-Fi and get a successful **Check connection** reply. Close Remote. Disconnect the cable, turn off Wi-Fi on both ends and remove all other routes. Reopen Remote and check that the Mac is unavailable. A previously displayed time must disappear.
+3. Plug in a known data cable, unlock and accept any system trust prompts. Without further setup, wait for the paired Mac to reconnect. Require a new **Check connection** reply. Close and reopen Remote while still wired and repeat. Record any intervention.
+4. Unplug with wireless still off. Confirm controls become unavailable. Restore Wi-Fi and require a fresh reply without pairing again. Separately try pulling the cable while Wi-Fi is available. Check that a pending command is never silently replayed.
+5. Record a failure if only wireless works. Keep wireless available to users and investigate which wired route the system actually provides. Record any configured USB networking or bridge experiment separately.
+
+### Debug logging
 
 For physical tests, run Debug builds and filter Console on each device for subsystem `com.bitmatch.app` and category `RemotePath`. On the Mac, the equivalent command is
 

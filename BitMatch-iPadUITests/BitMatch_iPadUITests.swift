@@ -35,7 +35,6 @@ final class BitMatch_iPadUITests: XCTestCase {
         XCTAssertTrue(remote.waitForExistence(timeout: 5))
     }
 
-    #if DEBUG
     @MainActor
     private func checkLiveConnection(_ app: XCUIApplication) {
         let open = app.buttons["remoteConnectionTest"]
@@ -50,7 +49,6 @@ final class BitMatch_iPadUITests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(check.waitForNonExistence(timeout: 5))
     }
-    #endif
 
     @MainActor
     func testPairedMacCopy() async throws {
@@ -102,10 +100,8 @@ final class BitMatch_iPadUITests: XCTestCase {
         XCTAssertTrue(status.waitForExistence(timeout: 5))
         XCTAssertEqual(status.label, "Connected to Cart walkthrough")
         let lostReply = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_DROP_START_REPLY"] == "1"
-        #if DEBUG
         // The loss fixture needs its first command to be Start.
         if !lostReply { checkLiveConnection(app) }
-        #endif
         app.buttons["Close"].tap()
         app.buttons["Remote"].tap()
         XCTAssertTrue(start.waitForExistence(timeout: 15), "The saved pair should reconnect without a new invitation.")

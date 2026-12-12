@@ -11,9 +11,7 @@ struct MobileRemoteView: View {
     @State private var name = UIDevice.current.userInterfaceIdiom == .pad ? "Cart iPad" : "Cart iPhone"
     @State private var scanning = false
     @State private var cameraMessage: String?
-    #if DEBUG
     @State private var testingConnection = false
-    #endif
 
     var body: some View {
         NavigationStack {
@@ -52,20 +50,16 @@ struct MobileRemoteView: View {
             .navigationTitle("BitMatch Remote")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-                #if DEBUG
                 if session.saved != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Connection test", systemImage: "waveform.path.ecg") { testingConnection = true }
                             .accessibilityIdentifier("remoteConnectionTest")
                     }
                 }
-                #endif
             }
-            #if DEBUG
             .sheet(isPresented: $testingConnection) {
                 RemoteConnectionTestView(remote: session.view) { session.connectionInterfaces }
             }
-            #endif
             .sheet(isPresented: $scanning) {
                 NavigationStack {
                     InvitationScanner { value in

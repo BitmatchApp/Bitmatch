@@ -113,7 +113,22 @@ struct MobileRemoteSessionTests {
         #expect(f.sockets.count == 1)
     }
 
-    #if DEBUG
+    @Test func connectionCheckRequiresAReadableReplyEvenWithEmptyHistory() throws {
+        func reply(_ payload: Data?) -> RemoteCommandOutcome {
+            .done(.init(request: RequestID(), revisions: .init(selection: 0, queue: 0, operation: 0, settings: 0, state: 0),
+                        payload: payload))
+        }
+        let history = [RemoteQueueRow(recordID: UUID(), title: "Card", stateLabel: "Waiting", summary: "", stateRaw: "queued")]
+        let data = try JSONEncoder().encode(history)
+        #expect(RemoteConnectionCheck.receivedHistory(reply(data)))
+        #expect(RemoteConnectionCheck.receivedHistory(reply(Data("[]".utf8))))
+        #expect(!RemoteConnectionCheck.receivedHistory(reply(nil)))
+        #expect(!RemoteConnectionCheck.receivedHistory(reply(Data("{}".utf8))))
+        #expect(!RemoteConnectionCheck.receivedHistory(.pending))
+        #expect(!RemoteConnectionCheck.receivedHistory(.unknown(reason: "Lost reply")))
+        #expect(!RemoteConnectionCheck.receivedHistory(.rejected(.unauthorized)))
+    }
+
     @Test func aPreviousReplyCannotPassAfterReconnecting() throws {
         let time = ContinuousClock.now
         var check = RemoteConnectionCheck()
@@ -151,5 +166,4 @@ struct MobileRemoteSessionTests {
         check.finish(try #require(check.attempt), success: false, interfaces: "ethernet")
         #expect(check.result == .noReply)
     }
-    #endif
 }

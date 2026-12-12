@@ -156,12 +156,10 @@ final class MobileRemoteSession: ObservableObject {
         })
     }
 
-    #if DEBUG
     var connectionInterfaces: String {
         guard let path = connection?.currentPath else { return "unknown" }
         return RemotePathDiagnostic.interfaces(using: path.usesInterfaceType)
     }
-    #endif
 
     func forget() {
         do {

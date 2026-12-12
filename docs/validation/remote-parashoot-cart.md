@@ -13,16 +13,19 @@ Reader ______ · Cards A / B ______ · Backup drives and filesystems ______ · N
 
 ## Morning · connection and control
 
-- [ ] **Without media**, start both Debug builds and pair the iPad over Wi-Fi. Cancel once during approval and check the request disappears. Pair again by QR and approve on the Mac. Disconnect the debugger and run the [connection test](../REMOTE_PROTOCOL_CONTRACT.md#first-device-check). Record actual replies below.
-- [ ] **Isolate each route.** Try nearby Wi-Fi with neither device joined to a router, then Ethernet. For USB-C, turn wireless off on both ends and remove other paths to the Mac. Test a plain data cable separately from configured USB networking. A cable pass requires a fresh BitMatch reply with the cable as the only route.
-- [ ] **Switch to the signed candidates.** Pair as needed. Leave the Mac’s main window closed with another app in front. Start a Standard copy from the iPad to both drives with ParaShoot disabled. Grant file access on the Mac. Pause, resume, lock and unlock the iPad. Check that the Mac keeps working, Remote waits for fresh state, and History and the exported report agree. Expect no ParaShoot prompt.
+- [ ] **Without media**, start both signed candidates and pair the iPad over Wi-Fi. Cancel once during approval and check the request disappears. Pair again by QR and approve on the Mac. Run the [connection test](../REMOTE_PROTOCOL_CONTRACT.md#first-device-check) with Xcode closed. Record actual replies below.
+- [ ] **Isolate each route.** Try nearby Wi-Fi with neither device joined to a router, then Ethernet. For USB-C, follow the [Developer Mode off procedure](../REMOTE_PROTOCOL_CONTRACT.md#will-it-work-on-an-ordinary-ipad) and confirm the disconnected control first. Test a plain data cable separately from configured USB networking. A cable pass requires a fresh BitMatch reply with the cable as the only route.
+- [ ] **Keep the saved pairing.** Restore wireless. Leave the Mac’s main window closed with another app in front. Start a Standard copy from the iPad to both drives with ParaShoot disabled. Grant file access on the Mac. Pause, resume, lock and unlock the iPad. Check that the Mac keeps working, Remote waits for fresh state, and History and the exported report agree. Expect no ParaShoot prompt.
 
 | Route | Mac replied? | Reconnection time / intervention |
 | --- | --- | --- |
 | Shared Wi-Fi | | |
 | Nearby Wi-Fi without router | | |
 | Wired Ethernet | | |
-| Plain USB-C | | |
+| Unplugged, all networks off | Expect no reply | |
+| Plain USB-C, Developer Mode off | | |
+| Reopen Remote on USB-C only | | |
+| Unplug with Wi-Fi available | | |
 | Configured USB network | | |
 
 ## Afternoon · verified handoff and recovery

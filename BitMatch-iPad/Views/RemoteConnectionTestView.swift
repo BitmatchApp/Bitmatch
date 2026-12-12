@@ -1,4 +1,3 @@
-#if DEBUG
 import BitMatchEngine
 import SwiftUI
 
@@ -42,6 +41,13 @@ struct RemoteConnectionCheck {
         guard let session, attempt == nil else { return }
         result = .idle
         attempt = Attempt(session: session, started: now, interfaces: interfaces)
+    }
+
+    /// An empty History page is a valid reply. A missing or unreadable
+    /// response must not count as a successful round trip.
+    static func receivedHistory(_ reply: RemoteCommandOutcome) -> Bool {
+        guard case .done(let result) = reply, let data = result.payload else { return false }
+        return (try? JSONDecoder().decode([RemoteQueueRow].self, from: data)) != nil
     }
 
     mutating func finish(_ request: Attempt, success: Bool, interfaces: String,
@@ -96,9 +102,12 @@ struct RemoteConnectionTestView: View {
                 } footer: {
                     Text("This reads one page of Mac history and discards it. No transfer starts or changes.")
                 }
-                Section("Cable test") {
-                    Text("Keep this screen open. Turn off Wi-Fi on both devices, isolate the cable and check again after reconnecting.")
-                    Text("The system can report more than one interface. An interface name alone cannot confirm USB.")
+                Section {
+                    DisclosureGroup("How do I check a USB cable?") {
+                        Text("Before a job, connect a data cable and approve any trust prompts. Keep this screen open.")
+                        Text("With no other network in use, turn off Wi-Fi on both devices. Wait for the Mac to reconnect, then check again. Restore Wi-Fi when you finish.")
+                        Text("The cable can charge your device even if it provides no network. An Ethernet label alone cannot confirm USB.")
+                    }
                 }
             }
             .navigationTitle("Connection test")
@@ -110,9 +119,7 @@ struct RemoteConnectionTestView: View {
             guard let request = check.attempt, request.session == liveSession else { return }
             let reply = await remote.history(after: nil)
             guard !Task.isCancelled, request.session == liveSession else { return }
-            let success: Bool
-            if case .done(let result) = reply { success = result.payload != nil } else { success = false }
-            check.finish(request, success: success, interfaces: interfaces())
+            check.finish(request, success: RemoteConnectionCheck.receivedHistory(reply), interfaces: interfaces())
         }
     }
 
@@ -126,4 +133,3 @@ struct RemoteConnectionTestView: View {
         }.joined(separator: ", ")
     }
 }
-#endif

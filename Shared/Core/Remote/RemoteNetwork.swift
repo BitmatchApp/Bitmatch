@@ -150,12 +150,9 @@ enum RemoteWire {
     }
 }
 
-#if DEBUG
-/// The path can include several eligible interfaces or a tunnel. Record only
-/// the types at receipt, never an endpoint, interface name or pairing data.
+/// Show only interface types. Multiple types or a tunnel can be present,
+/// so a wired network alone is not evidence of a USB cable.
 enum RemotePathDiagnostic {
-    private static let log = Logger(subsystem: "com.bitmatch.app", category: "RemotePath")
-
     static func interfaces(using uses: (NWInterface.InterfaceType) -> Bool) -> String {
         let types: [(NWInterface.InterfaceType, String)] = [
             (.wifi, "wifi"), (.wiredEthernet, "ethernet"), (.cellular, "cellular"),
@@ -164,6 +161,9 @@ enum RemotePathDiagnostic {
         let matches = types.compactMap { uses($0.0) ? $0.1 : nil }
         return matches.isEmpty ? "unknown" : matches.joined(separator: ",")
     }
+
+    #if DEBUG
+    private static let log = Logger(subsystem: "com.bitmatch.app", category: "RemotePath")
 
     static func received(_ envelope: RemoteEnvelope, on connection: NWConnection) {
         let event: String
@@ -176,8 +176,8 @@ enum RemotePathDiagnostic {
         let types = connection.currentPath.map { interfaces(using: $0.usesInterfaceType) } ?? "unknown"
         log.notice("received=\(event, privacy: .public) interfaces=\(types, privacy: .public)")
     }
+    #endif
 }
-#endif
 
 final class NetworkRemoteLink: RemoteLink {
     let incoming: AsyncStream<RemoteEnvelope>
