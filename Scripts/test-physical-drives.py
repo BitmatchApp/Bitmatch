@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import uuid
 
 
@@ -127,6 +128,26 @@ def require_execution(log, method):
         raise UnsafeFixture('The requested XCTest did not execute and pass exactly once: ' + str(log))
 
 
+def unlink_fixture_file(fd, name, item, device):
+    try:
+        os.unlink(name, dir_fd=fd)
+    except FileNotFoundError:
+        # On macOS exFAT, readdir may decompose accents even when unlinkat
+        # requires the original composed spelling. Never guess at another file.
+        composed = unicodedata.normalize('NFC', name)
+        if composed == name:
+            raise
+        observed = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        alternate = os.stat(composed, dir_fd=fd, follow_symlinks=False)
+        if not all(stat.S_ISREG(s.st_mode) and s.st_dev == device and s.st_nlink == 1
+                   and os.path.samestat(item, s) for s in (item, observed, alternate)):
+            raise UnsafeFixture('Unicode fixture name changed identity; retaining it.')
+        names = os.listdir(fd)
+        if name not in names or composed in names:
+            raise UnsafeFixture('Ambiguous Unicode fixture name; retaining it.')
+        os.unlink(composed, dir_fd=fd)
+
+
 def remove_tree_at(parent_fd, name, identity, device):
     """Descriptor-relative removal; never follows links or crosses a mount."""
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
@@ -148,7 +169,7 @@ def remove_tree_at(parent_fd, name, identity, device):
                     remove_tree_at(fd, entry.name, (item.st_dev, item.st_ino), device)
                 else:
                     try:
-                        os.unlink(entry.name, dir_fd=fd)
+                        unlink_fixture_file(fd, entry.name, item, device)
                     except FileNotFoundError:
                         if not (entry.name.startswith('._') and len(entry.name) > 2):
                             raise
@@ -389,7 +410,8 @@ def main():
     if platform.system() != 'Darwin':
         parser.error('Physical validation requires macOS.')
     if (not all(function in os.supports_dir_fd for function in (os.open, os.stat, os.unlink, os.rmdir))
-            or os.scandir not in os.supports_fd or not shutil.rmtree.avoids_symlink_attacks):
+            or os.scandir not in os.supports_fd or os.listdir not in os.supports_fd
+            or not shutil.rmtree.avoids_symlink_attacks):
         parser.error('Use a Python build with descriptor-relative filesystem APIs, such as Homebrew python3.')
     run = None
     status = 1

@@ -116,6 +116,34 @@ class PhysicalFixtureCleanupTests(unittest.TestCase):
         context.__exit__.return_value = False
         return context
 
+    def test_decomposed_exfat_entry_requires_composed_unlink_of_same_file(self):
+        name, composed = 'cafe\u0301 & 台北.txt', 'café & 台北.txt'
+        with self.fixture() as (_, root, parent_fd):
+            (root / name).write_bytes(b'generated')
+            item = (root / name).lstat()
+            with patch.object(runner.os, 'unlink', side_effect=[FileNotFoundError(), None]) as remove, \
+                 patch.object(runner.os, 'stat', return_value=item), \
+                 patch.object(runner.os, 'listdir', return_value=[name]):
+                runner.unlink_fixture_file(parent_fd, name, item, item.st_dev)
+            self.assertEqual([call.args[0] for call in remove.call_args_list], [name, composed])
+            self.assertTrue(all(call.kwargs == {'dir_fd': parent_fd} for call in remove.call_args_list))
+
+    def test_unicode_retry_refuses_replacements_and_distinct_names(self):
+        name, composed = 'cafe\u0301.txt', 'café.txt'
+        with self.fixture() as (_, root, parent_fd):
+            (root / name).write_bytes(b'generated')
+            item = (root / name).lstat()
+            other = (root / self.marker).lstat()
+            for observed, alternate, names in [(other, item, [name]), (item, other, [name]),
+                                               (item, item, [name, composed]), (item, item, [composed])]:
+                with self.subTest(names=names), \
+                     patch.object(runner.os, 'unlink', side_effect=FileNotFoundError()) as remove, \
+                     patch.object(runner.os, 'stat', side_effect=[observed, alternate]), \
+                     patch.object(runner.os, 'listdir', return_value=names), \
+                     self.assertRaises(runner.UnsafeFixture):
+                    runner.unlink_fixture_file(parent_fd, name, item, item.st_dev)
+                remove.assert_called_once_with(name, dir_fd=parent_fd)
+
     def test_cached_companion_autoremoved_with_principal_is_skipped(self):
         with self.fixture() as (_, root, parent_fd):
             (root / 'empty.bin').write_bytes(b'')
