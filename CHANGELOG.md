@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
+- **BitMatch → Set Up ParaShoot…** opens a dedicated Mac settings pane. Check the running app and its request channel before enabling the optional handoff. You still review and confirm in ParaShoot.
+
 - After relaunch, Queue shows the interrupted attempt that needs review, even if another attempt for the same card is waiting. A review applies only to the attempt you reviewed.
 
 - Remote now asks you to review changes if the Mac switched transfers, changed the relevant setup or queue, or began a new session before your tap was sent.

@@ -58,16 +58,20 @@ struct ParaShootTests {
             try ParaShootPipe(path: name, mount: "/Volumes/Demo")
         }
         #expect(throws: ParaShootPipe.Failure.self) { try openPipe(path) }
+        #expect(throws: ParaShootPipe.Failure.self) { try ParaShootPipe.inspectEndpoint(at: path) }
         #expect(!FileManager.default.fileExists(atPath: path))
         let regular = folders.source.appendingPathComponent("A.ARW")
         #expect(throws: ParaShootPipe.Failure.self) { try openPipe(regular.path) }
         #expect(try Data(contentsOf: regular) == Data("card".utf8))
         try #require(mkfifo(path, 0o600) == 0)
+        // The Settings probe must work without a reader, unlike sending a card.
+        _ = try ParaShootPipe.inspectEndpoint(at: path)
         #expect(throws: ParaShootPipe.Failure.self) { try openPipe(path) }
         let reader = open(path, O_RDONLY | O_NONBLOCK)
         try #require(reader >= 0)
         defer { close(reader) }
         try #require(symlink(path, base + "/alias") == 0)
+        #expect(throws: ParaShootPipe.Failure.self) { try ParaShootPipe.inspectEndpoint(at: base + "/alias") }
         #expect(throws: ParaShootPipe.Failure.self) { try openPipe(base + "/alias") }
         try #require(symlink(base, base + "/parent") == 0)
         #expect(throws: ParaShootPipe.Failure.self) { try openPipe(base + "/parent/test-pipe") }

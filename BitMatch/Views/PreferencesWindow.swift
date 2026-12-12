@@ -2,6 +2,78 @@
 import SwiftUI
 import BitMatchEngine
 
+struct ParaShootSettingsButton: View {
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button("Set Up ParaShoot…") {
+            UserDefaults.standard.set(PreferencesWindow.PreferencesPane.paraShoot.rawValue,
+                                      forKey: PreferencesWindow.selectedPaneKey)
+            openSettings()
+        }
+    }
+}
+
+private struct ParaShootReceiverStatus: View {
+    let isVisible: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var refreshID = UUID()
+    @State private var status: Status = .checking
+
+    enum Status: String, Sendable {
+        case checking = "Checking ParaShoot…"
+        case stopped = "ParaShoot is not running"
+        case starting = "Waiting for ParaShoot to finish opening"
+        case channel = "ParaShoot is running and its request channel is present"
+        case unavailable = "Request channel unavailable. Reopen ParaShoot and check again."
+        case untrusted = "Couldn’t verify ParaShoot. Open one official copy on this Mac."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(status.rawValue, systemImage: status == .channel ? "link" : "info.circle")
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("paraShootReceiverStatus")
+            HStack {
+                Button("Check Again") { refreshID = UUID() }
+                    .disabled(status == .checking)
+                    .help("Check the running app and request channel without sending a card.")
+                Link("Get ParaShoot", destination: URL(string: "https://ottomatic.io/o/parashoot/")!)
+            }
+        }
+        .onChange(of: phase) { _, newValue in
+            if newValue == .active { refreshID = UUID() }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification),
+                   perform: receiverChanged)
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification),
+                   perform: receiverChanged)
+        .task(id: isVisible ? refreshID : nil) {
+            guard isVisible else { return }
+            status = .checking
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: ParaShootPipe.bundleID)
+            guard let app = running.first, !app.isTerminated else { status = .stopped; return }
+            guard running.count == 1, app.processIdentifier > 0 else { status = .untrusted; return }
+            let pid = app.processIdentifier
+            guard app.isFinishedLaunching else { status = .starting; return }
+            let result = await Task.detached(priority: .utility) { () -> Status in
+                do { try ParaShootPipe.verifyReceiver(pid: pid) }
+                catch { return .untrusted }
+                do { try ParaShootPipe.inspectEndpoint(at: ParaShootPipe.endpoint()) }
+                catch { return .unavailable }
+                return .channel
+            }.value
+            guard !Task.isCancelled else { return }
+            status = app.isTerminated ? .stopped : result
+        }
+    }
+
+    private func receiverChanged(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if app?.bundleIdentifier == ParaShootPipe.bundleID { refreshID = UUID() }
+    }
+}
+
 private struct SettingsPaneHeightKey: PreferenceKey {
     static let defaultValue: [String: CGFloat] = [:]
 
@@ -20,7 +92,8 @@ struct PreferencesWindow: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("BitMatchSelectedSettingsPane") private var selectedPane = PreferencesPane.general
+    static let selectedPaneKey = "BitMatchSelectedSettingsPane"
+    @AppStorage(PreferencesWindow.selectedPaneKey) private var selectedPane = PreferencesPane.general
     @State private var measuredPaneHeights: [String: CGFloat] = [:]
 
     init(
@@ -43,6 +116,7 @@ struct PreferencesWindow: View {
         case backups = "Backups"
         case reports = "Reports"
         case remote = "Remote"
+        case paraShoot = "ParaShoot"
         case cameras = "Cameras"
 
         var icon: String {
@@ -52,6 +126,7 @@ struct PreferencesWindow: View {
             case .backups: return "externaldrive.badge.plus"
             case .reports: return "doc.text"
             case .remote: return "ipad.and.iphone"
+            case .paraShoot: return "sdcard"
             case .cameras: return "camera"
             }
         }
@@ -81,6 +156,9 @@ struct PreferencesWindow: View {
             settingsPane(MacRemoteSettings(), pane: .remote)
                 .tabItem { Label("Remote", systemImage: PreferencesPane.remote.icon) }
                 .tag(PreferencesPane.remote)
+            settingsPane(paraShootPreferences, pane: .paraShoot)
+                .tabItem { Label(PreferencesPane.paraShoot.title, systemImage: PreferencesPane.paraShoot.icon) }
+                .tag(PreferencesPane.paraShoot)
         }
         .frame(width: 680, height: preferredHeight)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selectedPane)
@@ -158,19 +236,9 @@ struct PreferencesWindow: View {
 
             Section(GeneralSettingsPresentation.queueSection) {
                 Toggle(GeneralSettingsPresentation.queueCardsAutomatically, isOn: $generalSettings.queueNewCardsAutomatically)
-                Picker("After card verification", selection: $generalSettings.verifiedCardAction) {
-                    Text("Do nothing").tag(GeneralSettings.VerifiedCardAction.none)
-                    Text("Eject automatically").tag(GeneralSettings.VerifiedCardAction.eject)
-                    Text("Send to ParaShoot").tag(GeneralSettings.VerifiedCardAction.paraShoot)
-                }
-                .disabled(coordinator.isOperationInProgress || coordinator.queueIsRunning)
-                if generalSettings.verifiedCardAction == .paraShoot {
-                    Text("Keep ParaShoot running. After a whole camera card verifies, review the erase request in ParaShoot on this Mac. BitMatch leaves the card mounted.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Link("Get ParaShoot", destination: URL(string: "https://ottomatic.io/o/parashoot/")!)
-                }
+                verifiedCardAction
+                Button("Set up ParaShoot…") { selectedPane = .paraShoot }
+                    .buttonStyle(.link)
             }
 
             Section(GeneralSettingsPresentation.soundsSection) {
@@ -206,6 +274,40 @@ struct PreferencesWindow: View {
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
+    }
+
+    private var verifiedCardAction: some View {
+        Picker("After card verification", selection: $generalSettings.verifiedCardAction) {
+            Text("Do nothing").tag(GeneralSettings.VerifiedCardAction.none)
+            Text("Eject automatically").tag(GeneralSettings.VerifiedCardAction.eject)
+            Text("Send to ParaShoot").tag(GeneralSettings.VerifiedCardAction.paraShoot)
+        }
+        .disabled(coordinator.isOperationInProgress || coordinator.queueIsRunning
+                  || coordinator.isPreparingTransferStart || coordinator.isCommittingSelection)
+    }
+
+    private var paraShootPreferences: some View {
+        Form {
+            Section("ParaShoot on this Mac") {
+                ParaShootReceiverStatus(isVisible: selectedPane == .paraShoot)
+                verifiedCardAction
+                    .pickerStyle(.radioGroup)
+                if generalSettings.verifiedCardAction == .paraShoot {
+                    Text("BitMatch leaves the card mounted and sends one request to ParaShoot after the whole card verifies. Check the card name before you confirm erasure on the Mac.")
+                } else {
+                    Text("Choose Send to ParaShoot to review verified cards in ParaShoot instead of ejecting them automatically.")
+                }
+            }
+            Section("Before you copy") {
+                Label("Open ParaShoot, set your backup destinations and turn off Prep Mode.", systemImage: "1.circle")
+                Label("Select the entire camera card in BitMatch. Use Standard, Thorough or Paranoid.", systemImage: "2.circle")
+                Label("Check the copy result. Quick copies, folders and cards still in use won’t trigger a request.", systemImage: "3.circle")
+                Text("Remote shows the result of the request. Only the Mac can enable this option. If a request fails, review the card manually.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Verification

@@ -18,7 +18,7 @@ On Mac, the menu bar shows a running transfer's stage and destination status. Cl
 
 Expand a running transfer to see how much each backup has written and read back. Its live rates measure active file I/O, so use them to spot which part of the work is taking time; they aren't a drive-health test or the final verification result.
 
-## Use an iPad or iPhone as a Mac remote · development builds
+## Use an iPad or iPhone as a Mac remote
 
 Connect the card and backup drives to the Mac. Keep the Mac awake with BitMatch running. Start with both devices on the same local network and allow Local Network access when prompted.
 
@@ -35,11 +35,11 @@ Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**,
 
 **Check the link before a job.** Tap the waveform in Remote, then **Check connection**. This reads a fresh page of History without starting a transfer. A USB-C data cable can provide a connection if the devices expose a working network over USB. Charging alone doesn’t confirm this. A working Wi-Fi session can stay on Wi-Fi after you plug in. Keep Wi-Fi available for a job unless you’ve [tested the cable on your setup](REMOTE_PROTOCOL_CONTRACT.md#will-it-work-on-an-ordinary-ipad).
 
-## ParaShoot on Mac · development builds
+## ParaShoot on Mac
 
 To use the [optional ParaShoot workflow](https://github.com/BitmatchApp/Bitmatch/discussions/101), install and open [ParaShoot](https://ottomatic.io/o/parashoot/) on the Mac. Set its [backup destinations](https://help.ottomatic.io/en/articles/15156312-backup-destinations) and leave Prep Mode off. Try the workflow with a spare card and disposable files first.
 
-In BitMatch on the Mac, choose **Settings → General → After card verification → Send to ParaShoot**. This replaces automatic ejection. Choose **Do nothing** to turn it off and keep cards mounted. Existing automatic eject preferences carry over. The ParaShoot choice stays on this Mac and is excluded from portable settings.
+On the Mac, choose **BitMatch → Set Up ParaShoot…** or **Settings → ParaShoot**. Click **Check Again** to check the running app and its request channel without sending anything. Once both are present, select **Send to ParaShoot**. This replaces automatic ejection. Choose **Do nothing** to turn it off and keep cards mounted. Existing automatic eject preferences carry over. The ParaShoot choice stays on this Mac and is excluded from portable settings.
 
 BitMatch sends a request when a whole, detected camera card finishes with a safe-to-erase verdict and the same card is still mounted. Quick copies, subfolders, failed transfers and cards still in use by the queue do not qualify. A card without a reliable volume ID may need manual review. Start from the Mac or a paired controller. Check the queue row, menu bar or Remote’s last transfer for the request status.
 

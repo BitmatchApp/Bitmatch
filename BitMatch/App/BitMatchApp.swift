@@ -107,6 +107,9 @@ struct BitMatchApp: App {
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
+            CommandGroup(after: .appSettings) {
+                ParaShootSettingsButton()
+            }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
                     updater.checkForUpdates()

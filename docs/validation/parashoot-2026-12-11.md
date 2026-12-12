@@ -1,6 +1,6 @@
 # ParaShoot handoff validation
 
-December 11, 2026 · Development work for [discussion #101](https://github.com/BitmatchApp/Bitmatch/discussions/101), based on `e5c9e821`. See the [operator guide](../GUIDE.md#parashoot-on-mac--development-builds).
+December 11, 2026 · Development work for [discussion #101](https://github.com/BitmatchApp/Bitmatch/discussions/101), based on `e5c9e821`. See the [operator guide](../GUIDE.md#parashoot-on-mac).
 
 ## What ships in the branch
 

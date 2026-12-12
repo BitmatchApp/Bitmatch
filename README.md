@@ -54,6 +54,12 @@ BitMatch for iPhone and iPad is on TestFlight: **[join the alpha](https://testfl
 
 This is an alpha build with far less testing than the Mac app. Test with dummy footage or cards you have already backed up before using it on a shoot, and [tell me what breaks](https://github.com/BitmatchApp/Bitmatch/discussions/99).
 
+## ParaShoot and Remote
+
+On Mac, open **BitMatch → Set Up ParaShoot…** to check the connection and enable **Send to ParaShoot**. This optional handoff leaves the verified card mounted. Configure your backup destinations in ParaShoot, turn off Prep Mode and review the card there before confirming. [See which cards qualify](docs/GUIDE.md#parashoot-on-mac).
+
+To control a Mac from your cart, open **Settings → Remote** on the Mac and pair an iPhone or iPad with a Remote-capable build. [Read the pairing guide](docs/GUIDE.md#use-an-ipad-or-iphone-as-a-mac-remote).
+
 ## How It Works
 
 ```text

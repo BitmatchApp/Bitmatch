@@ -25,11 +25,11 @@ struct WelcomeView: View {
             Text("BitMatch is a passion project. I'm a working film professional and I wanted reliable, verified card backups to be free for everyone.")
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("New: BitMatch for iPhone and iPad")
+                Text("Remote and ParaShoot")
                     .font(.headline)
-                Text("It's on TestFlight as an alpha. It has had far less testing than the Mac app, so try it with footage you've already backed up before you take it on a shoot.")
+                Text("Pair an iPhone or iPad in Settings → Remote. To review verified cards in ParaShoot, choose BitMatch → Set Up ParaShoot on this Mac.")
                     .foregroundStyle(.secondary)
-                Button("Get the iPhone and iPad alpha", action: getIOSAlpha)
+                Button("Get the iPhone and iPad beta", action: getIOSAlpha)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)

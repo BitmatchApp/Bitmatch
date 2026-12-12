@@ -68,11 +68,18 @@ final class ParaShootPipe: Sendable {
         return Data((mount + "\n").utf8)
     }
 
-    init(path: String, mount: String) throws {
-        line = try Self.request(for: mount)
+    /// Settings may inspect the receiver without opening its pipe. Opening
+    /// and closing a writer can wake the reader even if no bytes are sent.
+    @discardableResult static func inspectEndpoint(at path: String) throws -> stat {
         var before = stat()
         guard lstat(path, &before) == 0 else { throw Self.openFailure(errno) }
         guard Self.isOwnedPipe(before) else { throw Failure.invalidEndpoint }
+        return before
+    }
+
+    init(path: String, mount: String) throws {
+        line = try Self.request(for: mount)
+        let before = try Self.inspectEndpoint(at: path)
         // No create, truncate, blocking open or symlink traversal.
         let fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
         guard fd >= 0 else { throw Self.openFailure(errno) }
