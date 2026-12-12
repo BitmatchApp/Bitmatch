@@ -36,22 +36,38 @@ def run_controller(command, env, station):
         stop(client)
 
 
+def simulator_destination(value):
+    # This runner uses the ordinary app identifier. A physical device must
+    # go through the isolated CartTest targets and the signed-plan checks.
+    fields = [part.partition("=") for part in value.split(",")]
+    platforms = [item.strip() for key, _, item in fields if key.strip().lower() == "platform"]
+    devices = [item.strip() for key, _, item in fields if key.strip().lower() in ("name", "id")]
+    if platforms != ["iOS Simulator"] or len(devices) != 1 or not devices[0]:
+        raise argparse.ArgumentTypeError(
+            "Specify platform=iOS Simulator and a simulator name or ID. For a physical device use test-physical-cart.py.")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--destination", required=True, help="An iOS Simulator destination with no paired Mac in BitMatch")
+    parser.add_argument("--destination", required=True, type=simulator_destination,
+                        help="An iOS Simulator destination with no paired Mac in BitMatch")
+    parser.add_argument("--jobs", type=int, help="Limit concurrent Xcode build tasks on a shared Mac")
     parser.add_argument("--drop-start-reply", action="store_true",
                         help="Lose the Mac's first Start reply and check the controller's review step")
     parser.add_argument("--parashoot", action="store_true",
                         help="Check a single simulated ParaShoot request after the Mac verifies the card")
     args = parser.parse_args()
-    if not args.destination.startswith("platform=iOS Simulator,"):
-        parser.error("Select an iOS simulator.")
+    if args.jobs is not None and args.jobs < 1:
+        parser.error("--jobs must be positive")
     root = Path(__file__).resolve().parents[1]
     cache_key = hashlib.sha256(str(root).encode()).hexdigest()[:16]
     derived = Path(os.environ.get("DERIVED_DATA_ROOT", f"/private/tmp/bitmatch-local-tests-{os.getuid()}/{cache_key}"))
 
     def command(scheme, cache, destination, action, test):
-        return ["xcodebuild", "-project", str(root / "BitMatch.xcodeproj"), "-scheme", scheme,
+        sdk = ["-sdk", "iphonesimulator"] if scheme == "BitMatch-iPad" else []
+        jobs = ["-jobs", str(args.jobs)] if args.jobs else []
+        return ["xcodebuild", *jobs, *sdk, "-project", str(root / "BitMatch.xcodeproj"), "-scheme", scheme,
                 "-derivedDataPath", str(derived / cache), "-destination", destination,
                 "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=" + ("YES" if scheme == "BitMatch-iPad" else "NO"), action, "-only-testing:" + test]
 
