@@ -4,7 +4,7 @@ December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting 
 
 ## Handoff
 
-**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,021 passes, 207 skips and zero failures. These are test executions across several revisions. The latest app suites cover `d812654e`. The unsigned Release builds below predate that Remote update. No distribution build was uploaded.
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,025 passes, 207 skips and zero failures. These runs cover the code at `22226a65`. The unsigned Release builds below predate the project report and Remote updates. No distribution build was uploaded.
 
 The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
 
@@ -30,6 +30,14 @@ A second check exercised the **Backed up before** hint when a card returns. I us
 I ran the same eight-case probe against `82ffe18c`. Only the intact record showed the hint. All seven damaged records remained readable as historical attempts. The focused Swift Testing run passed all 45 cases in five suites, covering completion verdicts and the Finder metadata journal.
 
 The evidence check compares existing records. It does not reopen the media or prove that every stored checksum is authentic. The reproductions used synthetic data. This run accessed no tester data.
+
+### Project reports at `af88392b`
+
+On the same synthetic two-backup project I changed the second copy of a RAW file while preserving its verified status. Both live finalization and an export of the saved card originally accepted seven bad variants. These included a different or negative size, a read failure, a stale pre-failure digest, an unsuccessful retry and two ways to point the RAW file at its sidecar’s output. The report now requires the engine’s evidence checks and one distinct recorded output per file. A recovered retry with matching evidence still qualifies.
+
+A second reproduction changed a Finder skip added after the initial scan. Export had retained a safe card in eight cases, including a missing row on one or both backups, duplicate rows or saved paths, a different backup or folder, an unrelated movie and the wrong counted total. The saved list now needs a matching row on every backup. The test keeps the original result rows available for diagnosis. Neither check reads a disconnected disk.
+
+The first focused Mac run failed 50 expectations across the project checks and the waiting labels. The revised run passed all 83 tests. The separate Finder check initially failed 22 expectations and passed all 98 tests after the fix. Both runs include controls for previously valid evidence.
 
 ## Remote on a distribution build
 
@@ -57,7 +65,8 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 
 - Engine revision `2b09a165` passed 415 XCTest cases with 93 skips and 566 Swift Testing cases with seven skips. Zero failures. These totals include the added bookmark, verdict and journal regressions. XCTest used disposable disk images for remounts. Opt-in physical, large-file and external-verifier checks are outside this result.
 - At `82ffe18c` all 569 non-skipped Swift Testing cases passed and seven were skipped. The first XCTest run had 414 passes, 93 skips and one unexpected refusal in `testLegacyRecordGainsFileIDThroughSameMountReauthorize`. After renewing an older record on the original mount, BitMatch refused the remounted exFAT image as unavailable. All three single-test repeats and the complete 508-case XCTest rerun passed with the same binary, including the different-card checks. The refusal remains unexplained. No volume, folder or creation-time checks were relaxed. Repeat this case on a disposable physical card before release.
-- The final engine run includes the verification scope check and new failure diagnostics for the exFAT fixture. Swift Testing passed 570 of 577 cases with seven skips. XCTest passed 415 of 508 cases with 93 skips. The previously intermittent remount test passed in 8.037 seconds. Ten further single-case runs with the new diagnostics each mounted fresh disposable disk images, ran the named test and passed. The refusal has not repeated. Its cause remains unknown.
+- The next engine run includes the verification scope check and new failure diagnostics for the exFAT fixture. Swift Testing passed 570 of 577 cases with seven skips. XCTest passed 415 of 508 cases with 93 skips. The previously intermittent remount test passed in 8.037 seconds. Ten further single-case runs with the new diagnostics each mounted fresh disposable disk images, ran the named test and passed. The refusal has not repeated. Its cause remains unknown.
+- With the same-drive warning change the engine passed 571 Swift Testing cases with seven skips and 415 XCTest cases with 93 skips. The exFAT same-mount reauthorization case passed in this run. An intermittent refusal still warrants the scratch-media check.
 - A legacy Quick result marked “Match” without a digest exposed a missing PDF warning after the checksum rule changed. Quick reports explain the size-only check independently of the checksum. A saved Standard result without evidence keeps its original status in the raw export. History withholds the verification claim.
 - Six simulated clean exits with missing, skipped or failing controller or station tests previously went undetected. The simulator runner now reads the two independent Xcode result summaries and requires exactly one passing case on each side.
 - The update-feed tests originally failed at a missing fake GitHub command. The revised fixtures exercise both fetching and rendering the notes. The publisher also refused blank notes in both places after two whitespace-only cases exposed the gap. These tests stub GitHub, signing, the site checkout and pushes.
@@ -77,6 +86,9 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 | Mac, arm64, Remote setup changes | 370 / 40 | 1,448 / 3 | 0 |
 | iPad Pro 11-inch simulator, iOS 27.0, Remote setup changes | 4 / 26 | 105 / 6 | 0 |
 | iPhone 14 simulator, iOS 27.0, Remote setup changes | 4 / 26 | 105 / 6 | 0 |
+| Mac, arm64, project proof and folder labels | 370 / 40 | 1,451 / 3 | 0 |
+| iPad Pro 11-inch simulator, iOS 27.0, project proof and folder labels | 4 / 26 | 105 / 6 | 0 |
+| iPhone 14 simulator, iOS 27.0, project proof and folder labels | 4 / 26 | 105 / 6 | 0 |
 
 The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. That run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
 
@@ -112,7 +124,9 @@ The repeat used a fresh iPhone 14 simulator and dropped the Mac’s successful r
 
 The simulator script now accepts `--change-start-plan` or `--drop-start-reply`, never both. The expanded offline script suite covered 120 distinct tests. Python 3.12.16 passed 119 with one skip. Python 3.9.7 passed all nine single-algorithm tests including the skipped xxhash case.
 
-**Follow-up for same-drive folders.** The iPhone run exposed ambiguous wording in the shared drive warning when both folders are called Shoot. The controller's buttons were distinct, but the warning repeated the name. Use the backup positions to distinguish those folders in the warning and describe the queue count as folders. Keep the single-drive warning and independence calculation intact.
+**Same-drive folders.** The iPhone run exposed a warning naming both folders as Shoot. A four-folder test then reproduced the ambiguity across two groups. The warning now names duplicate folders by their positions in the selection, including nonconsecutive positions. Waiting cards count backup folders. A resolved shared drive still counts once. Unresolved storage keeps the existing uncertainty note. All eight focused policy tests passed.
+
+I repeated both paired checks with the folder labels change. The iPad run changed the plan before Start. The iPhone 14 run dropped the first successful Start reply. The controller and Mac each passed exactly one case per run. Both controller logs contained “Shoot (Backup 1) and Shoot (Backup 2) appear to be on the same drive — they count as one backup” and the new folder preview. The walkthroughs still verified the copied bytes, earlier file preservation and a single simulated handoff. Both disposable simulators were removed.
 
 ### Release checks
 
