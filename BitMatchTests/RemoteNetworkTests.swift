@@ -1,4 +1,5 @@
 import BitMatchEngine
+import dnssd
 import Network
 import Synchronization
 import XCTest
@@ -26,6 +27,82 @@ private final class LostStartReplyLink: RemoteLink {
 
 @MainActor
 final class RemoteNetworkTests: XCTestCase {
+    func testMacHostDeclaresTheAdvertisedServiceAndLocalNetworkPrompt() throws {
+        let serviceTypes = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String])
+        XCTAssertTrue(serviceTypes.contains(RemoteNetworkKey.service))
+        let reason = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "NSLocalNetworkUsageDescription") as? String)
+        XCTAssertFalse(reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    func testPermissionGuidanceRequiresALocalNetworkSignal() {
+        XCTAssertTrue(RemoteSocket.needsLocalNetworkAccess(.dns(Int32(kDNSServiceErr_PolicyDenied))))
+        XCTAssertTrue(RemoteSocket.needsLocalNetworkAccess(.posix(.ENETDOWN), reason: .localNetworkDenied))
+        XCTAssertFalse(RemoteSocket.needsLocalNetworkAccess(.posix(.EPERM)))
+        XCTAssertFalse(RemoteSocket.needsLocalNetworkAccess(.posix(.ENETDOWN)))
+    }
+
+    func testStationRecoversOneAdvertisementWithoutReopeningRevokedOrExpiredAccess() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        let pair = RemotePair(client: ClientID(), key: RemoteNetworkKey(), name: "Cart")
+        let scheduler = ManualRemoteScheduler(start: Date())
+        var listeners: [NWListener] = []
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes,
+            loadPairs: { [pair] }, savePairs: { _ in }, retryScheduler: scheduler,
+            startListener: { listeners.append($0) })
+        station.enable(alias: "Network fixture")
+        defer { station.disable() }
+        let first = try XCTUnwrap(listeners.first?.stateUpdateHandler)
+        first(.waiting(.posix(.ENETDOWN)))
+        XCTAssertTrue(station.networkMessage?.contains("Waiting") == true)
+        scheduler.advance(by: 35)
+        XCTAssertEqual(listeners.count, 1)
+        first(.waiting(.dns(Int32(kDNSServiceErr_PolicyDenied))))
+        XCTAssertTrue(station.networkMessage?.contains("Privacy") == true)
+        station.invite()
+        let invitation = try XCTUnwrap(listeners.last?.stateUpdateHandler)
+        invitation(.ready)
+        XCTAssertTrue(station.networkMessage?.contains("Privacy") == true)
+        first(.ready)
+        XCTAssertNil(station.networkMessage)
+
+        first(.failed(.posix(.ENETDOWN)))
+        first(.ready) // Late event cannot clear a replacement's warning.
+        XCTAssertTrue(station.networkMessage?.contains("restarting") == true)
+        scheduler.advance(by: 2)
+        XCTAssertEqual(listeners.count, 2)
+        scheduler.advance(by: 1)
+        XCTAssertEqual(listeners.count, 3)
+        let retry = try XCTUnwrap(listeners.last?.stateUpdateHandler)
+        retry(.failed(.posix(.ENETDOWN)))
+        scheduler.advance(by: 5)
+        XCTAssertEqual(listeners.count, 3)
+        scheduler.advance(by: 1)
+        XCTAssertEqual(listeners.count, 4)
+        let recovered = try XCTUnwrap(listeners.last?.stateUpdateHandler)
+        recovered(.ready)
+        XCTAssertNil(station.networkMessage)
+
+        invitation(.failed(.posix(.ENETDOWN)))
+        station.endInvitation()
+        recovered(.failed(.posix(.ENETDOWN)))
+        station.revoke(pair)
+        scheduler.advance(by: 60)
+        XCTAssertEqual(listeners.count, 4)
+        XCTAssertNil(station.networkMessage)
+        station.invite()
+        let final = try XCTUnwrap(listeners.last?.stateUpdateHandler)
+        final(.failed(.posix(.ENETDOWN)))
+        station.disable()
+        scheduler.advance(by: 60)
+        XCTAssertEqual(listeners.count, 5)
+        XCTAssertNil(station.networkMessage)
+    }
+
     #if DEBUG
     func testPathDiagnosticPreservesAmbiguityDuringHandoff() {
         XCTAssertEqual(RemotePathDiagnostic.interfaces { _ in false }, "unknown")

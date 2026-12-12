@@ -40,6 +40,15 @@ struct MobileRemoteSessionTests {
         }
     }
 
+    @Test func installedControllerDeclaresDiscoveryAndInvitationPermissions() throws {
+        let services = try #require(Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String])
+        #expect(services.contains(RemoteNetworkKey.service))
+        for key in ["NSLocalNetworkUsageDescription", "NSCameraUsageDescription"] {
+            let reason = try #require(Bundle.main.object(forInfoDictionaryKey: key) as? String)
+            #expect(!reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
     @Test func aBrokenRouteTriesTheAlternativeAndCanReturnToAutomaticDiscovery() {
         #expect(MobileRemoteRoute.wired.next(connected: true) == .wifi)
         #expect(MobileRemoteRoute.wifi.next(connected: true) == .wired)

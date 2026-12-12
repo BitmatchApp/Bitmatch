@@ -35,6 +35,9 @@ struct MacRemoteSettings: View {
                     Button("Cancel invitation") { station.endInvitation() }
                 } else { Button("Pair a device") { station.invite() } }
             }
+            if let message = station.networkMessage {
+                Label(message, systemImage: "network.slash").foregroundStyle(.secondary)
+            }
             if !station.status.isEmpty { Text(station.status).foregroundStyle(.secondary) }
         }.padding()
     }
