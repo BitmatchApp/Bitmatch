@@ -3,6 +3,8 @@ import argparse
 import os
 from pathlib import Path
 import plistlib
+import zipfile
+import zlib
 from xml.parsers.expat import ExpatError
 
 
@@ -88,14 +90,45 @@ def check_app(app):
         if not isinstance(entries, list) or value not in entries:
             raise ValueError(f"{key} must include {value}")
     check_privacy(app / "PrivacyInfo.xcprivacy")
+    return info
+
+
+def check_export(directory, archived):
+    """Check the local IPA without unpacking, launching or signing it."""
+    products = list(directory.glob("*.ipa"))
+    if len(products) != 1 or products[0].is_symlink() or not products[0].is_file():
+        raise ValueError(f"Expected one exported IPA in {directory}")
+    with zipfile.ZipFile(products[0]) as package:
+        names = package.namelist()
+        apps = [name for name in names if name.startswith("Payload/") and name.endswith(".app/Info.plist")
+                and name.count("/") == 2]
+        if len(apps) != 1:
+            raise ValueError("Expected one app in the IPA payload")
+        info = parse_plist(package.read(apps[0]), "IPA Info.plist")
+        for key in ("CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion",
+                    "CFBundleExecutable", "DTPlatformName", "CFBundleSupportedPlatforms"):
+            if info.get(key) != archived[key]:
+                raise ValueError(f"IPA {key} differs from the archive")
+        executable = apps[0].rsplit("/", 1)[0] + "/" + archived["CFBundleExecutable"]
+        if names.count(executable) != 1 or not package.getinfo(executable).file_size:
+            raise ValueError("Missing or ambiguous executable in the IPA")
+        if package.testzip() is not None:
+            raise ValueError("Corrupt IPA contents")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("app", type=Path)
+    parser.add_argument("--export-dir", type=Path, help="Check the local export against this archive")
     args = parser.parse_args()
     try:
-        check_app(args.app)
+        archived = check_app(args.app)
+        if args.export_dir is not None:
+            check_export(args.export_dir, archived)
+    except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error) as error:
+        parser.error(f"Cannot read the exported IPA. {error}")
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    if args.export_dir is not None:
+        print("Local IPA contents checked against the archive.")
     print("BitMatch iOS bundle, Remote and background declarations checked. Privacy declarations checked.")

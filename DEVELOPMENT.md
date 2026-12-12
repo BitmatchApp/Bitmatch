@@ -190,7 +190,11 @@ For an unsigned compile check only, append `--unsigned`. This reads `BitMatch/Bi
 
 Use `/usr/bin/python3 -B Scripts/check_ios_release.py "/path/to/BitMatch-iPad.app"` on the **device** build for a local, read-only check. It checks the app and executable, device families, version fields, pairing and background declarations, and the privacy manifest. The manifest check expects BitMatch’s current empty tracking and collection lists, tracking disabled and reasons for all four declared API categories. It checks those fields without auditing the app’s actual API use. It requires neither signing nor an upload. A simulator build or a Cart Test build should fail this check.
 
-`Scripts/release_ios_testflight.sh --dry-run` signs and exports an IPA locally using the configured Apple credentials. Invoking the script **without arguments uploads to App Store Connect**. Both modes require a clean checkout with a known commit and check the device archive before export. Unknown or extra arguments stop before credentials are read. Verify the [combined cart checklist](docs/validation/remote-parashoot-cart.md) before shipping Remote and ParaShoot.
+`Scripts/release_ios_testflight.sh --dry-run` signs and exports an IPA locally using the configured Apple credentials. Invoking the script **without arguments uploads to App Store Connect**. Both modes require the same clean Git revision before and after archiving. The script checks the device archive and any requested `BUILD_NUMBER` before export. Unknown or extra arguments stop before credentials are read.
+
+Each invocation prints its private release folder under `BUILD_DIR` (by default `/private/tmp/bitmatch-ios-release-<uid>`). The archive, logs, export options, DerivedData and export belong to that run. A later run leaves those files alone. Keep important archives and symbols outside temporary storage. Remove individual scratch runs when you no longer need them.
+
+A dry run also checks the exported IPA for ZIP integrity, one app, an executable and matching version, build, bundle ID and platform. To repeat that check, add `--export-dir "/path/to/run/export"` to the device checker above. This compares package contents with the archive. It does not authenticate the signer. Verify the [combined cart checklist](docs/validation/remote-parashoot-cart.md) before shipping Remote and ParaShoot.
 
 ## Conventions
 

@@ -25,8 +25,6 @@ TEAM_ID=${DEVELOPMENT_TEAM:-AUJW7AGG26}
 # developer portal for the app's bundle ID; it expires with the certificate).
 STORE_PROFILE=${BITMATCH_IOS_STORE_PROFILE:-"BitMatch iOS App Store 2026-12"}
 BUILD_DIR=${BUILD_DIR:-"/private/tmp/bitmatch-ios-release-$(id -u)"}
-ARCHIVE_PATH="$BUILD_DIR/BitMatch-iOS.xcarchive"
-EXPORT_DIR="$BUILD_DIR/export"
 
 # shellcheck disable=SC1091
 [[ -f "$HOME/.bitmatch-release.env" ]] && . "$HOME/.bitmatch-release.env"
@@ -40,25 +38,35 @@ fi
 AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH"
       -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID")
 
-if ! STATUS=$(git -C "$ROOT" status --porcelain) || ! REVISION=$(git -C "$ROOT" rev-parse --short HEAD) || [[ -z "$REVISION" ]]; then
-    echo "error: cannot verify the current Git checkout" >&2
-    exit 3
-fi
-if [[ -n "$STATUS" ]]; then
-    echo "error: the working tree has uncommitted changes; a release build must match a commit" >&2
-    exit 3
-fi
+clean_revision() {
+    local status revision
+    if ! status=$(git -C "$ROOT" status --porcelain) || ! revision=$(git -C "$ROOT" rev-parse --verify HEAD) || [[ -z "$revision" ]]; then
+        echo "error: cannot verify the current Git checkout" >&2
+        return 3
+    fi
+    if [[ -n "$status" ]]; then
+        echo "error: the working tree has uncommitted changes. A release build must match a commit." >&2
+        return 3
+    fi
+    printf '%s\n' "$revision"
+}
 
-rm -rf "$ARCHIVE_PATH" "$EXPORT_DIR"
+REVISION=$(clean_revision)
+# A dry run and an upload must never share instructions or products.
+# Keep the last archive, its symbols and any previous export intact.
 mkdir -p "$BUILD_DIR"
+RUN_DIR=$(mktemp -d "$BUILD_DIR/BitMatch-iOS.XXXXXXXX")
+ARCHIVE_PATH="$RUN_DIR/BitMatch-iOS.xcarchive"
+EXPORT_DIR="$RUN_DIR/export"
+echo "==> Release folder: $RUN_DIR"
 SETTINGS=(DEVELOPMENT_TEAM="$TEAM_ID")
 [[ -n "${BUILD_NUMBER:-}" ]] && SETTINGS+=(CURRENT_PROJECT_VERSION="$BUILD_NUMBER")
 
 echo "==> Archiving BitMatch-iPad ($REVISION)"
 xcodebuild archive -project "$ROOT/BitMatch.xcodeproj" -scheme BitMatch-iPad -configuration Release \
     -destination 'generic/platform=iOS' -archivePath "$ARCHIVE_PATH" \
-    -derivedDataPath "$BUILD_DIR/DerivedData" "${AUTH[@]}" "${SETTINGS[@]}" > "$BUILD_DIR/archive.log" 2>&1 \
-    || { grep -E "error:" "$BUILD_DIR/archive.log" | head -20 >&2; echo "error: archive failed; log: $BUILD_DIR/archive.log" >&2; exit 4; }
+    -derivedDataPath "$RUN_DIR/DerivedData" "${AUTH[@]}" "${SETTINGS[@]}" > "$RUN_DIR/archive.log" 2>&1 \
+    || { grep -E "error:" "$RUN_DIR/archive.log" | head -20 >&2 || true; echo "error: archive failed; log: $RUN_DIR/archive.log" >&2; exit 4; }
 
 APP="$ARCHIVE_PATH/Products/Applications/BitMatch-iPad.app"
 /usr/bin/python3 -B "$ROOT/Scripts/check_ios_release.py" "$APP"
@@ -66,31 +74,44 @@ VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/I
 BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
 
+if [[ -n "${BUILD_NUMBER:-}" && "$BUILD" != "$BUILD_NUMBER" ]]; then
+    echo "error: requested build $BUILD_NUMBER but the archive contains build $BUILD" >&2
+    exit 4
+fi
+
 DESTINATION=upload
 [[ "$DRY_RUN" -eq 1 ]] && DESTINATION=export
-cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-    <key>method</key><string>app-store-connect</string>
-    <key>destination</key><string>${DESTINATION}</string>
-    <key>teamID</key><string>${TEAM_ID}</string>
-    <key>signingStyle</key><string>manual</string>
-    <key>signingCertificate</key><string>Apple Distribution</string>
-    <key>provisioningProfiles</key><dict>
-        <key>${BUNDLE_ID}</key><string>${STORE_PROFILE}</string>
-    </dict>
-    <key>manageAppVersionAndBuildNumber</key><false/>
-</dict></plist>
-PLIST
+/usr/bin/python3 -B - "$RUN_DIR/ExportOptions.plist" "$DESTINATION" "$TEAM_ID" "$BUNDLE_ID" "$STORE_PROFILE" <<'OPTIONS'
+import plistlib
+import sys
+
+path, destination, team, bundle, profile = sys.argv[1:]
+with open(path, "xb") as output:
+    plistlib.dump({
+        "method": "app-store-connect",
+        "destination": destination,
+        "teamID": team,
+        "signingStyle": "manual",
+        "signingCertificate": "Apple Distribution",
+        "provisioningProfiles": {bundle: profile},
+        "manageAppVersionAndBuildNumber": False,
+    }, output)
+OPTIONS
+
+CURRENT_REVISION=$(clean_revision)
+if [[ "$CURRENT_REVISION" != "$REVISION" ]]; then
+    echo "error: the checkout changed during archiving. Review $RUN_DIR before retrying." >&2
+    exit 3
+fi
 
 echo "==> $DESTINATION $BUNDLE_ID $VERSION ($BUILD)"
-xcodebuild -exportArchive -archivePath "$ARCHIVE_PATH" -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist" \
-    -exportPath "$EXPORT_DIR" "${AUTH[@]}" > "$BUILD_DIR/export.log" 2>&1 \
-    || { grep -E "error|Error" "$BUILD_DIR/export.log" | head -20 >&2; echo "error: $DESTINATION failed; log: $BUILD_DIR/export.log" >&2; exit 5; }
+xcodebuild -exportArchive -archivePath "$ARCHIVE_PATH" -exportOptionsPlist "$RUN_DIR/ExportOptions.plist" \
+    -exportPath "$EXPORT_DIR" "${AUTH[@]}" > "$RUN_DIR/export.log" 2>&1 \
+    || { grep -E "error|Error" "$RUN_DIR/export.log" | head -20 >&2 || true; echo "error: $DESTINATION failed; log: $RUN_DIR/export.log" >&2; exit 5; }
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-    echo "==> Dry run complete: signed .ipa in $EXPORT_DIR (not uploaded)"
+    /usr/bin/python3 -B "$ROOT/Scripts/check_ios_release.py" "$APP" --export-dir "$EXPORT_DIR"
+    echo "==> Dry run complete. Local IPA in $EXPORT_DIR (not uploaded)"
 else
     echo "==> Uploaded $VERSION ($BUILD). TestFlight processing usually takes 5 to 30 minutes."
 fi

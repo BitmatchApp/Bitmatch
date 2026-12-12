@@ -42,8 +42,10 @@ class ReleaseEntryTests(unittest.TestCase):
         self.stub("git", """
 if [ "$3" = status ]; then
     if [ -n "$DIRTY" ]; then echo changed; fi
+    if [ -f archived ] && [ -n "$CHANGE_DURING_ARCHIVE" ]; then echo changed; fi
     exit "${STATUS_EXIT:-0}"
 fi
+if [ -f archived ] && [ -n "$MOVE_DURING_ARCHIVE" ]; then echo new-commit; exit 0; fi
 echo 1234abcd
 exit "${REVISION_EXIT:-0}"
 """)
@@ -55,10 +57,52 @@ if [ "$1" = archive ]; then
         mkdir -p "$out"
         cp mac.plist "$out/Info.plist"
     else
-        out="$BUILD_DIR/BitMatch-iOS.xcarchive/Products/Applications"
+        if [ -n "$FAIL_ARCHIVE" ]; then exit 81; fi
+        while [ "$1" != -archivePath ]; do shift; done
+        out="$2/Products/Applications"
         mkdir -p "$out"
         cp -R BitMatch-iPad.app "$out"
+        touch archived
     fi
+elif [ "$1" = -exportArchive ]; then
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            -archivePath) archive=$2; shift ;;
+            -exportOptionsPlist) options=$2; shift ;;
+            -exportPath) export_dir=$2; shift ;;
+        esac
+        shift
+    done
+    test -f "$archive/Products/Applications/BitMatch-iPad.app/Info.plist"
+    printf '%s\\n' "$options" > options-path
+    if [ -n "$FAIL_EXPORT" ]; then exit 82; fi
+    mkdir -p "$export_dir"
+    /usr/bin/python3 -B - "$archive" "$export_dir" <<'FAKE_EXPORT'
+import os
+import plistlib
+import sys
+import zipfile
+from pathlib import Path
+app = Path(sys.argv[1]) / "Products/Applications/BitMatch-iPad.app"
+ipa = Path(sys.argv[2]) / "BitMatch.ipa"
+info = plistlib.loads((app / "Info.plist").read_bytes())
+if os.environ.get("NO_IPA"):
+    sys.exit(0)
+fault = os.environ.get("IPA_FAULT")
+if fault == "corrupt":
+    ipa.write_bytes(b"incomplete export")
+    sys.exit(0)
+if fault in info:
+    info[fault] = "wrong"
+with zipfile.ZipFile(ipa, "w") as package:
+    package.writestr("Payload/BitMatch-iPad.app/Info.plist", plistlib.dumps(info))
+    if fault != "missing executable":
+        package.writestr("Payload/BitMatch-iPad.app/BitMatch-iPad", b"fixture")
+    if fault == "two apps":
+        package.writestr("Payload/Other.app/Info.plist", plistlib.dumps(info))
+if fault == "two products":
+    (ipa.parent / "other.ipa").write_bytes(ipa.read_bytes())
+FAKE_EXPORT
 fi
 """)
         for tool in ("codesign", "xcrun", "ditto", "hdiutil", "spctl"):
@@ -97,7 +141,7 @@ fi
                 self.assertEqual(result.returncode, 64, result.stderr)
                 self.assertEqual(self.calls.read_text(), "")
 
-    def test_git_failure_or_changes_stop_before_cleaning_the_previous_export(self):
+    def test_git_failure_or_changes_stop_before_creating_a_release(self):
         self.build.mkdir()
         prior = self.build / "export"
         for override in ({"STATUS_EXIT": "1"}, {"REVISION_EXIT": "1"}, {"DIRTY": "1"}):
@@ -106,16 +150,86 @@ fi
                 result = self.run_script(IOS, "--dry-run", **override)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("xcodebuild", self.calls.read_text())
-                self.assertTrue(prior.is_dir())
+                self.assertEqual(list(self.build.iterdir()), [prior])
 
     def test_only_the_documented_arguments_choose_the_export_destination(self):
         for args, expected in ((["--dry-run"], "export"), ([], "upload")):
             with self.subTest(destination=expected):
                 result = self.run_script(IOS, *args)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                options = plistlib.loads((self.build / "ExportOptions.plist").read_bytes())
+                options = plistlib.loads(self.options_path().read_bytes())
                 self.assertEqual(options["destination"], expected)
+                self.assertEqual(self.options_path().parent.stat().st_mode & 0o077, 0)
                 self.assertEqual(self.calls.read_text().count("xcodebuild -exportArchive"), 1)
+
+    def options_path(self):
+        return Path((self.root / "options-path").read_text().strip())
+
+    def test_previous_ios_products_survive_both_failure_and_success(self):
+        old = [self.build / "BitMatch-iOS.xcarchive" / "dSYMs" / "previous",
+               self.build / "export" / "previous.ipa", self.build / "ExportOptions.plist"]
+        for path in old:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"previous build")
+        for override in ({"FAIL_ARCHIVE": "1"}, {"FAIL_EXPORT": "1"}, {}):
+            with self.subTest(override=override):
+                result = self.run_script(IOS, "--dry-run", **override)
+                expected = 4 if "FAIL_ARCHIVE" in override else 5 if "FAIL_EXPORT" in override else 0
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertTrue(all(path.is_file() and path.read_bytes() == b"previous build" for path in old))
+
+    def test_upload_leaves_dry_run_instructions_and_ipa_intact(self):
+        first = self.run_script(IOS, "--dry-run")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        local = self.options_path()
+        archive = local.parent / "BitMatch-iOS.xcarchive"
+        ipa = local.parent / "export" / "BitMatch.ipa"
+        ipa.write_bytes(b"local ipa")
+        second = self.run_script(IOS)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        upload = self.options_path()
+        self.assertNotEqual(upload.parent, local.parent)
+        self.assertEqual(local.parent.parent.resolve(), self.build.resolve())
+        self.assertTrue(archive.is_dir())
+        self.assertEqual(ipa.read_bytes(), b"local ipa")
+        self.assertEqual(plistlib.loads(local.read_bytes())["destination"], "export")
+        self.assertEqual(plistlib.loads(upload.read_bytes())["destination"], "upload")
+
+    def test_profile_name_is_encoded_as_plist_data(self):
+        name = "Review & Distribution <2>"
+        result = self.run_script(IOS, "--dry-run", BITMATCH_IOS_STORE_PROFILE=name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options = plistlib.loads(self.options_path().read_bytes())
+        self.assertEqual(options["provisioningProfiles"], {APP: name})
+        self.assertIs(options["manageAppVersionAndBuildNumber"], False)
+
+    def test_changed_checkout_or_wrong_requested_build_stops_before_export(self):
+        for override in ({"CHANGE_DURING_ARCHIVE": "1"}, {"MOVE_DURING_ARCHIVE": "1"}, {"BUILD_NUMBER": "45"}):
+            with self.subTest(override=override):
+                (self.root / "archived").unlink(missing_ok=True)
+                result = self.run_script(IOS, **override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("xcodebuild archive", self.calls.read_text())
+                self.assertNotIn("xcodebuild -exportArchive", self.calls.read_text())
+        (self.root / "archived").unlink(missing_ok=True)
+        matched = self.run_script(IOS, "--dry-run", BUILD_NUMBER="44")
+        self.assertEqual(matched.returncode, 0, matched.stderr)
+
+    def test_empty_export_cannot_report_a_completed_dry_run(self):
+        result = self.run_script(IOS, "--dry-run", NO_IPA="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("xcodebuild -exportArchive", self.calls.read_text())
+        self.assertNotIn("Dry run complete", result.stdout)
+
+    def test_local_export_must_match_the_archived_build(self):
+        for fault in ("corrupt", "two apps", "two products", "missing executable", "CFBundleIdentifier",
+                      "CFBundleVersion", "CFBundleShortVersionString", "DTPlatformName", "CFBundleExecutable"):
+            with self.subTest(fault=fault):
+                result = self.run_script(IOS, "--dry-run", IPA_FAULT=fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("xcodebuild -exportArchive", self.calls.read_text())
+                self.assertIn("IPA", result.stderr)
+                self.assertNotIn("Dry run complete", result.stdout)
 
     def test_bad_device_build_stops_before_export(self):
         for key, value in (("CFBundleIdentifier", APP + ".CartTest"),
