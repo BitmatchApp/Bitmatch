@@ -40,6 +40,24 @@ struct MobileRemoteSessionTests {
         }
     }
 
+    @Test func aBrokenRouteTriesTheAlternativeAndCanReturnToAutomaticDiscovery() {
+        #expect(MobileRemoteRoute.wired.next(connected: true) == .wifi)
+        #expect(MobileRemoteRoute.wifi.next(connected: true) == .wired)
+        #expect(MobileRemoteRoute.wired.next(connected: false).next(connected: false) == .automatic)
+        #expect(MobileRemoteRoute.automatic.next(connected: false) == .wired)
+    }
+
+    @Test func backgroundingCancelsRouteDiscoveryBeforeOpeningASavedPair() async throws {
+        let pair = RemotePair(client: ClientID(), key: RemoteNetworkKey(), name: "Cart")
+        var attempts = 0
+        let session = MobileRemoteSession(loadPairs: { [pair] }, startSocket: { _, _, _ in attempts += 1 })
+        session.resume()
+        session.suspend()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(attempts == 0)
+        #expect(session.view.connection == .disconnected)
+    }
+
     @Test func unansweredPairingExpiresAndAllowsAFreshInvitation() throws {
         let f = Fixture()
         let session = f.session()

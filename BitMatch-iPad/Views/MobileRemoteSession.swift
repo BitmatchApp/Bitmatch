@@ -2,6 +2,45 @@ import BitMatchEngine
 import Foundation
 import Network
 
+/// A Bonjour advertisement is a routing hint only. Authenticate the socket
+/// with the saved key and wait for a fresh snapshot on every new connection.
+enum MobileRemoteRoute {
+    case wired, wifi, automatic
+
+    func next(connected: Bool) -> Self {
+        switch self {
+        case .wired: .wifi
+        case .wifi: connected ? .wired : .automatic
+        case .automatic: .wired
+        }
+    }
+
+    /// Scope both the service lookup and the connection to the same
+    /// advertised interface. Requiring Ethernet by type alone can resolve
+    /// the service over Wi-Fi and leave the wired connection waiting.
+    @MainActor
+    func discover(_ key: RemoteNetworkKey) async throws -> NWInterface? {
+        guard self != .automatic else { return nil }
+        let type: NWInterface.InterfaceType = self == .wired ? .wiredEthernet : .wifi
+        let discovery = NWParameters()
+        discovery.includePeerToPeer = true
+        let browser = NWBrowser(for: .bonjour(type: RemoteNetworkKey.service, domain: "local."), using: discovery)
+        browser.start(queue: .main)
+        defer { browser.cancel() }
+        // Never require a cable. If discovery is slow or the preferred
+        // interface is absent, let Network choose, including peer-to-peer.
+        let deadline = ContinuousClock.now + .milliseconds(350)
+        repeat {
+            for result in browser.browseResults {
+                guard case .service(let name, _, _, _) = result.endpoint, name == key.name else { continue }
+                if let match = result.interfaces.first(where: { $0.type == type }) { return match }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
+        return nil
+    }
+}
+
 @MainActor
 final class MobileRemoteSession: ObservableObject {
     // The presenting screen keeps this session across closing and reopening
@@ -135,13 +174,33 @@ final class MobileRemoteSession: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
-    private func connect(_ pair: RemotePair) {
+    private func connect(_ pair: RemotePair, preferring route: MobileRemoteRoute = .wired) {
         resetConnection()
         message = ""
-        let socket = NWConnection(to: pair.key.endpoint, using: pair.key.parameters())
+        retry = Task { [weak self] in
+            let interface: NWInterface?
+            do { interface = try await route.discover(pair.key) } catch { return }
+            guard !Task.isCancelled, let self, self.active, self.saved == pair else { return }
+            self.retry = nil
+            self.open(pair, on: interface, route: interface == nil ? .automatic : route)
+        }
+    }
+
+    private func open(_ pair: RemotePair, on interface: NWInterface?, route: MobileRemoteRoute) {
+        let parameters = pair.key.parameters()
+        let endpoint: NWEndpoint
+        if let interface {
+            parameters.requiredInterface = interface
+            endpoint = .service(name: pair.key.name, type: RemoteNetworkKey.service, domain: "local.", interface: interface)
+        } else {
+            endpoint = pair.key.endpoint
+        }
+        let socket = NWConnection(to: endpoint, using: parameters)
+        var connected = false
         connection = socket
         startSocket(socket, { [weak self] socket in
             guard let self, self.connection === socket, self.active else { socket.cancel(); return }
+            connected = true
             let link = NetworkRemoteLink(socket)
             if let core = self.core { core.replaceLink(link) }
             else { self.core = RemoteClientCore(view: self.view, link: link, client: pair.client) }
@@ -150,10 +209,11 @@ final class MobileRemoteSession: ObservableObject {
             guard let self, let socket, self.connection === socket else { return }
             self.view.noteDisconnected()
             self.message = error
+            let next = route.next(connected: connected)
             self.retry = Task {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 guard self.active, self.connection === socket, self.saved == pair else { return }
-                self.connect(pair)
+                self.connect(pair, preferring: next)
             }
         })
     }
