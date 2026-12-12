@@ -145,7 +145,9 @@ xcrun notarytool store-credentials bitmatch-notary \
 Scripts/release_mac.sh 0.2.11
 ```
 
-The script builds, signs, notarizes, staples and checksums `dist/BitMatch-<version>.dmg` with a matching `.sha256`. `SKIP_NOTARIZE=1 Scripts/release_mac.sh <version>` checks signing and DMG creation without submitting to Apple. iPhone and iPad are build-from-source for now.
+The script builds, signs, notarizes, staples and checksums `dist/BitMatch-<version>.dmg` with a matching `.sha256`. `SKIP_NOTARIZE=1 Scripts/release_mac.sh <version>` checks signing and DMG creation without submitting to Apple.
+
+The Mac release script requires an explicit version. It checks that the archived version matches before submitting for notarization. A local review with `SKIP_NOTARIZE=1` can still use a separate artifact label.
 
 ### Where the Sparkle signing key lives
 
@@ -171,6 +173,12 @@ The script reads the archived app's build, short version and minimum macOS versi
 Run `python3 Scripts/test_appcast_minimum.py` for offline metadata and script checks. These use disposable fixtures and stub every signing, GitHub, Git and Xcode command; they do not publish an update or change the app's deployment target.
 
 `Scripts/bump_cask.sh <version>` checks the published DMG against the local checksum, updates `Casks/bitmatch.rb` in [BitmatchApp/homebrew-tap](https://github.com/BitmatchApp/homebrew-tap), pushes it, and runs `brew audit`. `brew upgrade bitmatch` sees the release from then on.
+
+## iPhone and iPad release checks
+
+Use `/usr/bin/python3 -B Scripts/check_ios_release.py "/path/to/BitMatch-iPad.app"` on the **device** build for a local, read-only check. It checks the bundle ID, device families, version fields, pairing and background declarations, and whether the privacy manifest can be read. It requires neither signing nor an upload. A simulator build or a Cart Test build should fail this check.
+
+`Scripts/release_ios_testflight.sh --dry-run` signs and exports an IPA locally using the configured Apple credentials. Invoking the script **without arguments uploads to App Store Connect**. Both modes require a clean checkout with a known commit and check the device archive before export. Unknown or extra arguments stop before credentials are read. Verify the [combined cart checklist](docs/validation/remote-parashoot-cart.md) before shipping Remote and ParaShoot.
 
 ## Conventions
 

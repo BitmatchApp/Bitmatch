@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION=${1:-0.1.4}
+# The artifact label becomes part of the paths cleared before the build.
+# Local, non-notarized review builds may use labels such as pr19-validation.
+if [[ $# -ne 1 || ! "$1" =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]*$ ]]; then
+  echo "Usage: Scripts/release_mac.sh <version>" >&2
+  exit 64
+fi
+VERSION=$1
 PROJECT=${PROJECT:-BitMatch.xcodeproj}
 SCHEME=${SCHEME:-BitMatch}
 CONFIGURATION=${CONFIGURATION:-Release}
@@ -9,6 +15,10 @@ TEAM_ID=${DEVELOPMENT_TEAM:-AUJW7AGG26}
 SIGN_IDENTITY=${SIGN_IDENTITY:-Developer ID Application: Michael Cerisano (AUJW7AGG26)}
 NOTARY_PROFILE=${NOTARY_PROFILE:-bitmatch-notary}
 SKIP_NOTARIZE=${SKIP_NOTARIZE:-0}
+if [[ "$SKIP_NOTARIZE" != 0 && "$SKIP_NOTARIZE" != 1 ]]; then
+  echo "SKIP_NOTARIZE must be 0 or 1" >&2
+  exit 64
+fi
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DIST_DIR="$ROOT_DIR/dist"
@@ -35,6 +45,14 @@ xcodebuild archive \
   DEVELOPMENT_TEAM="$TEAM_ID" \
   CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY="$SIGN_IDENTITY"
+
+if [[ "$SKIP_NOTARIZE" == 0 ]]; then
+  ARCHIVED_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Contents/Info.plist")
+  if [[ "$ARCHIVED_VERSION" != "$VERSION" ]]; then
+    echo "Archive version $ARCHIVED_VERSION does not match requested version $VERSION." >&2
+    exit 65
+  fi
+fi
 
 SPARKLE_FRAMEWORK="$APP_PATH/Contents/Frameworks/Sparkle.framework"
 if [[ -d "$SPARKLE_FRAMEWORK" ]]; then
