@@ -104,7 +104,8 @@ final class BitMatch_iPadUITests: XCTestCase {
         if !lostReply { checkLiveConnection(app) }
         app.buttons["Close"].tap()
         app.buttons["Remote"].tap()
-        XCTAssertTrue(start.waitForExistence(timeout: 15), "The saved pair should reconnect without a new invitation.")
+        XCTAssertTrue(start.waitForExistence(timeout: 15),
+                      "Reopen should reconnect without a new invitation. Status: " + (status.exists ? status.label : "absent"))
         XCTAssertEqual(status.label, "Connected to Cart walkthrough")
         let folderPreview = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "New backup folder card-02")).firstMatch
         XCTAssertTrue(folderPreview.waitForExistence(timeout: 12))

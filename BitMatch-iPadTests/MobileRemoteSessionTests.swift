@@ -31,10 +31,10 @@ struct MobileRemoteSessionTests {
 
         func session() -> MobileRemoteSession {
             // Keep the transport silent and never touch the device's Keychain.
-            let session = MobileRemoteSession(scheduler: self, loadPairs: { [] }) { socket, _, end in
+            let session = MobileRemoteSession(scheduler: self, loadPairs: { [] }, startSocket: { socket, _, end in
                 self.sockets.append(socket)
                 self.endings.append(end)
-            }
+            })
             session.resume()
             return session
         }
@@ -52,8 +52,44 @@ struct MobileRemoteSessionTests {
     @Test func aBrokenRouteTriesTheAlternativeAndCanReturnToAutomaticDiscovery() {
         #expect(MobileRemoteRoute.wired.next(connected: true) == .wifi)
         #expect(MobileRemoteRoute.wifi.next(connected: true) == .wired)
-        #expect(MobileRemoteRoute.wired.next(connected: false).next(connected: false) == .automatic)
+        #expect(MobileRemoteRoute.wired.next(connected: false) == .automatic)
+        #expect(MobileRemoteRoute.wifi.next(connected: false) == .automatic)
         #expect(MobileRemoteRoute.automatic.next(connected: false) == .wired)
+    }
+
+    @Test func unreachableAdvertisementFallsBackOnceWithoutAnOperatorOrASecondPairing() async throws {
+        for immediateFailure in [false, true] {
+            let pair = RemotePair(client: ClientID(), key: RemoteNetworkKey(), name: "Cart")
+            let f = Fixture()
+            var routes: [MobileRemoteRoute] = []
+            let session = MobileRemoteSession(scheduler: f, loadPairs: { [pair] }, prepareSocket: { route, key in
+                routes.append(route)
+                return (NWConnection(to: key.endpoint, using: key.parameters()), route)
+            }, startSocket: { socket, _, end in
+                f.sockets.append(socket)
+                f.endings.append(end)
+            })
+            session.resume()
+            for _ in 0..<100 where f.sockets.isEmpty { await Task.yield() }
+            let deadline = try #require(f.deadlines.first)
+            #expect(deadline.delay == 2)
+            let end = try #require(f.endings.first)
+            if immediateFailure { end("Unreachable") } else { deadline.fire() }
+            for _ in 0..<100 where f.sockets.count < 2 { await Task.yield() }
+            #expect(deadline.cancelled)
+            #expect(routes == [.wired, .automatic])
+            #expect(f.sockets.count == 2)
+            #expect(f.deadlines.count == 1)
+            // Both callbacks can already be on the main queue when reset runs.
+            end("Old route ended")
+            deadline.fire()
+            #expect(session.message.isEmpty)
+            #expect(session.saved == pair)
+            session.suspend()
+            deadline.fire()
+            await Task.yield()
+            #expect(routes == [.wired, .automatic])
+        }
     }
 
     @Test func backgroundingCancelsRouteDiscoveryBeforeOpeningASavedPair() async throws {

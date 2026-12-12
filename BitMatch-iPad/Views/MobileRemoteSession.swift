@@ -9,10 +9,25 @@ enum MobileRemoteRoute {
 
     func next(connected: Bool) -> Self {
         switch self {
-        case .wired: .wifi
+        case .wired: connected ? .wifi : .automatic
         case .wifi: connected ? .wired : .automatic
         case .automatic: .wired
         }
+    }
+
+    @MainActor
+    static func prepare(_ preferred: Self, key: RemoteNetworkKey) async throws -> (NWConnection, Self) {
+        let interface = try await preferred.discover(key)
+        try Task.checkCancellation()
+        let parameters = key.parameters()
+        let endpoint: NWEndpoint
+        if let interface {
+            parameters.requiredInterface = interface
+            endpoint = .service(name: key.name, type: RemoteNetworkKey.service, domain: "local.", interface: interface)
+        } else {
+            endpoint = key.endpoint
+        }
+        return (NWConnection(to: endpoint, using: parameters), interface == nil ? .automatic : preferred)
     }
 
     /// Scope both the service lookup and the connection to the same
@@ -54,7 +69,10 @@ final class MobileRemoteSession: ObservableObject {
 
     private let scheduler: any RemoteScheduler
     private let loadPairs: () throws -> [RemotePair]
+    typealias PrepareSocket = @MainActor (MobileRemoteRoute, RemoteNetworkKey) async throws -> (NWConnection, MobileRemoteRoute)
+    private let prepareSocket: PrepareSocket
     private let startSocket: StartSocket
+    private var routeDeadline: RemoteScheduledAction?
     private var pairingDeadline: RemoteScheduledAction?
     private var connection: NWConnection?
     private var retry: Task<Void, Never>?
@@ -63,9 +81,11 @@ final class MobileRemoteSession: ObservableObject {
 
     init(scheduler: any RemoteScheduler = RemoteTaskScheduler(),
          loadPairs: @escaping () throws -> [RemotePair] = RemotePairStore.load,
+         prepareSocket: @escaping PrepareSocket = MobileRemoteRoute.prepare,
          startSocket: @escaping StartSocket = RemoteSocket.start) {
         self.scheduler = scheduler
         self.loadPairs = loadPairs
+        self.prepareSocket = prepareSocket
         self.startSocket = startSocket
     }
 
@@ -91,6 +111,8 @@ final class MobileRemoteSession: ObservableObject {
     }
 
     private func resetConnection() {
+        routeDeadline?.cancel()
+        routeDeadline = nil
         pairingDeadline?.cancel()
         pairingDeadline = nil
         retry?.cancel()
@@ -175,39 +197,48 @@ final class MobileRemoteSession: ObservableObject {
     private func connect(_ pair: RemotePair, preferring route: MobileRemoteRoute = .wired) {
         resetConnection()
         message = ""
-        retry = Task { [weak self] in
-            let interface: NWInterface?
-            do { interface = try await route.discover(pair.key) } catch { return }
-            guard !Task.isCancelled, let self, self.active, self.saved == pair else { return }
+        retry = Task { [weak self, prepareSocket] in
+            guard let (socket, selected) = try? await prepareSocket(route, pair.key) else { return }
+            guard !Task.isCancelled, let self, self.active, self.saved == pair else {
+                socket.cancel()
+                return
+            }
             self.retry = nil
-            self.open(pair, on: interface, route: interface == nil ? .automatic : route)
+            self.open(pair, socket: socket, route: selected)
         }
     }
 
-    private func open(_ pair: RemotePair, on interface: NWInterface?, route: MobileRemoteRoute) {
-        let parameters = pair.key.parameters()
-        let endpoint: NWEndpoint
-        if let interface {
-            parameters.requiredInterface = interface
-            endpoint = .service(name: pair.key.name, type: RemoteNetworkKey.service, domain: "local.", interface: interface)
-        } else {
-            endpoint = pair.key.endpoint
-        }
-        let socket = NWConnection(to: endpoint, using: parameters)
+    private func open(_ pair: RemotePair, socket: NWConnection, route: MobileRemoteRoute) {
         var connected = false
         connection = socket
+        if route != .automatic {
+            // A Bonjour result can advertise an interface that cannot reach
+            // this Mac. Bound only the preference, never a live connection
+            // or first-time pairing. Let Network choose the fallback.
+            routeDeadline = scheduler.schedule(after: 2) { [weak self, weak socket] in
+                guard let self, let socket, self.connection === socket, !connected,
+                      self.active, self.saved == pair else { return }
+                self.connect(pair, preferring: .automatic)
+            }
+        }
         startSocket(socket, { [weak self] socket in
             guard let self, self.connection === socket, self.active else { socket.cancel(); return }
             connected = true
+            self.routeDeadline?.cancel()
+            self.routeDeadline = nil
             let link = NetworkRemoteLink(socket)
             if let core = self.core { core.replaceLink(link) }
             else { self.core = RemoteClientCore(view: self.view, link: link, client: pair.client) }
             self.core?.start()
         }, { [weak self, weak socket] error in
             guard let self, let socket, self.connection === socket else { return }
+            let next = route.next(connected: connected)
+            if !connected, route != .automatic {
+                self.connect(pair, preferring: next)
+                return
+            }
             self.view.noteDisconnected()
             self.message = error
-            let next = route.next(connected: connected)
             self.retry = Task {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 guard self.active, self.connection === socket, self.saved == pair else { return }

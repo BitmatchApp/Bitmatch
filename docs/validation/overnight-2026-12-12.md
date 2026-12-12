@@ -77,6 +77,10 @@ The initial simulator build predates the new advertisement recovery and prior-ba
 
 The first paired iPad run paired successfully, requested live History and closed Remote. After reopening Remote, the Start control failed to reappear within 15 seconds. The Mac saw no completed copy. This was the simulator loopback route, with an in-memory ParaShoot receiver. The previous physical runs and the separate passing app suites do not cover this failure.
 
+The controller network log showed that the second discovery advertised a wired interface. The connection bound to it failed to resolve a viable path and stayed pinned until the 15-second timeout. The revised controller gives that preference two seconds to establish an authenticated connection. On failure or timeout it cancels just that attempt and asks Network to choose a route using the saved key. A healthy connection, the invitation approval timeout and pending Start IDs remain untouched.
+
+The repeat used the same iPad simulator and a fresh invitation. A one-run test step removed the failed walkthrough’s own temporary pairing via **Forget this Mac**. That step was removed from the source. Both Xcode result bundles confirmed one passing test each. The UI began waiting for Start at 37.97 seconds and found it by 40.05 seconds. The walkthrough reopened the saved pairing, checked History, preserved the previous card’s file, made one verified copy in a new folder, survived a station restart and confirmed one simulated ParaShoot request. This measures the controller UI under simulator conditions. It is not a cable speed measurement.
+
 ### Reproduction
 
 Run the longer suites separately on a Mac with Xcode. The package tests use disposable disk images. The script tests use stub commands and scratch folders. Choose a Python with descriptor-relative filesystem support. Recomputing xxh64 also requires the xxhash module.
