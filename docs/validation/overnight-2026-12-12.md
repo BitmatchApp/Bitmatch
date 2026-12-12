@@ -1,0 +1,90 @@
+# Recovery, verification and Remote
+
+December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting at `74713abb`
+
+## What the tests found
+
+| Scenario | Reproduction and expected result |
+| --- | --- |
+| Two attempts share a transfer ID | The original startup code rewrote the disposable journal and moved a pending report. The revised loader refuses that history before recovery touches either file. The owner must be unambiguous. |
+| Several reports have similar names | Recovery groups each report by parent directory and complete filename stem. A report named `Day.json` cannot claim `Day.2.pdf` or `backup-Day.pdf`. Ambiguous or repeated paths stay pending. |
+| An older queue has no backups or repeated backups | Edit and Start refuse the affected entry. Other records remain available. A separate case uses different stored URLs with bookmarks resolving to the same directory. A newly detected card cannot inherit conflicting template identities. |
+| A result says verified but its evidence is missing or contradictory | Six synthetic cases originally produced success. The second backup had a missing, empty, blank or conflicting checksum, a conflicting size or a negative size. Agreement is checked per source path, independent of the coverage and Finder metadata checks. History keeps the original evidence. A stale completion cannot grant an erase claim or a ParaShoot handoff. |
+| A recorded size cannot be represented | The queue and finished row keep the file count and omit the size. Scans reject impossible totals. A missing estimate stays unknown and a real zero-byte count remains valid. Nonfinite progress carries no percentage. |
+
+A second check exercised the **Backed up before** hint when a card returns. I used the engine at `6ac8f339`, a synthetic completed transfer with two destinations and a separate saved copy for each change. The original showed the hint for the intact record and all seven damaged variants.
+
+| Change to the saved copy | Required behavior |
+| --- | --- |
+| Remove one checksum or change its value | Withhold the hint in both cases. |
+| Repeat a run destination, or drop a destination together with its rows and plan | Require one run destination per recorded backup and assign every row exactly once. |
+| Give two distinct source files the same output on each drive | Reject the duplicate output even though the file counts agree. |
+| Keep the success label alongside a failed re-copy or a source read failure | Neither case can count as verified. A successful re-copy with a matching checksum still counts. |
+
+I ran the same eight-case probe against `82ffe18c`. Only the intact record showed the hint. All seven damaged records remained readable as historical attempts. The focused Swift Testing run passed all 45 cases in five suites, covering completion verdicts and the Finder metadata journal.
+
+The evidence check compares existing records. It does not reopen the media or prove that every stored checksum is authentic. The reproductions used synthetic data. This run accessed no tester data.
+
+## Remote on a distribution build
+
+The connection check now works outside Debug so a tester can request a fresh History page without a debugger. A valid empty page counts. Invalid payloads and replies from earlier sessions do not. The sheet shows interface types and elapsed time. Only Debug builds log path events.
+
+The [previous development runs](physical-remote-2026-12-11.md) used Developer Mode. Use the [ordinary iPad check](../REMOTE_PROTOCOL_CONTRACT.md#will-it-work-on-an-ordinary-ipad) and [combined cart checklist](remote-parashoot-cart.md) before making a cable-only claim. A real receiver, two disposable cards with the same volume name, two backup drives and physical cable removal remain separate checks. Never approve an erase during the test.
+
+### Permission and reconnection
+
+The Mac tracks each advertisement separately. A waiting advertisement can recover in place. A terminal failure schedules another attempt after 3, 6, 12, 24 and then 30 seconds. Reaching ready resets the delay. Removing the controller, closing an invitation or disabling Remote cancels its pending retries. A retry keeps the original invitation deadline.
+
+[Apple’s local network privacy guidance](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) describes the explicit path and Bonjour signals for local network denial. BitMatch lets a pending system prompt finish during the connection attempt. A generic operation error alone cannot tell us that privacy settings caused it.
+
+## Local validation
+
+The engine checks use the native arm64 Swift build system, one job and separate XCTest and Swift Testing runs. App checks use the project schemes and app-hosted test bundles with parallel testing disabled. Counts exclude reruns of the same tests.
+
+- The first duplicate-ID regression failed six assertions. All 79 startup tests passed after the fix. All six prepared-resource tests passed, including the shared bookmark case.
+- The first verdict regression failed 12 assertions across six cases. The engine run also found a positive offline-remount fixture that supplied no checksum for its copied clip. The fixture now distinguishes the verified clip from the skipped Finder file.
+- The first Mac run exposed two project fixtures using the same folder as both backups, a manual clock that could expire an in-flight write before testing a lost reply, and a thumbnail test that could start before the cancelled decoder released its worker. The revised fixtures use separate folders, wait for write completion where a reply is the subject of the test, and synchronize with the serial decoder. The stalled-write test still expires the write.
+- The next Mac run caught five tests that still treated a verified label as adequate evidence. Revised positive fixtures supply a checksum. Negative checks include forcing a legacy exclusion flag into a disposable saved journal and verifying the next entry remains paused, as well as checking Eject stays unavailable when a successful status lacks a digest.
+- The simulator runner previously checked only the destination prefix. Mocked invocations showed that conflicting platform arguments could reach Xcode. It now requires an unambiguous simulator target and pins the simulator SDK. Physical runs still require the isolated cart runner.
+
+### Engine and offline release checks
+
+- Engine revision `2b09a165` passed 415 XCTest cases with 93 skips and 566 Swift Testing cases with seven skips. Zero failures. These totals include the added bookmark, verdict and journal regressions. XCTest used disposable disk images for remounts. Opt-in physical, large-file and external-verifier checks are outside this result.
+- At `82ffe18c` all 569 non-skipped Swift Testing cases passed and seven were skipped. The first XCTest run had 414 passes, 93 skips and one unexpected refusal in `testLegacyRecordGainsFileIDThroughSameMountReauthorize`. After renewing an older record on the original mount, BitMatch refused the remounted exFAT image as unavailable. All three single-test repeats and the complete 508-case XCTest rerun passed with the same binary, including the different-card checks. The refusal remains unexplained. No volume, folder or creation-time checks were relaxed. Repeat this case on a disposable physical card before release.
+- The final engine run includes the verification scope check and new failure diagnostics for the exFAT fixture. Swift Testing passed 570 of 577 cases with seven skips. XCTest passed 415 of 508 cases with 93 skips. The previously intermittent remount test passed in 8.037 seconds. This confirms the refusal did not repeat in those runs. It does not establish a cause.
+- A legacy Quick result marked “Match” without a digest exposed a missing PDF warning after the checksum rule changed. Quick reports explain the size-only check independently of the checksum. A saved Standard result without evidence keeps its original status in the raw export. History withholds the verification claim.
+- Six simulated clean exits with missing, skipped or failing controller or station tests previously went undetected. The simulator runner now reads the two independent Xcode result summaries and requires exactly one passing case on each side.
+- The update-feed tests originally failed at a missing fake GitHub command. The revised fixtures exercise both fetching and rendering the notes. The publisher also refused blank notes in both places after two whitespace-only cases exposed the gap. These tests stub GitHub, signing, the site checkout and pushes.
+- The default Python 3.9.7 lacked descriptor-relative filesystem APIs and failed the drive-runner tests. Homebrew Python 3.12.16 passed 110 of 111 offline script tests. The remaining test required the xxhash module. The nine single-algorithm fixture tests, including that media recomputation, passed with the default interpreter. That covers 111 distinct offline checks, including the simulator and physical cart runner guards. No filesystem protection was disabled.
+
+### App checks
+
+| Target | XCTest passed / skipped | Swift Testing passed / skipped | Failures |
+| --- | ---: | ---: | ---: |
+| Mac, arm64, revised app | 370 / 40 | 1,442 / 3 | 0 |
+| iPad simulator, iOS 27.0, initial pass | 4 / 26 | 103 / 6 | 0 |
+| iPhone 14 simulator, iOS 27.0, same build | 4 / 26 | 103 / 6 | 0 |
+| iPad simulator, iOS 27.0, revised app | 4 / 26 | 104 / 6 | 0 |
+| iPhone 14 simulator, iOS 27.0, revised app | 4 / 26 | 104 / 6 | 0 |
+
+The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. The final run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
+
+Each simulator ran 140 tests of the revised app, including the installed app’s discovery and camera declarations. The iPhone reused the iPad simulator products via `test-without-building`. Both Xcode result summaries confirmed 108 passes, 32 skipped and zero failures. The additional Mac tests injected a denied network, a temporary wait and repeated discovery failures, including revocation and cancellation. This measures the state transitions without changing either device’s system permissions.
+
+The initial simulator build predates the new advertisement recovery and prior-backup changes. It compiled the paired UI walkthrough. The unit test bundle checked the read-only reply, reconnection and interface changes. Six Swift Testing cases needed a ProRes decoder unavailable in the simulator. Hardware and other opt-in cases remain outside this run.
+
+### Paired simulator checks
+
+The first paired iPad run paired successfully, requested live History and closed Remote. After reopening Remote, the Start control failed to reappear within 15 seconds. The Mac saw no completed copy. This was the simulator loopback route, with an in-memory ParaShoot receiver. The previous physical runs and the separate passing app suites do not cover this failure.
+
+### Reproduction
+
+Run the longer suites separately on a Mac with Xcode. The package tests use disposable disk images. The script tests use stub commands and scratch folders. Choose a Python with descriptor-relative filesystem support. Recomputing xxh64 also requires the xxhash module.
+
+```sh
+arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --jobs 1 --no-parallel --disable-xctest
+arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --jobs 1 --no-parallel --disable-swift-testing
+./test.sh mac-test
+IOS_SIMULATOR_DESTINATION='platform=iOS Simulator,name=BitMatch iPad,OS=27.0' ./test.sh ipad-test
+python3 -B -m unittest discover -s Scripts -p 'test_*.py'
+```
