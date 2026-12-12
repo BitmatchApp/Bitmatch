@@ -133,12 +133,12 @@ fi
 # The update window shows these notes itself. A link to the GitHub release
 # page made Sparkle load the whole web page inside the window.
 RELEASE_BODY=$(gh release view "v$VERSION" --repo BitmatchApp/Bitmatch --json body --jq .body)
-if [[ -z "$RELEASE_BODY" ]]; then
+if [[ -z "${RELEASE_BODY//[[:space:]]/}" ]]; then
   echo "GitHub release v$VERSION has no notes; publish the release first." >&2
   exit 65
 fi
 RELEASE_NOTES_HTML=$(gh api markdown -f text="$RELEASE_BODY" -f mode=gfm -f context=BitmatchApp/Bitmatch)
-if [[ -z "$RELEASE_NOTES_HTML" ]]; then
+if [[ -z "${RELEASE_NOTES_HTML//[[:space:]]/}" ]]; then
   echo "Could not render the release notes." >&2
   exit 65
 fi

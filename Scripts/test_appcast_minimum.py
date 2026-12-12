@@ -31,6 +31,11 @@ if name == "sign_update":
     if args != ["--account", "bitmatch", os.environ["APPCAST_TEST_DMG"]]:
         raise SystemExit("Unexpected signing arguments")
     print('sparkle:edSignature="FAKE-SIGNATURE+/=" length="42"')
+elif name == "gh" and args == ["release", "view", "v9.9.9", "--repo", "BitmatchApp/Bitmatch", "--json", "body", "--jq", ".body"]:
+    print(os.environ["APPCAST_TEST_BODY"])
+elif name == "gh" and args == ["api", "markdown", "-f", "text=" + os.environ["APPCAST_TEST_BODY"],
+                               "-f", "mode=gfm", "-f", "context=BitmatchApp/Bitmatch"]:
+    print(os.environ["APPCAST_TEST_HTML"])
 elif name == "gh" and args[:3] == ["repo", "clone", "BitmatchApp/bitmatchapp.github.io"]:
     if args[4:] != ["--", "--depth=1"]:
         raise SystemExit("Unexpected clone arguments")
@@ -87,6 +92,8 @@ class AppcastMinimumTests(unittest.TestCase):
         self.output = self.root / "result-appcast.xml"
         self.env = dict(os.environ, PATH=str(self.bin) + ":/usr/bin:/bin:/usr/sbin:/sbin",
                         DERIVED_DATA_PATH=str(packages.parent), TMPDIR=str(self.root),
+                        APPCAST_TEST_BODY="## BitMatch\n\nCopy & verify on **two** backups.",
+                        APPCAST_TEST_HTML="<h2>BitMatch</h2>\n<p>Copy &amp; verify on <strong>two</strong> backups.</p>",
                         APPCAST_TEST_COMMAND_LOG=str(self.commands), APPCAST_TEST_DMG=str(self.dmg),
                         APPCAST_TEST_INPUT=str(self.input_appcast), APPCAST_TEST_OUTPUT=str(self.output))
 
@@ -117,6 +124,9 @@ class AppcastMinimumTests(unittest.TestCase):
         self.assertEqual(new.findtext(f"{{{SPARKLE}}}minimumSystemVersion"), expected)
         self.assertEqual(new.findtext(f"{{{SPARKLE}}}shortVersionString"), VERSION)
         self.assertEqual(new.findtext(f"{{{SPARKLE}}}version"), "123")
+        self.assertIn(self.env["APPCAST_TEST_HTML"], new.findtext("description"))
+        self.assertEqual(new.findtext(f"{{{SPARKLE}}}fullReleaseNotesLink"),
+                         f"https://github.com/BitmatchApp/Bitmatch/releases/tag/v{VERSION}")
         self.assertEqual(new.find("enclosure").attrib, {
             "url": f"https://github.com/BitmatchApp/Bitmatch/releases/download/v{VERSION}/BitMatch-{VERSION}.dmg",
             f"{{{SPARKLE}}}edSignature": "FAKE-SIGNATURE+/=", "length": "42",
@@ -127,7 +137,7 @@ class AppcastMinimumTests(unittest.TestCase):
                     tuple(content(child) for child in element))
         self.assertEqual(content(old), content(original_old))
         commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-        self.assertEqual([command[0] for command in commands], ["sign_update", "gh", "git", "git", "git"])
+        self.assertEqual([command[0] for command in commands], ["sign_update", "gh", "gh", "gh", "git", "git", "git"])
         self.assertFalse(any(command[0] == "xcodebuild" for command in commands))
         self.assertFalse(list(self.root.glob("bitmatch-appcast.*")), "Script left its temporary site behind")
 
@@ -175,6 +185,25 @@ class AppcastMinimumTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(SCRIPTS / "appcast_minimum.py"), str(self.plist)],
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 65)
+
+    def test_empty_notes_never_reach_site_checkout(self):
+        for key, message in (("APPCAST_TEST_BODY", "has no notes"), ("APPCAST_TEST_HTML", "Could not render")):
+            for blank in ("", "   "):
+                with self.subTest(key=key, blank=blank):
+                    self.commands.unlink(missing_ok=True)
+                    self.output.unlink(missing_ok=True)
+                    original = self.env[key]
+                    self.env[key] = blank
+                    try:
+                        result = self.run_shell()
+                    finally:
+                        self.env[key] = original
+                    self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
+                    self.assertIn(message, result.stderr)
+                    commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
+                    self.assertNotIn(["gh", "repo", "clone"], [command[:3] for command in commands])
+                    self.assertFalse(any(command[0] == "git" for command in commands))
+                    self.assertFalse(self.output.exists())
 
     def test_stubbed_publish_keeps_current_minimum_and_prior_signed_entry(self):
         self.assert_valid_appcast("15.5")
