@@ -449,6 +449,40 @@ struct TransferLibraryPresentationTests {
 
     // MARK: - Actions
 
+    @Test func reconnectOnlyOffersRetryAfterCheckingEveryFolder() throws {
+        var record = PresentationTestSupport.record(state: .interrupted)
+        let guidance = TransferLibraryPresentation.reconnectGuidance
+        #expect(guidance(record, nil) == nil)
+        let both = try #require(guidance(record, [0, 1]))
+        #expect(both.contains("2 folders"))
+        #expect(!both.contains("Retry"))
+        for remaining in [[0], [1]] {
+            let partial = try #require(guidance(record, remaining))
+            #expect(partial.contains("One folder"))
+            #expect(!partial.contains("Retry"))
+            #expect(!partial.contains("All folders are connected"))
+        }
+        for state in allStates {
+            record.state = state
+            let connected = try #require(guidance(record, []))
+            #expect(connected.contains("Retry") == TransferLibraryPresentation.actions(for: record).retry)
+            #expect(connected.contains("queue") == (state == .queued))
+        }
+    }
+
+    @Test func missingOriginalIdentityNeverSuggestsRetryWhileUnavailable() throws {
+        var record = PresentationTestSupport.record(state: .failed)
+        let data = try JSONEncoder().encode(record.source)
+        var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacy.removeValue(forKey: "resourceID")
+        record.source = try JSONDecoder().decode(LocalTransferResource.self,
+            from: JSONSerialization.data(withJSONObject: legacy))
+        let guidance = try #require(TransferLibraryPresentation.reconnectGuidance(for: record, stale: [0, 1]))
+        #expect(guidance.contains("Check again"))
+        #expect(guidance.contains("new transfer"))
+        #expect(!guidance.contains("Retry"))
+    }
+
     /// Project cards are retried from their project, never from the library.
     /// Plant: in `TransferLibraryPresentation.actions(state:isProjectCard:generateASCMHL:)`,
     /// change `let canRetry = state.canRetry && !isProjectCard` to `let canRetry = state.canRetry`.

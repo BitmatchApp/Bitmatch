@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Reconnect now shows how many folders still need access before Retry. A delayed folder selection can no longer put a running transfer back in the queue or undo a newer edit.
+
 - Fixed a light mode issue on iPhone and iPad that made toggle labels, help text and the Import and Export buttons disappear in Settings.
 
 - Quitting BitMatch on the Mac during drive checks now waits for the pending Start to stop. If the queue entry is already being saved, it stays in the queue for a later start.

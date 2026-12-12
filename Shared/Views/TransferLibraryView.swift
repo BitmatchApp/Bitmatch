@@ -495,12 +495,24 @@ struct ReauthorizeLocationsView: View {
     @State private var stale: [Int]?
     @State private var pickingIndex: Int?
     @State private var showingPicker = false
-    @State private var scopedURLs: [URL] = []
     @State private var accessTask: Task<Void, Never>?
     @State private var requestGeneration = UUID()
-    @State private var isBusy = true
-    @State private var message: String?
-    @State private var messageIsError = false
+    @State private var accessError: String?
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var textSize
+    #endif
+
+    private var isBusy: Bool { accessTask != nil }
+
+    private var locationLayout: AnyLayout {
+        #if os(iOS)
+        if sizeClass == .compact || textSize.isAccessibilitySize {
+            return AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+        }
+        #endif
+        return AnyLayout(HStackLayout())
+    }
 
     private var record: LocalTransferRecord? {
         journal.records.first { $0.id == recordID }
@@ -512,22 +524,31 @@ struct ReauthorizeLocationsView: View {
         let urls = resources.map(\.url)
         return urls.indices.map { i in
             (index: i, title: i == 0 ? "Source" : "Destination \(i)", path: urls[i].path,
-             identityCanBeConfirmed: resources[i].volumeID != nil && resources[i].resourceID != nil)
+             identityCanBeConfirmed: TransferLibraryPresentation.canConfirmIdentity(resources[i]))
         }
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Text("Pick the original folders to restore access. Anything else is rejected: choose the original drive and folder, or start a new transfer. Earlier attempts and their evidence are kept.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                if record != nil {
+                if let record {
+                    Section {
+                        if let accessError {
+                            Label(accessError, systemImage: "exclamationmark.triangle")
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if let guidance = TransferLibraryPresentation.reconnectGuidance(for: record, stale: stale) {
+                            Text(guidance)
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            ProgressView("Checking folder access…")
+                        }
+                        Button("Check again") { refresh() }
+                            .disabled(isBusy)
+                    }
                     Section("Locations") {
                         ForEach(locations, id: \.index) { location in
-                            HStack {
+                            locationLayout {
                                 VStack(alignment: .leading) {
                                     Text(location.title).font(.headline)
                                     Text(URL(fileURLWithPath: location.path).lastPathComponent)
@@ -536,7 +557,7 @@ struct ReauthorizeLocationsView: View {
                                         .foregroundStyle(.secondary)
                                         .textSelection(.enabled)
                                 }
-                                Spacer()
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 if stale == nil && isBusy {
                                     ProgressView().controlSize(.small)
                                 } else if stale == nil {
@@ -553,28 +574,17 @@ struct ReauthorizeLocationsView: View {
                                     Button("Choose") {
                                         pickingIndex = location.index
                                         showingPicker = true
-                                    }.disabled(isBusy)
+                                    }
+                                    .disabled(isBusy)
+                                    .accessibilityLabel("Choose folder for \(location.title)")
+                                    .modifier(TouchTarget())
                                 } else {
                                     Label("Connected", systemImage: "checkmark.circle.fill")
                                         .font(.callout)
                                         .foregroundStyle(NonVerificationSuccessPresentation.tone.color)
-                                        .labelStyle(.iconOnly)
+                                        .labelStyle(.titleAndIcon)
                                 }
                             }
-                        }
-                    }
-                    if let stale, locations.contains(where: { stale.contains($0.index) && !$0.identityCanBeConfirmed }) {
-                        Section {
-                            Text("BitMatch cannot safely reconnect a location whose original volume and folder identity was not recorded. Start a new transfer for that location.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if stale?.isEmpty == true {
-                        Section {
-                            Text("Every location resolves. Dismiss and choose Retry on the transfer.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
                         }
                     }
                 } else {
@@ -582,17 +592,6 @@ struct ReauthorizeLocationsView: View {
                         Text("This transfer is no longer in history.")
                             .foregroundStyle(.secondary)
                     }
-                }
-                if let message {
-                    Section {
-                        Label(message, systemImage: messageIsError ? "exclamationmark.triangle" : "checkmark.circle")
-                            .foregroundStyle(messageIsError ? .orange : .green)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Section {
-                    Button("Check again") { refresh() }
-                        .disabled(record == nil || isBusy)
                 }
             }
             .navigationTitle("Reconnect folders")
@@ -605,15 +604,21 @@ struct ReauthorizeLocationsView: View {
             .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
                 guard let index = pickingIndex else { return }
                 pickingIndex = nil
-                select(result, resourceIndex: index)
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first { refresh(reconnecting: (index, url)) }
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled {
+                        accessError = error.localizedDescription
+                    }
+                }
             }
-            .onAppear { refresh() }
+            .onAppear {
+                // Returning from the picker must not cancel a reconnect it just started.
+                if accessTask == nil || accessTask?.isCancelled == true { refresh() }
+            }
             .onDisappear {
                 accessTask?.cancel()
-                // A reauthorization commit owns its mount until it returns.
-                // Its task releases any picker scope in defer; otherwise there
-                // is no worker using these scopes and they can be released now.
-                if accessTask == nil { releaseAllScopes() }
             }
         }
         #if os(macOS)
@@ -621,91 +626,42 @@ struct ReauthorizeLocationsView: View {
         #endif
     }
 
-    private func refresh() {
+    private func refresh(reconnecting pick: (index: Int, url: URL)? = nil) {
         accessTask?.cancel()
         let request = UUID()
         requestGeneration = request
         stale = nil
-        message = nil
-        messageIsError = false
-        isBusy = true
+        accessError = nil
+        let scoped = pick?.url.startAccessingSecurityScopedResource() == true
         accessTask = Task { @MainActor in
             defer {
-                if requestGeneration == request {
-                    isBusy = false
-                    accessTask = nil
+                if requestGeneration == request { accessTask = nil }
+            }
+            if let pick {
+                // Keep this pick's grant through its durable write. Release it before
+                // checking that the saved bookmarks work without the picker.
+                defer { if scoped { pick.url.stopAccessingSecurityScopedResource() } }
+                do {
+                    try await coordinator.reauthorizeTransferPrepared(
+                        recordID, resourceIndex: pick.index, url: pick.url
+                    )
+                } catch {
+                    guard !Task.isCancelled, requestGeneration == request else { return }
+                    accessError = "Could not reconnect this folder. \(error.localizedDescription)"
+                    // Recheck the original bookmarks so the user can choose
+                    // again immediately after picking a different folder.
                 }
             }
+            guard !Task.isCancelled, requestGeneration == request else { return }
             do {
                 let result = try await coordinator.reauthorizationStatusPrepared(id: recordID)
                 guard !Task.isCancelled, requestGeneration == request else { return }
                 stale = result
-            } catch is CancellationError {
-                return
             } catch {
-                guard requestGeneration == request else { return }
-                stale = nil
-                message = "Could not check folder access. \(error.localizedDescription)"
-                messageIsError = true
+                guard !Task.isCancelled, requestGeneration == request else { return }
+                accessError = "Could not check folder access. \(error.localizedDescription)"
             }
         }
-    }
-
-    private func select(_ result: Result<[URL], Error>, resourceIndex: Int) {
-        do {
-            let urls = try result.get()
-            guard let url = urls.first else { return }
-            guard !isBusy else { return }
-            if url.startAccessingSecurityScopedResource() { scopedURLs.append(url) }
-            let request = UUID()
-            requestGeneration = request
-            stale = nil
-            message = nil
-            messageIsError = false
-            isBusy = true
-            accessTask = Task { @MainActor in
-                defer {
-                    releaseScope(for: url)
-                    if requestGeneration == request {
-                        isBusy = false
-                        accessTask = nil
-                    }
-                }
-                do {
-                    try await coordinator.reauthorizeTransferPrepared(
-                        recordID, resourceIndex: resourceIndex, url: url
-                    )
-                    guard !Task.isCancelled, requestGeneration == request else { return }
-                    let status = try await coordinator.reauthorizationStatusPrepared(id: recordID)
-                    guard !Task.isCancelled, requestGeneration == request else { return }
-                    stale = status
-                    message = "Reconnected. Dismiss and choose Retry on the transfer to continue."
-                    messageIsError = false
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard requestGeneration == request else { return }
-                    stale = nil
-                    message = "Could not reconnect this folder. \(error.localizedDescription)"
-                    messageIsError = true
-                }
-            }
-        } catch {
-            message = error.localizedDescription
-            messageIsError = true
-        }
-    }
-
-    private func releaseScope(for url: URL) {
-        guard let index = scopedURLs.lastIndex(of: url) else { return }
-        let scopedURL = scopedURLs.remove(at: index)
-        scopedURL.stopAccessingSecurityScopedResource()
-    }
-
-    private func releaseAllScopes() {
-        let urls = scopedURLs
-        scopedURLs.removeAll()
-        urls.forEach { $0.stopAccessingSecurityScopedResource() }
     }
 }
 

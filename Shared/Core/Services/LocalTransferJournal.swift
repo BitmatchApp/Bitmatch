@@ -416,12 +416,12 @@ final class LocalTransferJournal: ObservableObject {
         defer { refresh() }
         try Task.checkCancellation()
         let store = self.store
-        let mountKeys = Set(([record.source.url] + record.destinations.map(\.url))
-            .map { DriveAccessWorker.mountKey(for: $0) })
+        let resources = [record.source] + record.destinations
+        let mountKeys = Set(resources.map { DriveAccessWorker.mountKey(for: $0.url) })
         let mutationKey = jobKey + ".mutation." + UUID().uuidString
         let commitTask = Task { @MainActor in
             try await worker.perform(mountKeys: mountKeys, jobKey: mutationKey) {
-                try store.requeue(id: id, generateASCMHL: generateASCMHL)
+                try store.requeue(id: id, generateASCMHL: generateASCMHL, expectedResources: resources)
             }
         }
         let retryID = try await commitTask.value
@@ -533,7 +533,7 @@ final class LocalTransferJournal: ObservableObject {
         let mutationKey = jobKey + ".mutation." + UUID().uuidString
         let commitTask = Task { @MainActor in
             try await worker.perform(mountKeys: mountKeys, jobKey: mutationKey) {
-                try store.reauthorize(id: id, resourceIndex: resourceIndex, newURL: newURL)
+                try store.reauthorize(snapshot: record, resourceIndex: resourceIndex, newURL: newURL)
             }
         }
         try await commitTask.value

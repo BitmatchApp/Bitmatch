@@ -1782,10 +1782,17 @@ public final class TransferJournal: Sendable {
 
     /// A retry is a new attempt, preserving the previous attempt and its evidence.
     @discardableResult
-    public func requeue(id: UUID, generateASCMHL: Bool? = nil) throws -> UUID {
+    public func requeue(id: UUID, generateASCMHL: Bool? = nil,
+                        expectedResources: [LocalTransferResource]? = nil) throws -> UUID {
         guard let original = records.first(where: { $0.id == id }), original.canRetry,
               original.state != .queued else { throw LocalTransferJournalError.invalidState }
-        let access = try prepareToRun(id: id)
+        let resources = [original.source] + original.destinations
+        if let expectedResources, !Self.matchesResourceSnapshot(resources, expectedResources) {
+            throw LocalTransferJournalError.invalidState
+        }
+        // Check exactly the bookmarks the retry will inherit. A concurrent
+        // reconnect must not validate one set and enqueue a different one.
+        let access = try prepareToRun(record: original)
         defer { access.release() }
         var retry = LocalTransferRecord(id: UUID(), createdAt: Date(), source: original.source,
                                         destinations: original.destinations, verificationMode: original.verificationMode,
@@ -1794,7 +1801,14 @@ public final class TransferJournal: Sendable {
                                         projectID: original.projectID, projectCardID: original.projectCardID, retryOf: original.id)
         retry.outputReservation = original.outputReservation
         retry.estimatedSourceBytes = original.estimatedSourceBytes
-        try commit { [retry] + $0 }
+        try commit { records in
+            guard let current = records.first(where: { $0.id == id }),
+                  current.state == original.state, current.canRetry,
+                  Self.matchesResourceSnapshot([current.source] + current.destinations, resources) else {
+                throw LocalTransferJournalError.invalidState
+            }
+            return [retry] + records
+        }
         return retry.id
     }
 
@@ -1893,8 +1907,11 @@ public final class TransferJournal: Sendable {
         id: UUID,
         expectedResources: [LocalTransferResource]
     ) throws -> [Int] {
-        let record = try record(id: id, matching: expectedResources, requireRunnable: false)
-        return try staleResourceIndexes(record: record)
+        let snapshot = try record(id: id, matching: expectedResources, requireRunnable: false)
+        let stale = try staleResourceIndexes(record: snapshot)
+        // A slow probe must not label a replacement set of folders connected.
+        _ = try record(id: id, matching: expectedResources, requireRunnable: false)
+        return stale
     }
 
     private func staleResourceIndexes(record: LocalTransferRecord) throws -> [Int] {
@@ -1950,12 +1967,16 @@ public final class TransferJournal: Sendable {
     /// be the original volume and folder: anything else is rejected rather than
     /// silently substituted. Earlier attempts and their evidence are untouched.
     public func reauthorize(id: UUID, resourceIndex: Int, newURL: URL) throws {
-        guard var record = records.first(where: { $0.id == id }),
-              record.state == .queued || record.canRetry else {
+        guard let record = records.first(where: { $0.id == id }) else {
             throw LocalTransferJournalError.invalidState
         }
+        try reauthorize(snapshot: record, resourceIndex: resourceIndex, newURL: newURL)
+    }
+
+    /// The worker reserves the folders in this snapshot before it waits for drive access.
+    public func reauthorize(snapshot record: LocalTransferRecord, resourceIndex: Int, newURL: URL) throws {
         let resources = [record.source] + record.destinations
-        guard resources.indices.contains(resourceIndex) else {
+        guard record.state == .queued || record.canRetry, resources.indices.contains(resourceIndex) else {
             throw LocalTransferJournalError.invalidState
         }
         // URL objects cache resource values: drop the cache so the identity reads
@@ -1965,12 +1986,20 @@ public final class TransferJournal: Sendable {
         let refreshed = try LocalTransferResource(url: uncachedURL)
         try Self.validateReauthorization(original: resources[resourceIndex], recordCreatedAt: record.createdAt,
                                          refreshed: refreshed, refreshedURL: uncachedURL, name: newURL.lastPathComponent)
-        if resourceIndex == 0 {
-            record.source = refreshed
-        } else {
-            record.destinations[resourceIndex - 1] = refreshed
+        // Bookmark creation can block while Start, a queue edit or report recovery
+        // commits. Only change the requested folder on the latest matching record.
+        try update(id: record.id) { current in
+            guard current.createdAt == record.createdAt, current.state == record.state,
+                  current.state == .queued || current.canRetry,
+                  Self.matchesResourceSnapshot([current.source] + current.destinations, resources) else {
+                throw LocalTransferJournalError.invalidState
+            }
+            if resourceIndex == 0 {
+                current.source = refreshed
+            } else {
+                current.destinations[resourceIndex - 1] = refreshed
+            }
         }
-        try commit { records in records.map { $0.id == id ? record : $0 } }
     }
 
     private static func validateReauthorization(original: LocalTransferResource, recordCreatedAt: Date,

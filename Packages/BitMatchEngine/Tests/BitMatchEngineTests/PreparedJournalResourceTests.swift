@@ -201,6 +201,105 @@ final class PreparedJournalResourceTests: XCTestCase {
         XCTAssertEqual(fixture.journal.records.first?.destinations.map(\.url), [replacementDestination])
     }
 
+    func testDelayedReconnectCannotUndoStartOrSucceedAfterRemoval() throws {
+        for start in [true, false] {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            let journal = fixture.journal
+            let id = try journal.enqueue(sourceURL: fixture.source, destinationURLs: [fixture.destination],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            let snapshot = try XCTUnwrap(journal.records.first)
+            if start { try journal.markRunning(id: id) }
+            else { try journal.removeQueued(id: id) }
+
+            let file = fixture.root.appendingPathComponent("journal.json")
+            let before = try Data(contentsOf: file)
+            XCTAssertThrowsError(try journal.reauthorize(snapshot: snapshot, resourceIndex: 1,
+                                                        newURL: fixture.destination)) { error in
+                guard case .invalidState = error as? LocalTransferJournalError else {
+                    return XCTFail("Expected a stale transfer, got \(error)")
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: file), before)
+            if start {
+                XCTAssertEqual(journal.records.first?.state, .running)
+                XCTAssertNotNil(journal.records.first?.startedAt)
+            } else {
+                XCTAssertTrue(journal.records.isEmpty)
+            }
+        }
+    }
+
+    func testReconnectOfOriginalSourceRejectsChangedBackupButPreservesSettingsEdits() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let journal = fixture.journal
+        let id = try journal.enqueue(sourceURL: fixture.source, destinationURLs: [fixture.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        let original = try XCTUnwrap(journal.records.first)
+        // An edit that kept the exact bookmarks should survive the delayed reconnect.
+        try journal.replaceQueued(id: id, source: original.source, destinations: original.destinations,
+            verificationMode: .thorough, cameraSettings: .init(), reportSettings: .init(), generateASCMHL: true)
+        let edited = try XCTUnwrap(journal.records.first)
+        try journal.reauthorize(snapshot: original, resourceIndex: 0, newURL: fixture.source)
+        let refreshed = try XCTUnwrap(journal.records.first)
+        XCTAssertEqual(refreshed.verificationMode, .thorough)
+        XCTAssertTrue(refreshed.generateASCMHL)
+        XCTAssertEqual(refreshed.revision, (edited.revision ?? 0) + 1)
+
+        let other = fixture.root.appendingPathComponent("Other/Backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try journal.replaceQueued(id: id, source: refreshed.source, destinations: [LocalTransferResource(url: other)],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(), generateASCMHL: false)
+        let replacement = try XCTUnwrap(journal.records.first)
+        XCTAssertThrowsError(try journal.reauthorize(snapshot: refreshed, resourceIndex: 0, newURL: fixture.source))
+        XCTAssertEqual(try canonical(XCTUnwrap(journal.records.first)), try canonical(replacement))
+    }
+
+    func testBothBackupsMustReconnectBeforeRetryCanUseTheNewBookmarks() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let second = fixture.root.appendingPathComponent("Second/Backup", isDirectory: true)
+        let other = fixture.root.appendingPathComponent("Other/Backup", isDirectory: true)
+        for folder in [second, other] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let id = try fixture.journal.enqueue(sourceURL: fixture.source,
+            destinationURLs: [fixture.destination, second], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init())
+        var record = try XCTUnwrap(fixture.journal.records.first)
+        record.state = .interrupted
+        // The saved identities are correct, but the bookmarks now resolve elsewhere.
+        let wrong = try LocalTransferResource(url: other)
+        record.destinations = try record.destinations.map { folder in
+            let data = try JSONEncoder().encode(folder)
+            var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            saved["bookmark"] = wrong.bookmark.base64EncodedString()
+            return try JSONDecoder().decode(LocalTransferResource.self, from: JSONSerialization.data(withJSONObject: saved))
+        }
+        let file = fixture.root.appendingPathComponent("interrupted.json")
+        try JSONEncoder().encode([record]).write(to: file)
+        let journal = TransferJournal(fileURL: file)
+        XCTAssertEqual(try journal.staleResourceIndexes(id: id), [1, 2])
+        XCTAssertThrowsError(try journal.reauthorize(id: id, resourceIndex: 2, newURL: other))
+        try journal.reauthorize(id: id, resourceIndex: 1, newURL: fixture.destination)
+        let partial = try XCTUnwrap(journal.records.first)
+        XCTAssertEqual(try journal.staleResourceIndexes(id: id), [2])
+        XCTAssertThrowsError(try journal.requeue(id: id))
+
+        try journal.reauthorize(snapshot: partial, resourceIndex: 2, newURL: second)
+        let ready = try XCTUnwrap(journal.records.first)
+        let current = [ready.source] + ready.destinations
+        XCTAssertEqual(try journal.staleResourceIndexes(id: id, expectedResources: current), [])
+        XCTAssertThrowsError(try journal.requeue(id: id, expectedResources: [partial.source] + partial.destinations))
+        XCTAssertEqual(journal.records.count, 1)
+        let retry = try journal.requeue(id: id, expectedResources: current)
+        XCTAssertEqual(journal.records.map(\.id), [retry, id])
+        XCTAssertEqual(journal.records.first?.retryOf, id)
+        XCTAssertEqual(journal.records.first?.destinations.map(\.bookmark), ready.destinations.map(\.bookmark))
+        XCTAssertEqual(journal.records.last?.state, .interrupted)
+    }
+
     private func canonical(_ record: LocalTransferRecord) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

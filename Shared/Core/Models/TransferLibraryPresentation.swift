@@ -425,6 +425,31 @@ enum TransferLibraryPresentation {
         actions(state: record.state, isProjectCard: record.projectID != nil, generateASCMHL: record.generateASCMHL)
     }
 
+    static func canConfirmIdentity(_ resource: LocalTransferResource) -> Bool {
+        resource.volumeID != nil && resource.resourceID != nil
+    }
+
+    /// A saved bookmark only updates one location. Give the next step from the
+    /// fresh check of the entire transfer, including the other backups.
+    static func reconnectGuidance(for record: LocalTransferRecord, stale: [Int]?) -> String? {
+        guard let stale else { return nil }
+        if !stale.isEmpty {
+            let resources = [record.source] + record.destinations
+            if stale.contains(where: { !resources.indices.contains($0) || !canConfirmIdentity(resources[$0]) }) {
+                return "BitMatch can’t confirm the original folder for every location. Reconnect the original drives and choose Check again. If a folder still can’t be confirmed, start a new transfer."
+            }
+            let remaining = stale.count == 1 ? "One folder still needs access." : "\(stale.count) folders still need access."
+            return remaining + " Choose the original folder on each drive. Earlier attempts are kept."
+        }
+        if actions(for: record).retry {
+            return "All folders are connected. Choose Done, then choose Retry from the transfer’s menu in History."
+        }
+        if record.state == .queued {
+            return "All folders are connected. Return to the queue to continue."
+        }
+        return "All folders are connected."
+    }
+
     /// Queue is active work only. Every finished attempt belongs in History.
     static func isVisible(state: LocalTransferState, showHistory: Bool) -> Bool {
         showHistory ? state != .queued && state != .running : state == .queued || state == .running
