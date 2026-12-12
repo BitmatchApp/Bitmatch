@@ -66,10 +66,14 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 | iPhone 14 simulator, iOS 27.0, same build | 4 / 26 | 103 / 6 | 0 |
 | iPad simulator, iOS 27.0, revised app | 4 / 26 | 104 / 6 | 0 |
 | iPhone 14 simulator, iOS 27.0, revised app | 4 / 26 | 104 / 6 | 0 |
+| iPad simulator, iOS 27.0, route fallback | 4 / 26 | 105 / 6 | 0 |
+| iPhone 14 simulator, iOS 27.0, route fallback | 4 / 26 | 105 / 6 | 0 |
 
 The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. The final run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
 
 Each simulator ran 140 tests of the revised app, including the installed app’s discovery and camera declarations. The iPhone reused the iPad simulator products via `test-without-building`. Both Xcode result summaries confirmed 108 passes, 32 skipped and zero failures. The additional Mac tests injected a denied network, a temporary wait and repeated discovery failures, including revocation and cancellation. This measures the state transitions without changing either device’s system permissions.
+
+After `7695fa2b` both mobile Xcode results had 109 passes, 32 skips and zero failures. A deterministic test covers an advertised interface failing immediately or timing out, a single automatic fallback, a late callback from the discarded route and suspension. The change is confined to the controller and its tests.
 
 The initial simulator build predates the new advertisement recovery and prior-backup changes. It compiled the paired UI walkthrough. The unit test bundle checked the read-only reply, reconnection and interface changes. Six Swift Testing cases needed a ProRes decoder unavailable in the simulator. Hardware and other opt-in cases remain outside this run.
 
@@ -81,14 +85,18 @@ The controller network log showed that the second discovery advertised a wired i
 
 The repeat used the same iPad simulator and a fresh invitation. A one-run test step removed the failed walkthrough’s own temporary pairing via **Forget this Mac**. That step was removed from the source. Both Xcode result bundles confirmed one passing test each. The UI began waiting for Start at 37.97 seconds and found it by 40.05 seconds. The walkthrough reopened the saved pairing, checked History, preserved the previous card’s file, made one verified copy in a new folder, survived a station restart and confirmed one simulated ParaShoot request. This measures the controller UI under simulator conditions. It is not a cable speed measurement.
 
+The iPhone 14 simulator ran `7695fa2b` with the Mac’s first Start reply deliberately dropped. The controller kept Start disabled, recovered after a station restart, offered **Review Mac history** and cleared the warning after acknowledgment. Mac and iPhone each ran and passed one test. The Mac verified one copy in a new folder and preserved the original file. The receiver was simulated and received exactly one request. Both simulator runs finished by forgetting their test pairing.
+
 ### Reproduction
 
-Run the longer suites separately on a Mac with Xcode. The package tests use disposable disk images. The script tests use stub commands and scratch folders. Choose a Python with descriptor-relative filesystem support. Recomputing xxh64 also requires the xxhash module.
+Run the longer suites separately on a Mac with Xcode. The package tests use disposable disk images. The script tests use stub commands and scratch folders. Substitute your own disposable, unpaired simulator names and installed OS version. Choose a Python with descriptor-relative filesystem support. Recomputing xxh64 also requires the xxhash module.
 
 ```sh
 arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --jobs 1 --no-parallel --disable-xctest
 arch -arm64 swift test --package-path Packages/BitMatchEngine --build-system native --jobs 1 --no-parallel --disable-swift-testing
 ./test.sh mac-test
 IOS_SIMULATOR_DESTINATION='platform=iOS Simulator,name=BitMatch iPad,OS=27.0' ./test.sh ipad-test
+python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch iPad,OS=27.0' --parashoot
+python3 -B Scripts/test-remote-cart.py --jobs 1 --destination 'platform=iOS Simulator,name=BitMatch Night iPhone 14,OS=27.0' --parashoot --drop-start-reply
 python3 -B -m unittest discover -s Scripts -p 'test_*.py'
 ```
