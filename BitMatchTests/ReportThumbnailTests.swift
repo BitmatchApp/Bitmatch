@@ -122,9 +122,22 @@ struct ReportThumbnailTests {
         #expect(result == nil)
     }
 
+    /// A deadline can release the caller before the serial decoder has
+    /// run its deferred cleanup. Wait on that queue before changing hooks.
+    private func waitForMXFWorker() async throws {
+        let drained = Mutex(false)
+        ReportThumbnailService.mxfQueue.async { drained.withLock { $0 = true } }
+        try #require(try await settles { drained.withLock { $0 } })
+    }
+
     @Test func busyWorkerRefusesPromptlyAndNeverPublishesLate() async throws {
         let (root, row) = try mxfSeed(); defer { try? FileManager.default.removeItem(at: root) }
         let url = URL(fileURLWithPath: row.destinationPath!)
+        // Cancel-before-timer path: a request cancelled at once must not trap or wedge the worker.
+        let cancelled = Task { try await ReportThumbnailService.frame(url, timeout: 0.3, expectedSize: row.size) }
+        cancelled.cancel()
+        _ = try? await cancelled.value
+        try await waitForMXFWorker()
         let entered = Mutex(false)                  // worker → test: it is now blocked
         let gate = DispatchSemaphore(value: 0)      // test → worker: continue
         ReportThumbnailService.mxfWorkerHook = { entered.withLock { $0 = true }; gate.wait() }
@@ -132,10 +145,6 @@ struct ReportThumbnailTests {
             ReportThumbnailService.mxfWorkerHook = nil
             gate.signal()   // Never leave the shared worker wedged if an expectation fails early.
         }
-        // Cancel-before-timer path: a request cancelled at once must not trap or wedge the worker.
-        let cancelled = Task { try await ReportThumbnailService.frame(url, timeout: 0.3, expectedSize: row.size) }
-        cancelled.cancel()
-        _ = try? await cancelled.value
         let clock = ContinuousClock()
         let firstStart = clock.now
         async let blocked = ReportThumbnailService.frame(url, timeout: 0.3, expectedSize: row.size)
@@ -149,7 +158,7 @@ struct ReportThumbnailTests {
         #expect(first == nil, "the blocked request returns nil at its deadline")
         #expect(firstElapsed >= .milliseconds(250) && firstElapsed < .seconds(1.5), "returned at the deadline, not later")
         gate.signal()
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitForMXFWorker()
         ReportThumbnailService.mxfWorkerHook = nil
         let recovered = try await ReportThumbnailService.frame(url, timeout: 2, expectedSize: row.size)
         #expect(recovered != nil, "the worker is usable again after the block clears")
@@ -167,7 +176,7 @@ struct ReportThumbnailTests {
         #expect(late == nil, "the caller got nil at its deadline")
         #expect(try await settles { decoded.withLock { $0 } }, "the worker really decoded a frame (non-nil result reached finish)")
         gate.signal()   // The late result reaches finish() and is dropped: no second resume, no crash.
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitForMXFWorker()
         ReportThumbnailService.mxfWorkerCompletionHook = nil
         let next = try await ReportThumbnailService.frame(url, timeout: 2, expectedSize: row.size)
         #expect(next != nil)
