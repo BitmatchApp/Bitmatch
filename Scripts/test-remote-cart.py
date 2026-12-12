@@ -2,6 +2,7 @@
 """Run the opt-in Mac station and mobile UI walkthrough against disposable footage."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -84,13 +85,25 @@ def main():
         env = dict(os.environ, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION_FILE=str(invitation),
                    TEST_RUNNER_BITMATCH_REMOTE_UI_PARASHOOT="1" if args.parashoot else "0",
                    TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY="1" if args.drop_start_reply else "0")
-        station = subprocess.Popen(command(*host, "test-without-building", host_test), env=env)
+        results = {side: Path(directory) / (side + ".xcresult") for side in ("Mac", "Simulator")}
+        host_run = command(*host, "test-without-building", host_test)
+        mobile_run = command(*mobile, "test-without-building", mobile_test)
+        station = subprocess.Popen(host_run + ["-resultBundlePath", str(results["Mac"])], env=env)
         try:
-            run_controller(command(*mobile, "test-without-building", mobile_test), env, station)
+            run_controller(mobile_run + ["-resultBundlePath", str(results["Simulator"])], env, station)
             if station.wait(timeout=60) != 0:
                 raise RuntimeError("Mac transfer verification failed.")
         finally:
             stop(station)
+
+        # Both opt-in tests can skip without a nonzero xcodebuild exit.
+        # Check the actual results before discarding these private bundles.
+        for side, bundle in results.items():
+            summary = json.loads(subprocess.check_output([
+                "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(bundle)]))
+            if summary["result"] != "Passed" or summary["passedTests"] != 1 or summary["totalTestCount"] != 1:
+                raise RuntimeError(side + " did not execute exactly one passing test")
+        print("One walkthrough passed on each of Mac and Simulator.")
 
 
 if __name__ == "__main__":

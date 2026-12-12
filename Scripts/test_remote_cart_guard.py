@@ -1,6 +1,7 @@
 """Exercise both paired simulator phases without invoking Xcode or a device."""
 import contextlib
 import io
+import json
 from pathlib import Path
 import runpy
 import sys
@@ -11,7 +12,27 @@ from unittest.mock import Mock, patch
 cart = runpy.run_path(str(Path(__file__).with_name("test-remote-cart.py")))
 
 
+passed = json.dumps(dict(result="Passed", passedTests=1, totalTestCount=1))
+
+
 class SimulatorCartTests(unittest.TestCase):
+    def test_a_clean_exit_cannot_hide_a_skipped_or_missing_walkthrough(self):
+        for side in ("Mac", "Simulator"):
+            for summary in (dict(result="Passed", passedTests=0, totalTestCount=1),
+                            dict(result="Passed", passedTests=0, totalTestCount=0),
+                            dict(result="Failed", passedTests=1, totalTestCount=2)):
+                with self.subTest(side=side, summary=summary):
+                    process = Mock(returncode=0)
+                    process.poll.return_value = process.wait.return_value = 0
+                    replies = [json.dumps(summary), passed]
+                    if side == "Simulator":
+                        replies.reverse()
+                    with patch.object(sys, "argv", ["cart", "--destination", "platform=iOS Simulator,name=Cart"]), \
+                            patch("subprocess.run"), patch("subprocess.Popen", return_value=process), \
+                            patch("subprocess.check_output", side_effect=replies):
+                        with self.assertRaisesRegex(RuntimeError, side):
+                            cart["main"]()
+
     def test_device_and_ambiguous_destinations_stop_before_build(self):
         for destination in ("platform=iOS,id=phone", "id=phone", "platform=macOS",
                             "platform=iOS Simulator", "platform=iOS Simulator,id=",
@@ -40,8 +61,15 @@ class SimulatorCartTests(unittest.TestCase):
                 process.poll.return_value = 0
                 process.wait.return_value = 0
                 with patch.object(sys, "argv", ["cart", "--destination", destination, "--jobs", "1"]), \
-                        patch("subprocess.run") as build, patch("subprocess.Popen", return_value=process) as launch:
+                        patch("subprocess.run") as build, patch("subprocess.Popen", return_value=process) as launch, \
+                        patch("subprocess.check_output", return_value=passed) as check, \
+                        contextlib.redirect_stdout(io.StringIO()):
                     cart["main"]()
+                self.assertEqual(check.call_count, 2)
+                for call, result in zip(launch.call_args_list, check.call_args_list):
+                    command = call.args[0]
+                    self.assertEqual(command[command.index("-resultBundlePath") + 1], result.args[0][-1])
+                self.assertNotEqual(check.call_args_list[0].args[0][-1], check.call_args_list[1].args[0][-1])
                 for phase in (build, launch):
                     self.assertEqual(phase.call_count, 2)
                     host, mobile = (call.args[0] for call in phase.call_args_list)
