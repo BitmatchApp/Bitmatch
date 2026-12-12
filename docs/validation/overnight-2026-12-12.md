@@ -4,7 +4,7 @@ December 11–12, 2026 Eastern · Local checks on the ParaShoot branch starting 
 
 ## Handoff
 
-**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,026 passes, 207 skips and zero failures. The app runs cover `2f37a35a`. The engine is unchanged since `22226a65`. The unsigned Mac, iOS device and iOS simulator Release builds also passed on this app revision. No distribution build was uploaded.
+**0.2.19 (32) · Development only.** The most recent full engine, Mac, iPad simulator and iPhone simulator runs below total 3,037 passes, 207 skips and zero failures. The app runs cover `f91b4e93`. The engine is unchanged since `22226a65`. The unsigned Mac, iOS device and iOS simulator Release builds passed on `2f37a35a`, before the timing changes. No distribution build was uploaded.
 
 The [combined cart run](remote-parashoot-cart.md) is still open. The highest priorities are a cable-only reply with Developer Mode off, unplug and reconnect, and a verified two-drive transfer with a real receiver and two disposable cards sharing a name. Also repeat the [intermittent exFAT refusal](#engine-and-offline-release-checks) on scratch media. Keep production cards disconnected and cancel all erase prompts.
 
@@ -56,6 +56,16 @@ The first iPhone 14 simulator test dropped the reply to Start. The Mac verified 
 Remote now puts **Last finished transfer** beside the connection and History controls while the Mac is idle. A live operation takes priority. A handoff notice starts on its own line. On a fresh iPhone 14 simulator the same stalled-receiver and lost-reply test passed on both sides. The phone found the verification and “Nothing sent” messages before scrolling. Start stayed disabled until the operator reviewed History and acknowledged the lost reply. The Mac confirmed one verified transfer, unchanged earlier bytes, a timeout notice and zero requests.
 
 The iPad Pro simulator ran the changed-plan case with a responsive simulated receiver. After the new Start, the controller reconnected and showed verification plus “Request sent to ParaShoot” without scrolling. The Mac confirmed one request. Both sides passed one test. All three temporary simulators from these checks were removed. No physical device or installed ParaShoot app was involved.
+
+### Interrupted transfers and background time
+
+A Swift probe decoded the largest finite Double from JSON. The old integer conversions for a saved phase duration, a background estimate and a progress sample all exceeded their destination ranges. I checked representability without deliberately crashing the app. The initial regression run also failed seven expectations for negative durations, long hour labels, short warnings and the blanket statement that iOS pauses a copy.
+
+The new tests replay a saved interrupted transfer with a reversed clock and an unrepresentable copy time. History keeps the interrupted verdict, withholds Eject and shows the valid verification time. It never rewrites the saved timing fields. A real zero remains distinct from unavailable data. The progress model also drops impossible byte updates and withholds unrepresentable estimates.
+
+[Apple documents when the short background estimate is valid](https://developer.apple.com/documentation/uikit/uiapplication/backgroundtimeremaining). BitMatch now checks the app state, the active foreground request and continued processing before reading it. Ending a transfer clears the estimate. A short warning says “Less than a minute” instead of rounding up, and a late permission check cannot post a warning for an earlier monitor. The large values are injected fixtures. No physical iOS timeout or termination was induced.
+
+At `f91b4e93` the 87 focused Mac cases passed. The full Mac result showed 1,827 passes and 43 skips. On the same simulator build, iPhone 14 and iPad Pro each passed 112 with 32 skips. All three Xcode summaries showed zero failures. The iOS tests include a foreground request, injected background states and invalid progress samples. The request test permits a simulator scheduler refusal. An actual grant and expiry still need an on-device run.
 
 ## Remote on a distribution build
 
@@ -110,6 +120,9 @@ The engine checks use the native arm64 Swift build system, one job and separate 
 | Mac, arm64, ParaShoot deadline and Remote result | 370 / 40 | 1,452 / 3 | 0 |
 | iPad Pro 11-inch simulator, iOS 27.0, Remote result | 4 / 26 | 105 / 6 | 0 |
 | iPhone 14 simulator, iOS 27.0, Remote result | 4 / 26 | 105 / 6 | 0 |
+| Mac, arm64, timing and background checks | 370 / 40 | 1,457 / 3 | 0 |
+| iPhone 14 simulator, iOS 27.0, timing and background checks | 4 / 26 | 108 / 6 | 0 |
+| iPad Pro 11-inch simulator, iOS 27.0, timing and background checks | 4 / 26 | 108 / 6 | 0 |
 
 The revised app matches `fa1f589a`. The Mac Xcode result had 1,812 passes, 43 skips and zero failures. That run includes the Quick PDF, live counts, transfer history, restored queue, duplicate output, menu bar and Remote connection checks.
 
