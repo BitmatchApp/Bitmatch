@@ -25,6 +25,7 @@ final class RemoteCommandExecutor {
     private let admission: RemoteAdmissionStore
     private let safeToErase: @MainActor (UUID, MediaIncarnation) -> Bool
     private let refreshRevisions: @MainActor () -> Void
+    private var starting = false
 
     init(surface: any RemoteSurface, host: RemoteHostState, admission: RemoteAdmissionStore,
          safeToErase: @escaping @MainActor (UUID, MediaIncarnation) -> Bool,
@@ -85,6 +86,17 @@ final class RemoteCommandExecutor {
 
     private func run(_ body: RemoteCommandBody, request: RequestID) async -> RemoteCommandOutcome {
         guard surface.currentMode == .copyAndVerify else { return refused("Choose Copy & Verify on the Mac.") }
+        // One executor serves every paired controller. Admission has already
+        // answered retries of the same request. A different request cannot
+        // take credit for a queue another operator started during an await.
+        if body.startsTransfer {
+            guard !starting, !surface.queueIsRunning, !surface.isOperationInProgress,
+                  surface.projectStation?.isPreparingTransferStart != true else {
+                return refused("A transfer is already starting or running.")
+            }
+            starting = true
+        }
+        defer { if body.startsTransfer { starting = false } }
         switch body {
         case .project(let action, let revision):
             guard revision == revisions.selection else { return stale() }

@@ -183,6 +183,34 @@ struct RemoteCommandExecutorTests {
         #expect(await h.executor.execute(start) == outcome)
     }
 
+    @Test func anotherControllerCannotStartTheSameSelectionWhileTheFirstIsPreparing() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let start = command(.start(selectionRevision: 3))
+        let competing = command(.start(selectionRevision: 3))
+        var gate: CheckedContinuation<Void, Never>?
+        h.surface.startHook = {
+            if gate == nil { await withCheckedContinuation { gate = $0 } }
+        }
+        let first = Task { await h.executor.execute(start) }
+        try #require(await waitUntil { gate != nil })
+        let outcome = await h.executor.execute(competing)
+        gate?.resume()
+        #expect(await first.value == done(start, h.host))
+        guard case .rejected = outcome else { Issue.record("A second controller started the same selection"); return }
+        #expect(await h.executor.execute(competing) == outcome)
+        #expect(h.surface.calls == [.start])
+    }
+
+    @Test func anAlreadyRunningQueueCannotConfirmANewStart() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.surface.queueIsRunning = true
+        let result = await h.executor.execute(command(.startQueue(queueRevision: 2)))
+        guard case .rejected = result else { Issue.record("Already running was reported as a new start"); return }
+        #expect(h.surface.calls.isEmpty)
+    }
+
     @Test func aDuplicateInFlightStartReportsPendingAndRunsOnce() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }
