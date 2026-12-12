@@ -293,7 +293,18 @@ final class RemountRetryMatrixTests: XCTestCase {
         XCTAssertNotNil(journal.records[0].source.fileID, "the upgrade path")
         XCTAssertNotNil(journal.records[0].destinations[0].fileID)
         try f.remountAll()
-        let access = try journal.prepareToRun(id: id)
+        let access: LocalTransferAccess
+        do {
+            access = try journal.prepareToRun(id: id)
+        } catch {
+            // Preserve the original refusal. Only then inspect the two
+            // disposable images without retrying or replacing either token.
+            let record = journal.records[0]
+            let source = f.identityDiagnostic(record.source, expected: f.sourceFolder)
+            let backup = f.identityDiagnostic(record.destinations[0], expected: f.destinationFolder)
+            XCTFail("Legacy remount refused (\(error)). Source [\(source)]. Backup [\(backup)].")
+            return
+        }
         defer { access.release() }
         XCTAssertNoThrow(try journal.markRunning(id: id, sourceURL: access.sourceURL, destinationURLs: access.destinationURLs))
     }
@@ -355,6 +366,25 @@ final class Fixture {
     }
 
     var journalURL: URL { scratch.appendingPathComponent("journal.json") }
+
+    /// Comparison flags only. Keep paths, identifiers and bookmark bytes
+    /// out of diagnostics. This is a second observation after a failure.
+    func identityDiagnostic(_ stored: LocalTransferResource, expected: URL) -> String {
+        var stale = false
+        let resolved = try? URL(resolvingBookmarkData: stored.bookmark, options: [.withSecurityScope, .withoutUI],
+                                relativeTo: nil, bookmarkDataIsStale: &stale)
+        let samePath = resolved.map { PathContainment.isSamePath($0.path, expected.path) } ?? false
+        var flags = ["resolved=\(resolved != nil)", "stale=\(stale)", "expectedPath=\(samePath)"]
+        if let fresh = try? LocalTransferResource(url: expected) {
+            flags += ["sameVolume=\(fresh.volumeID == stored.volumeID)",
+                      "sameFileID=\(fresh.fileID == stored.fileID)",
+                      "sameCreationDate=\(fresh.creationDate == stored.creationDate)",
+                      "readable=\(FileManager.default.isReadableFile(atPath: expected.path))"]
+        } else {
+            flags.append("freshIdentityUnavailable")
+        }
+        return flags.joined(separator: ", ")
+    }
 
     /// Precondition for every remount test: both device-bearing identifiers
     /// changed and both device-free identifiers did not.
