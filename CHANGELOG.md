@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- BitMatch keeps a card mounted while another queued or running transfer needs that volume as a source or backup. Remote withholds the live card verdict during that time and rechecks it when you tap Eject.
+
 - Mac users can choose Send to ParaShoot after whole-card verification. The handoff is off by default. ParaShoot handles confirmation on the Mac. Remote shows the result of the handoff request.
 
 - Saving a queue edit now waits for refreshed folder checks. If you switch folders during Save, the selection still requires review.

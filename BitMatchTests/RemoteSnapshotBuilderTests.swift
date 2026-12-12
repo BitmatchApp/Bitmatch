@@ -258,6 +258,63 @@ import BitMatchEngine
         #expect(builder.snapshot(now: now).safetyClaim == nil)
     }
 
+    @Test func usingTheCardAsABackupOutsideTheSessionWithdrawsTheLiveClaim() throws {
+        let (directory, journal) = try journal { folder in
+            var verified = try savedRecord(from: folder, volumeID: media.volumeIdentity, endedAt: now)
+            verified.plannedFileCounts = [1]
+            verified.results = [ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText, size: 4,
+                checksum: "abc", destination: folder.lastPathComponent,
+                destinationPath: folder.appendingPathComponent("clip.mov").path)]
+            return [verified]
+        }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = directory.appendingPathComponent("A001", isDirectory: true)
+        let (surface, _, builder) = arranged(journal: journal, cardURL: folder)
+        surface.queueSessionRecordIDs = Set(journal.records.map(\.id))
+        let original = builder.snapshot(now: now)
+        try #require(original.safetyClaim?.isSafeToErase == true)
+        let other = directory.appendingPathComponent("Other", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        // A different path on a different recorded volume must leave the
+        // current card alone, even if the other job is pending.
+        let separate = directory.appendingPathComponent("Other backup", isDirectory: true)
+        try FileManager.default.createDirectory(at: separate, withIntermediateDirectories: true)
+        let independent = try journal.enqueue(sourceURL: other, destinationURLs: [separate],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        #expect(builder.snapshot(now: now).safetyClaim == original.safetyClaim)
+        try journal.removeQueued(id: independent)
+        let job = try journal.enqueue(sourceURL: other, destinationURLs: [folder], verificationMode: .standard,
+                                      cameraSettings: .init(), reportSettings: .init())
+        #expect(builder.snapshot(now: now).safetyClaim == nil)
+        #expect(builder.patch(from: original, now: now)?.snapshotPatch.safetyClaim == .set(nil))
+        try journal.removeQueued(id: job)
+        #expect(builder.snapshot(now: now).safetyClaim?.recordID == original.safetyClaim?.recordID)
+    }
+
+    @Test(arguments: ["A001", "A001-02", "A001 1"])
+    func queuedBackupUsesAnExactMountComponentWhenIDsDiffer(_ name: String) throws {
+        // Model saved URLs only. No probe of any connected volume.
+        let (directory, journal) = try journal { folder in
+            var completed = try savedRecord(from: folder, volumeID: media.volumeIdentity, endedAt: now)
+            completed.runSourceURL = cardURL
+            let other = folder.deletingLastPathComponent().appendingPathComponent("Other", isDirectory: true)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            var waiting = try savedRecord(from: other, volumeID: "other-volume", endedAt: now)
+            waiting.state = .queued
+            waiting.endedAt = nil
+            var backup = try #require(JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(waiting.destinations[0])) as? [String: Any])
+            backup["url"] = URL(fileURLWithPath: "/Volumes/\(name)/Copies", isDirectory: true).absoluteString
+            backup["volumeID"] = nil
+            waiting.destinations = [try JSONDecoder().decode(LocalTransferResource.self,
+                from: JSONSerialization.data(withJSONObject: backup))]
+            return [waiting, completed]
+        }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let verified = try #require(journal.records.first { $0.state == .completed })
+        #expect(journal.busySourceIDs.contains(verified.id) == (name == "A001"))
+    }
+
     @Test func aClaimRequiresAQueueSessionRecord() throws {
         let (directory, journal) = try journal { folder in
             [try savedRecord(from: folder, volumeID: media.volumeIdentity, endedAt: now)]

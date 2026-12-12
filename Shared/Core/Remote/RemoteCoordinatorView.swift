@@ -344,6 +344,15 @@ final class RemoteCoordinatorView: ObservableObject {
         guard let media = snapshot.cards.first(where: { $0.id == cardID })?.media else {
             return .rejected(.unsupported(wording: Self.unknownCardWording))
         }
+        // The button may have been drawn before a queue update, a remount
+        // or the last heartbeat expiring. Never retarget a delayed tap.
+        guard connection == .live else { return notConnected() }
+        guard let claim = currentSafetyClaim(at: Date()), claim.isSafeToErase else {
+            return .rejected(.notSafeToErase(wording: "Wait for the Mac to confirm the card is safe to eject."))
+        }
+        guard snapshot.selectedCardID == cardID, claim.recordID == recordID, claim.media == media else {
+            return .rejected(.mediaChanged)
+        }
         return await send { _ in .eject(cardID: cardID, media: media, recordID: recordID) }
     }
 

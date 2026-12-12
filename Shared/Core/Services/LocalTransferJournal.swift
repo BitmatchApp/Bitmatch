@@ -21,7 +21,40 @@ struct PersistedQueueSession: Codable, Equatable, Sendable {
 /// republished after it, whether it succeeded or threw.
 @MainActor
 final class LocalTransferJournal: ObservableObject {
-    @Published private(set) var records: [LocalTransferRecord] = []
+    @Published private(set) var records: [LocalTransferRecord] = [] {
+        didSet { busySourceIDs = Self.sourcesOnBusyVolumes(in: records) }
+    }
+
+    /// Eject and ParaShoot affect an entire mount. A verified row may share
+    /// it with a waiting source or backup, even outside the visible session.
+    /// Derive this once per journal snapshot, without touching the drives.
+    private(set) var busySourceIDs: Set<UUID> = []
+
+    private static func sourcesOnBusyVolumes(in records: [LocalTransferRecord]) -> Set<UUID> {
+        var volumes = Set<String>()
+        var mounts = Set<String>()
+        func reserve(_ resource: LocalTransferResource) {
+            if let id = resource.volumeID { volumes.insert(id) }
+            mounts.insert(DriveAccessWorker.mountKey(for: resource.url))
+        }
+        for job in records where job.state.showsInQueue {
+            reserve(job.source)
+            job.destinations.forEach(reserve)
+            if let url = job.runSourceURL { mounts.insert(DriveAccessWorker.mountKey(for: url)) }
+            for url in job.runDestinationURLs ?? [] { mounts.insert(DriveAccessWorker.mountKey(for: url)) }
+        }
+        guard !mounts.isEmpty else { return [] }
+        return Set(records.compactMap { record -> UUID? in
+            if record.state.showsInQueue { return record.id }
+            if let id = record.source.volumeID, volumes.contains(id) { return record.id }
+            // A path match can veto an action, never authorize one. Include
+            // both the saved selection and the mount used by the actual run.
+            if mounts.contains(DriveAccessWorker.mountKey(for: record.source.url)) { return record.id }
+            if let url = record.runSourceURL, mounts.contains(DriveAccessWorker.mountKey(for: url)) { return record.id }
+            return nil
+        })
+    }
+
     @Published private(set) var persistenceError: String?
     private struct ReportHandlingKey: Equatable {
         let pending: [String]

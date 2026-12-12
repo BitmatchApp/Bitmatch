@@ -95,11 +95,7 @@ struct ParaShootHandoff {
                   let current = records.first(where: { $0.id == id }),
                   current.revision == record.revision,
                   TransferLibraryPresentation.safetyState(for: current, in: records) == .safeToErase else { return false }
-            return !records.contains { other in
-                other.state.showsInQueue && ([other.source] + other.destinations).contains {
-                    $0.volumeID == volumeID || $0.url.path == root.path || $0.url.path.hasPrefix(root.path + "/")
-                }
-            }
+            return !coordinator.transferJournal.busySourceIDs.contains(id)
         }
 
         guard stillEligible() else { return Failure.changed.message }

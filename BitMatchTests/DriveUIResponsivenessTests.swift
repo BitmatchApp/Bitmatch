@@ -103,6 +103,71 @@ struct DriveUIResponsivenessTests {
         #expect(probeCount.count == 0)
     }
 
+    @Test(arguments: [false, true])
+    func anotherJobUsingTheCardBlocksEjectUntilRemoved(asBackup: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: journal, defaults: folders.defaults, sourceEjectability: { _ in true }
+        )
+        let id = try finishedRecord(coordinator: coordinator, journal: journal, folders: folders)
+        try #require(await waitUntil { coordinator.queuePresentation.ejectableCardIDs.contains(id) })
+        let other = try journal.enqueue(sourceURL: asBackup ? folders.secondary : folders.source,
+            destinationURLs: [asBackup ? folders.source : folders.secondary],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        let calls = LockedProbeCount()
+        #expect(!coordinator.queuePresentation.ejectableCardIDs.contains(id))
+        #expect(coordinator.queuePresentation.rows.first { $0.id == id }?.action != .eject)
+        #expect(!coordinator.outcomeSourceIsEjectable)
+        let failure = await coordinator.ejectQueueSource(id) { _ in calls.increment(); return nil }
+        #expect(failure != nil)
+        #expect(calls.count == 0)
+        #expect(!coordinator.ejectedQueueSourceIDs.contains(id))
+
+        try journal.removeQueued(id: other)
+        try #require(await waitUntil { coordinator.queuePresentation.ejectableCardIDs.contains(id) })
+        let success = await coordinator.ejectQueueSource(id) { _ in calls.increment(); return nil }
+        #expect(success == nil)
+        #expect(calls.count == 1)
+    }
+
+    @Test func recheckQueueAfterWaitingForTheEjectBookmark() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let worker = DriveAccessWorker(maxConcurrent: 1, maxQueued: 8)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: journal, defaults: folders.defaults, sourceEjectability: { _ in true },
+            driveAccessWorker: worker
+        )
+        let id = try finishedRecord(coordinator: coordinator, journal: journal, folders: folders)
+        try #require(await waitUntil { coordinator.queuePresentation.ejectableCardIDs.contains(id) })
+        let gate = HeldDriveProbe()
+        defer { gate.release() }
+        let blocker = Task {
+            try await worker.perform(mountKey: "/test/held", jobKey: "test.eject.blocker") {
+                gate.wait()
+                return true
+            }
+        }
+        try #require(await waitUntil { gate.didEnter })
+        let calls = LockedProbeCount()
+        let pending = Task { await coordinator.ejectQueueSource(id) { _ in calls.increment(); return nil } }
+        try #require(await waitUntil { coordinator.ejectingQueueSourceIDs.contains(id) && worker.queuedCount > 0 })
+        let other = try journal.enqueue(sourceURL: folders.source, destinationURLs: [folders.secondary],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: other)
+        gate.release()
+        _ = try await blocker.value
+        #expect(await pending.value != nil)
+        #expect(calls.count == 0)
+        #expect(!coordinator.ejectingQueueSourceIDs.contains(id))
+        #expect(!coordinator.ejectedQueueSourceIDs.contains(id))
+    }
+
     @Test func staleCachedIdentityCannotAuthorizeFinalEject() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }

@@ -8,6 +8,8 @@ On iPhone and iPad, keep BitMatch open while it works. iOS can interrupt a trans
 
 Notifications say when a card is safe to erase, when something needs you, and when the queue is done. Change them in Settings.
 
+A verified transfer stays in History. If a waiting or running transfer still needs the same volume as a source or backup, the Mac holds off on ejection and ParaShoot. Remote hides the live card verdict and Eject button until the volume is free. Check the latest result before removing the card.
+
 On Mac, the menu bar shows a running transfer's stage and destination status. Close the main window if you need it out of the way; the transfer keeps going. **Open BitMatch** in the menu brings that same window back. Quitting still asks before stopping active work. The idle menu shows the most recent transfer, but open the app to review its full result.
 
 Expand a running transfer to see how much each backup has written and read back. Its live rates measure active file I/O, so use them to spot which part of the work is taking time; they aren't a drive-health test or the final verification result.

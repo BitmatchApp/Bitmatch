@@ -204,6 +204,32 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         #expect(view.currentSafetyClaim(at: now) == restarted)
     }
 
+    @Test func ejectTapRechecksTheCurrentCardAndVerdictBeforeSending() async {
+        let sender = FakeRemoteCommandSender()
+        let view = RemoteCoordinatorView(sender: sender)
+        sender.replyThrough = view
+        let original = claim(revision: 20)
+
+        // Simulate a tap already queued while the old button was visible.
+        // The next connection timer has not run yet.
+        view.receive(.snapshot(snapshot(claim: original)), at: Date().addingTimeInterval(-20))
+        #expect(view.connection == .live)
+        _ = await view.ejectQueueSource(original.recordID, cardID: "card-1")
+        view.receive(.snapshot(snapshot(state: 21)), at: Date())
+        _ = await view.ejectQueueSource(original.recordID, cardID: "card-1")
+        let unsafe = RemoteSafetyClaim(recordID: original.recordID, media: media, isSafeToErase: false,
+                                       wording: "Keep the card", revision: 22)
+        view.receive(.snapshot(snapshot(state: 22, claim: unsafe)), at: Date())
+        _ = await view.ejectQueueSource(original.recordID, cardID: "card-1")
+        let latest = claim(revision: 23)
+        view.receive(.snapshot(snapshot(state: 23, claim: latest)), at: Date())
+        _ = await view.ejectQueueSource(original.recordID, cardID: "card-1")
+        #expect(sender.bodies.isEmpty)
+
+        _ = await view.ejectQueueSource(latest.recordID, cardID: "card-1")
+        #expect(sender.bodies == [.eject(cardID: "card-1", media: media, recordID: latest.recordID)])
+    }
+
     @Test func aStartTapBecomesAStartCommandAtTheInstalledSelectionRevision() async {
         let sender = FakeRemoteCommandSender()
         let reply = RemoteCommandOutcome.rejected(.staleRevision(

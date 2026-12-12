@@ -200,8 +200,8 @@ struct RemoteSnapshotBuilder {
     /// card can mount at the same path), created at or after this mount was
     /// registered (volume identity survives eject and re-insert, so an older
     /// record says nothing about what is on the card now). While any attempt
-    /// for the card is queued or running in the session, the Mac has no
-    /// settled verdict for it. A folder-only offload cannot clear the whole card.
+    /// uses this volume as source or backup, even outside the displayed
+    /// session, withhold the live claim. A subfolder cannot clear a card.
     private func safetyClaim(cardID: String?, revision: Int) -> RemoteSafetyClaim? {
         guard let cardID, let media = host.media(forCard: cardID),
               let registeredAt = host.registeredAt(card: cardID) else { return nil }
@@ -209,9 +209,9 @@ struct RemoteSnapshotBuilder {
         let attempts = records.filter {
             surface.queueSessionRecordIDs.contains($0.id) && $0.source.volumeID == media.volumeIdentity
         }
-        guard !attempts.contains(where: { $0.state == .queued || $0.state == .running }) else { return nil }
         let current = attempts.filter { $0.endedAt != nil && $0.createdAt >= registeredAt }
         guard let record = current.max(by: { $0.endedAt! < $1.endedAt! }),
+              !surface.transferJournal.busySourceIDs.contains(record.id),
               let cardRoot = host.url(forCard: cardID),
               Self.same(record.source.url, cardRoot), surface.sourceURL.map({ Self.same($0, cardRoot) }) == true else { return nil }
         let verdict = TransferLibraryPresentation.safetyState(for: record, in: records)

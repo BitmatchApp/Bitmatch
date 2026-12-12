@@ -658,7 +658,7 @@ class SharedAppCoordinator: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             let ids = self.queueSessionRecordIDs.union([self.activeJournalRecordID].compactMap { $0 })
             let eligible = self.transferJournal.queuePresentation(
-                sessionIDs: ids, progress: nil, mountedSourceIDs: ids,
+                sessionIDs: ids, progress: nil, mountedSourceIDs: ids.subtracting(self.transferJournal.busySourceIDs),
                 ejectedSourceIDs: self.ejectedQueueSourceIDs
             ).ejectableCardIDs
             let eligibleIDs = Set(eligible)
@@ -2143,7 +2143,7 @@ class SharedAppCoordinator: ObservableObject {
             sessionIDs: queueSessionRecordIDs,
             sessionRecordIDsInOrder: queueSessionRecordOrder,
             progress: progress,
-            mountedSourceIDs: sourceAvailability.availableIDs,
+            mountedSourceIDs: sourceAvailability.availableIDs.subtracting(transferJournal.busySourceIDs),
             ejectedSourceIDs: ejectedQueueSourceIDs,
             ejectingSourceIDs: ejectingQueueSourceIDs,
             removedSourceIDs: removedQueueSourceIDs,
@@ -3318,6 +3318,8 @@ class SharedAppCoordinator: ObservableObject {
               TransferLibraryPresentation.safetyState(for: record, in: transferJournal.records) == .safeToErase else {
             return "Only a verified card that is safe to erase can be ejected."
         }
+        let busyMessage = "Another transfer needs this volume. Wait for it to finish before ejecting."
+        guard !transferJournal.busySourceIDs.contains(id) else { return busyMessage }
         // Claim the card before the first await so a second call arriving
         // during prepare is refused; every exit path clears the flag.
         ejectingQueueSourceIDs.insert(id)
@@ -3338,6 +3340,8 @@ class SharedAppCoordinator: ObservableObject {
             return error.localizedDescription
         }
         defer { access.release() }
+        // Bookmark resolution may have waited behind another drive job.
+        guard !transferJournal.busySourceIDs.contains(id) else { return busyMessage }
         let ejectError = await ejector(access.sourceURL)
         if let error = ejectError {
             removedQueueSourceIDs.remove(id)
@@ -3378,6 +3382,7 @@ class SharedAppCoordinator: ObservableObject {
     var outcomeSourceIsEjectable: Bool {
         guard let id = outcomeRecord?.id else { return false }
         return sourceAvailability.availableIDs.contains(id) && !ejectedQueueSourceIDs.contains(id)
+            && !transferJournal.busySourceIDs.contains(id)
     }
     #endif
 

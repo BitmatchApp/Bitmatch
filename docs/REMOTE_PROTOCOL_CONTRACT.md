@@ -16,6 +16,8 @@ After authentication, send a bounded snapshot with host identity, session identi
 
 Updates carry the host/session identity and revision. Coalesce progress updates and bound queues; preserve terminal transitions and require a fresh snapshot when a gap, overflow, reconnect, host restart, or incompatible protocol version prevents reconciliation. Duplicate or out-of-order messages never roll state backward. A stale connection, old 100% progress, a timeout, or a client backgrounded by iOS cannot imply completion. Present connection freshness separately from the authoritative transfer phase, operator-needed reason, and recorded verdict.
 
+The Mac withdraws the current card claim while any queued or running transfer uses that volume, including a backup destination outside the displayed session. A volume ID or mount path can block an action. A matching path alone can never establish identity. At tap time the controller requires a fresh safe claim for that record and mount. The Mac checks again after resolving the saved source bookmark.
+
 Host sleep, quit, disconnection, network changes, and client suspension mark information stale without changing Mac work. Networks that block Bonjour or peer traffic need a clear connection error; direct USB networking is not promised without public-API evidence.
 
 After TLS connects, a paired client allows ten seconds for the first usable snapshot. The client checks freshness while Remote is active, including when a sheet covers the controls. More than ten seconds without current state or a matching heartbeat, or a clock moving behind the last update, ends the link. A progress sample or an old patch cannot restore a verdict. The mobile client retries after three seconds and requires a fresh snapshot.
