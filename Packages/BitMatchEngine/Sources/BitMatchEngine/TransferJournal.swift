@@ -546,6 +546,14 @@ public final class TransferJournal: Sendable {
                 let decoder = JSONDecoder()
                 decoder.userInfo[JournalDecodingMigrations.userInfoKey] = migrations
                 var recovered = try decoder.decode([LocalTransferRecord].self, from: Data(contentsOf: fileURL))
+                // A marker, report proof or queue command identifies exactly one
+                // attempt. Reject ambiguity before migration or any filesystem
+                // recovery, and before clients index these records by UUID.
+                var ids = Set<UUID>()
+                for record in recovered where !ids.insert(record.id).inserted {
+                    throw LocalTransferJournalError.unreadableJournal(
+                        "Duplicate transfer IDs. The history and reports were left unchanged.")
+                }
                 // A retry files under the name its first attempt recorded,
                 // whatever has happened to the name cache since.
                 for record in recovered {
@@ -1105,6 +1113,13 @@ public final class TransferJournal: Sendable {
                                 beforeStagingAccess: (URL) throws -> Void = { _ in },
                                 reportAccess: (LocalTransferResource, URL) throws -> LocalTransferReadAccess = { try $0.beginReportAccess(at: $1) },
                                 didWithdraw: (String, String) -> Void = { _, _ in }) -> [String: ReportWithdrawalOutcome] {
+        // A damaged history may repeat paths, including canonically
+        // equivalent spellings. Never move a file on ambiguous evidence.
+        let recordedPaths = record.pendingReportPaths ?? paths
+        guard Set(paths).count == paths.count, Set(recordedPaths).count == recordedPaths.count else {
+            return Dictionary(paths.map { ($0, ReportWithdrawalOutcome.pending("Duplicate report paths in history")) },
+                              uniquingKeysWith: { first, _ in first })
+        }
         let stagingPaths = paths.filter { isStagingName(URL(fileURLWithPath: $0).lastPathComponent, recordID: record.id) }
         if !stagingPaths.isEmpty {
             let rest = paths.filter { !stagingPaths.contains($0) }
@@ -1181,7 +1196,6 @@ public final class TransferJournal: Sendable {
             }
             return outcomes
         }
-        let recordedPaths = record.pendingReportPaths ?? paths
         let stagingJSONs: [String] = (record.reportStagingPaths ?? []).flatMap { path -> [String] in
             let directory = URL(fileURLWithPath: path)
             let roots = record.runDestinationURLs ?? record.destinations.map(\.url)
@@ -1198,23 +1212,31 @@ public final class TransferJournal: Sendable {
             let name = url.deletingLastPathComponent().lastPathComponent
             return name.hasPrefix(".BitMatch-report-staging-") || isStagingName(name, recordID: record.id)
         }
-        let publicJSONs = allPaths.filter {
-            let url = URL(fileURLWithPath: $0)
+        func isPublicJSON(_ path: String) -> Bool {
+            let url = URL(fileURLWithPath: path)
             return url.pathExtension == "json" && !isStaging(url)
         }
+        let publicJSONs = allPaths.filter(isPublicJSON)
         if publicJSONs.count > 1 {
             var outcomes = Dictionary(uniqueKeysWithValues: paths.map { ($0, ReportWithdrawalOutcome.pending("No matching report ownership JSON")) })
             for jsonPath in publicJSONs {
                 let json = URL(fileURLWithPath: jsonPath)
                 let parent = json.deletingLastPathComponent().standardizedFileURL
-                let stem = json.deletingPathExtension().lastPathComponent + "."
+                // Match the complete stem. Day.json cannot authorize Day.2.pdf
+                // or backup-Day.pdf. A prefix match could also pass the same
+                // two JSONs back into this branch indefinitely.
+                let stem = json.deletingPathExtension().lastPathComponent
                 let members = allPaths.filter { path in
                     let url = URL(fileURLWithPath: path)
                     let folder = url.deletingLastPathComponent().standardizedFileURL
                     let inStaging = (folder.lastPathComponent.hasPrefix(".BitMatch-report-staging-") || isStagingName(folder.lastPathComponent, recordID: record.id)) && folder.deletingLastPathComponent() == parent
-                    let name = url.lastPathComponent.hasPrefix("backup-") ? String(url.lastPathComponent.dropFirst(7)) : url.lastPathComponent
-                    return (folder == parent || inStaging) && name.hasPrefix(stem)
+                    let name = url.deletingPathExtension().lastPathComponent
+                    if folder == parent { return name == stem }
+                    return inStaging && (name == stem || name == "backup-" + stem)
                 }
+                // Different path spellings can still resolve to the same
+                // parent. The recursive call must have exactly one owner.
+                guard members.filter(isPublicJSON).count == 1 else { continue }
                 let selected = paths.filter { members.contains($0) }
                 guard !selected.isEmpty else { continue }
                 var snapshot = record

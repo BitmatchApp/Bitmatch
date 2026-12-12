@@ -610,6 +610,61 @@ final class JournalStartupPersistenceTests: XCTestCase {
         XCTAssertEqual(outcomes[json.path], .withdrawn)
         XCTAssertEqual(outcomes[missing.path], .absentOnVerifiedBackup)
     }
+    /// A public report can start with "backup-". That prefix has special
+    /// meaning only inside an owned staging directory.
+    func testPublicBackupPrefixDoesNotTransferOwnershipAcrossReportGroups() throws {
+        try checkIndependentReportGroups(ownedName: "Day", foreignName: "backup-Day")
+    }
+
+    func testDottedReportNamesDoNotRecurseOrBorrowAnotherReportsProof() throws {
+        try checkIndependentReportGroups(ownedName: "Day", foreignName: "Day.2")
+    }
+
+    private func checkIndependentReportGroups(ownedName: String, foreignName: String) throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        var record = try fixture.record(state: .running)
+        let backup = fixture.root.appendingPathComponent("backup")
+        let reports = backup.appendingPathComponent("Reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        record.destinations = [try LocalTransferResource(url: backup)]
+        record.runDestinationURLs = [backup]
+        let owned = ["json", "pdf"].map { reports.appendingPathComponent(ownedName + "." + $0) }
+        let foreign = ["json", "pdf"].map { reports.appendingPathComponent(foreignName + "." + $0) }
+        try JSONSerialization.data(withJSONObject: ["jobId": record.id.uuidString]).write(to: owned[0])
+        try Data("stale".utf8).write(to: owned[1])
+        let other = try JSONSerialization.data(withJSONObject: ["jobId": UUID().uuidString])
+        try other.write(to: foreign[0])
+        try Data("keep".utf8).write(to: foreign[1])
+        record.pendingReportPaths = (foreign + owned).map(\.path)
+        try fixture.write([record])
+        let journal = TransferJournal(fileURL: fixture.journal)
+        let recovered = try XCTUnwrap(journal.records.first)
+        XCTAssertEqual(recovered.state, .interrupted)
+        XCTAssertEqual(Set(recovered.pendingWithdrawalPaths ?? []), Set(foreign.map(\.path)))
+        for url in owned { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
+        XCTAssertEqual(try Data(contentsOf: foreign[0]), other)
+        XCTAssertEqual(try Data(contentsOf: foreign[1]), Data("keep".utf8))
+    }
+
+    func testDuplicateReportPathsLeaveEveryFilePending() throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        var record = try fixture.record(state: .interrupted)
+        let backup = fixture.root.appendingPathComponent("backup")
+        let reports = backup.appendingPathComponent("Reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        record.destinations = [try LocalTransferResource(url: backup)]
+        record.runDestinationURLs = [backup]
+        let json = reports.appendingPathComponent("Day.json")
+        let data = try JSONSerialization.data(withJSONObject: ["jobId": record.id.uuidString])
+        try data.write(to: json)
+        for (recorded, pending) in [([json.path, json.path], [json.path]), ([json.path], [json.path, json.path])] {
+            record.pendingReportPaths = recorded
+            let outcome = TransferJournal.withdrawReports(record: record, paths: pending)
+            guard case .pending = outcome[json.path] else { return XCTFail("An ambiguous report must stay pending") }
+            XCTAssertEqual(try Data(contentsOf: json), data)
+        }
+    }
+
     func testStartupWithdrawsFreshStemAndStagingButKeepsForeignOriginalPending() throws {
         let fixture = try Fixture(); defer { fixture.cleanup() }
         var record = try fixture.record(state: .running)
@@ -1628,6 +1683,31 @@ final class JournalStartupPersistenceTests: XCTestCase {
         XCTAssertNotNil(reopened.records.first?.endedAt)
         XCTAssertEqual(reopened.records.first?.results.map(\.id), record.results.map(\.id))
         XCTAssertEqual(try fixture.snapshot(), changed)
+    }
+
+    func testDuplicateTransferIDsBlockRecoveryBeforeAnyFileChanges() throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        var running = try fixture.record(state: .running)
+        let backup = fixture.root.appendingPathComponent("backup")
+        let reports = backup.appendingPathComponent("Reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        running.destinations = [try LocalTransferResource(url: backup)]
+        running.runDestinationURLs = [backup]
+        let json = reports.appendingPathComponent("report.json")
+        let bytes = try JSONSerialization.data(withJSONObject: ["jobId": running.id.uuidString])
+        try bytes.write(to: json)
+        running.pendingReportPaths = [json.path]
+        var duplicate = running
+        duplicate.state = .queued
+        try fixture.write([running, duplicate])
+        let before = try fixture.snapshot()
+        let journal = TransferJournal(fileURL: fixture.journal)
+        XCTAssertFalse(journal.historyAvailable)
+        XCTAssertTrue(journal.records.isEmpty)
+        XCTAssertTrue(journal.persistenceError?.localizedCaseInsensitiveContains("duplicate") == true)
+        XCTAssertThrowsError(try journal.cancel(id: running.id))
+        XCTAssertEqual(try fixture.snapshot(), before)
+        XCTAssertEqual(try Data(contentsOf: json), bytes)
     }
 
     /// Plant: swallow malformed UUID decoding as a request to generate a new ID.
