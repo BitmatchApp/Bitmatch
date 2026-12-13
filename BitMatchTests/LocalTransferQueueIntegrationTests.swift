@@ -2713,6 +2713,31 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         for clip in clips { XCTAssertEqual(try Data(contentsOf: clip), bytes) }
     }
 
+    func testPreparedRetryRechecksOriginalRevisionAndActiveAttempts() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(), generateASCMHL: false)
+        try journal.fail(id: id, summary: "Backup disconnected")
+        let revision = journal.records.first?.revision ?? 0
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared
+            )),
+            transferJournal: journal, defaults: f.defaults
+        )
+        let stale = await coordinator.retryTransferPrepared(id, reviewedRevision: revision &+ 1)
+        XCTAssertNil(stale)
+        XCTAssertTrue(coordinator.queueMessage?.contains("changed") == true)
+        let retry = try journal.requeue(id: id)
+        let duplicate = await coordinator.retryTransferPrepared(id, reviewedRevision: revision)
+        XCTAssertNil(duplicate)
+        XCTAssertTrue(coordinator.queueMessage?.contains("already") == true)
+        XCTAssertEqual(journal.records.map(\.id), [retry, id])
+        XCTAssertFalse(coordinator.queueIsRunning)
+    }
+
     func testPreparedRetryOfMissingBackupReturnsNoAttemptAndKeepsTheError() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }

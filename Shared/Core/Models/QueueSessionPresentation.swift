@@ -113,8 +113,13 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
             detail = RunningRowDetail(metaLine: live.destinationNames.joined(separator: ", "), currentFile: nil,
                                       timeAndRate: live.timeRemaining == nil ? nil : "Estimating…")
         case .copying, .verifying:
-            detail = runningDetail(progress: progress, timeRemaining: live.timeRemaining, rate: live.speed,
-                                   names: live.destinationNames)
+            if live.waitingForProgress {
+                detail = RunningRowDetail(metaLine: "Waiting for progress · Keep drives connected",
+                                          currentFile: nil, timeAndRate: nil)
+            } else {
+                detail = runningDetail(progress: progress, timeRemaining: live.timeRemaining, rate: live.speed,
+                                       names: live.destinationNames)
+            }
         }
         detail?.phase = live.phase
         detail?.title = live.title
@@ -661,7 +666,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
             sourceFileCount: uniqueFiles.count,
             sourceBytes: sourceBytes,
             verificationMode: record.verificationMode,
-            canRetry: record.canRetry || (
+            canRetry: TransferLibraryPresentation.actions(for: record, history: history).retry || (
                 record.projectID != nil && record.projectCardID != nil && record.state.canRetry
             ),
             canExport: true,
@@ -694,6 +699,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
             if record.results.contains(where: { !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue }) {
                 return "The card could not be read · Review all backups"
             }
+            if let warning = TransferLibraryPresentation.actions(for: record).folderConflict { return warning }
             let issues = DestinationResultSummary.make(
                 rows: record.results,
                 destinations: record.resultDestinationURLs

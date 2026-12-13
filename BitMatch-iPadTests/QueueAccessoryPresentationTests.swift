@@ -26,6 +26,10 @@ struct QueueAccessoryPresentationTests {
 
     @Test func pauseKeepsPositionWithoutPromisingACompletionTime() {
         let active = row("B002", state: .copying(progress: 42), progress: 0.42)
+        let waiting = QueueAccessoryPresentation.make(queue: queue([active]), timeRemaining: "12 min",
+                                                      waitingForProgress: true)
+        #expect(waiting.detail == "1 of 1 · 42% · Waiting for progress")
+        #expect(waiting.attentionRecordID == nil)
         let paused = QueueAccessoryPresentation.make(queue: queue([active]), timeRemaining: "12 min",
                                                      isPaused: true)
         #expect(paused.title == "Paused · B002")

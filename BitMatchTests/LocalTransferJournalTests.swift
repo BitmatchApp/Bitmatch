@@ -6,6 +6,34 @@ import BitMatchEngine
 
 @MainActor
 struct LocalTransferJournalTests {
+    @Test func historyRecoveryNeedsConfirmationAndRelaunch() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        var seed: LocalTransferJournal? = LocalTransferJournal(fileURL: f.journal)
+        let id = try seed!.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+                                   verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try seed!.fail(id: id, summary: "Card missing")
+        seed = nil
+        let data = try Data(contentsOf: f.journal)
+        var rows = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        rows[0]["results"] = "unreadable"
+        let original = try JSONSerialization.data(withJSONObject: rows)
+        try original.write(to: f.journal)
+        var journal: LocalTransferJournal? = LocalTransferJournal(fileURL: f.journal)
+        let plan = try #require(journal?.repairPlan)
+        #expect(try Data(contentsOf: f.journal) == original)
+        await journal?.repairUnreadableResults(plan)
+        #expect(journal?.repairPlan == nil)
+        #expect(journal?.repairingHistory == false)
+        #expect(journal?.persistenceError?.contains("reopen") == true)
+        #expect(journal?.historyAvailable == false)
+        journal = nil
+        let restored = LocalTransferJournal(fileURL: f.journal)
+        #expect(restored.historyAvailable)
+        #expect(restored.records.first?.id == id)
+        #expect(restored.records.first?.state == .interrupted)
+    }
+
     @Test func reportHandlingEligibilityIsCachedAcrossRepeatedReads() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }

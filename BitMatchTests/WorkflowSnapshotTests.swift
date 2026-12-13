@@ -214,6 +214,16 @@ final class WorkflowSnapshotTests: XCTestCase {
                     bytesProcessed: Int64(tick) * 1_000_000, totalBytes: 5_700_000_000,
                     stageProgress: nil, reusedCopies: nil,
                     perDestinationTotals: [162, 162], perDestinationCompleted: [tick, max(0, tick - 3)])
+                // Real progress also keeps each drive's rate timeline alive
+                // while the expanded row is scrolled through the viewport.
+                let now = ProcessInfo.processInfo.systemUptime
+                let sample = DestinationIOProgress(
+                    writtenBytes: Int64(tick + 1) * 1_000_000, readbackBytes: Int64(tick) * 500_000,
+                    writeBytesPerSecond: Double(90_000_000 + tick * 500_000), readbackBytesPerSecond: 85_000_000,
+                    writeRateWindowStartUptime: now - 0.1, readbackRateWindowStartUptime: now - 0.1,
+                    lastWriteUptime: now, lastReadbackUptime: now)
+                fixture.sharedCoordinator.liveProgress.ioProgress = .init(sequence: UInt64(tick + 1),
+                                                                          destinations: [sample, sample])
                 window.layoutIfNeeded()
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(30))
@@ -406,6 +416,16 @@ final class WorkflowSnapshotTests: XCTestCase {
                 expectedText: ["Camera A.002", "Backup 1", "Backup 2", "128 MB/s", "12 min 34 sec",
                                update.totalFiles.formatted(), "Pause", "Cancel"])
         }
+        let waiting = TransferProgressPresentation.make(state: .inProgress, isRunning: true,
+            progress: update, waitingForProgress: true, sourceName: "Camera A.002",
+            destinations: [], speed: "128 MB/s", timeRemaining: "12 min 34 sec",
+            elapsed: "9 min", issueCount: 0, device: .mac)
+        try capture(ProgressScreen(presentation: waiting,
+            actions: ProgressActions(pause: {}, resume: {}, cancel: {}),
+            confirmingCancel: .constant(false)).padding().frame(maxHeight: .infinity, alignment: .top),
+            size: CGSize(width: 380, height: 620), name: "mac-progress-waiting",
+            expectedText: ["No progress", "30 seconds", "Pause", "Cancel"],
+            textOccurrences: ["Time left": 0, "128 MB/s": 0])
     }
 
     /// Actual shared progress content. The ASC MHL stage status must not be

@@ -35,6 +35,7 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
         queue: QueueSessionPresentation,
         timeRemaining: String? = nil,
         isPaused: Bool = false,
+        waitingForProgress: Bool = false,
         backgroundMessage: String? = nil,
         flashedSafeRecordID: UUID? = nil,
         acknowledgedAttention: Set<QueueAttentionToken> = [],
@@ -80,7 +81,9 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
             let overall = weightedProgress(rows: queue.rows)
             var details = ["\(index + 1) of \(queue.rows.count)"]
             if let overall { details.append(percent(overall)) }
-            if !isPaused, let timeRemaining {
+            if !isPaused, waitingForProgress {
+                details.append("Waiting for progress")
+            } else if !isPaused, let timeRemaining {
                 details.append(timeRemaining == TransferProgressPresentation.estimatingTimeLeft
                     ? "Estimating…" : "\(timeRemaining) left")
             }

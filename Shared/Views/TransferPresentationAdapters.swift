@@ -12,6 +12,8 @@ extension TransferProgressPresentation {
             progress: coordinator.progress,
             ioProgress: coordinator.liveProgress.ioProgress,
             minimumRateUptime: coordinator.liveProgress.rateFloorUptime,
+            waitingForProgress: coordinator.liveProgress.waitingForProgress,
+            slowerWrites: coordinator.liveProgress.activity.slowerWrites,
             sourceName: coordinator.presentedSourceURL.map(VolumeRoute.cardName(for:)),
             destinations: coordinator.presentedDestinationURLs,
             destinationNames: coordinator.presentedDestinationNames,
@@ -86,7 +88,9 @@ extension TransferOutcomePresentation {
             sourceFileCount: nil,
             sourceBytes: nil,
             verificationMode: record?.verificationMode,
-            canRetry: isFinished && record?.canRetry == true,
+            canRetry: isFinished && record.map {
+                TransferLibraryPresentation.actions(for: $0, history: coordinator.transferJournal.records).retry
+            } == true,
             canExport: isFinished,
             sourceName: record?.title ?? coordinator.sourceURL.map(VolumeRoute.cardName(for:)) ?? "",
             completionReason: journalWriteFailed

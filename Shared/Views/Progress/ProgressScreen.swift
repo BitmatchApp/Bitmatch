@@ -70,6 +70,9 @@ struct ProgressScreen: View {
         .onChange(of: presentation.controls.canCancel) { _, canCancel in
             if !canCancel { confirmingCancel = false }
         }
+        .onChange(of: presentation.waitingForProgress) { _, waiting in
+            if waiting, let note = presentation.phaseDetail { AccessibilityNotification.Announcement(note).post() }
+        }
         .confirmationDialog(
             TransferProgressPresentation.cancelConfirmationTitle,
             isPresented: Binding(

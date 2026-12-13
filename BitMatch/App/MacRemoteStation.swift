@@ -301,8 +301,12 @@ final class MacRemoteStation: ObservableObject {
         volumes.$detectedCameraCards.sink { [weak self] cards in self?.register(cards) }.store(in: &subscriptions)
         volumes.$detectedBackupDrives.combineLatest(coordinator.$destinationURLs)
             .sink { [weak self] drives, selected in self?.register(drives, selected: selected) }.store(in: &subscriptions)
+        // A blocked call sends no progress ticks. Refresh on the quiet
+        // deadline, pause/resume and reconnect even if no new bytes arrive.
         coordinator.liveProgress.$progress
-            .map { [weak self] progress -> RemoteProgressSample? in
+            .combineLatest(coordinator.liveProgress.$waitingForProgress, coordinator.operationStatePublisher, $connected)
+            .map { [weak self] progress, _, _, clients -> RemoteProgressSample? in
+                guard !clients.isEmpty else { return nil }
                 guard let progress, let id = self?.coordinator.stateService.currentOperationId else { return nil }
                 return RemoteProgressSample(operationID: id, hostTime: Date(), progress: progress)
             }
@@ -311,11 +315,17 @@ final class MacRemoteStation: ObservableObject {
                 guard let self, var sample, !self.connected.isEmpty,
                       self.coordinator.stateService.currentOperationId == sample.operationID else { return }
                 let display = TransferProgressPresentation.make(coordinator: self.coordinator)
-                sample.display = RemoteProgressDisplay(title: display.displayHeading, fraction: display.fraction,
-                    speed: display.speed, timeRemaining: display.timeRemaining, issue: display.issueLine,
-                    destinations: display.destinations.map { [$0.name, $0.stateLabel, $0.countText].compactMap { $0 }.joined(separator: " · ") })
+                sample.display = Self.remoteProgressDisplay(display)
                 self.core?.publishProgress(sample)
             }.store(in: &subscriptions)
+    }
+
+    static func remoteProgressDisplay(_ display: TransferProgressPresentation) -> RemoteProgressDisplay {
+        let notices = [display.waitingForProgress ? display.detail : nil, display.issueLine].compactMap { $0 }
+        return RemoteProgressDisplay(title: display.displayHeading, fraction: display.fraction,
+            speed: display.speed, timeRemaining: display.timeRemaining,
+            issue: notices.isEmpty ? nil : notices.joined(separator: "\n"),
+            destinations: display.destinations.map { [$0.name, $0.stateLabel, $0.countText].compactMap { $0 }.joined(separator: " · ") })
     }
 
     private func register(_ cards: [VolumeMonitorService.DetectedVolume]) {

@@ -18,6 +18,7 @@ struct TransferLibraryView: View {
     @State private var reauthorizeRecord: LocalTransferRecord?
     @State private var retriedFromReconnect = false
     @State private var reportsToMarkHandled: LocalTransferRecord?
+    @State private var repairToConfirm: JournalRepairPlan?
     @State private var exportType = UTType.json
     @State private var expandedIDs: Set<UUID> = []
     @StateObject private var historySearch = TransferHistorySearchModel()
@@ -135,7 +136,9 @@ struct TransferLibraryView: View {
     @ViewBuilder
     private func listContent(matches: [TransferLibraryPresentation.SearchMatch], historyCount: Int) -> some View {
         VStack(spacing: 0) {
-            if let message = coordinator.queueMessage ?? journal.persistenceError ?? errorMessage {
+            if !journal.historyAvailable, let message = journal.persistenceError {
+                historyRecovery(message)
+            } else if let message = coordinator.queueMessage ?? journal.persistenceError ?? errorMessage {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .font(.callout)
@@ -151,7 +154,9 @@ struct TransferLibraryView: View {
                     .padding(.vertical, 12)
             }
 
-            if let placeholder = searchPlaceholder(matches: matches, historyCount: historyCount) {
+            if !journal.historyAvailable && journal.records.isEmpty {
+                Spacer(minLength: 0)
+            } else if let placeholder = searchPlaceholder(matches: matches, historyCount: historyCount) {
                 TransferHistorySearchPlaceholderView(state: placeholder) {
                     historySearch.resume(records: journal.records, query: search)
                 }
@@ -236,6 +241,32 @@ struct TransferLibraryView: View {
         }
     }
 
+    private func historyRecovery(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .fixedSize(horizontal: false, vertical: true)
+            if journal.repairingHistory {
+                ProgressView("Archiving original History…")
+            } else if let plan = journal.repairPlan {
+                Button("Review History recovery…") { repairToConfirm = plan }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .alert("Recover transfer history?", isPresented: Binding(
+            get: { repairToConfirm != nil },
+            set: { if !$0 { repairToConfirm = nil } }
+        ), presenting: repairToConfirm) { plan in
+            Button("Archive and recover") {
+                Task { await journal.repairUnreadableResults(plan) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { plan in
+            Text("Transfers with unreadable file results: \(plan.affectedCount) of \(plan.recordCount).\n\nBitMatch will archive the original History and mark affected transfers as interrupted with no verified files. Reopen BitMatch after recovery. Keep the cards and recheck the backups.")
+        }
+    }
+
     private func exportDiagnostics() {
         do {
             diagnosticsDocument = TransferDiagnosticsDocument(data: try TransferDiagnosticStore.shared.exportData())
@@ -244,7 +275,7 @@ struct TransferLibraryView: View {
     }
 
     private func rowView(_ record: LocalTransferRecord, clipLine: String?) -> some View {
-        let actions = TransferLibraryPresentation.actions(for: record)
+        let actions = TransferLibraryPresentation.actions(for: record, history: journal.records)
         return DisclosureGroup(isExpanded: expandedBinding(record.id)) {
             if expandedIDs.contains(record.id) {
                 detailsView(record, actions: actions)
@@ -304,7 +335,9 @@ struct TransferLibraryView: View {
                 .disabled(retryTask != nil)
         }
         if actions.reconnect {
-            Button("Reconnect…") { reauthorizeRecord = record }
+            Button(actions.folderConflict == nil ? "Reconnect…" : "Review original folders…") {
+                reauthorizeRecord = record
+            }
         }
         if actions.export {
             Menu("Export report") {
@@ -336,6 +369,10 @@ struct TransferLibraryView: View {
                 .font(.caption.weight(.semibold)).foregroundStyle(safetyState.tint.color)
             Text("Saved attempt message: \(record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary)")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let conflict = actions.folderConflict {
+                Label(conflict, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !(record.pendingWithdrawalPaths ?? []).isEmpty {
                 if let note = record.pendingWithdrawalNote {
                     Text(note)
@@ -499,6 +536,7 @@ struct ReauthorizeLocationsView: View {
     @ObservedObject var journal: LocalTransferJournal
     let recordID: UUID
     let onRetryAdmitted: () -> Void
+    @State private var reviewingOriginals = false
     @Environment(\.dismiss) private var dismiss
     @State private var stale: [Int]?
     @State private var checkedRevision: UInt64?
@@ -570,7 +608,7 @@ struct ReauthorizeLocationsView: View {
                             ProgressView("Checking folder access…")
                         }
                         if canRetry {
-                            Button(action: retry) {
+                            Button { retry() } label: {
                                 // A Form lays out a Label's icon in a separate gutter.
                                 // Keep the title centered inside the button itself.
                                 Text("Retry transfer")
@@ -586,6 +624,16 @@ struct ReauthorizeLocationsView: View {
                             .tint(CardSafetyTint.blue.lightComponents.color)
                             .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                             #endif
+                        } else if reconnectAction == .reviewConflict {
+                            Button("Review retry…") { reviewingOriginals = true }
+                                .disabled(isBusy || showingPicker || accessError != nil)
+                                .confirmationDialog("Have you resolved the file conflict?",
+                                                    isPresented: $reviewingOriginals, titleVisibility: .visible) {
+                                    Button("Retry original folders") { retry(conflictReviewed: true) }
+                                    Button("Cancel", role: .cancel) {}
+                                } message: {
+                                    Text("Retry checks the same folders and won’t replace conflicting files. To use an empty folder, start a new transfer.")
+                                }
                         }
                         Button { refresh() } label: {
                             Text("Check again")
@@ -700,12 +748,13 @@ struct ReauthorizeLocationsView: View {
             .textSelection(.enabled)
     }
 
-    private func retry() {
-        guard canRetry else { return }
+    private func retry(conflictReviewed: Bool = false) {
+        guard !isBusy, !showingPicker, accessError == nil, let reviewedRevision = checkedRevision,
+              reconnectAction == (conflictReviewed ? .reviewConflict : .retry) else { return }
         retrying = true
         accessTask = Task { @MainActor in
             defer { retrying = false; accessTask = nil }
-            let admitted = await coordinator.retryTransferPrepared(recordID)
+            let admitted = await coordinator.retryTransferPrepared(recordID, reviewedRevision: reviewedRevision)
             guard !Task.isCancelled else { return }
             guard admitted != nil else {
                 stale = nil

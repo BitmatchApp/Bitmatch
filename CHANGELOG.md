@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- When copying or verifying goes quiet for 30 seconds, BitMatch hides the speed and time estimate until progress resumes. Expanded progress can also flag a sustained drop in one backup’s write rate.
+- If a failed copy or conflicting file occupies the original name, History explains where to start a new transfer. Retry in the original folders requires review. Remote also checks for a retry already in the queue.
+- History can recover some unreadable results after you approve a local archive. Reopen BitMatch to review affected transfers as interrupted and verify the backups again.
+- Remote shows the network in use and asks for a fresh connection check when it changes. A wired connection may be USB networking or an Ethernet adapter.
 - Expanded progress keeps file counts and copy estimates readable in narrow windows and at larger text sizes. Card names keep their reel suffixes, and matching drive names get backup numbers in setup order.
 - Pausing a transfer updates the queue and the backup rows together. The speed display ignores preparation time and uses smaller units for slow copies.
 - On Mac, Setup shows reported USB speeds and SD bus modes for supported drives. Expand **Drive connections** to check for a slow link or shared USB bandwidth.

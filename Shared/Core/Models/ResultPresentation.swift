@@ -602,23 +602,36 @@ struct TransferRecoverySummary: Identifiable {
     var reviewNote: String? = nil
     var recoveryAdvice: String? = nil
 
+    /// A folder grant restores access but cannot resolve a collision. Keep the
+    /// operator's evidence and never infer a conflict from a missing result.
+    static func folderConflict(in rows: [ResultRow]) -> String? {
+        var occupied = false
+        for row in rows where !row.isSuccessStatus && !row.isOmittedBySelection {
+            switch row.failedOutputMarking {
+            case "exclusiveRenameUnavailable", "nameOccupied", "nameTooLong":
+                return "A failed copy may still have its original name. Keep the card and start a new transfer to an empty folder."
+            default: break
+            }
+            if row.failureReason == ResultFailureReason.existingDestinationConflict.rawValue ||
+                row.failureReason == ResultFailureReason.existingDestinationContentDiffers.rawValue {
+                occupied = true
+            }
+        }
+        return occupied ? "A file conflicts with the card. Keep both versions and start a new transfer to an empty folder." : nil
+    }
+
     /// Explain only faults recorded against this specific backup. A missing
     /// result is pending work, not proof that a particular drive failed.
     static func advice(for group: DestinationResultSummary) -> String? {
         guard group.reviewNote == nil else { return nil }
         let failed = group.rows.filter { !$0.isSuccessStatus && !$0.isOmittedBySelection }
         guard !failed.isEmpty else { return nil }
-        if failed.contains(where: { $0.failedOutputMarking == "exclusiveRenameUnavailable"
-            || $0.failedOutputMarking == "nameOccupied" || $0.failedOutputMarking == "nameTooLong" }) {
-            return "A failed copy may still have its original name. Keep the card and start a new transfer to an empty folder."
-        }
+        if let conflict = folderConflict(in: failed) { return conflict }
         switch group.sharedFailureReason {
         case .outOfSpace:
             return "This backup ran out of space. Make room here before retrying, or start a new transfer to another drive."
         case .destinationReadbackFailed, .destinationCheckFailed:
             return "BitMatch couldn’t check this backup. Check the drive and its connection before retrying."
-        case .existingDestinationConflict, .existingDestinationContentDiffers:
-            return "A file here conflicts with the card. Keep both versions and start a new transfer to an empty folder."
         case .destinationChangedAfterCheck, .destinationSizeChangedAfterCheck, .destinationMissingAfterCheck:
             return "Files changed or disappeared after verification. Stop other writes to this folder and check the backup again."
         default:

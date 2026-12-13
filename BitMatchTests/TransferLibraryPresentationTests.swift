@@ -449,6 +449,32 @@ struct TransferLibraryPresentationTests {
 
     // MARK: - Actions
 
+    @MainActor @Test func collisionNeedsReviewEvenAfterReconnect() throws {
+        var record = PresentationTestSupport.record(state: .issues)
+        for (mark, reason) in [("exclusiveRenameUnavailable", ""), ("nameTooLong", ""),
+                               ("nameOccupied", ""), ("", ResultFailureReason.existingDestinationConflict.rawValue),
+                               ("", ResultFailureReason.existingDestinationContentDiffers.rawValue)] {
+            record.results = [ResultRow(path: "DCIM/clip.mov", status: ResultOutcome.failed.statusText,
+                size: 10, checksum: nil, destination: "Backup",
+                failedOutputMarking: mark.isEmpty ? nil : mark, failureReason: reason.isEmpty ? nil : reason)]
+            let actions = TransferLibraryPresentation.actions(for: record)
+            #expect(actions.reconnect && actions.export)
+            #expect(!actions.retry && !actions.retryWithoutASCMHL)
+            let warning = try #require(actions.folderConflict)
+            #expect(warning.contains("empty folder"))
+            let remote = RemoteSnapshotBuilder.row(record, history: [record])
+            #expect(remote.canRetry == false && remote.summary == warning)
+            let action = TransferLibraryPresentation.reconnectAction
+            #expect(action(record, [], 0, [record]) == .reviewConflict)
+            #expect(action(record, [1], 0, [record]) == .none)
+            #expect(action(record, [], nil, [record]) == .checkAgain)
+            #expect(TransferLibraryPresentation.reconnectGuidance(for: record, stale: [])?.contains(warning) == true)
+        }
+        record.results = [ResultRow(path: "DCIM/clip.mov", status: ResultOutcome.verified.statusText,
+            size: 10, checksum: "abc", destination: "Backup", failedOutputMarking: "marked", recopyOutcome: "recovered")]
+        #expect(TransferLibraryPresentation.actions(for: record).retry)
+    }
+
     @Test func reconnectOnlyOffersRetryAfterCheckingEveryFolder() throws {
         var record = PresentationTestSupport.record(state: .interrupted)
         let guidance = TransferLibraryPresentation.reconnectGuidance

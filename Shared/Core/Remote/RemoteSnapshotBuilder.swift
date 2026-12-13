@@ -252,10 +252,10 @@ struct RemoteSnapshotBuilder {
             let count = record.destinations.count
             label += " · " + mode + " · " + (count == 1 ? "1 backup folder" : "\(count) backup folders")
         }
+        let actions = TransferLibraryPresentation.actions(for: record, history: history)
         var row = RemoteQueueRow(recordID: record.id, title: record.title,
             stateLabel: label,
-            summary: historicalSummary(record, verified: verified), stateRaw: record.state.rawValue)
-        let actions = TransferLibraryPresentation.actions(for: record)
+            summary: actions.folderConflict ?? historicalSummary(record, verified: verified), stateRaw: record.state.rawValue)
         row.canRetry = actions.retry
         row.canExport = actions.export
         return row

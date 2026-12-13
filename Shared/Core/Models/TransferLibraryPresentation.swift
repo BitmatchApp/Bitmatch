@@ -424,6 +424,7 @@ enum TransferLibraryPresentation {
         var reconnect = false
         var retry = false
         var retryWithoutASCMHL = false
+        var folderConflict: String?
         var export = false
         /// Project cards are reviewed and retried in their project, not here.
         var showsProjectReviewNote = false
@@ -445,8 +446,24 @@ enum TransferLibraryPresentation {
         return actions
     }
 
-    static func actions(for record: LocalTransferRecord) -> Actions {
-        actions(state: record.state, isProjectCard: record.projectID != nil, generateASCMHL: record.generateASCMHL)
+    static func hasActiveRetry(_ id: UUID, in history: [LocalTransferRecord]) -> Bool {
+        history.contains { $0.retryOf == id && $0.state.showsInQueue }
+    }
+
+    static func actions(for record: LocalTransferRecord, history: [LocalTransferRecord] = []) -> Actions {
+        var available = actions(state: record.state, isProjectCard: record.projectID != nil, generateASCMHL: record.generateASCMHL)
+        if available.retry, let conflict = TransferRecoverySummary.folderConflict(in: record.results) {
+            // The same output reservation would be reused, even without ASC MHL.
+            // A deliberate recheck remains available through Reconnect.
+            available.folderConflict = conflict
+            available.retry = false
+            available.retryWithoutASCMHL = false
+        }
+        if available.retry && hasActiveRetry(record.id, in: history) {
+            available.retry = false
+            available.retryWithoutASCMHL = false
+        }
+        return available
     }
 
     static func canConfirmIdentity(_ resource: LocalTransferResource) -> Bool {
@@ -455,17 +472,17 @@ enum TransferLibraryPresentation {
 
     /// A successful folder check applies only to the attempt that was checked.
     /// The journal validates the bookmarks again before committing a retry.
-    enum ReconnectAction { case none, checkAgain, alreadyQueued, retry }
+    enum ReconnectAction { case none, checkAgain, alreadyQueued, reviewConflict, retry }
 
     static func reconnectAction(_ record: LocalTransferRecord, stale: [Int]?,
                                 checkedRevision: UInt64?, history: [LocalTransferRecord]) -> ReconnectAction {
         guard let stale else { return .none }
         guard checkedRevision == (record.revision ?? 0) else { return .checkAgain }
-        guard stale.isEmpty, actions(for: record).retry else { return .none }
-        if history.contains(where: { $0.retryOf == record.id && ($0.state == .queued || $0.state == .running) }) {
+        guard stale.isEmpty, record.canRetry, record.state != .queued else { return .none }
+        if hasActiveRetry(record.id, in: history) {
             return .alreadyQueued
         }
-        return .retry
+        return actions(for: record).folderConflict == nil ? .retry : .reviewConflict
     }
 
     /// A saved bookmark only updates one location. Give the next step from the
@@ -480,7 +497,11 @@ enum TransferLibraryPresentation {
             let remaining = stale.count == 1 ? "One folder still needs access." : "\(stale.count) folders still need access."
             return remaining + " Choose the original folder on each drive. Earlier attempts are kept."
         }
-        if actions(for: record).retry {
+        let available = actions(for: record)
+        if let conflict = available.folderConflict {
+            return conflict + " Only retry in the original folders if you’ve resolved the conflict."
+        }
+        if available.retry {
             return "All folders are connected. Retry checks existing copies and keeps the previous attempt in History."
         }
         if record.state == .queued {

@@ -134,6 +134,7 @@ struct CompactQueuePresentation<Content: View>: View {
             queue: coordinator.queuePresentation,
             timeRemaining: live.timeRemaining,
             isPaused: live.phase == .paused,
+            waitingForProgress: live.waitingForProgress,
             backgroundMessage: keepOpen,
             flashedSafeRecordID: state.flashedSafeRecordID,
             acknowledgedAttention: state.acknowledgedAttention,
@@ -319,6 +320,7 @@ struct QueueInspectorToolbarButton: View {
             queue: coordinator.queuePresentation,
             timeRemaining: live.timeRemaining,
             isPaused: live.phase == .paused,
+            waitingForProgress: live.waitingForProgress,
             isQueueRunning: coordinator.queueIsRunning
         )
     }

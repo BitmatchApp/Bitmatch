@@ -181,7 +181,9 @@ final class RemoteCommandExecutor {
             guard let record = surface.transferJournal.records.first(where: { $0.id == recordID }) else {
                 return refused("no such record")
             }
-            guard TransferLibraryPresentation.actions(for: record).retry else {
+            let actions = TransferLibraryPresentation.actions(for: record, history: surface.transferJournal.records)
+            if let conflict = actions.folderConflict { return refused(conflict) }
+            guard actions.retry else {
                 return refused(record.projectID == nil ? "This transfer cannot be retried." : "Review this card in its project on the Mac.")
             }
             guard let retryID = await surface.retryTransferPrepared(recordID, generateASCMHL: nil),

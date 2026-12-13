@@ -78,18 +78,42 @@ struct ProgressPresentationFeedTests {
         #expect(!coordinator.progressPresentation.isTracking)
     }
 
+    @Test func inactivityCanSurfaceWithoutCallbacksAndResumeStartsAFreshDeadline() async throws {
+        let early = progress(files: 1, of: 4, file: "A.ARW")
+        let feed = LiveProgressFeed(progress: early, quietInterval: 0.03)
+        #expect(await waitUntil { feed.waitingForProgress })
+        feed.progress = early
+        #expect(feed.waitingForProgress)
+        feed.progress = progress(files: 2, of: 4, file: "B.ARW")
+        #expect(!feed.waitingForProgress)
+        feed.updateActivity(.suspend)
+        feed.progress = early
+        #expect(feed.activity.lastMovement == nil)
+        feed.updateActivity(.resume)
+        #expect(!feed.waitingForProgress)
+        #expect(await waitUntil { feed.waitingForProgress })
+        feed.progress = nil
+        #expect(!feed.waitingForProgress)
+        #expect(feed.activity.lastMovement == nil)
+    }
+
     @Test func pauseInvalidatesTheLastPerDestinationRateSample() throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
         let coordinator = makeCoordinator(folders)
         coordinator.operationState = .inProgress
+        coordinator.progress = progress(files: 1, of: 4, file: "A.ARW")
         coordinator.operationState = .paused(PauseInfo(
             pausedAt: Date(), currentFile: nil, filesProcessed: 0, totalFiles: 1,
             bytesProcessed: 0, reason: .userRequested
         ))
         let pausedFloor = coordinator.liveProgress.rateFloorUptime
         #expect(pausedFloor > 0)
+        #expect(coordinator.liveProgress.activity.lastMovement == nil)
         coordinator.operationState = .resuming
         #expect(coordinator.liveProgress.rateFloorUptime >= pausedFloor)
+        #expect(coordinator.liveProgress.activity.lastMovement != nil)
+        coordinator.operationState = .cancelled
+        #expect(coordinator.liveProgress.activity.lastMovement == nil)
     }
 }

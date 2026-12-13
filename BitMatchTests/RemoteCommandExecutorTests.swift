@@ -370,6 +370,36 @@ struct RemoteCommandExecutorTests {
         }
     }
 
+    @Test func staleRetryCannotBypassCollisionReviewOrDuplicateAnotherOperatorsAttempt() async throws {
+        for collision in [false, true] {
+            let h = try makeHarness()
+            defer { try? FileManager.default.removeItem(at: h.directory) }
+            let journal = h.surface.transferJournal
+            let original = try record(from: makeFolder("A001", in: h), in: h)
+            if collision {
+                try journal.markRunning(id: original)
+                let row = ResultRow(path: "DCIM/clip.mov", status: ResultOutcome.failed.statusText,
+                                    size: 10, checksum: nil, destination: "Backup",
+                                    failureReason: ResultFailureReason.existingDestinationContentDiffers.rawValue)
+                try journal.finish(id: original, results: [row], summary: "Conflict", hadIssues: true)
+            } else {
+                try journal.fail(id: original, summary: "Disconnected")
+                _ = try journal.requeue(id: original)
+            }
+            let attempt = try #require(journal.records.first { $0.id == original })
+            let snapshot = RemoteSnapshotBuilder.row(attempt, history: journal.records)
+            #expect(snapshot.canRetry == false)
+            let outcome = await h.executor.execute(command(.retry(recordID: original, queueRevision: 2)))
+            guard case .rejected(.hostRefused(let reason)) = outcome else {
+                Issue.record("A stale Retry must be refused")
+                continue
+            }
+            if collision { #expect(reason.contains("empty folder")) }
+            #expect(h.surface.calls.isEmpty)
+            #expect(journal.records.count == (collision ? 1 : 2))
+        }
+    }
+
     @Test func aProjectRetryUsesTheSameReviewPolicyAsTheMac() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }

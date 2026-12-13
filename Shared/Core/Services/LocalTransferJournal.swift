@@ -149,6 +149,27 @@ final class LocalTransferJournal: ObservableObject {
 
     private let store: TransferJournal
     var historyAvailable: Bool { store.historyAvailable }
+    var repairPlan: JournalRepairPlan? { store.repairPlan }
+    @Published private(set) var repairingHistory = false
+
+    func repairUnreadableResults(_ plan: JournalRepairPlan) async {
+        guard !repairingHistory, plan == store.repairPlan else { return }
+        repairingHistory = true
+        defer { repairingHistory = false }
+        let journal = store
+        do {
+            _ = try await Task.detached(priority: .userInitiated) {
+                try journal.repairUnreadableResults(plan)
+            }.value
+            persistenceError = journal.persistenceError
+        } catch {
+            if journal.repairPlan == nil {
+                persistenceError = journal.persistenceError
+            } else {
+                persistenceError = "Couldn’t confirm History recovery. Keep the cards and reopen BitMatch. \(error.localizedDescription)"
+            }
+        }
+    }
     let fileURL: URL
     let queueSessionFileURL: URL
     private let beforeMarkRunning: ((UUID) throws -> Void)?
@@ -450,7 +471,8 @@ final class LocalTransferJournal: ObservableObject {
         let mutationKey = jobKey + ".mutation." + UUID().uuidString
         let commitTask = Task { @MainActor in
             try await worker.perform(mountKeys: mountKeys, jobKey: mutationKey) {
-                try store.requeue(id: id, generateASCMHL: generateASCMHL, expectedResources: resources)
+                try store.requeue(id: id, generateASCMHL: generateASCMHL, expectedResources: resources,
+                                  expectedRevision: record.revision ?? 0)
             }
         }
         let retryID = try await commitTask.value

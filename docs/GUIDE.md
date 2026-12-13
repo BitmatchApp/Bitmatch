@@ -10,6 +10,10 @@ On iPhone and iPad, keep BitMatch open while it works. If iOS interrupts a trans
 
 If a drive disconnects, keep the card. Reconnect the original drives, open **History** and choose **Reconnect…** on the interrupted transfer. Choose the original folder wherever BitMatch asks. When all folders are connected, choose **Retry transfer** in that sheet. A retry checks the original set of backups and can reuse matching files. If one backup already holds the right file and the other is missing it, only the missing copy needs to be written. A conflicting file stays untouched.
 
+If a file conflicts or a failed copy could still have its original name, keep both versions. Start a new transfer to an empty folder. If you already resolved the conflict, open **Review original folders…** in History, check the locations and choose **Review retry…**. Remote leaves this decision to the person at the Mac.
+
+If History cannot read saved file results, it may offer **Review History recovery…**. Check the affected count. **Archive and recover** saves the original history locally and marks the affected attempts interrupted. Reopen BitMatch and check the backups again. Keep the card even if an earlier report said the transfer was verified. If recovery is unavailable, preserve the original history for review.
+
 Notifications say when a card is safe to erase, when something needs you, and when the queue is done. Change them in Settings.
 
 **Selected files verified** covers only the files you chose. If you picked a folder such as DCIM, other folders on the card may still contain footage, audio or sidecars. Keep the card and select its root to verify the entire card. A Files provider may hide the location of the volume root, so confirm your selection before you copy.
@@ -22,7 +26,9 @@ BitMatch checks the file list and the identities of the source and verified back
 
 On Mac, the menu bar shows a running transfer's stage and destination status. Close the main window if you need it out of the way; the transfer keeps going. **Open BitMatch** in the menu brings that same window back. Quitting still asks before stopping active work. The idle menu shows the most recent transfer, but open the app to review its full result.
 
-Expand a running transfer to see how much each backup has written and read back. Its live rates measure active file I/O, so use them to spot which part of the work is taking time; they aren't a drive-health test or the final verification result.
+Expand a running transfer to see how much each backup has written and read back. **Slower than earlier** compares a backup’s active write speed with its own earlier speed on this transfer. A busy hub, other work on the drive or the drive itself can all affect it. The message doesn’t diagnose a bad drive or change the verification result.
+
+After 30 seconds without reported progress during copying or verification, BitMatch hides the speed and time estimate. Keep the card and drives connected. The transfer may still be working. A new progress update clears the warning when work advances. BitMatch won’t restart or cancel the transfer on a timer.
 
 ## Use an iPad or iPhone as a Mac remote
 
@@ -39,7 +45,7 @@ If the Mac declines Start because the setup changed, check the current backups, 
 
 Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Revoke** in Mac settings to remove a controller when the cart changes hands.
 
-**Check the link before a job.** Tap the waveform in Remote, then **Check connection**. This reads a fresh page of History without starting a transfer. A USB-C data cable can provide a connection if the devices expose a working network over USB. Charging alone doesn’t confirm this. A working Wi-Fi session can stay on Wi-Fi after you plug in. Keep Wi-Fi available for a job unless you’ve [tested the cable on your setup](REMOTE_PROTOCOL_CONTRACT.md#will-it-work-on-an-ordinary-ipad).
+**Check the link before a job.** Tap the waveform in Remote, then **Check connection**. This reads a fresh page of History without starting a transfer. Check again if the network changes. **Wired network** can mean Ethernet through a dock or a working network over USB. Charging alone doesn’t confirm a data connection. A working Wi-Fi session can stay on Wi-Fi after you plug in. Keep Wi-Fi available for a job unless you’ve [tested the cable on your setup](REMOTE_PROTOCOL_CONTRACT.md#will-it-work-on-an-ordinary-ipad).
 
 ## ParaShoot on Mac
 

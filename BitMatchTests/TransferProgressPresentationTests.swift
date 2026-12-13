@@ -8,6 +8,72 @@ import BitMatchEngine
 /// names the one-line production change ("Plant:") that must turn it red.
 @MainActor
 struct TransferProgressPresentationTests {
+    @Test func idleTimerNeedsActualWorkAndLeavesControlsAlone() {
+        let p = OperationProgress(overallProgress: 0.25, currentFile: "DCIM/a.mov", filesProcessed: 1,
+                                  totalFiles: 4, currentStage: .copying, speed: 100)
+        let repeated = OperationProgress(overallProgress: 0.25, currentFile: "DCIM/b.mov", filesProcessed: 1,
+                                         totalFiles: 4, currentStage: .copying, speed: 0)
+        var tracker = TransferActivityTracker()
+        tracker.observe(p, after: nil, now: 100)
+        tracker.observe(repeated, after: p, now: 129)
+        #expect(tracker.delay(at: 129) == 1)
+        #expect(tracker.delay(at: 130) == 0)
+        let view = TransferProgressPresentation.make(state: .copying, isRunning: true, progress: repeated,
+            waitingForProgress: true, sourceName: "A001", destinations: [], speed: "40 MB/s",
+            timeRemaining: "2 min", elapsed: nil, issueCount: 0, device: .mac)
+        #expect(view.speed == nil && view.timeRemaining == nil)
+        #expect(view.accessibilityValue.contains("30 seconds"))
+        #expect(view.issueLine == nil && view.controls.canPause && view.controls.canCancel)
+        let remote = MacRemoteStation.remoteProgressDisplay(view)
+        #expect(remote.speed == nil && remote.timeRemaining == nil)
+        #expect(remote.issue == view.detail)
+        let withErrors = TransferProgressPresentation.make(state: .copying, isRunning: true, progress: repeated,
+            waitingForProgress: true, sourceName: "A001", destinations: [], speed: nil,
+            timeRemaining: nil, elapsed: nil, issueCount: 2, device: .mac)
+        let notices = MacRemoteStation.remoteProgressDisplay(withErrors).issue
+        #expect(notices?.contains("30 seconds") == true)
+        #expect(notices?.contains(withErrors.issueLine ?? "missing") == true)
+        let sample = DestinationIOProgress(writtenBytes: 0, readbackBytes: 1, writeBytesPerSecond: nil,
+            readbackBytesPerSecond: nil, writeRateWindowStartUptime: nil, readbackRateWindowStartUptime: nil,
+            lastWriteUptime: nil, lastReadbackUptime: 131)
+        tracker.observe(TransferIOProgress(sequence: 1, destinations: [sample]), floor: 100, now: 132)
+        #expect(tracker.delay(at: 132) == 29)
+        tracker.observe(nil, after: p, now: 133)
+        #expect(tracker.delay(at: 200) == nil)
+    }
+
+    @Test func slowdownRequiresSustainedMeasuredWorkOnTheSameBackup() throws {
+        let p = OperationProgress(overallProgress: 0.25, currentFile: "DCIM/a.mov", filesProcessed: 1,
+                                  totalFiles: 4, currentStage: .copying, speed: 100)
+        var tracker = TransferActivityTracker()
+        tracker.observe(p, after: nil, now: 100)
+        func sample(_ time: TimeInterval, _ rate: Double) -> DestinationIOProgress {
+            DestinationIOProgress(writtenBytes: Int64(time) * 1000, readbackBytes: 0, writeBytesPerSecond: rate,
+                readbackBytesPerSecond: nil, writeRateWindowStartUptime: time - 0.5,
+                readbackRateWindowStartUptime: nil, lastWriteUptime: time, lastReadbackUptime: nil)
+        }
+        for tick in 101...122 {
+            let t = Double(tick)
+            let update = TransferIOProgress(sequence: UInt64(tick), destinations: [
+                sample(t, 20_000_000), sample(t, tick < 112 ? 120_000_000 : 20_000_000)])
+            tracker.observe(update, floor: 100, now: t)
+            if tick < 122 { #expect(tracker.slowerWrites.isEmpty) }
+        }
+        #expect(tracker.slowerWrites == [1])
+        let rows = TransferProgressPresentation.rows(destinations: [URL(fileURLWithPath: "/A")],
+            progress: p, ioProgress: .init(sequence: 123, destinations: [sample(122, 20_000_000)]),
+            nowUptime: 122, phase: .copying, slowerWrites: [0])
+        let row = try #require(rows.first)
+        #expect(row.writeDetail(nowUptime: 122)?.contains("Slower") == true)
+        #expect(row.writeDetail(nowUptime: 130)?.contains("Slower") == false)
+        tracker.observe(.init(sequence: 124, destinations: [sample(123, 20_000_000), sample(123, 115_000_000)]),
+                        floor: 100, now: 123)
+        #expect(tracker.slowerWrites.isEmpty)
+        tracker.observe(.init(sequence: 125, destinations: [sample(152, 10_000_000), sample(152, 10_000_000)]),
+                        floor: 150, now: 152)
+        #expect(tracker.slowerWrites.isEmpty)
+    }
+
     @Test func generatedCardIdentifierDoesNotDominateTheProgressTitle() {
         let full = "bitmatch_stress_src_7A63FAD7-6322-493D-80F3-5CACE6A9048D"
         #expect(TransferProgressPresentation.compactSourceName(full) == "bitmatch_stress_src")

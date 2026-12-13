@@ -496,24 +496,27 @@ final class WorkflowSnapshotTests: XCTestCase {
         let device = phone ? "iphone" : "ipad"
         for (variant, width, large, paused) in [
             ("copy", phone ? 375.0 : 760.0, false, false),
+            ("waiting", phone ? 375.0 : 500.0, false, false),
             ("large", phone ? 375.0 : 500.0, true, false),
             ("paused", phone ? 320.0 : 390.0, false, true)
         ] {
             let state: OperationState = paused ? .paused(PauseInfo(pausedAt: Date(), currentFile: nil,
                 filesProcessed: 12_345, totalFiles: 28_000, bytesProcessed: 0, reason: .lowBattery)) : .inProgress
             let presentation = TransferProgressPresentation.make(state: state, isRunning: true, progress: update,
-                sourceName: "Camera A.002", destinations: destinations, destinationNames: ["Shuttle", "Shuttle"],
+                waitingForProgress: variant == "waiting", sourceName: "Camera A.002",
+                destinations: destinations, destinationNames: ["Shuttle", "Shuttle"],
                 speed: "128 MB/s", timeRemaining: "12 min 34 sec", elapsed: "9 min", issueCount: 0,
                 device: .iOS(keepsScreenAwake: true, backgroundSecondsLeft: nil))
             let screen = ProgressScreen(presentation: presentation,
                 actions: ProgressActions(pause: {}, resume: {}, cancel: {}), confirmingCancel: .constant(false))
                 .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .dynamicTypeSize(large ? .accessibility1 : .large)
+            let metrics = variant == "waiting" ? ["No progress", "30 seconds"] : ["128 MB/s", "12 min 34 sec"]
             let expected = ["Backup 1", "Backup 2", "Current file", "Camera A.002", update.totalFiles.formatted()]
-                + (paused ? ["Connect power", "then resume"] : ["128 MB/s", "12 min 34 sec"])
+                + (paused ? ["Connect power", "then resume"] : metrics)
             try await capture(screen, size: CGSize(width: width, height: large ? 1_440 : 860),
                 name: "\(device)-progress-\(variant)", expectedText: expected,
-                textOccurrences: paused ? ["Time left": 0, "128 MB/s": 0] : [:],
+                textOccurrences: (paused || variant == "waiting") ? ["Time left": 0, "128 MB/s": 0] : [:],
                 appearance: large ? .dark : .light)
         }
     }

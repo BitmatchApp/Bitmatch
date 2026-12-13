@@ -1338,7 +1338,7 @@ class SharedAppCoordinator: ObservableObject {
                 switch state {
                 case .inProgress, .copying, .verifying, .resuming:
                     if case .resuming = state {
-                        self.liveProgress.rateFloorUptime = ProcessInfo.processInfo.systemUptime
+                        self.liveProgress.updateActivity(.resume)
                     }
                     // One run is tracked once. Resume (`.resuming` then
                     // `.inProgress`) and stage changes keep the byte totals
@@ -1355,11 +1355,11 @@ class SharedAppCoordinator: ObservableObject {
                 case .paused:
                     // Paused time is left out of speed and time remaining.
                     presentation.notePaused()
-                    self.liveProgress.rateFloorUptime = ProcessInfo.processInfo.systemUptime
+                    self.liveProgress.updateActivity(.suspend)
                 case .completed, .failed, .cancelled:
                     presentation.stopProgressTracking()
                     self.lastPresentedBytes = 0
-                    self.liveProgress.rateFloorUptime = ProcessInfo.processInfo.systemUptime
+                    self.liveProgress.updateActivity(.suspend)
                 default:
                     break
                 }
@@ -2260,12 +2260,32 @@ class SharedAppCoordinator: ObservableObject {
     /// or project setup must leave the caller on the current screen.
     @discardableResult
     func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool? = nil) async -> UUID? {
+        await retryTransferPrepared(id, generateASCMHL: generateASCMHL, reviewedRevision: nil)
+    }
+
+    /// Only the original-folder review can approve retrying a known conflict.
+    /// A queued UI task may start after that record has changed.
+    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool? = nil, reviewedRevision: UInt64?) async -> UUID? {
         guard pendingRetryIDs.insert(id).inserted else { return nil }
         defer { pendingRetryIDs.remove(id) }
+        let history = transferJournal.records
+        guard let record = history.first(where: { $0.id == id }),
+              reviewedRevision == nil || reviewedRevision == (record.revision ?? 0) else {
+            queueMessage = "This transfer changed. Check the folders again."
+            return nil
+        }
         // Project retry prepares an in-memory card setup, then Start performs
         // its ordinary worker preflight. It does not enqueue a new attempt yet.
-        if let record = transferJournal.records.first(where: { $0.id == id }), record.projectID != nil {
+        if record.projectID != nil {
             retryTransfer(id, generateASCMHL: generateASCMHL)
+            return nil
+        }
+        if TransferLibraryPresentation.hasActiveRetry(id, in: history) {
+            queueMessage = "A retry is already in the queue."
+            return nil
+        }
+        if reviewedRevision == nil, let conflict = TransferLibraryPresentation.actions(for: record).folderConflict {
+            queueMessage = conflict
             return nil
         }
         do {
@@ -2628,7 +2648,7 @@ class SharedAppCoordinator: ObservableObject {
         activeStartID = startID
         startCancellationRequested = false
         liveProgress.ioProgress = nil
-        liveProgress.rateFloorUptime = ProcessInfo.processInfo.systemUptime
+        liveProgress.updateActivity(.begin)
         isOperationInProgress = true
         activeJournalRecordID = nil
         defer {
@@ -4047,7 +4067,7 @@ class SharedAppCoordinator: ObservableObject {
         results = []
         progress = nil
         liveProgress.ioProgress = nil
-        liveProgress.rateFloorUptime = 0
+        liveProgress.updateActivity(.reset)
         progressPresentation.reset()
         lastPresentedBytes = 0
         presentedDestinationCount = nil

@@ -73,6 +73,7 @@ struct DestinationProgressRow: Equatable, Identifiable, Sendable {
     let io: DestinationIOProgress?
     let showsLiveRate: Bool
     let minimumRateUptime: TimeInterval
+    var slowerWrites = false
 
     var stateLabel: String {
         switch state {
@@ -87,13 +88,17 @@ struct DestinationProgressRow: Equatable, Identifiable, Sendable {
 
     func writeDetail(nowUptime: TimeInterval) -> String? {
         guard let io, io.writtenBytes > 0 else { return nil }
-        return Self.detail("Written", bytes: io.writtenBytes,
+        let detail = Self.detail("Written", bytes: io.writtenBytes,
                            rate: io.writeBytesPerSecond,
                            rateWindowStartUptime: io.writeRateWindowStartUptime,
                            lastUptime: io.lastWriteUptime,
                            nowUptime: nowUptime,
                            showsRate: showsLiveRate && state == .copying,
                            minimumRateUptime: minimumRateUptime)
+        guard slowerWrites, showsLiveRate, state == .copying,
+              let last = io.lastWriteUptime, last >= minimumRateUptime,
+              nowUptime >= last, nowUptime - last < 2 else { return detail }
+        return detail + " · Slower than earlier"
     }
 
     func readbackDetail(nowUptime: TimeInterval) -> String? {
@@ -163,12 +168,13 @@ struct TransferProgressPresentation: Equatable, Sendable {
     /// "A001 to 2 backups", or why the run is paused.
     let detail: String?
     private let isASCMHL: Bool
+    let waitingForProgress: Bool
 
     /// Explain the destination-media work while creating handoff records.
     /// Paused/resuming progress and ordinary copy/report work have their own
     /// heading and subtitle, so they do not need another explanatory line.
     var phaseDetail: String? {
-        isASCMHL && phase == .writingReports ? detail : nil
+        waitingForProgress || (isASCMHL && phase == .writingReports) ? detail : nil
     }
     let tone: ProgressTone
     /// The engine's selected-byte work budget, capped below 100%
@@ -206,7 +212,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
 
     /// What VoiceOver reads for the bar.
     var accessibilityValue: String {
-        [title, percentText, countText].compactMap { $0 }.joined(separator: ", ")
+        [title, percentText, countText, waitingForProgress ? detail : nil].compactMap { $0 }.joined(separator: ", ")
     }
 
     /// Speed and time left before enough copying has been measured.
@@ -237,6 +243,8 @@ struct TransferProgressPresentation: Equatable, Sendable {
         progress: OperationProgress?,
         ioProgress: TransferIOProgress? = nil,
         minimumRateUptime: TimeInterval = 0,
+        waitingForProgress: Bool = false,
+        slowerWrites: Set<Int> = [],
         sourceName: String?,
         destinations: [URL],
         destinationNames: [String]? = nil,
@@ -261,27 +269,30 @@ struct TransferProgressPresentation: Equatable, Sendable {
             canResume: state.canResume,
             canCancel: isRunning || state.canCancel
         )
-        let tone: ProgressTone = isPaused ? .paused : (issueCount > 0 ? .attention : .active)
+        let waiting = waitingForProgress && isRunning && !isASCMHL && (phase == .copying || phase == .verifying)
+        let tone: ProgressTone = isPaused ? .paused : (issueCount > 0 || waiting ? .attention : .active)
         let rows = Self.rows(destinations: destinations, destinationNames: destinationNames,
                              progress: progress, ioProgress: ioProgress,
-                             minimumRateUptime: minimumRateUptime, phase: phase)
+                             minimumRateUptime: minimumRateUptime, phase: phase, slowerWrites: slowerWrites)
         return Self(
             phase: phase,
             title: isCreatingASCMHL ? "Creating ASC MHL" : Self.title(for: phase),
             sourceName: sourceName.flatMap { $0.isEmpty ? nil : $0 } ?? "the card",
             destinationNames: rows.map(\.name),
             symbol: Self.symbol(for: phase),
-            detail: isCreatingASCMHL
+            detail: waiting ? "No progress reported for 30 seconds. Keep the card and drives connected while BitMatch waits."
+                : isCreatingASCMHL
                 ? "Checking destination media and saving handoff records. Keep source media intact."
                 : Self.detail(state: state, sourceName: sourceName, backupCount: destinations.count),
             isASCMHL: isASCMHL,
+            waitingForProgress: waiting,
             tone: tone,
             fraction: fraction,
             percentText: fraction.map { "\(Int(($0 * 100).rounded(.down)))%" },
             countText: Self.countText(progress: progress),
             // Speed and time left mean nothing while paused.
-            speed: isPaused ? nil : Self.speedText(phase: phase, measured: speed),
-            timeRemaining: Self.timeLeft(phase: phase, measured: timeRemaining),
+            speed: isPaused || waiting ? nil : Self.speedText(phase: phase, measured: speed),
+            timeRemaining: waiting ? nil : Self.timeLeft(phase: phase, measured: timeRemaining),
             elapsed: elapsed,
             // ASC MHL uses this field for a stage message, not a media path.
             // The phase explanation above already describes that work.
@@ -406,7 +417,8 @@ struct TransferProgressPresentation: Equatable, Sendable {
         ioProgress: TransferIOProgress? = nil,
         minimumRateUptime: TimeInterval = 0,
         nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        phase: ProgressPhase
+        phase: ProgressPhase,
+        slowerWrites: Set<Int> = []
     ) -> [DestinationProgressRow] {
         let totals = progress?.perDestinationTotals
         let completed = progress?.perDestinationCompleted
@@ -473,7 +485,8 @@ struct TransferProgressPresentation: Equatable, Sendable {
                 countText: countText,
                 io: showsIO && hasMeasuredBytes ? measured : nil,
                 showsLiveRate: phase == .copying || phase == .verifying,
-                minimumRateUptime: minimumRateUptime
+                minimumRateUptime: minimumRateUptime,
+                slowerWrites: slowerWrites.contains(index)
             )
         }
     }
