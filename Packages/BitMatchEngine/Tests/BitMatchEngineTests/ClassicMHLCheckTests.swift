@@ -257,7 +257,7 @@ struct ClassicMHLCheckTests {
         let discovery = try await checker.discover(under: fixture.media)
         let replacement = fixture.root.appendingPathComponent("replacement.mov")
         try fixture.files[0].1.write(to: replacement)
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+        await #expect(throws: SavedChecksumCheck.CheckError.changedDuringCheck) {
             _ = try await checker.check(discovery) { progress in
                 if progress.filesProcessed == 1 {
                     try? FileManager.default.removeItem(at: fixture.media.appendingPathComponent("a.mov"))
@@ -288,7 +288,7 @@ struct ClassicMHLCheckTests {
                 }
             })
         let discovery = try await replacementChecker.discover(under: fixture.media)
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+        await #expect(throws: SavedChecksumCheck.CheckError.changedDuringCheck) {
             _ = try await replacementChecker.check(discovery) { _ in }
         }
         #expect(try Data(contentsOf: originalDirectory.appendingPathComponent("clip.mov")) == bytes)
@@ -312,7 +312,7 @@ struct ClassicMHLCheckTests {
                 }
             })
         let discovery = try await replacementChecker.discover(under: fixture.media)
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+        await #expect(throws: SavedChecksumCheck.CheckError.changedDuringCheck) {
             _ = try await replacementChecker.check(discovery) { _ in }
         }
         #expect(try Data(contentsOf: fixture.media.appendingPathComponent("clip.mov")) == bytes)
@@ -376,7 +376,7 @@ struct ClassicMHLCheckTests {
         let checked = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
             inventoryChunkRead: { _, count in _ = await reads.append(count) })
         let discovery = try await checked.discover(under: fixture.media)
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+        await #expect(throws: SavedChecksumCheck.CheckError.unreadableMedia(target.lastPathComponent)) {
             _ = try await checked.check(discovery) { progress in
                 if progress.filesProcessed == 0 {
                     try? FileManager.default.removeItem(at: target)

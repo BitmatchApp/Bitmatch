@@ -14,6 +14,20 @@ struct LooseChecksumTests {
         return root
     }
 
+    @Test func mediaReadErrorDoesNotBlameTheChecksumList() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let list = root.appendingPathComponent("crew.sha256")
+        try Data("\(sha)  clip.mov\n".utf8).write(to: list)
+        try Data("abc".utf8).write(to: root.appendingPathComponent("clip.mov"))
+        let check = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                                      inventoryChunkRead: { _, _ in throw CocoaError(.fileReadNoPermission) })
+        let found = try await check.discoverList(list, under: root)
+        await #expect(throws: SavedChecksumCheck.CheckError.unreadableMedia("clip.mov")) {
+            try await check.check(found) { _ in }
+        }
+    }
+
     @Test(arguments: ["sha256", "md5"])
     func readsBothDialectsAndPreservesSpaces(ext: String) async throws {
         let root = try folder()

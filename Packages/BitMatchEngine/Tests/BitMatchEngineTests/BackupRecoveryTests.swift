@@ -185,6 +185,57 @@ struct BackupRecoveryTests {
         #expect((receipt.outputVerifiedAt != nil) == (phase == .publishing))
     }
 
+    @Test func corruptedSiblingDoesNotHideValidRecovery() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let result = try await f.run()
+        let dir = f.root.appendingPathComponent("BackupRecovery/" + f.record.id.uuidString)
+        try Data("{".utf8).write(to: dir.appendingPathComponent("broken.json"))
+        try result.json().write(to: dir.appendingPathComponent(UUID().uuidString + ".json"))
+        let history = try BackupRecoveryReceipt.loadHistory(journal: f.journal, transferID: f.record.id)
+        #expect(history.attempts.map(\.id) == [result.id])
+        #expect(history.unreadable == 2)
+    }
+
+    @Test func originalErrorSurvivesLossOfReceiptStorage() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        do {
+            _ = try await f.run { phase, count, _ in
+                guard phase == .checking, count == 0 else { return }
+                let dir = f.root.appendingPathComponent("BackupRecovery")
+                try? FileManager.default.removeItem(at: dir)
+                try? Data("blocked".utf8).write(to: dir)
+                try? Data("replaced".utf8).write(to: f.donorFile)
+            }
+            Issue.record("A changed donor must fail")
+        } catch let error as BackupRecoveryPlan.UnrecordedFailure {
+            #expect(error.cause is BackupRecoveryError)
+            #expect(error.localizedDescription.contains(error.cause.localizedDescription))
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.target.url.path).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func finderViewStateMustBeProven(genuine: Bool) async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let id = UUID()
+        let url = f.target.url.appendingPathComponent("BitMatch Recovery " + id.uuidString + "/.DS_Store")
+        let progress: BackupRecoveryPlan.Progress = { phase, _, _ in
+            guard phase == .publishing else { return }
+            let bytes = genuine ? FinderMetadataFixtures.bud1(size: 6148) : Data("media".utf8)
+            do { try bytes.write(to: url) } catch { Issue.record("Fixture write failed") }
+        }
+        if genuine {
+            let receipt = try await f.run(id: id, progress: progress)
+            #expect(receipt.isComplete)
+        } else {
+            await #expect(throws: BackupRecoveryError.self) { try await f.run(id: id, progress: progress) }
+            #expect(try f.attempts().first?.isComplete == false)
+        }
+    }
+
     @Test func noWritableReceiptNoDriveMutation() async throws {
         let f = try RecordedFixture()
         defer { f.clean() }

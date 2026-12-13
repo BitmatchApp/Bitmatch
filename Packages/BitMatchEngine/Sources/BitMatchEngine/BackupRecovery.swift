@@ -34,18 +34,30 @@ public struct BackupRecoveryReceipt: Identifiable, Codable, Sendable {
     }
 
     public static func history(journal: URL, transferID: UUID) throws -> [Self] {
+        try loadHistory(journal: journal, transferID: transferID).attempts
+    }
+
+    public static func loadHistory(journal: URL, transferID: UUID) throws -> (attempts: [Self], unreadable: Int) {
         let folder = directory(journal, transferID)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let urls: [URL]
         do { urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
-        return try urls.filter { $0.pathExtension == "json" }.map { url in
-            let receipt = try decoder.decode(Self.self, from: Data(contentsOf: url))
-            guard receipt.transferID == transferID, receipt.id.uuidString == url.deletingPathExtension().lastPathComponent
-            else { throw BackupRecoveryError.evidence }
-            return receipt
-        }.sorted { $0.startedAt > $1.startedAt }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return ([], 0) }
+        var attempts: [Self] = []
+        var unreadable = 0
+        for url in urls where url.pathExtension == "json" {
+            try Task.checkCancellation()
+            do {
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { throw BackupRecoveryError.evidence }
+                let receipt = try decoder.decode(Self.self, from: Data(contentsOf: url))
+                guard receipt.transferID == transferID, receipt.id.uuidString == url.deletingPathExtension().lastPathComponent
+                else { throw BackupRecoveryError.evidence }
+                attempts.append(receipt)
+            } catch { unreadable += 1 }
+        }
+        return (attempts.sorted { $0.startedAt > $1.startedAt }, unreadable)
     }
 
     fileprivate mutating func save(_ journal: URL, phase: BackupRecoveryPlan.Phase? = nil, error: Error? = nil) throws {
@@ -67,6 +79,14 @@ public struct BackupRecoveryReceipt: Identifiable, Codable, Sendable {
 }
 
 extension BackupRecoveryPlan {
+    struct UnrecordedFailure: LocalizedError {
+        let cause: any Error
+        let persistence: any Error
+        var errorDescription: String? {
+            "\(cause.localizedDescription) Recovery history also couldn’t be saved. \(persistence.localizedDescription)"
+        }
+    }
+
     public enum Phase: Sendable { case checking, copying, publishing }
     public typealias Progress = @Sendable (Phase, Int, Int) -> Void
 
@@ -125,7 +145,23 @@ extension BackupRecoveryPlan {
                 try validateStorage()
                 try confirm(donor, checked, donor: true)
                 try confirm(output, written, donor: false)
-                guard try output.regularFileMetadata().count == files.count + 1 else { throw BackupRecoveryError.conflict }
+                let entries = try output.regularFileMetadata()
+                if entries.count != files.count + 1 {
+                    // Finder may create its own view state while the folder is open.
+                    // Never exempt a recorded file or rely on the filename alone.
+                    let recorded = Set(files.map(\.path))
+                    var extras = entries.count - files.count - 1
+                    for entry in entries where entry.url.lastPathComponent == ".DS_Store" && !recorded.contains(entry.relativePath) {
+                        let file = try output.openExistingRegularFile(at: entry.relativePath)
+                        let stamp = try file.snapshot()
+                        let handle = try file.readingHandle()
+                        defer { try? handle.close() }
+                        guard try FinderMetadataSelection.isFinderViewFile(fd: handle.fileDescriptor, size: entry.size),
+                              file.nameStillMatchesPinnedFile(stamp) else { throw BackupRecoveryError.conflict }
+                        extras -= 1
+                    }
+                    guard extras == 0 else { throw BackupRecoveryError.conflict }
+                }
             }
             try validateFiles()
             try receipt.save(journal, phase: .copying)
@@ -137,9 +173,13 @@ extension BackupRecoveryPlan {
             try validateFiles()
             try receipt.save(journal, phase: .publishing)
             return receipt
-        } catch {
-            try receipt.save(journal, error: error)
-            throw error
+        } catch let cause {
+            do { try receipt.save(journal, error: cause) }
+            catch {
+                if cause is CancellationError { throw cause }
+                throw UnrecordedFailure(cause: cause, persistence: error)
+            }
+            throw cause
         }
     }
 }

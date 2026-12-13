@@ -164,6 +164,7 @@ public struct SavedChecksumCheck: Sendable {
     public enum CheckError: LocalizedError, Equatable, Sendable {
         case notFound
         case unreadableEvidence
+        case unreadableMedia(String)
         case unsupportedEvidence
         case changedDuringCheck
         case invalidList
@@ -172,6 +173,7 @@ public struct SavedChecksumCheck: Sendable {
             switch self {
             case .invalidList: "Choose a readable .md5 or .sha256 list with one checksum and a unique relative path per line."
             case .notFound: "No saved checksums found here."
+            case .unreadableMedia(let path): "Couldn’t read “\(path)”. Check that the drive is connected and the file is available, then run Check again."
             case .unreadableEvidence: "Some saved checksums are damaged or inconsistent. Compare with another folder instead."
             case .changedDuringCheck: "The backup or its saved checksums changed. Select the folder again and run Check."
             case .unsupportedEvidence: "Some saved checksums use a format or history detail BitMatch can't check yet. Compare with another folder instead."
@@ -362,8 +364,13 @@ public struct SavedChecksumCheck: Sendable {
                 // The listed file, not the manifest's spelling under root: on a
                 // filesystem that does not fold Unicode forms they can differ.
                 let mediaURL = file
-                let checked = try await checkInventoryFile(mediaURL, entry: entry)
-                checkedMedia[mediaURL] = (checked.identity, .unreadableEvidence)
+                let checked: (matches: Bool, identity: ClassicMHLFile.Identity)
+                do { checked = try await checkInventoryFile(mediaURL, entry: entry) }
+                catch is CancellationError { throw CancellationError() }
+                catch CheckError.unreadableEvidence { throw CheckError.changedDuringCheck }
+                catch let error as CheckError { throw error }
+                catch { throw CheckError.unreadableMedia(path) }
+                checkedMedia[mediaURL] = (checked.identity, .changedDuringCheck)
                 if checked.matches { matching.append(path) }
                 else { changed.append(path) }
             } else {
@@ -741,7 +748,9 @@ public struct SavedChecksumCheck: Sendable {
               entry.requiredDigests.allSatisfy({
                   Self.isValid($0.value, for: $0.algorithm)
               }) else { throw CheckError.unsupportedEvidence }
-        let file = try ClassicMHLFile(url: url)
+        let file: ClassicMHLFile
+        do { file = try ClassicMHLFile(url: url) }
+        catch { throw CheckError.unreadableMedia(entry.relativePath) }
         guard entry.expectedSize == nil || file.identity.size == entry.expectedSize else {
             try file.validateUnchanged()
             return (false, file.identity)
@@ -757,7 +766,7 @@ public struct SavedChecksumCheck: Sendable {
         // xxHash checks require this flag; SHA/MD5 ASC checks use best effort.
         if fcntl(file.handle.fileDescriptor, F_NOCACHE, 1) == -1,
            entry.record.kind == .classicMHL || needsXXH64 || xxh3 != nil || xxh128 != nil {
-            throw CheckError.unreadableEvidence
+            throw CheckError.unreadableMedia(entry.relativePath)
         }
         var md5 = Insecure.MD5()
         var c4 = SHA512()
