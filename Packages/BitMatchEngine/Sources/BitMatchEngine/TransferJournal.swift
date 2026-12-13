@@ -4,6 +4,19 @@ import Darwin
 import Synchronization
 import CryptoKit
 
+/// Only the explicit repair pass can replace an unreadable result list.
+/// Ordinary journal, report and import decoders remain strict.
+private final class JournalResultRepair: Sendable {
+    static let key = CodingUserInfoKey(rawValue: "BitMatch.JournalResultRepair")!
+    let ids = Mutex<Set<UUID>>([])
+}
+
+public struct JournalRepairPlan: Sendable, Equatable {
+    public let affectedCount: Int
+    public let recordCount: Int
+    fileprivate let digest: Data
+}
+
 public enum LocalTransferState: String, Codable, Sendable {
     case queued, running, interrupted, completed, issues, failed, cancelled
 
@@ -376,7 +389,15 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
                 )
                 : nil)
         summary = try c.decode(String.self, forKey: .summary)
-        results = try c.decode([ResultRow].self, forKey: .results)
+        do {
+            results = try c.decode([ResultRow].self, forKey: .results)
+        } catch {
+            guard let repair = decoder.userInfo[JournalResultRepair.key] as? JournalResultRepair,
+                  !state.showsInQueue, projectID == nil, projectCardID == nil else { throw error }
+            let damagedID = id
+            repair.ids.withLock { _ = $0.insert(damagedID) }
+            results = []
+        }
         sourceFingerprint = try c.decodeIfPresent(String.self, forKey: .sourceFingerprint)
         independentDestinationCount = try c.decodeIfPresent(Int.self, forKey: .independentDestinationCount)
         retryOf = try c.decodeIfPresent(UUID.self, forKey: .retryOf)
@@ -506,6 +527,8 @@ public final class TransferJournal: Sendable {
         var records: [LocalTransferRecord] = []
         var persistenceError: String?
         var loadFailed = false
+        var repairPlan: JournalRepairPlan?
+        var repairing = false
     }
 
     private let state: Mutex<State>
@@ -518,6 +541,7 @@ public final class TransferJournal: Sendable {
     public var records: [LocalTransferRecord] { state.withLock { $0.records } }
     public var persistenceError: String? { state.withLock { $0.persistenceError } }
     public var historyAvailable: Bool { state.withLock { !$0.loadFailed } }
+    public var repairPlan: JournalRepairPlan? { state.withLock { $0.repairPlan } }
 
     public init(fileURL: URL? = nil, recoverReportsOnInit: Bool = true,
                 afterJournalRename: (@Sendable () throws -> Void)? = nil,
@@ -545,7 +569,17 @@ public final class TransferJournal: Sendable {
                 let migrations = JournalDecodingMigrations()
                 let decoder = JSONDecoder()
                 decoder.userInfo[JournalDecodingMigrations.userInfoKey] = migrations
-                var recovered = try decoder.decode([LocalTransferRecord].self, from: Data(contentsOf: fileURL))
+                let bytes = try Data(contentsOf: fileURL)
+                var recovered: [LocalTransferRecord]
+                do {
+                    recovered = try decoder.decode([LocalTransferRecord].self, from: bytes)
+                } catch {
+                    initial.repairPlan = try? Self.repairCandidate(bytes).plan
+                    if initial.repairPlan != nil {
+                        throw LocalTransferJournalError.unreadableJournal("Some saved file results could not be read. Keep the cards and review History.")
+                    }
+                    throw error
+                }
                 // A marker, report proof or queue command identifies exactly one
                 // attempt. Reject ambiguity before migration or any filesystem
                 // recovery, and before clients index these records by UUID.
@@ -638,6 +672,91 @@ public final class TransferJournal: Sendable {
         self.fileURL = fileURL
         self.lockDescriptor = lockDescriptor
         self.state = Mutex(initial)
+    }
+
+    private static func repairCandidate(_ bytes: Data) throws -> (plan: JournalRepairPlan, records: [LocalTransferRecord]) {
+        let decoder = JSONDecoder()
+        let repair = JournalResultRepair()
+        decoder.userInfo[JournalResultRepair.key] = repair
+        var records = try decoder.decode([LocalTransferRecord].self, from: bytes)
+        let damaged = repair.ids.withLock { $0 }
+        guard !damaged.isEmpty, Set(records.map(\.id)).count == records.count else {
+            throw LocalTransferJournalError.invalidState
+        }
+        for i in records.indices where damaged.contains(records[i].id) {
+            // Never lose pending report work or turn a broken project into
+            // a standalone retry. Leave all of it for manual review instead.
+            guard !records[i].hasPendingReportRecovery, records[i].projectCardSnapshot == nil,
+                  (records[i].pendingReportPaths ?? []).isEmpty,
+                  (records[i].reportStagingPaths ?? []).isEmpty else {
+                throw LocalTransferJournalError.invalidState
+            }
+            records[i].state = .interrupted
+            records[i].summary = "Saved file results were unreadable. Keep the card and verify the backups again. Earlier reports may be out of date."
+            records[i].revision = (records[i].revision ?? 0) &+ 1
+            records[i].sourceFingerprint = nil
+            records[i].independentDestinationCount = nil
+            records[i].quickOnlyUnverified = nil
+            records[i].expectedExclusionQueueQualification = nil
+            records[i].skippedFinderMetadataPaths = nil
+            // An unknown prior fault must still prevent later whole-card clearance.
+            if records[i].failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault != true {
+                records[i].failureReason = nil
+            }
+        }
+        let plan = JournalRepairPlan(affectedCount: damaged.count, recordCount: records.count,
+                                     digest: Data(SHA256.hash(data: bytes)))
+        return (plan, records)
+    }
+
+    /// After operator confirmation only. Keep the lifetime lock and all
+    /// settlement markers. Normal startup must reconcile them before use.
+    @discardableResult
+    public func repairUnreadableResults(_ plan: JournalRepairPlan) throws -> URL {
+        try state.withLock { state in
+            guard lockDescriptor >= 0, state.loadFailed, !state.repairing, state.repairPlan == plan else {
+                throw LocalTransferJournalError.invalidState
+            }
+            state.repairing = true
+        }
+        defer { state.withLock { $0.repairing = false } }
+        func checkedBytes() throws -> Data {
+            let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { throw LocalTransferJournalError.invalidState }
+            let bytes = try Data(contentsOf: fileURL)
+            guard Data(SHA256.hash(data: bytes)) == plan.digest else {
+                throw LocalTransferJournalError.unreadableJournal("History changed. Reopen BitMatch to review it again.")
+            }
+            return bytes
+        }
+        let original = try checkedBytes()
+        let repair = try Self.repairCandidate(original)
+        guard repair.plan == plan else { throw LocalTransferJournalError.invalidState }
+        let parent = fileURL.deletingLastPathComponent()
+        let directory = parent.appendingPathComponent("History-Recovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let archive = directory.appendingPathComponent(fileURL.lastPathComponent)
+        try DurableJSONFile.write(original, to: archive, what: "the original history", folder: "the recovery folder")
+        try DurableJSONFile.flushDirectory(parent, folder: "the history folder")
+        guard try Data(contentsOf: archive) == original, try checkedBytes() == original else {
+            throw LocalTransferJournalError.invalidState
+        }
+        do {
+            try Self.persist(repair.records, to: fileURL, afterRename: afterJournalRename)
+        } catch let failure as FlushAfterPublishFailure {
+            // The new file is visible, so never offer the old plan a second time.
+            state.withLock {
+                $0.repairPlan = nil
+                $0.persistenceError = "Original History archived. The recovered history could not be confirmed. Keep the cards and reopen BitMatch."
+            }
+            throw failure
+        }
+        state.withLock {
+            $0.repairPlan = nil
+            $0.persistenceError = "Original History archived. Quit and reopen BitMatch to load recovered transfers."
+        }
+        return archive
     }
 
     private static let interruptedSummary = "Interrupted. Reconnect the original folders and retry to check the copies."
@@ -1783,9 +1902,13 @@ public final class TransferJournal: Sendable {
     /// A retry is a new attempt, preserving the previous attempt and its evidence.
     @discardableResult
     public func requeue(id: UUID, generateASCMHL: Bool? = nil,
-                        expectedResources: [LocalTransferResource]? = nil) throws -> UUID {
+                        expectedResources: [LocalTransferResource]? = nil,
+                        expectedRevision: UInt64? = nil) throws -> UUID {
         guard let original = records.first(where: { $0.id == id }), original.canRetry,
               original.state != .queued else { throw LocalTransferJournalError.invalidState }
+        if let expectedRevision, (original.revision ?? 0) != expectedRevision {
+            throw LocalTransferJournalError.invalidState
+        }
         let resources = [original.source] + original.destinations
         if let expectedResources, !Self.matchesResourceSnapshot(resources, expectedResources) {
             throw LocalTransferJournalError.invalidState
@@ -1804,6 +1927,7 @@ public final class TransferJournal: Sendable {
         try commit { records in
             guard let current = records.first(where: { $0.id == id }),
                   current.state == original.state, current.canRetry,
+                  current.revision == original.revision,
                   Self.matchesResourceSnapshot([current.source] + current.destinations, resources) else {
                 throw LocalTransferJournalError.invalidState
             }

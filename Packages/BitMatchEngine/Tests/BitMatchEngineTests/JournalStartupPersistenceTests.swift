@@ -22,6 +22,109 @@ private final class FlushFailureGate: @unchecked Sendable {
 
 /// Actual journal I/O over owned temporary metadata and backup fixtures.
 final class JournalStartupPersistenceTests: XCTestCase {
+    func testExplicitRepairArchivesBytesAndKeepsTheAttemptWithoutItsVerdict() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let good = try f.record(state: .completed)
+        let bad = try f.record(state: .completed)
+        var rows = try Fixture.object([good, bad])
+        rows[1]["results"] = ["bad result"]
+        try f.writeObject(rows)
+        let original = try Data(contentsOf: f.journal)
+        do {
+            let journal = TransferJournal(fileURL: f.journal)
+            XCTAssertFalse(journal.historyAvailable)
+            XCTAssertTrue(journal.records.isEmpty)
+            let plan = try XCTUnwrap(journal.repairPlan)
+            XCTAssertEqual(plan.affectedCount, 1)
+            XCTAssertEqual(plan.recordCount, 2)
+            XCTAssertEqual(try Data(contentsOf: f.journal), original)
+            let archive = try journal.repairUnreadableResults(plan)
+            XCTAssertEqual(try Data(contentsOf: archive), original)
+            XCTAssertNil(journal.repairPlan)
+            XCTAssertFalse(journal.historyAvailable)
+            XCTAssertThrowsError(try journal.repairUnreadableResults(plan))
+        }
+        let restored = TransferJournal(fileURL: f.journal)
+        XCTAssertTrue(restored.historyAvailable)
+        XCTAssertEqual(restored.records.map(\.id), [good.id, bad.id])
+        XCTAssertEqual(restored.records.first?.results.map(\.id), good.results.map(\.id))
+        let affected = try XCTUnwrap(restored.records.last)
+        XCTAssertEqual(affected.state, .interrupted)
+        XCTAssertTrue(affected.results.isEmpty)
+        XCTAssertNil(affected.sourceFingerprint)
+        XCTAssertNil(affected.independentDestinationCount)
+        XCTAssertTrue(SourceFaultLineage.predecessorIsUnclassified(affected))
+    }
+
+    func testRepairWithUnconfirmedFlushKeepsArchiveAndRequiresReopen() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let bad = try f.record(state: .completed)
+        var rows = try Fixture.object([bad])
+        rows[0]["results"] = NSNull()
+        try f.writeObject(rows)
+        let original = try Data(contentsOf: f.journal)
+        do {
+            let journal = TransferJournal(fileURL: f.journal, afterJournalRename: {
+                throw NSError(domain: "Flush", code: 1)
+            })
+            let plan = try XCTUnwrap(journal.repairPlan)
+            XCTAssertThrowsError(try journal.repairUnreadableResults(plan)) {
+                XCTAssertTrue($0 is FlushAfterPublishFailure)
+            }
+            XCTAssertNil(journal.repairPlan)
+            XCTAssertFalse(journal.historyAvailable)
+            XCTAssertTrue(journal.persistenceError?.contains("reopen") == true)
+            XCTAssertThrowsError(try journal.repairUnreadableResults(plan))
+            let parent = f.journal.deletingLastPathComponent()
+            let archives = try FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix("History-Recovery-") }
+            XCTAssertEqual(archives.count, 1)
+            let archive = try XCTUnwrap(archives.first).appendingPathComponent(f.journal.lastPathComponent)
+            XCTAssertEqual(try Data(contentsOf: archive), original)
+        }
+        let restored = TransferJournal(fileURL: f.journal)
+        XCTAssertTrue(restored.historyAvailable)
+        XCTAssertEqual(restored.records.first?.id, bad.id)
+        XCTAssertEqual(restored.records.first?.state, .interrupted)
+        XCTAssertTrue(restored.records.first?.results.isEmpty == true)
+    }
+
+    func testRepairRejectsAmbiguousOrPendingHistoryAndStaleConfirmation() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let issue = try f.record(state: .issues)
+        var damaged = try Fixture.object([issue])[0]
+        damaged["results"] = "broken"
+        var pending = damaged
+        pending["pendingWithdrawalPaths"] = ["/pending"]
+        var active = damaged
+        active["state"] = "running"
+        var project = damaged
+        project["projectID"] = UUID().uuidString
+        var invalid = damaged
+        invalid["id"] = 12
+        for rows in [[damaged, damaged], [pending], [active], [project], [invalid]] {
+            try f.writeObject(rows)
+            let before = try f.snapshot()
+            let journal = TransferJournal(fileURL: f.journal)
+            XCTAssertFalse(journal.historyAvailable)
+            XCTAssertNil(journal.repairPlan)
+            XCTAssertEqual(try f.snapshot(), before)
+        }
+        try f.writeObject([damaged])
+        let journal = TransferJournal(fileURL: f.journal)
+        let plan = try XCTUnwrap(journal.repairPlan)
+        let other = TransferJournal(fileURL: f.journal)
+        XCTAssertNil(other.repairPlan)
+        XCTAssertThrowsError(try other.repairUnreadableResults(plan))
+        try f.write([issue])
+        let changed = try f.snapshot()
+        XCTAssertThrowsError(try journal.repairUnreadableResults(plan))
+        XCTAssertEqual(try f.snapshot(), changed)
+    }
+
     func testStagingCleanupPreservesForeignEntriesAndRemovesOnlyRecordedDigests() throws {
         let fixture = try Fixture(); defer { fixture.cleanup() }
         var record = try fixture.record(state: .interrupted)

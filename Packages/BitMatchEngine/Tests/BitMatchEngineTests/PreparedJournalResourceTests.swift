@@ -292,8 +292,10 @@ final class PreparedJournalResourceTests: XCTestCase {
         let current = [ready.source] + ready.destinations
         XCTAssertEqual(try journal.staleResourceIndexes(id: id, expectedResources: current), [])
         XCTAssertThrowsError(try journal.requeue(id: id, expectedResources: [partial.source] + partial.destinations))
+        XCTAssertThrowsError(try journal.requeue(id: id, expectedResources: current,
+                                                 expectedRevision: (ready.revision ?? 0) &+ 1))
         XCTAssertEqual(journal.records.count, 1)
-        let retry = try journal.requeue(id: id, expectedResources: current)
+        let retry = try journal.requeue(id: id, expectedResources: current, expectedRevision: ready.revision ?? 0)
         XCTAssertEqual(journal.records.map(\.id), [retry, id])
         XCTAssertEqual(journal.records.first?.retryOf, id)
         XCTAssertEqual(journal.records.first?.destinations.map(\.bookmark), ready.destinations.map(\.bookmark))

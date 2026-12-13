@@ -8,6 +8,50 @@ import Darwin
 @testable import BitMatchEngine
 
 struct FanOutTests {
+    @Test func threeBackupsShareOneReadAndOnlyTheFailedDriveNeedsNewWrites() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "mixed-speeds")
+            defer { f.cleanup() }
+            let third = f.root.appendingPathComponent("DEST_C")
+            try FileManager.default.createDirectory(at: third, withIntermediateDirectories: false)
+            let backups = f.destinations + [third]
+            let clip = "DCIM/100CAM/clip.bin"
+            let content = Data(repeating: 0x37, count: 8 * 1024 * 1024) + Data([0x42, 0x11])
+            try f.write(content, to: clip)
+            let bytesRead = Mutex(0)
+            let writes = Mutex([Int: Int]())
+            let settings = CameraLabelSettings()
+            let hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, chunk in
+                bytesRead.withLock { $0 += chunk.count }
+                return chunk
+            }, beforeWrite: { index, _, chunk in
+                // No timing assertions. A delayed writer fails during the clip.
+                if index == 1 {
+                    try await Task.sleep(for: .milliseconds(15))
+                    if chunk == 1 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)) }
+                }
+            })
+            let initial = try await f.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: f.source, destinationURLs: backups, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(bytesRead.withLock { $0 } == content.count)
+            #expect(initial.results.filter(\.success).count == 2)
+            #expect(initial.results.filter { !$0.success }.count == 1)
+            let retry = try await f.pipeline(hooks: .init(beforeWrite: { index, _, _ in
+                writes.withLock { $0[index, default: 0] += 1 }
+            })).performFileOperation(sourceURL: f.source, destinationURLs: backups, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(retry.results.count == 3)
+            #expect(retry.results.allSatisfy { $0.success })
+            #expect(Set(writes.withLock { $0.keys }) == [1])
+            for backup in backups {
+                let root = SafetyValidator.resolvedDestinationRoot(source: f.source, destination: backup, settings: settings)
+                #expect(try Data(contentsOf: root.appendingPathComponent(clip)) == content)
+            }
+            #expect(try Data(contentsOf: f.source.appendingPathComponent(clip)) == content)
+        }
+    }
+
     /// The capability words decide hard-link support only when the volume
     /// marks the bit valid; a local APFS folder answers yes and the reply
     /// struct parses on this machine.
