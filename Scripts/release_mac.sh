@@ -31,6 +31,9 @@ ARCHIVE_PATH="$RUN_DIR/BitMatch-$VERSION.xcarchive"
 ZIP_PATH="$RUN_DIR/BitMatch-$VERSION.app.zip"
 DMG_ROOT="$RUN_DIR/dmg-root"
 DMG_PATH="$RUN_DIR/BitMatch-$VERSION.dmg"
+if [[ "$SKIP_NOTARIZE" == 1 ]]; then
+  DMG_PATH="$RUN_DIR/BitMatch-$VERSION-unnotarized.dmg"
+fi
 CHECKSUM_PATH="$DMG_PATH.sha256"
 APP_PATH="$ARCHIVE_PATH/Products/Applications/BitMatch.app"
 
@@ -111,6 +114,14 @@ fi
   cd "$RUN_DIR"
   shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$CHECKSUM_PATH")"
 )
+
+# A local build must never replace a previously notarized release set.
+if [[ "$SKIP_NOTARIZE" == 1 ]]; then
+  echo "Local unnotarized build only. Release products are unchanged."
+  echo "  $DMG_PATH"
+  cat "$CHECKSUM_PATH"
+  exit 0
+fi
 
 /usr/bin/python3 -B "$ROOT_DIR/Scripts/mac_release_products.py" "$RUN_DIR" "$VERSION"
 if [[ ! -d "$RUN_DIR/previous" ]]; then rmdir "$RUN_DIR" || true; fi

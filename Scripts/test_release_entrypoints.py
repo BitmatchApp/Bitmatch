@@ -419,6 +419,16 @@ printf 'new image' > "$path"
             products.install(run, "1.2.3")
         self.assertTrue(all(p.read_bytes() == data for p, data in self.old_mac.items()))
 
+    def test_skip_notarize_only_creates_a_local_image(self):
+        dist = self.prepare_mac_release()
+        result = self.run_script(MAC, "1.2.3", SKIP_NOTARIZE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(all(p.read_bytes() == data for p, data in self.old_mac.items()))
+        images = list(dist.glob("BitMatch-1.2.3.run.*/BitMatch-1.2.3-unnotarized.dmg"))
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0].read_bytes(), b"new image")
+        self.assertIn(images[0].name, Path(str(images[0]) + ".sha256").read_text())
+
     def test_notarization_setting_is_explicit(self):
         result = self.run_script(MAC, "1.2.3", SKIP_NOTARIZE="yes")
         self.assertEqual(result.returncode, 64)
