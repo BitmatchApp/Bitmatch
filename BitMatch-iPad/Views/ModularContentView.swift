@@ -9,6 +9,7 @@ struct ModularContentView: View {
     @Binding var showingQueueInspector: Bool
     @State private var showingSettings = false
     @Binding var showingTransfers: Bool
+    let openRemote: () -> Void
     @State private var showingVolumeSelector = false
     @State private var showCancelToast = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -122,7 +123,8 @@ extension ModularContentView {
             IdleStateView(
                 coordinator: coordinator,
                 navigationPresentation: navigationPresentation,
-                showingTransfers: $showingTransfers
+                showingTransfers: $showingTransfers,
+                openRemote: openRemote
             )
         }
         .frame(maxWidth: .infinity)
@@ -136,8 +138,6 @@ struct HeaderSectionView: View {
     @Binding var showingSettings: Bool
     @Binding var showingTransfers: Bool
     @Binding var showingQueueInspector: Bool
-    @State private var showingRemote = false
-    @StateObject private var remoteSession = MobileRemoteSession()
     
     var body: some View {
         HStack {
@@ -147,9 +147,6 @@ struct HeaderSectionView: View {
                 .frame(minHeight: 44)
             Spacer()
 
-            Button("Remote", systemImage: "desktopcomputer") { showingRemote = true }
-                .disabled(coordinator.isOperationInProgress || coordinator.queueIsRunning)
-                .fullScreenCover(isPresented: $showingRemote) { MobileRemoteView(session: remoteSession) }
             QueueInspectorToolbarButton(
                 coordinator: coordinator,
                 isInspectorPresented: showingQueueInspector,
@@ -180,19 +177,21 @@ struct IdleStateView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     let navigationPresentation: AdaptiveNavigationPresentation
     @Binding var showingTransfers: Bool
+    let openRemote: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     
     var body: some View {
         Group {
-            if navigationPresentation == .sidebar {
+            if navigationPresentation == .sidebar && !typeSize.isAccessibilitySize {
                 HStack(alignment: .top, spacing: 0) {
-                    AdaptiveModeNavigation(coordinator: coordinator, presentation: .sidebar)
+                    AdaptiveModeNavigation(coordinator: coordinator, presentation: .sidebar, openRemote: openRemote)
                     Divider().overlay(Color.primary.opacity(0.09))
                     modeContent
                 }
             } else {
                 VStack(spacing: 0) {
-                    AdaptiveModeNavigation(coordinator: coordinator, presentation: .toolbar)
+                    AdaptiveModeNavigation(coordinator: coordinator, presentation: .toolbar, openRemote: openRemote)
                     modeContent
                 }
             }

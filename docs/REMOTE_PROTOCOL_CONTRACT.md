@@ -34,7 +34,7 @@ The Mac admits one new Start at a time across paired controllers. A different re
 
 The Mac remembers the latest Start request for each authenticated client while the station runs. After sending a fresh snapshot, the Mac can send that client the existing journal answer for its request ID and content hash. If Start finishes during reconnection, the answer follows it to the replacement link. Old-session commands can only read an existing answer. They never enter the executor. The controller ignores receipts for other requests. Acceptance means the Mac accepted Start. Only the transfer result can establish verification.
 
-The mobile session keeps the request across sleep and reopening Remote in the same presenting screen. Forgetting the pairing or quitting the mobile app clears this in-memory state. If the Mac restarts or has no matching answer, check progress and History before selecting **I’ve checked the Mac**. This action only clears the warning. Starting work afterward takes a separate tap.
+The mobile session keeps the request across sleep and reopening Remote in the same window, including across iPad layout changes. Forgetting the pairing or quitting the mobile app clears this in-memory state. If the Mac restarts or has no matching answer, check progress and History before selecting **I’ve checked the Mac**. This action only clears the warning. Starting work afterward takes a separate tap.
 
 ## First device check
 

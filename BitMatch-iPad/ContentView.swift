@@ -30,10 +30,30 @@ extension Color {
     }
 }
 
+/// Remote is a mobile destination. Keep the local mode and all of its
+/// selections intact, and never restore over a queue needing review.
+struct RemoteLaunchPolicy {
+    var wasUsingRemote: Bool
+    var hasLocalWork: Bool
+    var hasPair: () throws -> Bool
+
+    func shouldOpen() -> Bool {
+        guard wasUsingRemote, !hasLocalWork else { return false }
+        return (try? hasPair()) == true
+    }
+}
+
 // MARK: - Main ContentView using Modular Architecture
 struct ContentView: View {
     @StateObject private var coordinator: SharedAppCoordinator
     @StateObject private var compactQueueState: CompactQueuePresentationState
+    // One session per window, even when an iPad resizes across the
+    // compact breakpoint with an unacknowledged Start on the Mac.
+    @StateObject private var remoteSession = MobileRemoteSession()
+    @State private var showingRemote = false
+    @AppStorage("BitMatch.lastUsedRemote") private var lastUsedRemote = false
+    @State private var checkedLaunch = false
+    private let restoresRemote: Bool
     @State private var showingQueueInspector = false
     @State private var showingTransfers = false
     @State private var queueDetent: PresentationDetent = .medium
@@ -45,6 +65,8 @@ struct ContentView: View {
          initiallyShowingQueue: Bool = false,
          initiallyShowingInspector: Bool = false,
          initiallyExpandedQueueRows: Set<UUID> = []) {
+        restoresRemote = coordinator == nil && !initiallyShowingTransfers
+            && !initiallyShowingQueue && !initiallyShowingInspector
         _coordinator = StateObject(wrappedValue: coordinator ?? SharedAppCoordinator())
         let queueState = CompactQueuePresentationState()
         queueState.showingQueue = initiallyShowingQueue
@@ -71,7 +93,7 @@ struct ContentView: View {
             if !usesInspector {
                 CompactQueuePresentation(coordinator: coordinator, state: compactQueueState,
                     showsTransferActions: !showingTransfers && coordinator.currentMode == .copyAndVerify) {
-                    PhoneContentView(coordinator: coordinator, showingTransfers: $showingTransfers)
+                    PhoneContentView(coordinator: coordinator, showingTransfers: $showingTransfers, openRemote: openRemote)
                 }
                 // Screenshot helper: -BitMatchDemoOpenQueue opens the queue
                 // sheet automatically after seeding. The flag is DEBUG-only
@@ -93,7 +115,8 @@ struct ContentView: View {
                         coordinator: coordinator,
                         navigationPresentation: navigation,
                         showingQueueInspector: $showingQueueInspector,
-                        showingTransfers: $showingTransfers
+                        showingTransfers: $showingTransfers,
+                        openRemote: openRemote
                     )
                 }
                 // Screenshot helper: -BitMatchDemoOpenQueue shows the
@@ -104,6 +127,18 @@ struct ContentView: View {
                     if autoOpen { showingQueueInspector = true }
                 }
             }
+        }
+        .fullScreenCover(isPresented: $showingRemote) {
+            MobileRemoteView(session: remoteSession)
+        }
+        .onChange(of: remoteSession.saved) { _, pair in
+            lastUsedRemote = showingRemote && pair != nil
+        }
+        .onChange(of: showingRemote) { _, visible in
+            lastUsedRemote = visible && remoteSession.saved != nil
+        }
+        .onChange(of: coordinator.isModeSwitchLocked) { _, locked in
+            if locked { showingRemote = false }
         }
         .sheet(isPresented: $compactQueueState.showingQueue) {
             NavigationStack {
@@ -139,6 +174,22 @@ struct ContentView: View {
             // Compiled out of Release; plain launches are unaffected.
             DemoQueueSeeder.seedIfRequested(coordinator: coordinator)
 #endif
+            guard restoresRemote, !checkedLaunch else { return }
+            checkedLaunch = true
+            let launch = RemoteLaunchPolicy(
+                wasUsingRemote: lastUsedRemote,
+                hasLocalWork: coordinator.isModeSwitchLocked || coordinator.hasUnresolvedQueueRecords
+                    || coordinator.transferJournal.persistenceError != nil
+                    || (!coordinator.queueSessionEnded && !coordinator.queuePresentation.rows.isEmpty)
+                    || coordinator.demoQueueAutoOpen,
+                hasPair: { try !RemotePairStore.load().isEmpty }
+            )
+            if launch.shouldOpen() { openRemote() }
         }
+    }
+
+    private func openRemote() {
+        guard !coordinator.isModeSwitchLocked, !compactQueueState.showingQueue else { return }
+        showingRemote = true
     }
 }

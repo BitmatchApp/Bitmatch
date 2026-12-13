@@ -49,8 +49,12 @@ struct MobileRemoteView: View {
                 }
             }
             .navigationTitle("BitMatch Remote")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .accessibilityHint("Return to this device. Transfers on the Mac continue.")
+                }
                 if session.saved != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Connection test", systemImage: "waveform.path.ecg") { testingConnection = true }
@@ -105,7 +109,8 @@ private struct RemoteTransferControls: View {
         Form {
             if remote.connection == .live, let snapshot = remote.snapshot {
                 Section {
-                    connectionStatus("Connected to " + snapshot.hostName, symbol: "link")
+                    connectionStatus("Connected to " + snapshot.hostName, symbol: "desktopcomputer")
+                        .font(.headline)
                     if networkPath.interfaces != "unknown" {
                         Text(networkPath.label)
                             .font(.subheadline)

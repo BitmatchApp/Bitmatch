@@ -218,7 +218,7 @@ enum MenuBarStatusIcon {
         return image
     }
 
-    /// Two copies and a check, drawn as a single-color menu bar template.
+    /// The app icon’s twelve segments and check in a single-color template.
     private nonisolated static func brandPath(in rect: CGRect) -> CGPath {
         let side = min(rect.width, rect.height)
         let origin = CGPoint(x: rect.midX - side / 2, y: rect.midY - side / 2)
@@ -228,25 +228,18 @@ enum MenuBarStatusIcon {
         }
 
         let mark = CGMutablePath()
-        // Only the exposed edges of the rear copy are drawn; lines do not show
-        // through the foreground copy when macOS changes the menu bar color.
-        mark.move(to: point(4.9, 13.1))
-        mark.addLine(to: point(3.7, 13.1))
-        mark.addQuadCurve(to: point(2.5, 11.9), control: point(2.5, 13.1))
-        mark.addLine(to: point(2.5, 3.8))
-        mark.addQuadCurve(to: point(3.8, 2.5), control: point(2.5, 2.5))
-        mark.addLine(to: point(11.8, 2.5))
-        mark.addQuadCurve(to: point(13.1, 3.8), control: point(13.1, 2.5))
-        mark.addLine(to: point(13.1, 4.8))
-
-        mark.addRoundedRect(
-            in: CGRect(x: origin.x + 5 * unit, y: origin.y + 5 * unit,
-                       width: 10.5 * unit, height: 10.5 * unit),
-            cornerWidth: 1.35 * unit, cornerHeight: 1.35 * unit
-        )
-        mark.move(to: point(7.4, 10.2))
-        mark.addLine(to: point(9.4, 12.2))
-        mark.addLine(to: point(13.1, 8.45))
+        let step = CGFloat.pi / 6
+        for index in 0..<12 {
+            let middle = (CGFloat(index) + 0.5) * step
+            let arc = CGMutablePath()
+            arc.addArc(center: point(9, 9), radius: 7.35 * unit,
+                       startAngle: middle - step / 6, endAngle: middle + step / 6,
+                       clockwise: false)
+            mark.addPath(arc)
+        }
+        mark.move(to: point(5.8, 9.1))
+        mark.addLine(to: point(8.2, 11.5))
+        mark.addLine(to: point(12.3, 6.4))
         return mark
     }
 }

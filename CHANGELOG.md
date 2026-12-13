@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-13
+
+- Remote now lives alongside Copy & Verify, Check and Master Report. On iPhone or a narrow iPad, tap the task name to find it. A paired device can reopen directly in Remote. Close returns to your local setup.
+- A new BitMatch icon brings the same folded checkmark to Mac, iPhone and iPad.
+
 - When copying or verifying goes quiet for 30 seconds, BitMatch hides the speed and time estimate until progress resumes. Expanded progress can also flag a sustained drop in one backup’s write rate.
 - If a failed copy or conflicting file occupies the original name, History explains where to start a new transfer. Retry in the original folders requires review. Remote also checks for a retry already in the queue.
 - History can recover some unreadable results after you approve a local archive. Reopen BitMatch to review affected transfers as interrupted and verify the backups again.

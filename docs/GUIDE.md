@@ -35,7 +35,7 @@ After 30 seconds without reported progress during copying or verification, BitMa
 Connect the card and backup drives to the Mac. Keep the Mac awake with BitMatch running. Start with both devices on the same local network and allow Local Network access when prompted.
 
 1. On the Mac, open **BitMatch → Settings → Remote**. Give the station a name you’ll recognize on the cart, turn on **Allow paired devices to control this Mac** and choose **Pair a device**.
-2. On the iPad or iPhone, open **Remote** and name the device. Choose **Scan invitation** or enter the code and tap **Pair**. The invitation lasts two minutes.
+2. Choose **Remote** below **Master Report** in the iPad sidebar or beside it in the task bar. On iPhone or a narrow iPad, tap the current task (usually **Copy & Verify**) and choose **Remote**. Name the device. Choose **Scan invitation** or enter the code and tap **Pair**. The invitation lasts two minutes.
 3. Check the device name on the Mac before choosing **Allow device**. Approve access to the card and backup folders on the Mac. Confirm the station name, source and backups in Remote before starting.
 4. Close the Mac window to work in another app. The copy runs on the Mac even if you put the controller to sleep. Use **Open BitMatch** in the Mac menu bar to bring the window back.
 
@@ -43,7 +43,7 @@ Before you tap **Start copy on Mac**, review the waiting cards too. They will ru
 
 If the Mac declines Start because the setup changed, check the current backups, verification mode and queue. Tap Start again only when those choices match the job.
 
-Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Revoke** in Mac settings to remove a controller when the cart changes hands.
+If you leave BitMatch in Remote with a paired Mac, it reopens there and reconnects unless local work needs attention. **Close** returns to your local setup and leaves the Mac running. Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Revoke** in Mac settings to remove a controller when the cart changes hands.
 
 **Check the link before a job.** Tap the waveform in Remote, then **Check connection**. This reads a fresh page of History without starting a transfer. Check again if the network changes. **Wired network** can mean Ethernet through a dock or a working network over USB. Charging alone doesn’t confirm a data connection. A working Wi-Fi session can stay on Wi-Fi after you plug in. Keep Wi-Fi available for a job unless you’ve [tested the cable on your setup](REMOTE_PROTOCOL_CONTRACT.md#will-it-work-on-an-ordinary-ipad).
 

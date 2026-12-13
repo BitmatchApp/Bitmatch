@@ -6,6 +6,28 @@ import Testing
 
 @MainActor
 struct MobileRemoteSessionTests {
+    // Plant: remove the hasLocalWork guard. A waiting local recovery would
+    // be hidden by a previously selected Remote at startup.
+    @Test func launchRequiresAnExistingPairAndNoLocalWork() {
+        var lookups = 0
+        var policy = RemoteLaunchPolicy(wasUsingRemote: false, hasLocalWork: false) {
+            lookups += 1
+            return true
+        }
+        #expect(!policy.shouldOpen())
+        policy.wasUsingRemote = true
+        policy.hasLocalWork = true
+        #expect(!policy.shouldOpen())
+        #expect(lookups == 0)
+        policy.hasLocalWork = false
+        #expect(policy.shouldOpen())
+        #expect(lookups == 1)
+        policy.hasPair = { false }
+        #expect(!policy.shouldOpen())
+        policy.hasPair = { throw CocoaError(.fileReadNoPermission) }
+        #expect(!policy.shouldOpen())
+    }
+
     @MainActor
     private final class Fixture: RemoteScheduler {
         final class Deadline {

@@ -23,16 +23,29 @@ final class BitMatch_iPadUITests: XCTestCase {
     }
 
     @MainActor
+    private func openRemote(_ app: XCUIApplication) {
+        let remote = app.buttons["Remote"]
+        let menu = app.buttons["taskMenu"]
+        let entry = app.buttons.matching(NSPredicate(format: "identifier == 'taskMenu' OR label == 'Remote'")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        if menu.exists {
+            XCTAssertFalse(remote.exists, "Compact layouts should have only one Remote entry in the task menu")
+            menu.tap()
+        }
+        XCTAssertTrue(remote.waitForExistence(timeout: 5))
+        remote.tap()
+        XCTAssertTrue(app.navigationBars["BitMatch Remote"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testRemoteOpensAndReturnsToLocalSetup() throws {
         let app = XCUIApplication()
         app.launch()
-        let remote = app.buttons["Remote"]
-        XCTAssertTrue(remote.waitForExistence(timeout: 10))
-        remote.tap()
-        XCTAssertTrue(app.navigationBars["BitMatch Remote"].waitForExistence(timeout: 5))
+        openRemote(app)
         XCTAssertTrue(app.secureTextFields["Invitation from the Mac"].exists)
         app.buttons["Close"].tap()
-        XCTAssertTrue(remote.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["BitMatch Remote"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["taskMenu"].exists || app.buttons["Remote"].exists)
     }
 
     @MainActor
@@ -67,7 +80,7 @@ final class BitMatch_iPadUITests: XCTestCase {
         #endif
         let app = XCUIApplication()
         app.launch()
-        app.buttons["Remote"].tap()
+        openRemote(app)
         let code = app.secureTextFields["Invitation from the Mac"]
         XCTAssertTrue(code.waitForExistence(timeout: 5))
         code.tap()
@@ -104,9 +117,18 @@ final class BitMatch_iPadUITests: XCTestCase {
         XCTAssertTrue(connected.waitForExistence(timeout: 20))
         let lostReply = ProcessInfo.processInfo.environment["BITMATCH_REMOTE_UI_DROP_START_REPLY"] == "1"
         // The loss fixture needs its first command to be Start.
-        if !lostReply { checkLiveConnection(app) }
+        if !lostReply {
+            checkLiveConnection(app)
+            // Relaunch before any Start, while the controller is still in
+            // Remote. Pairing and the chosen destination must both survive.
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(connected.waitForExistence(timeout: 15),
+                          "A paired cart controller should reopen in Remote")
+        }
         app.buttons["Close"].tap()
-        app.buttons["Remote"].tap()
+        XCTAssertTrue(app.navigationBars["BitMatch Remote"].waitForNonExistence(timeout: 5))
+        openRemote(app)
         XCTAssertTrue(connected.waitForExistence(timeout: 15),
                       "Reopen should reconnect without a new invitation. Status: " + (status.exists ? status.label : "absent"))
         XCTAssertEqual(status.label, "Connected to Cart walkthrough")

@@ -2,11 +2,10 @@
 import SwiftUI
 
 struct PhoneContentView: View {
-    @State private var showingRemote = false
-    @StateObject private var remoteSession = MobileRemoteSession()
     @ObservedObject var coordinator: SharedAppCoordinator
     @State private var showSettings = false
     @Binding var showingTransfers: Bool
+    let openRemote: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.compactBottomBarHeight) private var bottomBarHeight
 
@@ -35,7 +34,7 @@ struct PhoneContentView: View {
                                     && !coordinator.showsOutcomeSummary {
                                     NotificationPermissionBanner(coordinator: coordinator)
                                 }
-                                AdaptiveModeNavigation(coordinator: coordinator, presentation: .compact)
+                                AdaptiveModeNavigation(coordinator: coordinator, presentation: .compact, openRemote: openRemote)
 
                                 switch coordinator.currentMode {
                                 case .copyAndVerify:
@@ -71,17 +70,12 @@ struct PhoneContentView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Remote", systemImage: "desktopcomputer") { showingRemote = true }
-                        .disabled(coordinator.isOperationInProgress || coordinator.queueIsRunning)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: {
                         Image(systemName: "gear")
                     }
                     .accessibilityLabel("Settings")
                 }
             }
-            .fullScreenCover(isPresented: $showingRemote) { MobileRemoteView(session: remoteSession) }
             .sheet(isPresented: $showSettings) {
                 SettingsSheetView(coordinator: coordinator)
             }
