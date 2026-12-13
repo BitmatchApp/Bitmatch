@@ -80,3 +80,47 @@ extension TransferPlanStatusTone {
         return tint.color(scheme: scheme, increasedContrast: increasedContrast)
     }
 }
+
+
+/// Active work uses cool tones. Green remains reserved for verified results.
+enum WorkflowColor {
+    static func accent(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.30, green: 0.84, blue: 0.94) : Color(red: 0.0, green: 0.35, blue: 0.56)
+    }
+    static func panel(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.145, green: 0.154, blue: 0.168) : .white
+    }
+}
+
+/// A quiet surface that remains distinct on both black and grouped backgrounds.
+struct WorkflowPanel: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    var emphasized = false
+    var dashed = false
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let accent = WorkflowColor.accent(scheme)
+        shape.fill(WorkflowColor.panel(scheme))
+            .overlay(shape.fill(accent.opacity(emphasized ? 0.07 : 0)))
+            .overlay(shape.strokeBorder(
+                emphasized ? accent : Color.primary.opacity(contrast == .increased ? 0.48 : (dashed ? 0.34 : 0.12)),
+                style: StrokeStyle(lineWidth: emphasized ? 1.5 : 1, dash: dashed && !emphasized ? [5, 4] : [])))
+            .accessibilityHidden(true)
+    }
+}
+
+struct MediaGlyph: View {
+    let symbol: String
+    var size: CGFloat = 32
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let ink = WorkflowColor.accent(scheme)
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.52, weight: .medium))
+            .foregroundStyle(ink)
+            .frame(width: size, height: size)
+            .background(ink.opacity(0.11), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}

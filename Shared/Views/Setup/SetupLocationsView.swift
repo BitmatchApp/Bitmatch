@@ -64,6 +64,8 @@ struct SetupLocationsView: View {
     @Namespace private var queueTransition
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var scheme
+    private var accent: Color { WorkflowColor.accent(scheme) }
 
     private var transitionNamespace: Namespace.ID {
         transferTransitionContext?.namespace ?? queueTransition
@@ -117,23 +119,18 @@ struct SetupLocationsView: View {
                     .padding(.top, 44)
                 destinationsBox.frame(minWidth: 180, maxWidth: .infinity)
             }
-            .padding(12)
-            .background(SetupLocationsPanelBackground())
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 sourceBox
                 verificationConnector(vertical: true)
                     .frame(maxWidth: .infinity)
                 destinationsBox
             }
-            .padding(12)
-            .background(SetupLocationsPanelBackground())
         }
     }
 
-    /// One well on the shared composer surface. The label sits outside the
-    /// well; the border says what the well wants: dashed means drop here,
-    /// a solid accent border means this is the next step.
+    /// One panel per step. A solid accent marks the next action and a
+    /// dashed border marks an empty alternate drop target.
     private func box<Content: View>(
         title: String,
         accessibilityLabel: String,
@@ -141,34 +138,16 @@ struct SetupLocationsView: View {
         isEmpty: Bool,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             Text(title)
                 .font(.headline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary)
                 .accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 8) { content() }
-                .padding(Spacing.container)
-                .frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading)
-                .background(
-                    RoundedRectangle(cornerRadius: Radius.container)
-                        .fill(Color.primary.opacity(0.02))
-                )
-                .overlay {
-                    if isNext {
-                        RoundedRectangle(cornerRadius: Radius.container)
-                            .strokeBorder(Color.accentColor, lineWidth: 1.5)
-                    } else if isEmpty {
-                        RoundedRectangle(cornerRadius: Radius.container)
-                            .stroke(
-                                Color.secondary.opacity(0.45),
-                                style: StrokeStyle(lineWidth: 1, dash: [5, 4])
-                            )
-                    } else {
-                        RoundedRectangle(cornerRadius: Radius.container)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 9) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(Spacing.container)
+        .background(WorkflowPanel(emphasized: isNext, dashed: isEmpty))
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityLabel)
@@ -191,10 +170,9 @@ struct SetupLocationsView: View {
 
     private var sourceControl: some View {
         sourceControlLayout
-            .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .contentShape(RoundedRectangle(cornerRadius: 9))
-            .background(SetupSelectedLocationBackground(isTargeted: isSourceTargeted))
+            .background { if isSourceTargeted { SetupSelectedLocationBackground(isTargeted: true) } }
     }
 
     @ViewBuilder
@@ -254,10 +232,7 @@ struct SetupLocationsView: View {
     private func sourcePickerContent(showsIcon: Bool) -> some View {
         HStack(spacing: 9) {
             if showsIcon {
-                Image(systemName: sourceIconName)
-                    .font(.title3)
-                    .foregroundStyle(isSourceTargeted ? Color.accentColor : Color.secondary)
-                    .accessibilityHidden(true)
+                MediaGlyph(symbol: sourceIconName, size: 34)
             }
             VStack(alignment: .leading, spacing: 3) {
                 if let source = presentation.source {
@@ -277,9 +252,9 @@ struct SetupLocationsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
-                    Text("Choose a card…").font(.headline)
+                    Text("Choose a card…").font(.headline).foregroundStyle(accent)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(drops == nil ? "A card or folder, from Files" : "A card or folder, or drop it here")
+                    Text(drops == nil ? "Select a card or folder in Files" : "Or drop a card or folder here")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -359,13 +334,16 @@ struct SetupLocationsView: View {
     private func verificationConnector(vertical: Bool) -> some View {
         VStack(spacing: 6) {
             if vertical {
-                Image(systemName: "arrow.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+                HStack(spacing: 9) {
+                    Image(systemName: "arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .accessibilityHidden(true)
 #if os(macOS)
-                verificationMenu
+                    Text("Verification").font(.subheadline).foregroundStyle(.secondary)
+                    verificationMenu
 #endif
+                }
             } else {
                 HStack(spacing: 0) {
                     connectorLine
@@ -397,7 +375,7 @@ struct SetupLocationsView: View {
 
     private var connectorLine: some View {
         Rectangle()
-            .fill(Color.primary.opacity(0.18))
+            .fill(accent.opacity(0.45))
             .frame(height: 1)
             .frame(minWidth: 10)
             .accessibilityHidden(true)
@@ -423,8 +401,8 @@ struct SetupLocationsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(Capsule().fill(Color.primary.opacity(0.07)))
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14)))
+            .foregroundStyle(accent)
+            .background(Capsule().fill(accent.opacity(0.10)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -449,12 +427,13 @@ struct SetupLocationsView: View {
             isNext: presentation.highlightsBackups, isEmpty: presentation.backups.isEmpty
         ) {
             ForEach(Array(presentation.backups.enumerated()), id: \.element.id) { index, backup in
+                if index > 0 { Divider() }
                 destinationRow(backup, index: index)
             }
             if presentation.backups.isEmpty {
                 Text(drops == nil
-                    ? "A folder on each backup drive, from Files"
-                    : "A folder on each backup drive, or drop them here")
+                    ? "Choose a folder on each drive in Files."
+                    : "Choose a folder on each drive or drop it here.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -465,7 +444,7 @@ struct SetupLocationsView: View {
     }
 
     private func destinationRow(_ backup: SetupLocationsPresentation.Backup, index: Int) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             Button { actions.removeBackup(backup.url) } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
@@ -474,15 +453,15 @@ struct SetupLocationsView: View {
             }
             .buttonStyle(.plain)
             .disabled(!presentation.canEditBackups)
-            .accessibilityLabel("Remove \(backup.title)")
-            .help("Remove \(backup.title)")
+            .accessibilityLabel("Remove \(backupName(backup))")
+            .help("Remove \(backupName(backup))")
 
-            Image(systemName: locationIconName(for: backup.path, matching: connectedDestinations, fallback: "externaldrive.fill"))
-                .frame(width: 22, height: 22)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+            if !dynamicTypeSize.isAccessibilitySize && composerWidth >= 340 {
+                MediaGlyph(symbol: locationIconName(for: backup.path, matching: connectedDestinations, fallback: "externaldrive.fill"))
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(backup.title).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                Text(backupName(backup)).font(.subheadline.weight(.semibold))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2).truncationMode(.middle)
                 if let folderPath = backup.folderPath {
                     Text(folderPath)
                         .font(.caption)
@@ -492,8 +471,9 @@ struct SetupLocationsView: View {
                 }
                 if let capacity = backup.capacity {
                     Text(capacity).font(.caption)
-                        .foregroundStyle(capacity.hasPrefix("Needs ") ? Color.orange : Color.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(capacity.hasPrefix("Needs ") ? CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false) : Color.secondary)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .help(backup.path)
@@ -556,15 +536,15 @@ struct SetupLocationsView: View {
                 actions.pickBackups()
             }
         } label: {
-            Label("Add a backup…", systemImage: "plus")
-                .font(.subheadline.weight(.medium))
+            Label("Add a backup…", systemImage: "plus.circle.fill")
+                .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                 .setupLocationTouchTarget()
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!presentation.canEditBackups)
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(accent)
         .accessibilityLabel("Add a backup")
         .accessibilityHint("Lists connected backup drives or opens a folder picker")
         .popover(isPresented: $isDestinationPickerPresented, arrowEdge: .bottom) {
@@ -742,6 +722,15 @@ struct SetupLocationsView: View {
         }
     }
 
+    /// Preserve the drive in the breadcrumb, but distinguish two folders
+    /// on a single drive even when the path is too long to display in full.
+    private func backupName(_ backup: SetupLocationsPresentation.Backup) -> String {
+        guard backup.folderPath != nil, !backup.url.lastPathComponent.isEmpty,
+              presentation.backups.contains(where: { $0.id != backup.id && $0.title == backup.title })
+        else { return backup.title }
+        return backup.url.lastPathComponent
+    }
+
     private var composerSummary: SetupLocationsPresentation.StagedSource? {
         guard let source = presentation.source,
               !presentation.backups.isEmpty else { return nil }
@@ -750,7 +739,7 @@ struct SetupLocationsView: View {
             title: source.title,
             path: source.path,
             detail: "",
-            destinationNames: presentation.backups.map(\.title),
+            destinationNames: presentation.backups.map { backupName($0) },
             verificationMode: verificationMode,
             destinationsDiffer: false,
             modeDiffers: false
@@ -934,8 +923,6 @@ struct SetupSelectedLocationBackground: View {
 
 struct SetupLocationsPanelBackground: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: Radius.container)
-            .fill(Color.primary.opacity(0.03))
-            .overlay(RoundedRectangle(cornerRadius: Radius.container).stroke(Color.primary.opacity(0.08)))
+        WorkflowPanel()
     }
 }

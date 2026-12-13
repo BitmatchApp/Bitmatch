@@ -15,14 +15,14 @@ struct TransferSettingsSection: View {
 
     var body: some View {
         Section {
-            Button("Export settings…") {
+            Button("Export settings…", systemImage: "square.and.arrow.up") {
                 do {
                     exportDocument = TransferSettingsDocument(data: try coordinator.portableTransferSettingsForExport().encoded())
                     exporting = true
                 } catch { errorMessage = error.localizedDescription }
             }
             .disabled(!coordinator.canImportTransferSettings)
-            Button("Import settings…") { choosingFile = true }
+            Button("Import settings…", systemImage: "square.and.arrow.down") { choosingFile = true }
                 .disabled(!coordinator.canImportTransferSettings || isReading)
             if let warning = coordinator.pendingTransferSettingsImportWarning {
                 Label(warning, systemImage: "exclamationmark.triangle")
@@ -32,7 +32,7 @@ struct TransferSettingsSection: View {
             Text("Transfer settings")
         } footer: {
             Text(coordinator.canImportTransferSettings
-                ? "Move transfer options and folder recipe structures between devices. Backups and project details stay on this device."
+                ? "Share transfer options and folder recipes. Backups and project details stay on this device."
                 : "Finish current or queued work before importing settings.")
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json]) { result in

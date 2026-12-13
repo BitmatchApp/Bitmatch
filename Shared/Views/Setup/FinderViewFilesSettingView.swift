@@ -7,8 +7,11 @@ struct FinderViewFilesSettingView: View {
     @ObservedObject var settings: GeneralSettings
 
     var body: some View {
-        Toggle(GeneralSettingsPresentation.skipFinderViewFiles, isOn: $settings.skipFinderViewFiles)
-        Text(GeneralSettingsPresentation.skipFinderViewFilesFootnote)
-            .font(.footnote).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(GeneralSettingsPresentation.skipFinderViewFiles, isOn: $settings.skipFinderViewFiles)
+            Text(GeneralSettingsPresentation.skipFinderViewFilesFootnote)
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

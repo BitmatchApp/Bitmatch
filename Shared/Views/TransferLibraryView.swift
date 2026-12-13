@@ -407,13 +407,22 @@ struct TransferLibraryView: View {
         }
     }
 
+    private func historyLocation(_ label: String, symbol: String, url: URL) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(label, systemImage: symbol).font(.subheadline.weight(.semibold))
+            Text(url.path)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+    }
+
     @ViewBuilder
     private func detailsView(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
         let safetyState = TransferLibraryPresentation.safetyState(for: record, in: journal.records)
         let scope = VerificationScopeEvidence(record: record)
         VStack(alignment: .leading, spacing: 8) {
-            Label(safetyState.title, systemImage: safetyState.symbol)
-                .font(.caption.weight(.semibold)).foregroundStyle(safetyState.tint.color)
             Text("Saved attempt message: \(record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary)")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let conflict = actions.folderConflict {
@@ -480,10 +489,16 @@ struct TransferLibraryView: View {
             }
             TransferMeasurementsView(record: record)
             TransferRecoveryDetails(record: record, history: coordinator.transferJournal.records)
-            Text("Source: \(record.source.url.path)").textSelection(.enabled)
-            ForEach(record.destinations.indices, id: \.self) { index in
-                Text("Destination: \(record.destinations[index].url.path)").textSelection(.enabled)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                historyLocation("Source", symbol: "sdcard", url: record.source.url)
+                ForEach(record.destinations.indices, id: \.self) { index in
+                    Divider()
+                    historyLocation("Destination \(index + 1)", symbol: "externaldrive",
+                                    url: record.destinations[index].url)
+                }
             }
+            .padding(Spacing.row)
+            .background(WorkflowPanel())
             if actions.retryWithoutASCMHL {
                 Button("Retry without ASC MHL") {
                     retry(record.id, generateASCMHL: false)
@@ -958,7 +973,7 @@ struct TransferMeasurementsView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(12)
-        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        .background(WorkflowPanel())
         .textSelection(.enabled)
     }
 

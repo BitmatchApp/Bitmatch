@@ -138,8 +138,6 @@ struct CompareScreen: View {
                 )
             }
         }
-        .padding(Spacing.container)
-        .background(SetupLocationsPanelBackground())
     }
 
     // MARK: Controls
@@ -328,7 +326,7 @@ private struct SavedChecksumResultsView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+        .background(WorkflowPanel())
     }
 
     @ViewBuilder
@@ -370,7 +368,6 @@ private struct CompareFolderSlotView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(side)
                     .font(.headline)
-                    .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
                 Text(role)
                     .font(.caption)
@@ -386,7 +383,9 @@ private struct CompareFolderSlotView: View {
             }
             .modifier(FolderDropTarget(drop: isEditable ? drop : nil, isTargeted: $isTargeted))
         }
+        .padding(Spacing.container)
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(WorkflowPanel(emphasized: isNextStep || isTargeted, dashed: slot.name == nil))
         .accessibilityElement(children: .contain)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isTargeted)
     }
@@ -396,8 +395,6 @@ private struct CompareFolderSlotView: View {
             symbol: "folder.badge.plus",
             title: chooseTitle,
             detail: drop == nil ? "\(detail), from Files" : "\(detail), or drag it here",
-            isTargeted: isTargeted,
-            isHighlighted: isNextStep,
             isEnabled: isEditable,
             action: pick
         )
@@ -406,10 +403,7 @@ private struct CompareFolderSlotView: View {
 
     private func chosenBox(name: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "folder.fill")
-                .font(.body)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
+            MediaGlyph(symbol: "folder.fill")
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
                     .font(.headline)
@@ -437,11 +431,8 @@ private struct CompareFolderSlotView: View {
                 .help("Clear \(side.lowercased()) folder")
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            SetupSelectedLocationBackground(isTargeted: isTargeted)
-        )
+        .contentShape(Rectangle())
     }
 
     /// Audit M8 (Mac) and M7 (touch): a real hit area for the clear glyph.

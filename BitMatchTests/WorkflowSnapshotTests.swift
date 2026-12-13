@@ -175,6 +175,9 @@ final class WorkflowSnapshotTests: XCTestCase {
         try capture(ContentView(environment: fixture.environment), size: CGSize(width: 680, height: 900), name: "mac-setup")
         try capture(TransferLibraryView(coordinator: fixture.sharedCoordinator, journal: fixture.journal),
                     size: CGSize(width: 680, height: 500), name: "mac-history-diagnostics")
+        try capture(ScrollView { MasterReportView(coordinator: fixture.sharedCoordinator).padding() },
+                    size: CGSize(width: 580, height: 480), name: "mac-master-report",
+                    expectedText: ["Choose a backup drive", "Lists reports"])
         fixture.seedComparisonDifferences()
         await settle()
         try capture(ContentView(environment: fixture.environment), size: CGSize(width: 680, height: 900), name: "mac-comparison-differences")

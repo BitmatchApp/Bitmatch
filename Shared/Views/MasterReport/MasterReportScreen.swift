@@ -68,7 +68,6 @@ struct MasterReportScreen: View {
             if layout == .sidebar && model.phase != .idle {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 24) {
-                        header
                         locationAndDay
                         if showsReportControls {
                             totals
@@ -84,7 +83,6 @@ struct MasterReportScreen: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 24) {
-                    header
                     locationAndDay
                     found
                     if showsReportControls {
@@ -139,15 +137,6 @@ struct MasterReportScreen: View {
 
     // MARK: Header
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Choose a backup drive with the day's reports.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
     // MARK: Where and when
 
     private var locationAndDay: some View {
@@ -163,21 +152,16 @@ struct MasterReportScreen: View {
                     emptyLocation
                 }
             }
-            HStack(spacing: 12) {
-                DatePicker(
-                    "Day",
-                    selection: $model.day,
-                    in: ...Date(),
-                    displayedComponents: .date
-                )
-                .datePickerStyle(.compact)
-                .disabled(model.isScanning || model.isGenerating)
-                if !model.isToday {
-                    Button("Today") { model.day = Date() }
-                        .buttonStyle(.bordered)
-                        .disabled(model.isScanning || model.isGenerating)
+            Divider()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.row) {
+                    dayPicker.fixedSize()
+                    todayButton.fixedSize()
                 }
-                Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    dayPicker
+                    todayButton
+                }
             }
             .reportTouchTarget()
             Text("Lists reports written on this day.")
@@ -185,7 +169,21 @@ struct MasterReportScreen: View {
                 .foregroundStyle(.secondary)
         }
         .padding(Spacing.container)
-        .background(SetupLocationsPanelBackground())
+        .background(WorkflowPanel(emphasized: presentation.nextStep == .chooseLocation))
+    }
+
+    private var dayPicker: some View {
+        DatePicker("Day", selection: $model.day, in: ...Date(), displayedComponents: .date)
+            .datePickerStyle(.compact)
+            .disabled(model.isScanning || model.isGenerating)
+    }
+
+    @ViewBuilder private var todayButton: some View {
+        if !model.isToday {
+            Button("Today") { model.day = Date() }
+                .buttonStyle(.bordered)
+                .disabled(model.isScanning || model.isGenerating)
+        }
     }
 
     private var emptyLocation: some View {
@@ -193,8 +191,6 @@ struct MasterReportScreen: View {
             symbol: "externaldrive.badge.plus",
             title: platform.chooseLocationTitle,
             detail: MasterReportPresentation.locationDetail,
-            isTargeted: false,
-            isHighlighted: presentation.nextStep == .chooseLocation,
             isEnabled: true,
             action: chooseLocation
         )
@@ -204,9 +200,7 @@ struct MasterReportScreen: View {
 
     private func chosenLocation(_ url: URL) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "externaldrive.fill")
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
+            MediaGlyph(symbol: "externaldrive.fill")
             VStack(alignment: .leading, spacing: 2) {
                 Text(url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent)
                     .font(.headline)
@@ -224,11 +218,7 @@ struct MasterReportScreen: View {
                 .disabled(model.isGenerating)
                 .accessibilityLabel("Choose a different drive or folder")
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            SetupSelectedLocationBackground()
-        )
     }
 
     private func chooseLocation() {
@@ -282,7 +272,7 @@ struct MasterReportScreen: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .background(WorkflowPanel())
     }
 
     /// The shared skipped-reports notice. A long list scrolls on every
@@ -311,7 +301,7 @@ struct MasterReportScreen: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .background(WorkflowPanel())
         .accessibilityElement(children: .combine)
     }
 
@@ -351,7 +341,7 @@ struct MasterReportScreen: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .background(WorkflowPanel())
     }
 
     // MARK: Camera groups
@@ -418,7 +408,7 @@ struct MasterReportScreen: View {
         .accessibilityHint("Shows the production, client, company and notes printed on the report")
         .disabled(model.isGenerating)
         .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .background(WorkflowPanel())
     }
 
     // MARK: Action
@@ -549,7 +539,7 @@ private struct MasterReportCameraGroupView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+        .background(WorkflowPanel())
     }
 
     private var summary: String {

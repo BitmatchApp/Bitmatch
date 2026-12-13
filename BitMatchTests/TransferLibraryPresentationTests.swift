@@ -808,12 +808,12 @@ struct TransferLibraryPresentationTests {
             ResultRow(path: "/Card/._A.mov", status: ResultOutcome.excludedAppleDouble.statusText, size: 1, checksum: nil, destination: "backup", destinationPath: destination.appendingPathComponent("._A.mov").path)
         ]
         #expect(TransferLibraryPresentation.fileCount(for: record) == 1)
-        #expect(TransferLibraryPresentation.rowPresentation(for: record, in: [record]).detailLine == "1 backup · 1 file")
+        #expect(TransferLibraryPresentation.rowPresentation(for: record, in: [record]).detailLine == "1 destination · 1 file")
     }
 
     @Test func detailLineSingularizesOneBackupAndOneFile() {
-        #expect(TransferLibraryPresentation.detailLine(destinationCount: 1, fileCount: 1) == "1 backup · 1 file")
-        #expect(TransferLibraryPresentation.detailLine(destinationCount: 2, fileCount: 128) == "2 backups · 128 files")
+        #expect(TransferLibraryPresentation.detailLine(destinationCount: 1, fileCount: 1) == "1 destination · 1 file")
+        #expect(TransferLibraryPresentation.detailLine(destinationCount: 2, fileCount: 128) == "2 destinations · 128 files")
     }
 
     /// The combined row presentation must match the separate label/detail

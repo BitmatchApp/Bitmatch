@@ -584,8 +584,8 @@ enum TransferLibraryPresentation {
         return (queue, records.count - queue)
     }
 
-    /// The row's secondary line, next to the date: how many backups and how
-    /// many files this transfer covers. Singular/plural for both nouns.
+    /// The row's secondary line counts selected locations. Old records may
+    /// have no storage identifiers, or multiple folders on a single drive.
     /// Files on the card, not result rows: each file has one row per
     /// destination, so two destinations showed "38 files" for a 19-file card.
     static func fileCount(for record: LocalTransferRecord) -> Int {
@@ -594,9 +594,9 @@ enum TransferLibraryPresentation {
     }
 
     static func detailLine(destinationCount: Int, fileCount: Int) -> String {
-        let backups = destinationCount == 1 ? "1 backup" : "\(destinationCount) backups"
+        let locations = destinationCount == 1 ? "1 destination" : "\(destinationCount) destinations"
         let files = fileCount == 1 ? "1 file" : "\(fileCount) files"
-        return "\(backups) · \(files)"
+        return "\(locations) · \(files)"
     }
 
     // MARK: - Banner

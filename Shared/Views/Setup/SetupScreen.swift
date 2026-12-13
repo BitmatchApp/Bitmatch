@@ -93,15 +93,10 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: Spacing.container) {
+            if !(layout == .sidebar && hasTrailingColumn) { workflowPicker }
 #if os(iOS)
-            // The empty boxes already say what to choose, so there is no
-            // prompt line here.
-            if !(layout == .sidebar && hasTrailingColumn) { workflowPicker }
             transferSettings
-#else
-            header
-            if !(layout == .sidebar && hasTrailingColumn) { workflowPicker }
 #endif
             VStack(alignment: .leading, spacing: 0) {
                 locationsCard
@@ -190,15 +185,6 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
         .background(SetupLocationsPanelBackground())
     }
 #endif
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Choose a card, then a folder on each backup drive.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
 
     private var locationsCard: some View {
         locations(

@@ -66,7 +66,7 @@ struct ProgressScreen: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+                .background(WorkflowPanel())
             }
             issue
             destinationList
@@ -192,7 +192,7 @@ struct ProgressScreen: View {
         let names = presentation.destinationNames
         guard !names.isEmpty else { return "Preparing backups" }
         if names.count == 1 { return "To \(names[0])" }
-        return "\(names.count) backups"
+        return "\(names.count) destinations"
     }
 
     private var fullProgressSubtitle: String {
@@ -374,6 +374,9 @@ struct ProgressScreen: View {
                         if row.id != presentation.destinations.last?.id { Divider() }
                     }
                 }
+                .padding(.horizontal, Spacing.row)
+                .padding(.vertical, Spacing.xs)
+                .background(WorkflowPanel())
             }
         }
     }
@@ -417,7 +420,7 @@ private struct DestinationProgressRowView: View {
     private func content(nowUptime: TimeInterval) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             let name = Label(row.name, systemImage: "externaldrive")
-                .font(.subheadline.weight(.semibold))
+                .font(.body.weight(.semibold))
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     name
@@ -446,17 +449,11 @@ private struct DestinationProgressRowView: View {
                     .frame(height: 6)
             }
             if row.io != nil {
-                VStack(alignment: .leading, spacing: 4) {
-                    if let detail = row.writeDetail(nowUptime: nowUptime) {
-                        Label(detail, systemImage: "arrow.down.to.line")
-                            .foregroundStyle(.primary)
-                            .fontWeight(.medium)
-                    }
-                    if let detail = row.readbackDetail(nowUptime: nowUptime) {
-                        Label(detail, systemImage: "arrow.up.to.line")
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Spacing.container) { rates(nowUptime) }.fixedSize()
+                    VStack(alignment: .leading, spacing: Spacing.xs) { rates(nowUptime) }
                 }
-                .font(.caption)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             }
@@ -473,6 +470,18 @@ private struct DestinationProgressRowView: View {
             row.writeDetail(nowUptime: nowUptime),
             row.readbackDetail(nowUptime: nowUptime)
         ].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    @ViewBuilder
+    private func rates(_ nowUptime: TimeInterval) -> some View {
+        if let detail = row.writeDetail(nowUptime: nowUptime) {
+            Label(detail, systemImage: "arrow.down.to.line")
+                .foregroundStyle(.primary)
+                .fontWeight(.medium)
+        }
+        if let detail = row.readbackDetail(nowUptime: nowUptime) {
+            Label(detail, systemImage: "arrow.up.to.line")
+        }
     }
 
     private var status: some View {

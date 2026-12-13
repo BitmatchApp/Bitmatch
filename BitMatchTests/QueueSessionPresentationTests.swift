@@ -41,7 +41,7 @@ struct QueueSessionPresentationTests {
         let progress = runningProgress(stage: .verifying, speed: 557_000_000, perDestination: [1, 0.4, 0])
         let row = try runningRow(record, progress)
         let detail = try #require(row.runningDetail(progress: progress, timeRemaining: "12 min", rate: "557 MB/s"))
-        #expect(detail.metaLine == "Verifying Shuttle B · 2 of 3 backups · 218 GB")
+        #expect(detail.metaLine == "Verifying Shuttle B · 2 of 3 destinations · 218 GB")
         #expect(detail.currentFile == "B007C012.mov")
         #expect(detail.timeAndRate == "About 12 min · 557 MB/s")
     }
@@ -81,7 +81,7 @@ struct QueueSessionPresentationTests {
             try #require(try runningRow(record, p).runningDetail(progress: p, timeRemaining: time, rate: rate))
         }
         #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil), nil).metaLine == "Copying to Shuttle A, Shuttle B · 218 GB")
-        #expect(try detail(runningProgress(stage: .verifying, speed: nil, perDestination: [1, 1]), nil).metaLine == "Verifying Shuttle B · 2 of 2 backups · 218 GB")
+        #expect(try detail(runningProgress(stage: .verifying, speed: nil, perDestination: [1, 1]), nil).metaLine == "Verifying Shuttle B · 2 of 2 destinations · 218 GB")
         #expect(try detail(runningProgress(stage: .generating, speed: nil, perDestination: nil), nil).metaLine == "Finishing · 218 GB")
         #expect(try detail(runningProgress(stage: .preparing, speed: nil, perDestination: nil), nil).metaLine == "Preparing")
         #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil, file: ""), nil).currentFile == nil)

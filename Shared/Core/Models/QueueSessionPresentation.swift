@@ -148,7 +148,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
             let count = destinationNames.count
             meta = joined([
                 name.map { "Verifying \($0)" } ?? "Verifying",
-                count > 1 ? "\(index + 1) of \(count) backups" : nil,
+                count > 1 ? "\(index + 1) of \(count) destinations" : nil,
                 size
             ])
         case .finishing:
