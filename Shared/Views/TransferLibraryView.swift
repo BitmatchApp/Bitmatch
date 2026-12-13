@@ -135,6 +135,19 @@ struct TransferLibraryView: View {
 
     @ViewBuilder
     private func listContent(matches: [TransferLibraryPresentation.SearchMatch], historyCount: Int) -> some View {
+        if !journal.historyAvailable, journal.records.isEmpty, let message = journal.persistenceError {
+            // Keep the action reachable at accessibility sizes and in a short
+            // landscape sheet without showing a misleading empty-history state.
+            ScrollView {
+                historyRecovery(message)
+                diagnosticsFooter
+            }
+        } else {
+            historyList(matches: matches, historyCount: historyCount)
+        }
+    }
+
+    private func historyList(matches: [TransferLibraryPresentation.SearchMatch], historyCount: Int) -> some View {
         VStack(spacing: 0) {
             if !journal.historyAvailable, let message = journal.persistenceError {
                 historyRecovery(message)
@@ -154,9 +167,7 @@ struct TransferLibraryView: View {
                     .padding(.vertical, 12)
             }
 
-            if !journal.historyAvailable && journal.records.isEmpty {
-                Spacer(minLength: 0)
-            } else if let placeholder = searchPlaceholder(matches: matches, historyCount: historyCount) {
+            if let placeholder = searchPlaceholder(matches: matches, historyCount: historyCount) {
                 TransferHistorySearchPlaceholderView(state: placeholder) {
                     historySearch.resume(records: journal.records, query: search)
                 }
@@ -184,26 +195,30 @@ struct TransferLibraryView: View {
                     #endif
                 }
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Button { exportDiagnostics() } label: {
-                    Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.primary)
-                #if os(macOS)
-                Text("Diagnostics stay on this Mac until you export them.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                #else
-                Text("Diagnostics stay on this device until you export them.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                #endif
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            diagnosticsFooter
         }
+    }
+
+    private var diagnosticsFooter: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { exportDiagnostics() } label: {
+                Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            #if os(macOS)
+            Text("Diagnostics stay on this Mac until you export them.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            #else
+            Text("Diagnostics stay on this device until you export them.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            #endif
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
     }
 
     private func searchPlaceholder(
@@ -248,8 +263,10 @@ struct TransferLibraryView: View {
             if journal.repairingHistory {
                 ProgressView("Archiving original History…")
             } else if let plan = journal.repairPlan {
-                Button("Review History recovery…") { repairToConfirm = plan }
+                Button("Review recovery…") { repairToConfirm = plan }
                     .buttonStyle(.bordered)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .modifier(TouchTarget())
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -263,7 +280,7 @@ struct TransferLibraryView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { plan in
-            Text("Transfers with unreadable file results: \(plan.affectedCount) of \(plan.recordCount).\n\nBitMatch will archive the original History and mark affected transfers as interrupted with no verified files. Reopen BitMatch after recovery. Keep the cards and recheck the backups.")
+            Text("Unreadable results affect \(plan.affectedCount) of \(plan.recordCount) saved transfers.\n\nBitMatch will archive the original History and mark affected transfers as interrupted with no verified files. Reopen BitMatch after recovery. Keep the cards and recheck the backups.")
         }
     }
 

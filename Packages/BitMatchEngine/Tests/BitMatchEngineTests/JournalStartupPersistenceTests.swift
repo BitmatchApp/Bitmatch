@@ -57,6 +57,24 @@ final class JournalStartupPersistenceTests: XCTestCase {
         XCTAssertTrue(SourceFaultLineage.predecessorIsUnclassified(affected))
     }
 
+    func testRepairIsNeverOfferedThroughASymbolicLink() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        var damaged = try Fixture.object([f.record(state: .issues)])
+        damaged[0]["results"] = "unreadable"
+        let target = f.root.appendingPathComponent("unrelated.json")
+        let original = try JSONSerialization.data(withJSONObject: damaged)
+        try original.write(to: target, options: .withoutOverwriting)
+        try FileManager.default.createDirectory(at: f.journal.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: f.journal, withDestinationURL: target)
+        let journal = TransferJournal(fileURL: f.journal)
+        XCTAssertFalse(journal.historyAvailable)
+        XCTAssertNil(journal.repairPlan)
+        XCTAssertEqual(try Data(contentsOf: target), original)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: f.journal.path), target.path)
+    }
+
     func testRepairWithUnconfirmedFlushKeepsArchiveAndRequiresReopen() throws {
         let f = try Fixture()
         defer { f.cleanup() }

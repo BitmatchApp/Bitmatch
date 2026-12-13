@@ -574,9 +574,9 @@ public final class TransferJournal: Sendable {
                 do {
                     recovered = try decoder.decode([LocalTransferRecord].self, from: bytes)
                 } catch {
-                    initial.repairPlan = try? Self.repairCandidate(bytes).plan
-                    if initial.repairPlan != nil {
-                        throw LocalTransferJournalError.unreadableJournal("Some saved file results could not be read. Keep the cards and review History.")
+                    if let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                       attributes[.type] as? FileAttributeType == .typeRegular {
+                        initial.repairPlan = try? Self.repairCandidate(bytes).plan
                     }
                     throw error
                 }
@@ -667,7 +667,8 @@ public final class TransferJournal: Sendable {
             initial.persistenceError = failure.localizedDescription
         } catch {
             initial.loadFailed = true
-            initial.persistenceError = error.localizedDescription
+            initial.persistenceError = initial.repairPlan == nil ? error.localizedDescription
+                : "Some saved file results are unreadable. Keep the cards until you’ve checked the backups again."
         }
         self.fileURL = fileURL
         self.lockDescriptor = lockDescriptor

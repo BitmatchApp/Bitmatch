@@ -431,6 +431,31 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
+    func testCaptureHistoryRepairAndArchive() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture(damagedResults: true)
+        defer { fixture.restoreGlobalPreferences() }
+        let plan = try XCTUnwrap(fixture.journal.repairPlan)
+        let original = try Data(contentsOf: fixture.journal.fileURL)
+        let screen = TransferLibraryView(coordinator: fixture.coordinator, journal: fixture.journal)
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let device = phone ? "iphone" : "ipad"
+        let size = phone ? CGSize(width: 375, height: 812) : CGSize(width: 500, height: 680)
+        try await capture(screen.dynamicTypeSize(.accessibility1), size: size,
+                          name: "\(device)-history-repair", expectedText: ["Review recovery", "Keep the cards"],
+                          appearance: .light)
+        XCTAssertEqual(try Data(contentsOf: fixture.journal.fileURL), original)
+        await fixture.journal.repairUnreadableResults(plan)
+        XCTAssertFalse(fixture.journal.historyAvailable)
+        XCTAssertNil(fixture.journal.repairPlan)
+        try await capture(screen, size: size, name: "\(device)-history-archived",
+                          expectedText: ["Original History archived", "reopen"], appearance: .dark)
+        let rows = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: fixture.journal.fileURL))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.state, .interrupted)
+        XCTAssertTrue(rows.first?.results.isEmpty == true)
+    }
+
     func testCaptureUnreadableSavedEvidence() async throws {
         try requireCaptureConfiguration()
         let url = URL(fileURLWithPath: "/fixture/Shuttle")
@@ -1263,7 +1288,7 @@ private final class SnapshotFixture {
     private let isolatedDefaults: UserDefaults
     private let isolatedSuiteName: String
 
-    init() throws {
+    init(damagedResults: Bool = false) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bitmatch-ipad-workflow-snapshots-\(UUID().uuidString)", isDirectory: true)
         source = root.appendingPathComponent("CameraCard", isDirectory: true)
@@ -1279,7 +1304,18 @@ private final class SnapshotFixture {
         isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: isolatedSuiteName))
         isolatedDefaults.removePersistentDomain(forName: isolatedSuiteName)
         store = UserDefaultsPhotographerJobStore(defaults: isolatedDefaults)
-        journal = LocalTransferJournal(fileURL: root.appendingPathComponent("transfer-history.json"))
+        let history = root.appendingPathComponent("transfer-history.json")
+        if damagedResults {
+            var record = try LocalTransferRecord(id: UUID(), createdAt: .now, source: LocalTransferResource(url: source),
+                destinations: [LocalTransferResource(url: backup)], verificationMode: .standard,
+                cameraSettings: .init(), reportSettings: .init())
+            record.state = .completed
+            let data = try JSONEncoder().encode([record])
+            var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+            rows[0]["results"] = "bad row"
+            try JSONSerialization.data(withJSONObject: rows).write(to: history, options: .withoutOverwriting)
+        }
+        journal = LocalTransferJournal(fileURL: history)
         coordinator = SharedAppCoordinator(
             platformManager: IOSPlatformManager.shared,
             transferJournal: journal,

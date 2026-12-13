@@ -12,7 +12,7 @@ If a drive disconnects, keep the card. Reconnect the original drives, open **His
 
 If a file conflicts or a failed copy could still have its original name, keep both versions. Start a new transfer to an empty folder. If you already resolved the conflict, open **Review original folders…** in History, check the locations and choose **Review retry…**. Remote leaves this decision to the person at the Mac.
 
-If History cannot read saved file results, it may offer **Review History recovery…**. Check the affected count. **Archive and recover** saves the original history locally and marks the affected attempts interrupted. Reopen BitMatch and check the backups again. Keep the card even if an earlier report said the transfer was verified. If recovery is unavailable, preserve the original history for review.
+If History cannot read saved file results, it may offer **Review recovery…**. Check the affected count. **Archive and recover** saves the original history locally and marks the affected attempts interrupted. Reopen BitMatch and check the backups again. Keep the card even if an earlier report said the transfer was verified. If recovery is unavailable, preserve the original history for review.
 
 Notifications say when a card is safe to erase, when something needs you, and when the queue is done. Change them in Settings.
 
