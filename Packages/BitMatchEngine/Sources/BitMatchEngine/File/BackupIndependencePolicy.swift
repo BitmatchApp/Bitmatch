@@ -26,52 +26,99 @@ public struct SystemPhysicalDiskIdentityProvider: PhysicalDiskIdentityProviding 
         guard url.isFileURL, !Task.isCancelled else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        // A mount or BSD name does not identify the physical stores behind a
-        // network share. Missing locality is also insufficient evidence.
-        guard volumeIsLocal(url) == true else { return nil }
-        guard let session = DASessionCreate(kCFAllocatorDefault),
-              let disk = SelectedVolumeDiskResolver.disk(
-                for: url,
-                readVolumeRoot: { try? $0.resourceValues(forKeys: [.volumeURLKey]).volume },
-                makeDisk: { DADiskCreateFromVolumePath(kCFAllocatorDefault, session, $0 as CFURL) }
-              ) else {
-            return nil
+        return Self.hostIdentity(startingAt: url) { candidate in
+            guard volumeIsLocal(candidate) == true, !Task.isCancelled else { return nil }
+            return Self.storage(for: candidate)?.location
         }
-        let wholeDisk = DADiskCopyWholeDisk(disk) ?? disk
-        guard let description = DADiskCopyDescription(wholeDisk) as? [String: Any],
-              let bsdName = description[kDADiskDescriptionMediaBSDNameKey as String] as? String else {
-            return nil
-        }
-        // Fallback is the whole-disk BSD name only. It groups volumes that
-        // share a resolved disk, but it does not prove that disk is a single
-        // physical device (composite/RAID storage can present as one disk).
-        return physicalStoreIdentity(startingAt: bsdName) ?? Self.wholeDiskName(bsdName)
 #else
         return nil
 #endif
     }
 
 #if os(macOS)
-    private func physicalStoreIdentity(startingAt bsdName: String) -> String? {
-        guard let matching = bsdName.withCString({ IOBSDNameMatching(kIOMainPortDefault, 0, $0) }),
-              case let service = IOServiceGetMatchingService(kIOMainPortDefault, matching), service != 0 else {
-            return nil
-        }
-        var current = service
-        var candidates: [String] = []
-        while current != 0 {
-            if let value = IORegistryEntryCreateCFProperty(
-                current, "BSD Name" as CFString, kCFAllocatorDefault, 0
-            )?.takeRetainedValue() as? String {
-                candidates.append(value)
+    enum Location {
+        case disk(String)
+        case image(URL)
+    }
+
+    /// Images can themselves be stored in images. Never promote the virtual
+    /// disk ID to a physical identity when the path is unavailable.
+    static func hostIdentity(startingAt url: URL, resolve: (URL) -> Location?) -> String? {
+        var cursor = url
+        var visited = Set<URL>()
+        for _ in 0..<8 {
+            guard visited.insert(cursor).inserted, let location = resolve(cursor) else { return nil }
+            switch location {
+            case .disk(let name): return name
+            case .image(let file): cursor = file
             }
-            var parent: io_registry_entry_t = 0
-            let result = IORegistryEntryGetParentEntry(current, kIOServicePlane, &parent)
-            IOObjectRelease(current)
-            guard result == KERN_SUCCESS else { break }
-            current = parent
         }
-        return candidates.reversed().lazy.map(Self.wholeDiskName).first
+        return nil
+    }
+
+    struct Storage {
+        let location: Location
+        let physicalDriver: UInt64?
+    }
+
+    static func storage(for url: URL) -> Storage? {
+        guard let session = DASessionCreate(nil),
+              let disk = SelectedVolumeDiskResolver.disk(
+                for: url,
+                readVolumeRoot: { try? $0.resourceValues(forKeys: [.volumeURLKey]).volume },
+                makeDisk: { DADiskCreateFromVolumePath(nil, session, $0 as CFURL) }
+              ), let description = DADiskCopyDescription(disk) as? [String: Any] else { return nil }
+        let transport = description[kDADiskDescriptionDeviceProtocolKey as String] as? String
+        var node = DADiskCopyIOMedia(disk)
+        defer { if node != 0 { IOObjectRelease(node) } }
+        var name: String?
+        for _ in 0..<48 {
+            guard node != 0, !Task.isCancelled else { return nil }
+            func property(_ key: String) -> Any? {
+                IORegistryEntryCreateCFProperty(node, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            }
+            if let bsd = property("BSD Name") as? String { name = wholeDiskName(bsd) }
+            if IOObjectConformsTo(node, "IOBlockStorageDriver") != 0 {
+                // Image service properties are on the block driver's provider.
+                let attributes = IORegistryEntrySearchCFProperty(node, kIOServicePlane,
+                    "Protocol Characteristics" as CFString, kCFAllocatorDefault,
+                    IOOptionBits(kIORegistryIterateParents | kIORegistryIterateRecursively)) as? [String: Any]
+                if transport == "Disk Image" || transport == "Virtual Interface"
+                    || attributes?["Physical Interconnect Location"] as? String == "File"
+                    || attributes?["Virtual Interface Location Path"] != nil {
+                    guard let file = imageFile(attributes?["Virtual Interface Location Path"]) else { return nil }
+                    return Storage(location: .image(file), physicalDriver: nil)
+                }
+                var identity: UInt64 = 0
+                guard let name, let transport, !transport.isEmpty,
+                      !transport.lowercased().contains("virtual"),
+                      attributes?["Physical Interconnect"] as? String != "Virtual Interface",
+                      IORegistryEntryGetRegistryEntryID(node, &identity) == KERN_SUCCESS,
+                      identity != 0 else { return nil }
+                return Storage(location: .disk(name), physicalDriver: identity)
+            }
+            // Selecting an arbitrary parent could hide a multi-store volume.
+            var parents: io_iterator_t = 0
+            guard IORegistryEntryGetParentIterator(node, kIOServicePlane, &parents) == KERN_SUCCESS else { return nil }
+            defer { IOObjectRelease(parents) }
+            IOObjectRelease(node)
+            node = IOIteratorNext(parents)
+            let extra = IOIteratorNext(parents)
+            if extra != 0 { IOObjectRelease(extra); return nil }
+            guard IOIteratorIsValid(parents) != 0 else { return nil }
+        }
+        return nil
+    }
+
+    static func imageFile(_ value: Any?) -> URL? {
+        var path = value as? String
+        if let data = value as? Data {
+            path = String(data: data.last == 0 ? data.dropLast() : data, encoding: .utf8)
+        }
+        guard let path, path.hasPrefix("/"), !path.utf8.contains(0) else { return nil }
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: false)
     }
 #endif
 

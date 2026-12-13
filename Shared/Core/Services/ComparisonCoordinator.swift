@@ -64,12 +64,14 @@ final class ComparisonCoordinator {
         }
     }
 
-    func discoverSavedChecksums(at root: URL) async throws -> SavedChecksumCheck.Discovery {
-        try await SavedChecksumCheck(
+    func discoverSavedChecksums(at root: URL, list: URL? = nil) async throws -> SavedChecksumCheck.Discovery {
+        let checker = SavedChecksumCheck(
             fileAccess: platformManager.fileSystem,
             checksum: platformManager.checksum,
             stagingRecords: stagingRecords()
-        ).discover(under: root)
+        )
+        if let list { return try await checker.discoverList(list, under: root) }
+        return try await checker.discover(under: root)
     }
 
     func checkSavedChecksums(

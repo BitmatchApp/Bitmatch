@@ -302,6 +302,7 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         let fileWord = result.recordedFileCount == 1 ? "file" : "files"
         let ascDirectories = Set(result.records.filter { $0.kind == .ascMHL }
             .map { $0.url.deletingLastPathComponent().standardizedFileURL.path })
+        let hasList = result.records.contains { $0.kind == .checksumList }
         let hasClassic = result.records.contains { $0.kind == .classicMHL }
         var scope: String
         if ascDirectories.isEmpty {
@@ -312,6 +313,9 @@ struct CompareVerdictPresentation: Equatable, Sendable {
             scope = " File contents checked; MHL history and directory structure were not verified."
         } else {
             scope = " File contents and supported MHL inventory chains checked; other history chains, directory structure and authenticity were not verified."
+        }
+        if hasList {
+            scope += " Only listed files were checked. The list cannot establish complete card coverage."
         }
         if hasClassic {
             scope += " File contents checked against classic MHL; copy history and authenticity were not verified."
@@ -324,7 +328,9 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 ? ""
                 : " \(result.newPaths.count) new \(result.newPaths.count == 1 ? "file is" : "files are") not in the record."
             let title: String
-            if hasClassic {
+            if hasList {
+                title = "\(fileCount) listed \(fileWord) matched"
+            } else if hasClassic {
                 // Manifest/hash dates do not establish that a copy occurred.
                 title = "\(result.root.lastPathComponent) matches recorded checksums: \(fileCount) \(fileWord)"
             } else {
@@ -394,7 +400,7 @@ enum ComparePhase: Equatable, Sendable {
 struct ComparePresentation: Equatable, Sendable {
     static let title = "Check"
     static let nonDestructiveMessage = "Check does not change your files."
-    static let noSavedChecksumsMessage = "No saved checksums found here. Compare it with another folder instead."
+    static let noSavedChecksumsMessage = "No saved checksums found here. Compare with another folder or choose a checksum list."
     static let folderToCheckLabel = "Folder or drive to check"
     static let anotherFolderLabel = "Compare with"
 

@@ -11,7 +11,11 @@ struct RecoveryStorage: Equatable, Sendable {
     let target: UInt64
 
     static func prove(original: LocalTransferResource, donor: URL, target: URL) throws -> Self {
-        guard let card = original.volumeID.flatMap(UUID.init(uuidString:)),
+        try prove(originalVolumeID: original.volumeID, donor: donor, target: target)
+    }
+
+    static func prove(originalVolumeID: String?, donor: URL, target: URL) throws -> Self {
+        guard let card = originalVolumeID.flatMap(UUID.init(uuidString:)),
               let first = try donor.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString.flatMap(UUID.init(uuidString:)),
               let second = try target.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString.flatMap(UUID.init(uuidString:)),
               card != first, card != second, first != second,
@@ -35,27 +39,12 @@ struct RecoveryStorage: Equatable, Sendable {
               let kind = description[kDADiskDescriptionVolumeKindKey as String] as? String,
               ["apfs", "hfs", "exfat", "msdos"].contains(kind.lowercased()) else { return nil }
 
-        var node = DADiskCopyIOMedia(disk)
-        defer { if node != 0 { IOObjectRelease(node) } }
-        for _ in 0..<48 {
-            guard node != 0 else { return nil }
-            if IOObjectConformsTo(node, "IOBlockStorageDriver") != 0 {
-                var identity: UInt64 = 0
-                guard IORegistryEntryGetRegistryEntryID(node, &identity) == KERN_SUCCESS,
-                      identity != 0 else { return nil }
-                return identity
-            }
-            // Never choose the first member of a multi-store container.
-            var parents: io_iterator_t = 0
-            guard IORegistryEntryGetParentIterator(node, kIOServicePlane, &parents) == KERN_SUCCESS else { return nil }
-            defer { IOObjectRelease(parents) }
-            IOObjectRelease(node)
-            node = IOIteratorNext(parents)
-            let extra = IOIteratorNext(parents)
-            if extra != 0 { IOObjectRelease(extra); return nil }
-            guard IOIteratorIsValid(parents) != 0 else { return nil }
-        }
-        #endif
+        // A virtual driver ID belongs to an attachment, not to a separate
+        // device. Never authorize recovery through an image even when its
+        // host can be identified for the ordinary same-drive warning.
+        return SystemPhysicalDiskIdentityProvider.storage(for: url)?.physicalDriver
+        #else
         return nil
+        #endif
     }
 }

@@ -38,6 +38,14 @@ A match only covers the recorded files. It says nothing about excluded files, em
 
 Mac development builds also offer **Check or recover a backup…**. Choose a folder on another local drive, then **Recover to a new folder**. BitMatch checks the original backup before copying, reads the new files back and saves a separate recovery record. It refuses unconfirmed drive identities. If a recovery stops, keep the incomplete folder and inspect the attempt in History. The next attempt uses a new folder. iPhone and iPad support checking only because the app cannot confirm that the drives are physically separate.
 
+### Bring History to a different device
+
+With automatic reports on, BitMatch saves a small `.bitmatch` receipt in **Reports** on each eligible destination. Each receipt lists that backup’s selected files, relative paths, sizes and SHA-256 checksums. It includes omissions and flags transfers with issues or retries. Quick copies, interrupted transfers and destinations without a complete verified file list do not get a receipt. Receipt creation can fail independently of copying, for example if a drive is full. Keep the ordinary transfer reports.
+
+On a new Mac, iPad or iPhone, open **History → History from a backup**, then choose the backup folder that contains **Reports**. You can do this with only the second backup available. The imported records stay in a separate library on this device. Select **Check recorded files** to read the media again. A missing or replaced drive can require selecting its folder again. Older backups may still have checksums you can use in **Check**.
+
+A receipt travels with the files. Its digest can catch accidental damage, but anyone who can change the files could replace the receipt too. Verify its origin separately. If two receipts disagree, compare the folders and keep all copies. Importing or checking a receipt never marks a card safe, queues a retry, ejects media or contacts ParaShoot. Mac development builds also support recovering recorded files to a new folder when drive identities can be established.
+
 ## Use an iPad or iPhone as a Mac remote
 
 Connect the card and backup drives to the Mac. Keep the Mac awake with BitMatch running. Start with both devices on the same local network and allow Local Network access when prompted.
@@ -112,6 +120,10 @@ This moves options, not a job: it leaves out backup locations, camera labels, fo
 
 Choose **Check**, then pick the folder or drive you want to check. Use **Its saved checksums** when BitMatch finds supported records, such as a BitMatch JSON report, an ASC MHL inventory or a standalone classic MHL 1.1 inventory. It reads the files again and compares them with those records; the original card does not need to be connected.
 
+If BitMatch finds no saved inventory, choose **Choose a .md5 or .sha256 list…** to open an external GNU or BSD checksum list. Choose the media folder first. Each path in the list must be relative to that folder. A match covers only listed files. A malformed line, unsafe path, duplicate name or changed list stops the check. BitMatch never automatically switches to a loose list when other evidence fails.
+
+**Possible moves** appears when Check finds a new file with the same nonzero size and SHA-256 as a missing one, with just one match in each direction. The original path remains missing. BitMatch never renames files or repairs a report automatically.
+
 If the backup or its saved checksums change during Check, wait for any writes to finish, choose the same folder again and run **Check**. Choosing the folder again reloads the records. A successful retry is included in later checks. If an older report mixes verification and failure in one status and BitMatch cannot confirm which files to check, compare the backup with a known good copy using **Another folder**.
 
 For ASC MHL, this checks recorded file contents, including inventories inside card subfolders. Check reads MD5, SHA-1, SHA-256, C4, XXH64, XXH3 (64-bit) and XXH128 (XXH3-128) file digests. Every recorded digest must match. The copy default stays SHA-256. When an inventory chain is present, Check also validates its supported records. Older inventories without a chain get a contents-only check. Directory hashes, recorded renames and chain of custody aren't verified. If a record is damaged or includes checksums BitMatch cannot read, Check says so instead of silently checking only part of it.
@@ -126,7 +138,9 @@ The differences export includes filenames and paths. For a bug report without th
 
 Transfer reports record the results for each destination. PDF, CSV, and JSON exports are available on Mac, iPad, and iPhone. **Master Report** scans a selected folder or drive for saved transfer reports for a chosen day and combines them into a PDF and JSON summary. It summarizes those records; it does not re-verify the media. Use **Check** for that.
 
-Automatic transfer reports go in **Reports** on the first destination. Each destination keeps its own ASC MHL record when enabled.
+Automatic PDF, JSON and CSV transfer reports go in **Reports** on the first destination. Each eligible backup has its own portable receipt when reports are enabled. Each destination keeps its own ASC MHL record when enabled.
+
+Master Report flags short gaps in numbered rolls in the selected reports, for example A001 followed by A003. It groups by camera, date, prefix and number width. Check the report selection and ask the crew about intentional skips. This reminder does not change verification totals or establish that footage was lost.
 
 **Advanced → Transfer details** has optional operator and notes fields. They're remembered for the next card; use **Clear details** when the job changes. Each queued card keeps the details it had when you added it. PDF, CSV, JSON and ASC MHL carry those saved details, including exports from History. They stay out of diagnostic logs.
 
@@ -191,6 +205,8 @@ Found a problem? Follow the [diagnostics guide](DIAGNOSTICS.md), include the exa
 The [latest release notes](https://github.com/BitmatchApp/Bitmatch/releases/latest) have the current fixes, build checks, and download checksum.
 
 ## Cards and Drives
+
+On Mac, BitMatch checks whether disk images share a host drive. Two images on one SSD count as one backup when the host can be identified. An unresolved host cannot establish independent storage. Recovery does not accept disk images as independent physical drives. Use separate physical disks for redundancy.
 
 On Mac, select a source and backups, then expand **Drive connections** in Setup. Supported connections show the SD bus mode or a USB link speed. A slower USB link or shared bandwidth appears in the collapsed heading. If a fast SSD shows 480 Mb/s, check the cable, hub and port. The connection alone can’t identify which component sets the limit.
 

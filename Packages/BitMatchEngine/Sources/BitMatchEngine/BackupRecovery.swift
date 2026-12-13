@@ -77,7 +77,7 @@ extension BackupRecoveryPlan {
 
     func run(to target: LocalTransferResource, journal: URL,
              progress: @escaping Progress, id: UUID = UUID(),
-             prove: @Sendable (LocalTransferResource, URL, URL) throws -> RecoveryStorage) async throws -> BackupRecoveryReceipt {
+             prove: @Sendable (String?, URL, URL) throws -> RecoveryStorage) async throws -> BackupRecoveryReceipt {
         let name = "BitMatch Recovery " + id.uuidString
         var receipt = BackupRecoveryReceipt(id: id, transferID: transferID, backupIndex: index,
             backupName: resource.url.lastPathComponent, backupVolume: resource.volumeID,
@@ -90,12 +90,12 @@ extension BackupRecoveryPlan {
             defer { from.release() }
             let to = try target.beginReadAccess()
             defer { to.release() }
-            let proof = try prove(original, from.url, to.url)
+            let proof = try prove(originalVolumeID, from.url, to.url)
             func validateStorage() throws {
                 try Task.checkCancellation()
                 try resource.validateIdentity(at: from.url)
                 try target.validateIdentity(at: to.url)
-                guard try prove(original, from.url, to.url) == proof else { throw BackupRecoveryError.storage }
+                guard try prove(originalVolumeID, from.url, to.url) == proof else { throw BackupRecoveryError.storage }
             }
             try await SafetyValidator.validateDestination(to.url, source: from.url)
             try await SafetyValidator.validateAvailableSpace(sourceSizeBytes: totalBytes, destinations: [to.url])

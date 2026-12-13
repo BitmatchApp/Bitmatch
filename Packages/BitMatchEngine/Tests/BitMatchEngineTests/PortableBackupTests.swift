@@ -1,0 +1,84 @@
+import Foundation
+import Testing
+@testable import BitMatchEngine
+
+struct PortableBackupTests {
+    @Test func absentMacAndOtherBackup() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        record.endedAt = Date()
+        let destination = record.destinations[0].url
+        let journal = f.root.appendingPathComponent("another Macintosh/history.json")
+        try PortableBackup.publish(record: record, index: 0)
+        #expect(throws: (any Error).self) { try PortableBackup.publish(record: record, index: 0) }
+        #expect(throws: (any Error).self) { try PortableBackup.publish(record: record, index: 1) }
+        let result = try ImportedBackup.scan(destination, journal: journal)
+        #expect(result.added == 1 && result.rejected == 0)
+        _ = try ImportedBackup.scan(destination, journal: journal)
+        let index = try ImportedBackup.load(journal: journal)
+        #expect(index.items.count == 1 && index.conflicts.isEmpty)
+        let item = try #require(index.items.first)
+        #expect(item.hadIssues)
+        let data = try Data(contentsOf: destination.appendingPathComponent("Reports/" + (try PortableBackup(record: record, index: 0)).fileName))
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(!text.contains("bookmark") && !text.contains(f.root.lastPathComponent) && !text.contains("safeToErase"))
+        let plan = try item.plan()
+        try plan.check()
+        let output = try await plan.run(to: f.target, journal: journal, progress: { _, _, _ in },
+                                        prove: { _, _, _ in RecoveryStorage(donor: 1, target: 2) })
+        #expect(try Data(contentsOf: output.destination.appendingPathComponent("Sound/clip.wav")) == Data("original".utf8))
+        #expect(!FileManager.default.fileExists(atPath: journal.path))
+        try Data("changed!".utf8).write(to: f.donorFile)
+        #expect(throws: (any Error).self) { try item.plan().check() }
+    }
+
+    @Test func tamperingAndConflictingImportsRemainSeparate() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        record.endedAt = Date()
+        let destination = record.destinations[0].url
+        try PortableBackup.publish(record: record, index: 0)
+        _ = try ImportedBackup.scan(destination, journal: f.journal)
+        let first = try #require(ImportedBackup.load(journal: f.journal).items.first)
+        let url = destination.appendingPathComponent("Reports/" + (try PortableBackup(record: record, index: first.index)).fileName)
+        let data = try Data(contentsOf: url)
+        for broken in [Data(data.prefix(19)), Data(String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "clip.wav", with: "file.wav").utf8)] {
+            try broken.write(to: url)
+            let scan = try ImportedBackup.scan(destination, journal: f.journal)
+            #expect(scan.rejected == 1 && scan.added == 0)
+        }
+        try FileManager.default.removeItem(at: url)
+        record.endedAt = record.endedAt?.addingTimeInterval(3)
+        try PortableBackup.publish(record: record, index: 0)
+        _ = try ImportedBackup.scan(destination, journal: f.journal)
+        let index = try ImportedBackup.load(journal: f.journal)
+        #expect(index.items.count == 2 && index.conflicts == [record.id])
+        #expect(!FileManager.default.fileExists(atPath: f.journal.path))
+    }
+
+    @Test func noWritesOnPartialOrQuickRecordsOrLinkedReports() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        record.endedAt = Date()
+        let reports = record.destinations[0].url.appendingPathComponent("Reports")
+        record.state = .interrupted
+        #expect(throws: (any Error).self) { try PortableBackup.publish(record: record, index: 0) }
+        record.state = .issues
+        record.plannedFileCounts = [2, 2]
+        #expect(throws: (any Error).self) { try PortableBackup.publish(record: record, index: 0) }
+        #expect(!FileManager.default.fileExists(atPath: reports.path))
+        record.plannedFileCounts = [1, 1]
+        try FileManager.default.createSymbolicLink(at: reports, withDestinationURL: f.target.url)
+        #expect(throws: (any Error).self) { try PortableBackup.publish(record: record, index: 0) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.target.url.path).isEmpty)
+        let quick = try RecordedFixture(mode: .quick)
+        defer { quick.clean() }
+        var unverified = quick.record
+        unverified.endedAt = Date()
+        #expect(throws: (any Error).self) { try PortableBackup.publish(record: unverified, index: 0) }
+    }
+}

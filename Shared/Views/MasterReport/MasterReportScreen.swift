@@ -358,6 +358,12 @@ struct MasterReportScreen: View {
 
     private var cameraGroups: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let note = MasterReportPresentation.rollNote(model.selectedCards) {
+                Label(note, systemImage: "questionmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(model.groups) { group in
                 MasterReportCameraGroupView(
                     group: group,

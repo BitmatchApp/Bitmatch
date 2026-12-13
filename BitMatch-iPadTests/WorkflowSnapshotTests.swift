@@ -509,6 +509,32 @@ final class WorkflowSnapshotTests: XCTestCase {
 
     /// A single file count can be wider than a quarter of the phone. Test
     /// the expanded progress content independently of the scrolling shell.
+    func testCaptureImportedBackupLibrary() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let size = phone ? CGSize(width: 390, height: 844) : CGSize(width: 540, height: 600)
+        let name = phone ? "iphone-import" : "ipad-import"
+        let history = TransferLibraryView(coordinator: fixture.coordinator, journal: fixture.journal)
+        try await capture(NavigationStack { history }, size: size, name: name + "-entry",
+                          expectedText: ["History from a backup", "Export diagnostics"], appearance: .light)
+        try fixture.seedCompletion()
+        var saved = try XCTUnwrap(fixture.journal.records.first)
+        saved.results = saved.results.map { row in
+            ResultRow(path: fixture.source.appendingPathComponent(row.path).path,
+                      status: row.status, size: row.size, checksum: row.checksum,
+                      destination: row.destination, destinationPath: row.destinationPath)
+        }
+        try PortableBackup.publish(record: saved, index: 0)
+        let imported = try ImportedBackup.scan(fixture.backup, journal: fixture.journal.fileURL)
+        XCTAssertEqual(imported.added, 1)
+        let library = try ImportedBackup.load(journal: fixture.journal.fileURL)
+        try XCTUnwrap(library.items.first).plan().check()
+        let view = ImportedBackupView(coordinator: fixture.coordinator, journal: fixture.journal.fileURL)
+        try await capture(view, size: size, name: name, expectedText: ["Choose backup folder", "Check recorded files"], appearance: .light)
+    }
+
     func testCaptureCartAndBackupTools() async throws {
         try requireCaptureConfiguration()
         let phone = UIDevice.current.userInterfaceIdiom == .phone
@@ -1036,7 +1062,9 @@ final class WorkflowSnapshotTests: XCTestCase {
         // NavigationStack and native sheets need a foreground scene and actor
         // yields. An unattached UIWindow can produce a black image while SwiftUI
         // still reports plausible layout preferences.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        // The first launch of a freshly booted simulator may take more than
+        // five seconds. Proceed immediately once the scene is active.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(25))
         var scene: UIWindowScene?
         repeat {
             scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }

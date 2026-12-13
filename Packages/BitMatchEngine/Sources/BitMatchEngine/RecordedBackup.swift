@@ -88,7 +88,16 @@ public struct BackupRecoveryPlan: Sendable {
     public let files: [RecordedBackupFile]
     public let totalBytes: Int64
     let resource: LocalTransferResource
-    let original: LocalTransferResource
+    let originalVolumeID: String?
+
+    init(imported receipt: PortableBackup, resource: LocalTransferResource) throws {
+        totalBytes = try receipt.validate()
+        transferID = receipt.transferID
+        index = receipt.index
+        files = receipt.files
+        self.resource = resource
+        originalVolumeID = receipt.originalVolume?.uuidString
+    }
 
     public init(record: LocalTransferRecord, index: Int) throws {
         guard record.state == .completed || record.state == .issues, record.verificationMode != .quick,
@@ -128,7 +137,7 @@ public struct BackupRecoveryPlan: Sendable {
         files = selected.sorted { $0.path < $1.path }
         totalBytes = total
         resource = record.destinations[index]
-        original = record.source
+        originalVolumeID = record.source.volumeID
     }
 
     public func check(progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws {

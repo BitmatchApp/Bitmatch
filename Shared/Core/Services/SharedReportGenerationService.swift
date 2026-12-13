@@ -375,6 +375,7 @@ class SharedReportGenerationService: ObservableObject {
             summaryLines.append("Most Used Destination: \(leaf.isEmpty ? topDestination : leaf) (\(count) transfers)")
         }
         
+        if let note = MasterReportPresentation.rollNote(reportData.allTransfers) { summaryLines.append(note) }
         for line in summaryLines {
             currentY = drawPaginated(line, in: rect, at: currentY, attributes: summaryAttributes, newPage: newPage) + 2
         }
@@ -538,6 +539,7 @@ class SharedReportGenerationService: ObservableObject {
             let totalFiles: Int
             let totalTransfers: Int
             let verificationRate: Double
+            let rollNumbersAbsentFromIncludedReports: [String]
             let cameras: [CameraGroup]
             
             struct CameraGroup: Codable {
@@ -590,6 +592,7 @@ class SharedReportGenerationService: ObservableObject {
             totalFiles: transfers.reduce(0) { $0 + $1.fileCount },
             totalTransfers: transfers.count,
             verificationRate: calculateVerificationRate(transfers: transfers),
+            rollNumbersAbsentFromIncludedReports: MasterReportPresentation.rollGaps(transfers),
             cameras: cameraGroups
         )
         

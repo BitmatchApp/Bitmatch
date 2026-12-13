@@ -182,6 +182,42 @@ struct ComparePresentationTests {
         #expect(result.records == records)
     }
 
+    @Test func explicitlySelectedListResetsWithFolderAndDescribesItsScope() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let media = folders.primary.appendingPathComponent("clip.mov")
+        let list = folders.primary.appendingPathComponent("crew.md5")
+        try Data("abc".utf8).write(to: media)
+        try Data("900150983cd24fb0d6963f7d28e17f72 *clip.mov\n".utf8).write(to: list)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        coordinator.currentMode = .compareFolders
+        func waitForDiscovery() async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while coordinator.savedChecksumAvailability == .checking && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        coordinator.leftURL = folders.primary
+        try await waitForDiscovery()
+        #expect(coordinator.savedChecksumAvailability == .notFound)
+        coordinator.selectChecksumList(list, for: folders.primary)
+        try await waitForDiscovery()
+        try #require(coordinator.checkAgainst == .savedChecksums)
+        await coordinator.compareFolders()
+        let result = try #require(coordinator.lastSavedChecksumResult)
+        #expect(result.matchingPaths == ["clip.mov"])
+        let verdict = CompareVerdictPresentation.makeSaved(result)
+        #expect(verdict.title == "1 listed file matched")
+        #expect(verdict.detail.contains("Only listed files"))
+        coordinator.leftURL = nil
+        coordinator.selectChecksumList(list, for: folders.primary)
+        #expect(coordinator.selectedChecksumList == nil)
+        #expect(coordinator.lastSavedChecksumResult == nil)
+    }
+
     /// Re-selecting the very same URL must start fresh discovery. Otherwise
     /// the recovery instruction just repeats the old error indefinitely.
     @Test func choosingTheSameFolderRefreshesChangedChecksums() async throws {
@@ -292,7 +328,7 @@ struct ComparePresentationTests {
         #expect(ComparePresentation.folderToCheckLabel == "Folder or drive to check")
         #expect(ComparePresentation.anotherFolderLabel == "Compare with")
         #expect(ComparePresentation.nonDestructiveMessage == "Check does not change your files.")
-        #expect(ComparePresentation.noSavedChecksumsMessage == "No saved checksums found here. Compare it with another folder instead.")
+        #expect(ComparePresentation.noSavedChecksumsMessage == "No saved checksums found here. Compare with another folder or choose a checksum list.")
     }
 
     // MARK: Readiness

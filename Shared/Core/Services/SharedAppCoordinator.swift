@@ -256,6 +256,7 @@ class SharedAppCoordinator: ObservableObject {
     let transferJournal: LocalTransferJournal
     @Published private(set) var queueIsRunning = false
     @Published private(set) var inspectingBackup = false
+    @Published private(set) var receiptNotices: [UUID: String] = [:]
 
     /// Checking history can read a whole drive. Hold the same admission gate
     /// for local and Remote starts until the worker releases its bookmarks.
@@ -1002,7 +1003,16 @@ class SharedAppCoordinator: ObservableObject {
         lastCompareEnd = nil
     }
 
-    private func beginSavedChecksumDiscovery(at url: URL?) {
+    @Published private(set) var selectedChecksumList: URL?
+
+    func selectChecksumList(_ list: URL?, for root: URL) {
+        guard !isOperationInProgress, leftURL == root else { return }
+        clearCompareOutcome()
+        beginSavedChecksumDiscovery(at: root, list: list)
+    }
+
+    private func beginSavedChecksumDiscovery(at url: URL?, list: URL? = nil) {
+        selectedChecksumList = list
         savedChecksumDiscoveryTask?.cancel()
         savedChecksumDiscovery = nil
         savedChecksumAvailability = url == nil ? .notFound : .checking
@@ -1011,7 +1021,7 @@ class SharedAppCoordinator: ObservableObject {
         savedChecksumDiscoveryTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let discovery = try await comparisonCoordinator.discoverSavedChecksums(at: url)
+                let discovery = try await comparisonCoordinator.discoverSavedChecksums(at: url, list: list)
                 guard !Task.isCancelled, leftURL == url else { return }
                 savedChecksumDiscovery = discovery
                 savedChecksumAvailability = .found(fileCount: discovery.expectedFiles.count)
@@ -2045,7 +2055,10 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     private func removeQueueSessionRows(_ ids: Set<UUID>) {
-        for id in ids { transferJournal.retireCheck(id) }
+        for id in ids {
+            transferJournal.retireCheck(id)
+            receiptNotices[id] = nil
+        }
         queueSessionRecordIDs.subtract(ids)
         queueSessionRecordOrder.removeAll { ids.contains($0) }
         reviewedQueueAttentionIDs.subtract(ids)
@@ -3144,6 +3157,25 @@ class SharedAppCoordinator: ObservableObject {
                     pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths()
                 )
                 attemptingJournalFinish = false
+                // An optional portable inventory must never precede the durable
+                // verdict, change its meaning, or delay work until after eject.
+                if publicationFailure == nil, let finished = transferJournal.storedRecord(id: recordID),
+                   finished.reportSettings.makeReport, finished.verificationMode != .quick {
+                    let unavailable = await Task.detached(priority: .utility) {
+                        var missing: [String] = []
+                        for index in finished.destinations.indices {
+                            do { try PortableBackup.publish(record: finished, index: index) }
+                            catch {
+                                missing.append(String(index + 1))
+                                SharedLogger.warning("Portable inventory unavailable for backup \(index + 1): \(error.localizedDescription)", category: .transfer)
+                            }
+                        }
+                        return missing
+                    }.value
+                    if !unavailable.isEmpty {
+                        receiptNotices[recordID] = "Couldn’t confirm a portable History receipt for backup \(unavailable.joined(separator: ", ")). Keep the local record."
+                    }
+                }
                 transferJournal.observeVerifiedFiles(recordID, using: driveAccessWorker)
                 pendingProjectFinalization = nil
                 if publicationFailure == nil, let projectIdentity,

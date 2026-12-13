@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 @testable import BitMatch
 
@@ -95,6 +96,32 @@ struct MasterReportModelTests {
         #expect(fx6.totalSize == 800)
         #expect(fx6.verifiedCount == 2)
         #expect(groups.first?.verifiedCount == 0)
+    }
+
+    @Test func rollHintsAreScopedAndDoNotAffectVerification() {
+        let date = Date(timeIntervalSince1970: 1_780_000_000)
+        func roll(_ name: String, _ camera: String = "FX6", _ offset: Double = 0) -> TransferCard {
+            card(camera: camera, roll: name, finished: date.addingTimeInterval(offset))
+        }
+        let cards = [roll("A003"), roll("A001"), roll("A003"), roll("B001"), roll("B003", "FX9"),
+                     roll("C002"), roll("C004", "FX6", 86400), roll("DCIM001"), roll("DCIM003"),
+                     roll("A090"), roll("A0004"), roll("20261213"), roll("20261215")]
+        #expect(MasterReportPresentation.rollGaps(cards) == ["A002"])
+        #expect(MasterReportPresentation.rollGaps([roll("A001", "A001"), roll("A003", "A003")]) == ["A002"])
+        #expect(MasterReportPresentation.rollNote(cards + [roll("A002")]) == nil)
+        #expect(MasterReportPresentation.rollNote(cards + [roll("A002", "Other label")]) == nil)
+        #expect(MasterReportPresentation.totals(cards).allVerified)
+        #expect(MasterReportPresentation.rollGaps([roll("A-003"), roll("A-006")]) == ["A-004", "A-005"])
+    }
+
+    @Test func rollHintsAppearInBothExportsWithoutChangingCounts() async throws {
+        let day = Date(timeIntervalSince1970: 1_780_000_000)
+        let cards = ["A001", "A003"].map { card(camera: "FX6", roll: $0, finished: day) }
+        let report = try await SharedReportGenerationService().generateMasterReport(transfers: cards, configuration: .default())
+        let json = try #require(JSONSerialization.jsonObject(with: report.jsonData) as? [String: Any])
+        #expect(json["rollNumbersAbsentFromIncludedReports"] as? [String] == ["A002"])
+        #expect(json["totalTransfers"] as? Int == 2)
+        #expect(PDFDocument(data: report.pdfData)?.string?.contains("A002") == true)
     }
 
     // MARK: - Generating

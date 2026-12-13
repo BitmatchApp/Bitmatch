@@ -10,6 +10,28 @@ import XCTest
 final class RemountRetryMatrixTests: XCTestCase {
     static let sourceFilesystems = ["APFS", "ExFAT", "FAT32", "UDF"]
 
+    func testImagesOnOneBackingDriveCannotSatisfyASecondCopy() throws {
+        let f = try Fixture(sourceFS: "APFS")
+        defer { f.cleanup() }
+        let original = try LocalTransferResource(url: f.scratch)
+        func assertSameHost() throws {
+            let pair = [f.sourceFolder, f.destinationFolder]
+            let assessment = BackupIndependencePolicy.assess(destinations: pair)
+            XCTAssertEqual(assessment.resolvedIdentityCopyCount, 1)
+            XCTAssertEqual(assessment.independentCopyCount, 1)
+            XCTAssertEqual(assessment.warnings.count, 1)
+            let withHost = BackupIndependencePolicy.assess(destinations: pair + [f.scratch])
+            XCTAssertEqual(withHost.resolvedIdentityCopyCount, 1)
+            XCTAssertEqual(withHost.unresolvedDestinationCount, 0)
+            XCTAssertThrowsError(try RecoveryStorage.prove(original: original, donor: pair[0], target: pair[1])) {
+                guard case BackupRecoveryError.storage = $0 else { return XCTFail("Expected a storage refusal") }
+            }
+        }
+        try assertSameHost()
+        try f.remountAll()
+        try assertSameHost()
+    }
+
     func testRetryAfterRemountOnEveryFilesystem() throws {
         for fs in Self.sourceFilesystems { try retryAfterRemount(fs) }
     }

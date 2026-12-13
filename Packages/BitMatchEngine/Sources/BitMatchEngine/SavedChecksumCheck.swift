@@ -27,6 +27,7 @@ public struct SavedChecksumCheck: Sendable {
         case bitMatchReport = "BitMatch report"
         case ascMHL = "ASC MHL"
         case classicMHL = "Classic MHL"
+        case checksumList = "Checksum list"
     }
 
     public struct Record: Equatable, Sendable {
@@ -85,6 +86,7 @@ public struct SavedChecksumCheck: Sendable {
         // Present only for disk discovery. An empty snapshot also matters
         // when an ASC or classic inventory was chosen in the absence of reports.
         var reportEvidence: ReportEvidence?
+        var listEvidence: ASCInventoryEvidence?
 
         public init(root: URL, expectedFiles: [String: ExpectedFile], records: [Record], publicationStatuses: [URL] = []) {
             self.root = root
@@ -123,6 +125,8 @@ public struct SavedChecksumCheck: Sendable {
         public let changedPaths: [String]
         public let missingPaths: [String]
         public let newPaths: [String]
+        /// Informational only. A moved file still fails its recorded path.
+        public let possibleMoves: [String: String]
         public let records: [Record]
         /// Validated inventory-byte chains only; no authenticity or directory/root hashes.
         public let validatedHistoryDirectories: [URL]
@@ -136,6 +140,7 @@ public struct SavedChecksumCheck: Sendable {
             changedPaths: [String],
             missingPaths: [String],
             newPaths: [String],
+            possibleMoves: [String: String] = [:],
             records: [Record],
             validatedHistoryDirectories: [URL] = [],
             recordedAlgorithms: [Algorithm] = []
@@ -145,6 +150,7 @@ public struct SavedChecksumCheck: Sendable {
             self.changedPaths = changedPaths
             self.missingPaths = missingPaths
             self.newPaths = newPaths
+            self.possibleMoves = possibleMoves
             self.records = records
             self.validatedHistoryDirectories = validatedHistoryDirectories
             self.recordedAlgorithms = recordedAlgorithms
@@ -160,9 +166,11 @@ public struct SavedChecksumCheck: Sendable {
         case unreadableEvidence
         case unsupportedEvidence
         case changedDuringCheck
+        case invalidList
 
         public var errorDescription: String? {
             switch self {
+            case .invalidList: "Choose a readable .md5 or .sha256 list with one checksum and a unique relative path per line."
             case .notFound: "No saved checksums found here."
             case .unreadableEvidence: "Some saved checksums are damaged or inconsistent. Compare with another folder instead."
             case .changedDuringCheck: "The backup or its saved checksums changed. Select the folder again and run Check."
@@ -276,6 +284,10 @@ public struct SavedChecksumCheck: Sendable {
         progress: @Sendable (OperationProgress) async -> Void
     ) async throws -> Result {
         let root = discovery.root
+        let list = discovery.listEvidence?.url
+        let listAccess = list.map { fileAccess.startAccessing(url: $0) } ?? false
+        defer { if listAccess, let list { fileAccess.stopAccessing(url: list) } }
+        try Self.validateList(discovery)
         let scoped = fileAccess.startAccessing(url: root)
         defer { if scoped { fileAccess.stopAccessing(url: root) } }
 
@@ -297,6 +309,7 @@ public struct SavedChecksumCheck: Sendable {
         for file in files {
             try Task.checkCancellation()
             try await PauseGate.waitIfCurrentIsPaused()
+            if let list, file.standardizedFileURL == list.standardizedFileURL { continue }
             let path = try resolver.resolve(file)
             let recorded = discovery.expectedFiles[path] != nil
             let working = !recorded && workingEntries.isWorkingFile(path: path, root: root)
@@ -336,7 +349,7 @@ public struct SavedChecksumCheck: Sendable {
                 await progress(Self.progress(processed: index + 1, total: paths.count, path: path))
                 continue
             }
-            if entry.record.kind == .classicMHL || entry.record.kind == .ascMHL {
+            if entry.record.kind != .bitMatchReport {
                 // The listed file, not the manifest's spelling under root: on a
                 // filesystem that does not fold Unicode forms they can differ.
                 let mediaURL = file
@@ -358,7 +371,9 @@ public struct SavedChecksumCheck: Sendable {
         }
 
         try Task.checkCancellation()
+        let moves = try await possibleMoves(missing: missing, expected: expected, actual: actual, checked: &checkedMedia)
         let finalFiles = try await fileAccess.getFileList(from: root)
+        try Self.validateList(discovery)
         try Task.checkCancellation()
         guard try Self.validPublicationStatuses(in: finalFiles, under: root) == discovery.publicationStatuses else {
             throw CheckError.unreadableEvidence
@@ -386,6 +401,7 @@ public struct SavedChecksumCheck: Sendable {
             changedPaths: changed,
             missingPaths: missing,
             newPaths: newPaths,
+            possibleMoves: moves,
             records: discovery.classicEvidence.isEmpty
                 ? discovery.records.filter { used.contains($0.url) } : discovery.records,
             validatedHistoryDirectories: discovery.chainEvidence.map(\.directory),
@@ -417,6 +433,7 @@ public struct SavedChecksumCheck: Sendable {
         struct Verification: Decodable { let algorithm: String? }
         struct Item: Decodable {
             let target: String?
+            let byteCount: Int64?
             let status: String
             let checksum: String?
             let failedOutputMarking: String?
@@ -477,7 +494,7 @@ public struct SavedChecksumCheck: Sendable {
             guard let value, isValid(value, for: selectedAlgorithm), paths.insert(relative).inserted else {
                 throw CheckError.unreadableEvidence
             }
-            return ExpectedFile(relativePath: relative, checksum: value.lowercased(), algorithm: selectedAlgorithm, record: record)
+            return ExpectedFile(relativePath: relative, checksum: value.lowercased(), algorithm: selectedAlgorithm, record: record, expectedSize: item.byteCount)
         }
     }
 
@@ -1305,5 +1322,136 @@ private enum XXH64 {
         private func read32(_ data: Data, _ index: Int) -> UInt32 {
             (0..<4).reduce(0) { $0 | UInt32(data[index + $1]) << UInt32($1 * 8) }
         }
+    }
+}
+
+
+extension SavedChecksumCheck {
+    /// Lists are explicitly selected. Never pick one just because a report
+    /// or MHL couldn't be read. Relative names refer to the chosen folder.
+    public func discoverList(_ list: URL, under root: URL) async throws -> Discovery {
+        let access = fileAccess.startAccessing(url: root)
+        defer { if access { fileAccess.stopAccessing(url: root) } }
+        let listAccess = fileAccess.startAccessing(url: list)
+        defer { if listAccess { fileAccess.stopAccessing(url: list) } }
+        let canonical = root.standardizedFileURL.resolvingSymlinksKeepingCase()
+        let (data, snapshot) = try Self.readList(list)
+        let files = try await fileAccess.getFileList(from: root)
+        let statuses = try Self.validPublicationStatuses(in: files, under: canonical)
+        let record = Record(url: list, date: .distantPast, kind: .checksumList)
+        let algorithm: Algorithm
+        switch list.pathExtension.lowercased() {
+        case "md5": algorithm = .md5
+        case "sha256": algorithm = .sha256
+        default: throw CheckError.invalidList
+        }
+        guard var text = String(data: data, encoding: .utf8) else { throw CheckError.invalidList }
+        if text.first == "\u{feff}" { text.removeFirst() }
+        var entries: [String: ExpectedFile] = [:]
+        let ownPath = try? RelativePathResolver(base: canonical).resolve(list.standardizedFileURL)
+        let width = algorithm == .md5 ? 32 : 64
+        let prefix = algorithm == .md5 ? "MD5 (" : "SHA256 ("
+        for line in text.split(maxSplits: 100_000, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
+            try Task.checkCancellation()
+            guard line.utf8.count <= 16_384, entries.count < 100_000 else { throw CheckError.invalidList }
+            let value: String
+            var path: String
+            if line.hasPrefix(prefix), let marker = line.range(of: ") = ", options: .backwards),
+               marker.lowerBound >= line.index(line.startIndex, offsetBy: prefix.count) {
+                value = String(line[marker.upperBound...])
+                path = String(line[..<marker.lowerBound].dropFirst(prefix.count))
+            } else {
+                value = String(line.prefix(width))
+                let tail = line.dropFirst(width)
+                guard tail.hasPrefix("  ") || tail.hasPrefix(" *") else { throw CheckError.invalidList }
+                path = String(tail.dropFirst(2))
+            }
+            if path.hasPrefix("./") { path.removeFirst(2) }
+            guard Self.isValid(value, for: algorithm), Self.safeRecordedPath(path) != nil,
+                  !path.contains("\\"), !path.contains(":"), !path.contains("\r"),
+                  path != ownPath, entries[path] == nil else { throw CheckError.invalidList }
+            entries[path] = ExpectedFile(relativePath: path, checksum: value.lowercased(),
+                                         algorithm: algorithm, record: record)
+        }
+        guard !entries.isEmpty else { throw CheckError.invalidList }
+        do { try SafetyValidator.validatePortableRelativePaths(Array(entries.keys)) }
+        catch { throw CheckError.invalidList }
+        var discovery = Discovery(root: canonical, expectedFiles: entries, records: [record], publicationStatuses: statuses)
+        discovery.listEvidence = snapshot
+        return discovery
+    }
+
+    private static func readList(_ url: URL) throws -> (Data, ASCInventoryEvidence) {
+        let file = try ClassicMHLFile(url: url)
+        guard (1...16_777_216).contains(file.identity.size) else { throw CheckError.invalidList }
+        let data = try file.boundedData(maxBytes: 16_777_216)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return (data, ASCInventoryEvidence(url: url, identity: file.identity, sha256: digest))
+    }
+
+    private static func validateList(_ discovery: Discovery) throws {
+        if let snapshot = discovery.listEvidence {
+            guard try readList(snapshot.url).1 == snapshot else { throw CheckError.changedDuringCheck }
+        } else if discovery.records.contains(where: { $0.kind == .checksumList }) {
+            throw CheckError.invalidList
+        }
+    }
+
+    /// Read only new files with a plausible length. Require a unique match
+    /// in both directions, never infer a move from a name or an empty file.
+    private func possibleMoves(missing: [String], expected: [String: ExpectedFile], actual: [String: URL],
+                               checked: inout [URL: (identity: ClassicMHLFile.Identity, onChange: CheckError)]) async throws
+        -> [String: String] {
+        guard !missing.isEmpty else { return [:] }
+        var byDigest: [String: ExpectedFile] = [:]
+        var sizes = Set<Int64>()
+        for path in missing {
+            guard let entry = expected[path], let length = entry.expectedSize, length > 0,
+                  entry.requiredDigests.count == 1, entry.algorithm == .sha256 else { continue }
+            byDigest[entry.checksum.lowercased()] = entry
+            sizes.insert(length)
+        }
+        guard !sizes.isEmpty else { return [:] }
+        // An identical file still present at a second recorded path also
+        // makes attribution ambiguous.
+        for entry in expected.values {
+            for digest in entry.requiredDigests where digest.algorithm == .sha256 {
+                let key = digest.value.lowercased()
+                if let other = byDigest[key], other.relativePath != entry.relativePath {
+                    byDigest.removeValue(forKey: key)
+                }
+            }
+        }
+        guard !byDigest.isEmpty else { return [:] }
+        var matches: [String: [String]] = [:]
+        for (path, url) in actual where expected[path] == nil {
+            try Task.checkCancellation()
+            try await PauseGate.waitIfCurrentIsPaused()
+            guard !Self.isReservedEvidence(path),
+                  !path.split(separator: "/").contains(where: { $0.hasPrefix(".bitmatch-staging-") || $0.hasPrefix(".unsettled-") })
+            else { continue }
+            do {
+                let file = try ClassicMHLFile(url: url)
+                let identity = file.identity
+                guard sizes.contains(identity.size) else { continue }
+                var hasher = SHA256()
+                var remaining = identity.size
+                while remaining > 0 {
+                    try Task.checkCancellation()
+                    try await PauseGate.waitIfCurrentIsPaused()
+                    guard let data = try file.handle.read(upToCount: Int(min(remaining, 1_048_576))),
+                          !data.isEmpty else { return [:] }
+                    hasher.update(data: data)
+                    remaining -= Int64(data.count)
+                }
+                try file.validateUnchanged()
+                let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+                guard let source = byDigest[digest], source.expectedSize == identity.size else { continue }
+                checked[url] = (identity, .changedDuringCheck)
+                matches[source.relativePath, default: []].append(path)
+            } catch is CancellationError { throw CancellationError() }
+            catch { return [:] } // An unreadable extra could be a duplicate.
+        }
+        return matches.compactMapValues { $0.count == 1 ? $0.first : nil }
     }
 }

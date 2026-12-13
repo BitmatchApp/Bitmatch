@@ -14,6 +14,7 @@ struct TransferLibraryView: View {
     @State private var exportDocument: TransferHistoryDocument?
     @State private var showExport = false
     @State private var showDiagnostics = false
+    @State private var showingImports = false
     @State private var diagnosticsDocument: TransferDiagnosticsDocument?
     @State private var backupTool: BackupHistoryTool?
     @State private var reauthorizeRecord: LocalTransferRecord?
@@ -113,6 +114,9 @@ struct TransferLibraryView: View {
             } message: { record in
                 Text("These files may still read safe:\n" + (record.pendingWithdrawalPaths ?? []).joined(separator: "\n"))
             }
+            .sheet(isPresented: $showingImports) {
+                ImportedBackupView(coordinator: coordinator, journal: journal.fileURL)
+            }
             .sheet(item: $backupTool) { tool in
                 BackupHistoryView(coordinator: coordinator, tool: tool, journal: journal.fileURL)
             }
@@ -203,11 +207,23 @@ struct TransferLibraryView: View {
         }
     }
 
+    @ViewBuilder
+    private var historyActions: some View {
+        Button { showingImports = true } label: {
+            Label("History from a backup…", systemImage: "externaldrive")
+                .frame(minHeight: 44)
+        }
+        Button { exportDiagnostics() } label: {
+            Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
+                .frame(minHeight: 44)
+        }
+    }
+
     private var diagnosticsFooter: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button { exportDiagnostics() } label: {
-                Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
-                    .frame(minHeight: 44)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 24) { historyActions }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) { historyActions }
             }
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
@@ -243,7 +259,6 @@ struct TransferLibraryView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        // On Mac the shell already provides Back; History adds only Export.
         #if os(iOS)
         if let onBack {
             ToolbarItem(placement: .navigation) {
@@ -449,6 +464,9 @@ struct TransferLibraryView: View {
             }
             if let notes = EvidenceWriter.normalizedNotes(record.reportSettings.notes) {
                 Text(notes).font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if let notice = coordinator.receiptNotices[record.id] {
+                Label(notice, systemImage: "exclamationmark.triangle").font(.caption)
             }
             if let warning = safetyState.eraseWarning {
                 Label(warning, systemImage: safetyState.symbol)

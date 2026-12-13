@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import Accessibility
 import BitMatchEngine
 
@@ -13,6 +14,8 @@ struct CompareActions {
     var dropRight: ((URL) -> Void)?
     var compare: () -> Void
     var cancel: () -> Void
+    var listName: String? = nil
+    var selectList: ((URL?, URL) -> Void)? = nil
 }
 
 /// One Compare screen for Mac, iPad and iPhone (UI plan step 4.2). It shows a
@@ -28,6 +31,9 @@ struct CompareScreen: View {
     /// False where a bottom bar owns the Check button (the Mac).
     var showsInlineAction = true
 
+    @State private var pickingList = false
+    @State private var listRoot: URL?
+    @State private var listError: String?
     @State private var width: CGFloat = 0
 
     private var layout: AdaptiveNavigationPresentation {
@@ -66,6 +72,12 @@ struct CompareScreen: View {
         } action: { newWidth in
             width = newWidth
         }
+        .fileImporter(isPresented: $pickingList, allowedContentTypes: [.data]) { result in
+            guard let root = listRoot else { return }
+            do { actions.selectList?(try result.get(), root) }
+            catch { listError = error.localizedDescription }
+        }
+        .onChange(of: presentation.left.url) { listError = nil }
         .onChange(of: presentation.verdict) { _, verdict in
             // Audit C3: a finished, failed or cancelled compare is announced.
             if let verdict {
@@ -137,6 +149,24 @@ struct CompareScreen: View {
         if !presentation.isRunning {
             VStack(alignment: .leading, spacing: 12) {
                 checkAgainstControl
+                if let root = presentation.left.url, let select = actions.selectList,
+                   presentation.savedAvailability != .checking,
+                   presentation.savedAvailability == .notFound || actions.listName != nil {
+                    if let name = actions.listName {
+                        Label(name, systemImage: "doc.text")
+                            .font(.callout).lineLimit(2).truncationMode(.middle)
+                        Button("Clear checksum list") { select(nil, root) }
+                            .disabled(!presentation.allowsEditing)
+                    } else {
+                        Button("Choose a .md5 or .sha256 list…") {
+                            listError = nil
+                            listRoot = root
+                            pickingList = true
+                        }
+                        .disabled(!presentation.allowsEditing)
+                    }
+                    if let listError { Text(listError).font(.footnote) }
+                }
 
                 if showsAnotherFolder {
                     TransferOptionsSection(
@@ -271,6 +301,18 @@ private struct SavedChecksumResultsView: View {
         VStack(alignment: .leading, spacing: 12) {
             CompareVerdictHeader(verdict: CompareVerdictPresentation.makeSaved(result))
             pathSection(title: "Changed", paths: result.changedPaths)
+            if !result.possibleMoves.isEmpty {
+                DisclosureGroup("Possible moves (\(result.possibleMoves.count))") {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        Text("The content matches, but the original paths are still missing.")
+                        ForEach(result.possibleMoves.keys.sorted().prefix(200), id: \.self) { path in
+                            Text("\(path) → \(result.possibleMoves[path] ?? "")")
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
             pathSection(title: "Missing", paths: result.missingPaths)
             pathSection(title: "New files", paths: result.newPaths)
             DisclosureGroup("Records used (\(result.records.count))") {

@@ -345,6 +345,31 @@ final class WorkflowSnapshotTests: XCTestCase {
         try capture(Form { Section("File handling") { AppleDoubleSelectionView(review: review) } }.formStyle(.grouped), size: CGSize(width: 580, height: 260), name: "mac-appledouble-settings")
     }
 
+    func testCaptureImportedBackupLibrary() throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        let size = CGSize(width: 525, height: 560)
+        let name = "mac-import"
+        let history = TransferLibraryView(coordinator: fixture.sharedCoordinator, journal: fixture.journal)
+        try capture(history, size: size, name: name + "-entry",
+                    expectedText: ["History from a backup", "Export diagnostics"])
+        try fixture.seedCompletion()
+        var saved = try XCTUnwrap(fixture.journal.records.first)
+        saved.results = saved.results.map { row in
+            ResultRow(path: fixture.source.appendingPathComponent(row.path).path,
+                      status: row.status, size: row.size, checksum: row.checksum,
+                      destination: row.destination, destinationPath: row.destinationPath)
+        }
+        try PortableBackup.publish(record: saved, index: 0)
+        let imported = try ImportedBackup.scan(fixture.backup, journal: fixture.journal.fileURL)
+        XCTAssertEqual(imported.added, 1)
+        let library = try ImportedBackup.load(journal: fixture.journal.fileURL)
+        try XCTUnwrap(library.items.first).plan().check()
+        let view = ImportedBackupView(coordinator: fixture.sharedCoordinator, journal: fixture.journal.fileURL)
+        try capture(view, size: size, name: name, expectedText: ["Choose backup folder", "Check recorded files"])
+    }
+
     func testCaptureBackupHistoryTools() throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()

@@ -491,6 +491,39 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
     }
 
+    func testSecondaryRebuildsHistoryAfterLosingFirstDriveAndCard() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let second = f.root.appendingPathComponent("shuttle")
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination, second],
+            verificationMode: .standard, cameraSettings: .init(),
+            reportSettings: ReportPrefs(makeReport: true), generateASCMHL: true)
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: operations),
+            transferJournal: journal, defaults: f.defaults)
+        coordinator.startQueue()
+        let finished = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(journal.storedRecord(id: id)?.state, .completed)
+        XCTAssertNil(coordinator.receiptNotices[id])
+        try FileManager.default.removeItem(at: f.source)
+        try FileManager.default.removeItem(at: f.destination)
+        let cleanProfile = f.root.appendingPathComponent("new-machine/history.json")
+        XCTAssertEqual(try ImportedBackup.scan(second, journal: cleanProfile).added, 1)
+        let item = try XCTUnwrap(ImportedBackup.load(journal: cleanProfile).items.first)
+        XCTAssertEqual(item.index, 1)
+        XCTAssertEqual(item.transferID, id)
+        try item.plan().check()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cleanProfile.path))
+        let relative = item.firstFile
+        try Data("xxxx".utf8).write(to: second.appendingPathComponent(relative))
+        XCTAssertThrowsError(try item.plan().check())
+    }
+
     func testSuccessfulJournalFinishPublishesOneDiscoverableSafeReport() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -513,6 +546,14 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(object["safeToErase"] as? Bool, true)
         XCTAssertEqual(object["jobId"] as? String, id.uuidString)
         XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "Reports")
+        XCTAssertNil(coordinator.receiptNotices[id])
+        let newJournal = f.root.appendingPathComponent("clean-profile/history.json")
+        XCTAssertEqual(try ImportedBackup.scan(f.destination, journal: newJournal).added, 1)
+        let reloaded = try ImportedBackup.load(journal: newJournal)
+        let imported = try XCTUnwrap(reloaded.items.first)
+        XCTAssertEqual(imported.transferID, id)
+        try imported.plan().check()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newJournal.path))
         let siblings = try FileManager.default.contentsOfDirectory(at: f.destination, includingPropertiesForKeys: nil)
         XCTAssertFalse(siblings.contains { $0.lastPathComponent.hasPrefix(".BitMatch-report-staging-") })
     }

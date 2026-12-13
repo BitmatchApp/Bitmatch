@@ -112,6 +112,24 @@ struct BackupIndependencePolicyTests {
         #expect(distinct.physicalSeparationNote == nil)
     }
 
+    #if os(macOS)
+    @Test func nestedImageHostAndUnavailableBackingAreConservative() {
+        typealias Provider = SystemPhysicalDiskIdentityProvider
+        let outer = URL(fileURLWithPath: "/host/outer.dmg")
+        let inner = URL(fileURLWithPath: "/first/inner.dmg")
+        let selected = URL(fileURLWithPath: "/second/folder")
+        var mounts: [URL: Provider.Location] = [selected: .image(inner), inner: .image(outer), outer: .disk("disk0")]
+        #expect(Provider.hostIdentity(startingAt: selected) { mounts[$0] } == "disk0")
+        mounts[outer] = .image(inner)
+        #expect(Provider.hostIdentity(startingAt: selected) { mounts[$0] } == nil)
+        mounts[outer] = nil
+        #expect(Provider.hostIdentity(startingAt: selected) { mounts[$0] } == nil)
+        #expect(Provider.imageFile(Data("relative.dmg".utf8)) == nil)
+        #expect(Provider.imageFile(Data("/tmp/\0hidden".utf8)) == nil)
+        #expect(Provider.imageFile("/not-a-mounted-file-\(UUID())") == nil)
+    }
+    #endif
+
     @Test func wholeDiskNameStripsPartitionsButKeepsWholeAndUnknownNames() {
         #expect(SystemPhysicalDiskIdentityProvider.wholeDiskName("disk5s1") == "disk5")
         #expect(SystemPhysicalDiskIdentityProvider.wholeDiskName("disk12s2s1") == "disk12")

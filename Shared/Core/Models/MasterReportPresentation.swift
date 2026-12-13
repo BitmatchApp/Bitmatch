@@ -88,6 +88,54 @@ struct MasterReportPresentation: Equatable {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// A gap only describes the reports included in this view/export. Never
+    /// infer that footage is missing or change the transfer verdict.
+    static func rollGaps(_ cards: [TransferCard], calendar: Calendar = .current) -> [String] {
+        struct Series: Hashable {
+            let camera: String
+            let day: Date
+            let prefix: String
+            let width: Int
+        }
+        var groups: [Series: Set<Int>] = [:]
+        for card in cards {
+            guard let finished = card.metadata?.endTime else { continue }
+            let name = card.source.name
+            let letters = name.prefix { $0.isASCII && $0.isLetter }
+            guard (1...3).contains(letters.count) else { continue }
+            var suffix = name.dropFirst(letters.count)
+            if suffix.first == "-" || suffix.first == "_" { suffix = suffix.dropFirst() }
+            guard (3...5).contains(suffix.count), suffix.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let number = Int(suffix) else { continue }
+            // ReportScanner uses the roll itself if no camera was detected.
+            let camera = card.cameraName == name ? "" : card.cameraName
+            let series = Series(camera: camera, day: calendar.startOfDay(for: finished),
+                                prefix: String(name.dropLast(suffix.count)), width: suffix.count)
+            groups[series, default: []].insert(number)
+        }
+        var gaps = Set<String>()
+        for (series, numbers) in groups {
+            let ordered = numbers.sorted()
+            for (a, b) in zip(ordered, ordered.dropFirst()) where (2...11).contains(b - a) {
+                for value in (a + 1)..<b {
+                    gaps.insert(series.prefix + String(format: "%0*d", series.width, value))
+                }
+            }
+        }
+        // A roll may be listed under a different camera label. Do not
+        // describe it as absent if it appears anywhere in the selection.
+        return gaps.subtracting(cards.map(\.source.name)).sorted()
+    }
+
+    static func rollNote(_ cards: [TransferCard]) -> String? {
+        let gaps = rollGaps(cards)
+        guard !gaps.isEmpty else { return nil }
+        let extra = gaps.count > 6 ? " and \(gaps.count - 6) more" : ""
+        let names = gaps.prefix(6).joined(separator: ", ") + extra
+        let verb = gaps.count == 1 ? "is" : "are"
+        return "\(names) \(verb) absent from the selected reports. Check for an intentional skip or an unselected report."
+    }
+
     static func totals(_ cards: [TransferCard]) -> MasterReportTotals {
         MasterReportTotals(
             transfers: cards.count,
