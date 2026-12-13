@@ -90,6 +90,82 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
+    func testCaptureMultiDriveSpeeds() throws {
+        try requireCaptureConfiguration()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let card = root.appendingPathComponent("A004")
+        let names = ["Shuttle SSD", "Edit RAID", "Field backup"]
+        // Each drive has the same selected folder. Keep its actual drive name in History.
+        let mounts = names.map { root.appendingPathComponent("Volumes").appendingPathComponent($0) }
+        let backups = mounts.map { $0.appendingPathComponent("Offloads") }
+        for url in [card] + backups { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        let journal = TransferJournal(fileURL: root.appendingPathComponent("history.json"))
+        let rates: [UInt64] = [10_000_000_000, 5_000_000_000, 480_000_000]
+        let bytes: Int64 = 2_100_000_000
+        let measurements = zip(rates, [3.0, 14.0, 60.0]).map {
+            BackupWriteMeasurement(bytes: bytes, seconds: $1, usbLinkRate: $0)
+        }
+        let id = try journal.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init(makeReport: false), generateASCMHL: false)
+        try journal.markRunning(id: id)
+        try journal.recordPlan(id: id, fileCounts: [1, 1, 1])
+        let results = backups.map { backup in
+            ResultRow(path: card.appendingPathComponent("A004_C01.mov").path, status: ResultOutcome.verified.statusText,
+                      size: bytes, checksum: "synthetic", destination: backup.lastPathComponent,
+                      destinationPath: backup.appendingPathComponent("A004_C01.mov").path)
+        }
+        try journal.finish(id: id, results: results, summary: "Fixture", hadIssues: false,
+            performanceTelemetry: .init(copyDurationSeconds: 72, verifyDurationSeconds: 39, copyBytes: bytes * 3),
+            backupWrites: measurements)
+        let record = try XCTUnwrap(journal.records.first)
+        let metrics = TransferHistoryMetrics.activeWrites(record)
+        XCTAssertEqual(metrics.map(\.title), names.indices.map { "Backup \($0 + 1) · \(names[$0])" })
+        XCTAssertEqual(metrics.map(\.value), ["700.0 MB/s", "150.0 MB/s", "35.0 MB/s"])
+        try capture(TransferMeasurementsView(record: record).padding(),
+            size: CGSize(width: 440, height: 440), name: "mac-drive-record",
+            expectedText: ["Active write speed", "700", "150", "35", "Shuttle SSD", "Edit RAID", "Field backup"])
+
+        // Only the rendering fixture assigns distinct UUIDs to folders on the same test disk.
+        let ids = backups.map { _ in UUID().uuidString }
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        var destinations = try XCTUnwrap(json["destinations"] as? [[String: Any]])
+        for i in destinations.indices { destinations[i]["volumeID"] = ids[i] }
+        json["destinations"] = destinations
+        let sample = try JSONDecoder().decode(LocalTransferRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        let rows = backups.indices.map { i in
+            DriveConnectionDetail(url: mounts[i], title: names[i],
+                                  connection: .usbLink(rate: rates[i], devices: [UInt64(i + 1)]))
+        }
+        let selection = backups.indices.map { i in
+            DriveConnectionDetailsSection.Selection(mount: mounts[i], volumeID: ids[i],
+                role: "Backup \(i + 1)", isBackup: true)
+        }
+        let drives = DriveConnectionReadings(rows: rows, selection: selection, expanded: .constant(true),
+            history: USBCopyHistory(records: [sample]), mode: .standard, workload: .large, showHistory: true)
+        try capture(drives.padding(), size: CGSize(width: 530, height: 500), name: "mac-drive-history",
+            expectedText: ["Active writes", "700", "150", "35", "Shuttle SSD", "Edit RAID", "Field backup"])
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let io = TransferIOProgress(sequence: 6, destinations: measurements.map {
+            DestinationIOProgress(writtenBytes: 1_050_000_000, readbackBytes: 420_000_000,
+                writeBytesPerSecond: $0.measuredRate, readbackBytesPerSecond: nil,
+                writeRateWindowStartUptime: now - 1, readbackRateWindowStartUptime: nil,
+                lastWriteUptime: now, lastReadbackUptime: nil)
+        })
+        let progress = OperationProgress(overallProgress: 0.42, currentFile: "DCIM/A004_C012_1102.mov",
+            filesProcessed: 36, totalFiles: 72, currentStage: .copying, speed: nil, elapsedTime: 540,
+            averageSpeed: nil, peakSpeed: nil, bytesProcessed: nil, totalBytes: nil,
+            perDestinationTotals: [24, 24, 24], perDestinationCompleted: [12, 12, 12])
+        let screen = TransferProgressPresentation.make(state: .inProgress, isRunning: true, progress: progress,
+            ioProgress: io, sourceName: "Camera A004", destinations: backups, destinationNames: names,
+            speed: "96 MB/s", timeRemaining: "12 min 34 sec", elapsed: "9 min", issueCount: 0, device: .mac)
+        try capture(ProgressScreen(presentation: screen, actions: ProgressActions(pause: {}, resume: {}, cancel: {}),
+            confirmingCancel: .constant(false)).padding(20).frame(maxHeight: .infinity, alignment: .top),
+            size: CGSize(width: 560, height: 640), name: "mac-drive-progress",
+            expectedText: ["Camera A004", "Shuttle SSD", "Edit RAID", "Field backup", "Current file", "96 MB/s"])
+    }
+
     func testCaptureMacWorkflowSnapshots() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()

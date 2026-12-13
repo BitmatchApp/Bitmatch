@@ -2852,14 +2852,17 @@ class SharedAppCoordinator: ObservableObject {
         let link = DriveConnectionDetailsModel(provider: connectionProvider)
         #if os(macOS)
         var lookup: Task<Void, Never>?
-        if destinationURLs.count == 1, let url = destinationURLs.first,
-           let record = transferJournal.storedRecord(id: recordID), record.retryOf == nil,
-           record.verificationMode != .quick, let volume = record.destinations.first?.volumeID,
-           UUID(uuidString: volume) != nil {
-            var expected = [url: volume]
-            expected[sourceURL] = record.source.volumeID
-            lookup = Task {
-                await link.refresh(destinations: [url, sourceURL], expectedVolumes: expected)
+        if let record = transferJournal.storedRecord(id: recordID), record.retryOf == nil,
+           record.verificationMode != .quick, destinationURLs.count == record.destinations.count {
+            var expected: [URL: String] = [:]
+            for (url, resource) in zip(destinationURLs, record.destinations) {
+                if let id = resource.volumeID, UUID(uuidString: id) != nil { expected[url] = id }
+            }
+            if !expected.isEmpty {
+                expected[sourceURL] = record.source.volumeID
+                lookup = Task {
+                    await link.refresh(destinations: destinationURLs + [sourceURL], expectedVolumes: expected)
+                }
             }
         }
         defer { lookup?.cancel() }
@@ -3173,6 +3176,8 @@ class SharedAppCoordinator: ObservableObject {
                     performanceTelemetry: copyVerifyExecutor.completedPerformanceTelemetry,
                     copyUSBLinkRate: pausedCopyID == startID ? nil
                         : link.singleBackupRate(source: sourceURL, destinations: destinationURLs),
+                    backupWrites: pausedCopyID == startID ? nil
+                        : link.backupWrites(currentOperation, destinations: destinationURLs),
                     sourceFingerprint: currentOperation?.sourceFingerprint,
                     liveCheck: liveCheck,
                     skippedFinderMetadataPaths: currentOperation?.skippedFinderMetadataPaths,

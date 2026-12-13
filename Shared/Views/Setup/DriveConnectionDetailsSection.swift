@@ -68,9 +68,11 @@ struct DriveConnectionReadings: View {
         guard showHistory, let rate = row.connection.bitsPerSecond,
               let item = selection.first(where: { $0.mount == row.url }), item.isBackup,
               let id = UUID(uuidString: item.volumeID),
-              selection.filter({ UUID(uuidString: $0.volumeID) == id }).count == 1,
-              let reading = history.reading(volume: id, link: rate, mode: mode, workload: workload)
-        else { return nil }
+              selection.filter({ UUID(uuidString: $0.volumeID) == id }).count == 1 else { return nil }
+        let shared = rows.contains { $0.id != row.id && $0.connection.sharesUSBPath(with: row.connection) }
+        let multiple = selection.filter(\.isBackup).count > 1
+        guard let reading = history.reading(volume: id, link: rate, mode: mode, workload: workload,
+            preferred: shared ? .sharedWrites : multiple ? .activeWrites : .singleCopy) else { return nil }
         return DriveSpeedAdvisory(role: item.role, reading: reading, connectedLink: rate)
     }
 
@@ -86,33 +88,14 @@ struct DriveConnectionReadings: View {
             rows.contains { $0.id != item.id && item.connection.sharesUSBPath(with: $0.connection) }
         }
         return DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 7) {
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
-                    ForEach(rows) { item in
-                        GridRow {
-                            Text(role(item))
-                                .foregroundStyle(.secondary)
-                            Text(item.url.lastPathComponent)
-                                .lineLimit(1).truncationMode(.middle)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(item.connectionLabel)
-                                .monospacedDigit()
-                                .gridColumnAlignment(.trailing)
-                                .layoutPriority(1)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(rows) { item in
+                    if item.id != rows.first?.id { Divider() }
+                    driveRow(item, advisory: advisories.first { $0.role == role(item) })
                 }
-                ForEach(advisories, id: \.role) { item in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.heading).fontWeight(.medium)
-                        if let current = item.current { Text(current) }
-                        if let previous = item.previous { Text(previous) }
-                        if let suggestion = item.suggestion { Text(suggestion).foregroundStyle(.secondary) }
-                    }
-                    .monospacedDigit()
-                    .padding(.top, 3)
-                    .accessibilityElement(children: .combine)
+                if advisories.contains(where: { $0.reading.basis != .singleCopy }) {
+                    Text("Active writes include file flushes and exclude time spent waiting for other drives.")
+                        .foregroundStyle(.secondary)
                 }
                 if let slow, !advisories.contains(where: { $0.role == role(slow) && $0.suggestion != nil }) {
                     Text("If you expected a faster USB connection, check the cable, hub and port.")
@@ -120,7 +103,7 @@ struct DriveConnectionReadings: View {
                 if !shared.isEmpty {
                     Text("\(shared.map(role).formatted(.list(type: .and))) share USB bandwidth. Separate ports may improve speed.")
                 }
-                Text("Time left uses actual copy speed. Link speeds are upper limits.")
+                Text("Link speeds are upper limits. Time left uses this transfer’s copy speed.")
                     .foregroundStyle(.secondary)
             }
             .font(.callout)
@@ -152,5 +135,60 @@ struct DriveConnectionReadings: View {
         }
         .font(.subheadline)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func driveRow(_ item: DriveConnectionDetail, advisory: DriveSpeedAdvisory?) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            let name = Label("\(role(item)) · \(item.url.lastPathComponent)",
+                             systemImage: selection.first(where: { $0.mount == item.url })?.isBackup == true
+                                ? "externaldrive" : "sdcard")
+                .font(.subheadline.weight(.semibold))
+            let link = Text(item.connectionLabel).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack { name; Spacer(minLength: 6); link }.fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) { name; link }
+            }
+            .accessibilityElement(children: .combine)
+            if let advisory {
+                VStack(alignment: .leading, spacing: 8) {
+                    let title = Text(advisory.heading).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    if let current = advisory.reading.current, advisory.reading.faster == nil {
+                        let speed = Text(advisory.speed(current)).font(.headline.monospacedDigit())
+                        let count = Text(advisory.copies(current)).foregroundStyle(.secondary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) { title; Spacer(minLength: 0); speed; count }
+                            VStack(alignment: .leading, spacing: 4) {
+                                title
+                                HStack { speed; count }
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    } else {
+                        title
+                        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                            ForEach([advisory.reading.current, advisory.reading.faster].compactMap { $0 },
+                                    id: \.linkBitsPerSecond) { average in
+                                GridRow {
+                                    Text(advisory.link(average.linkBitsPerSecond))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(advisory.speed(average)).font(.headline.monospacedDigit())
+                                        .gridColumnAlignment(.trailing)
+                                    Text(advisory.copies(average)).foregroundStyle(.secondary)
+                                        .gridColumnAlignment(.trailing)
+                                }
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                    if let suggestion = advisory.suggestion {
+                        Label(suggestion, systemImage: "cable.connector")
+                            .labelStyle(.titleAndIcon)
+                            .font(.callout)
+                    }
+                }
+                .padding(12)
+                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
     }
 }

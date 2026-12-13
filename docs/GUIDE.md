@@ -212,7 +212,11 @@ On Mac, select a source and backups, then expand **Drive connections** in Setup.
 
 **Slower USB connection** means this backup previously copied faster than the current link can carry. Expand the message to compare past copies and see which cable and port speed to try. A blank history for the current link means BitMatch hasn’t measured a comparable copy yet. It never guesses USB 2 performance from a faster connection.
 
-The Mac learns from verified transfers to one backup at a time. It groups copies by volume ID, USB link speed, verification mode and average file size. It gives recent transfers more weight and uses up to ten comparable copies from the last 180 days. Copies to several backups, paused or interrupted transfers, retries and reused files stay out of the average. A slower USB reader or a known shared USB path also disqualifies a sample. The card, reader and file mix can still limit the speed you see.
+**Backing up to several drives?** You don’t have to run each drive alone. Open a finished transfer in History to see the average copy speed across all backups and each backup’s **Active write speed**. Each drive’s clock runs while BitMatch writes or flushes files to it. Time spent idle waiting for the card or another drive stays out. A fast SSD can show a higher speed than the job as a whole. Caching and shared bandwidth still affect the result.
+
+On Mac, **Drive connections** remembers comparable speeds for each USB volume. It keeps single-backup copies, active writes and active writes on a known shared USB path separate. It also separates USB speeds, verification modes and average file sizes. Read the label above a speed to see which measurement is available. Recent copies carry more weight. Each average uses up to ten qualifying transfers from the last 180 days.
+
+Only completed, verified copies qualify. BitMatch leaves out pauses, retries, reused files and samples under 32 MB or two seconds. For single-backup copies it also excludes known shared USB paths and slower USB readers. If the Mac can’t identify the volume or USB speed, that backup won’t update an average. iPhone and iPad show individual write speeds in History when measured, without the Mac’s USB comparison.
 
 USB link speeds are hardware limits. The time remaining comes from measured copy speed. A faster link cannot guarantee faster verification. A shared USB path also tells you nothing conclusive about whether the two locations are independent backups. Unsupported connections stay hidden.
 

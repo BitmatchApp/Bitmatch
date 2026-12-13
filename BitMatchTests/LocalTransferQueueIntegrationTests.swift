@@ -49,6 +49,48 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         }
     }
 
+    func testThreeBackupWriteClocksSurviveARealQueueRunWithAnUnknownMiddleLink() async throws {
+        struct ReportedLinks: DriveConnectionInfoProviding {
+            func connectionInfo(for url: URL) -> DriveConnectionInfo? {
+                switch url.lastPathComponent {
+                case "backup": .usbLink(rate: 10_000_000_000, devices: [1, 9])
+                case "third": .usbLink(rate: 5_000_000_000, devices: [3, 9])
+                default: nil
+                }
+            }
+        }
+
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let backups = [f.destination, f.root.appendingPathComponent("unknown"), f.root.appendingPathComponent("third")]
+        for backup in backups.dropFirst() {
+            try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        }
+        let bytes = 4 * 1024 * 1024 + 19
+        try Data(repeating: 0x37, count: bytes).write(to: f.source.appendingPathComponent("second.mov"))
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: backups, verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init(makeReport: false), generateASCMHL: false)
+        let pipeline = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: pipeline),
+            transferJournal: journal, defaults: f.defaults, connectionProvider: ReportedLinks())
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(30)) {
+            journal.storedRecord(id: id)?.state == .completed && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let data = try Data(contentsOf: f.journalURL)
+        let record = try XCTUnwrap(JSONDecoder().decode([LocalTransferRecord].self, from: data).first)
+        XCTAssertNil(record.copyUSBLinkRate)
+        XCTAssertEqual(record.results.count, 6)
+        XCTAssertTrue(record.results.allSatisfy(\.hasVerifiedCopyEvidence))
+        let writes = try XCTUnwrap(record.backupWrites)
+        XCTAssertEqual(writes.map(\.bytes), Array(repeating: Int64(bytes + 4), count: 3))
+        XCTAssertTrue(writes.allSatisfy { $0.seconds > 0 && $0.seconds.isFinite })
+        XCTAssertEqual(writes.map(\.usbLinkRate), [10_000_000_000, nil, 5_000_000_000])
+        XCTAssertEqual(writes.map(\.sharedUSBPath), [true, false, true])
+        XCTAssertTrue(TransferHistoryMetrics.activeWrites(record).isEmpty, "Tiny transfers cannot teach a rate")
+    }
+
     func testCancellationAfterFreshSettlementPublicationTracksEveryStem() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)

@@ -88,6 +88,19 @@ final class DriveConnectionDetailsModel: ObservableObject {
         return rate
     }
 
+    /// The destination clocks exclude idle time waiting for source reads.
+    /// Preserve other drives' indices even if one link cannot be identified.
+    func backupWrites(_ operation: FileOperation?, destinations: [URL]) -> [BackupWriteMeasurement]? {
+        guard let operation, operation.destinationURLs == destinations,
+              let writes = operation.backupWrites, writes.count == destinations.count else { return nil }
+        return zip(destinations, writes).map { url, write in
+            guard let backup = rows.first(where: { $0.url == url }) else { return write }
+            let shared = rows.contains { $0.url != url && $0.connection.sharesUSBPath(with: backup.connection) }
+            return BackupWriteMeasurement(bytes: write.bytes, seconds: write.seconds,
+                usbLinkRate: backup.connection.bitsPerSecond, sharedUSBPath: shared)
+        }
+    }
+
     func clear() {
         generation &+= 1
         worker?.cancel()
@@ -109,18 +122,22 @@ nonisolated struct DriveSpeedAdvisory {
         case .medium: "medium files"
         case .large: "large files"
         }
-        return "\(role) · \(files) · single backup"
+        switch reading.basis {
+        case .singleCopy: return "Single backup · \(files)"
+        case .activeWrites: return "Active writes · \(files)"
+        case .sharedWrites: return "Active writes on shared USB · \(files)"
+        }
     }
 
-    var current: String? { reading.current.map(description) }
-    var previous: String? { reading.faster.map(description) }
+    var speedSummary: String? { reading.current.map(speed) }
 
     var summary: String {
-        guard let faster = reading.faster else { return current ?? "" }
+        guard let faster = reading.faster else { return speedSummary ?? "" }
         let active = reading.current.map { "\(speed($0)) on \(link($0.linkBitsPerSecond))" }
         let past = "\(speed(faster)) on \(link(faster.linkBitsPerSecond))"
-        if let active { return "Previously \(active), \(past)" }
-        return "\(link(connectedLink)) now · Previously \(past)"
+        let label = reading.basis == .singleCopy ? "Previously" : "Past writes"
+        if let active { return "\(label) \(active), \(past)" }
+        return "\(link(connectedLink)) now · \(label) \(past)"
     }
 
     var suggestion: String? {
@@ -129,17 +146,16 @@ nonisolated struct DriveSpeedAdvisory {
         return "Try a \(rate / 1_000_000_000) Gb/s USB cable and port. If you use a hub, check its speed too."
     }
 
-    private func description(_ average: USBCopyHistory.Average) -> String {
-        let runs = average.count == 1 ? "1 copy" : "average of \(average.count) copies"
-        return "\(link(average.linkBitsPerSecond)) · \(speed(average)) (\(runs))"
+    func copies(_ average: USBCopyHistory.Average) -> String {
+        average.count == 1 ? "1 copy" : "\(average.count) copies"
     }
 
-    private func link(_ rate: UInt64) -> String {
+    func link(_ rate: UInt64) -> String {
         if rate == 480_000_000 { return "USB 2" }
         return rate < 1_000_000_000 ? "\(rate / 1_000_000) Mb/s USB" : "\(rate / 1_000_000_000) Gb/s USB"
     }
 
-    private func speed(_ average: USBCopyHistory.Average) -> String {
+    func speed(_ average: USBCopyHistory.Average) -> String {
         let mb = average.bytesPerSecond / 1_000_000
         return mb < 1 ? "<1 MB/s" : "\(Int(mb.rounded())) MB/s"
     }

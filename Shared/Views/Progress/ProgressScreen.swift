@@ -13,7 +13,7 @@ struct ProgressActions {
 extension ProgressTone {
     /// Never green: green means verified.
     func color(in scheme: ColorScheme) -> Color {
-        if scheme == .dark { return self == .active ? .accentColor : .orange }
+        if scheme == .dark { return self == .active ? .cyan : .orange }
         return (self == .active ? CardSafetyTint.blue : .amber).lightComponents.color
     }
 }
@@ -34,6 +34,7 @@ struct ProgressScreen: View {
     @Binding var confirmingCancel: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(
         presentation: TransferProgressPresentation,
@@ -49,14 +50,24 @@ struct ProgressScreen: View {
         VStack(alignment: .leading, spacing: 14) {
             header
             if let detail = presentation.phaseDetail {
-                Text(detail)
+                Label(detail, systemImage: presentation.waitingForProgress ? "clock.badge.exclamationmark" : "doc.text.magnifyingglass")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
             }
-            progressBar
-            stats
-            currentFile
+            if !statItems.isEmpty || presentation.currentFile != nil {
+                VStack(alignment: .leading, spacing: 10) {
+                    stats
+                    if !statItems.isEmpty && presentation.currentFile != nil { Divider() }
+                    currentFile
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+            }
             issue
             destinationList
             deviceNotes
@@ -140,11 +151,28 @@ struct ProgressScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var tint: Color { presentation.tone.color(in: colorScheme) }
+
+    @ViewBuilder
     private var heading: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 10) {
+                completionDial
+                sourceHeading
+            }
+        } else {
+            HStack(alignment: .center, spacing: 14) {
+                completionDial
+                sourceHeading
+            }
+        }
+    }
+
+    private var sourceHeading: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(presentation.displayHeading)
                 .font(.title2.weight(.semibold))
-                .lineLimit(2)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 .truncationMode(.middle)
                 .help(presentation.fullHeading)
             if let subtitle = progressSubtitle {
@@ -181,15 +209,35 @@ struct ProgressScreen: View {
             .compactMap { $0 }.joined(separator: " · ")
     }
 
-    // MARK: Bar and numbers
+    // MARK: Progress and measurements
 
-    private var progressBar: some View {
-        ProgressView(value: presentation.fraction)
-            .progressViewStyle(.linear)
-            .tint(presentation.tone.color(in: colorScheme))
-            .animation(Motion.data(reduceMotion: reduceMotion), value: presentation.fraction)
-            .accessibilityLabel("Transfer progress")
-            .accessibilityValue(presentation.accessibilityValue)
+    @ScaledMetric(relativeTo: .title3) private var dialSize: CGFloat = 62
+
+    private var completionDial: some View {
+        let size = min(dialSize, 82)
+        let stroke = StrokeStyle(lineWidth: size * 0.08, lineCap: .round)
+        return ZStack {
+            Circle().stroke(tint.opacity(0.16), style: stroke)
+            if let fraction = presentation.fraction, let percent = presentation.percentText {
+                Circle().trim(from: 0, to: fraction)
+                    .stroke(tint.gradient, style: stroke)
+                    .rotationEffect(.degrees(-90))
+                    .animation(Motion.data(reduceMotion: reduceMotion), value: fraction)
+                Text(percent)
+                    .font(.system(size: size * 0.275, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(5)
+            } else {
+                ProgressView().controlSize(.small).tint(tint)
+            }
+        }
+        .frame(width: size, height: size)
+        .padding(3)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Transfer progress")
+        .accessibilityValue(presentation.accessibilityValue)
     }
 
     private struct Stat: Identifiable {
@@ -199,10 +247,9 @@ struct ProgressScreen: View {
 
     private var statItems: [Stat] {
         var items: [Stat] = []
-        if let percent = presentation.percentText { items.append(Stat(id: "Done", value: percent)) }
-        if let count = presentation.countText { items.append(Stat(id: "Files", value: count)) }
-        if let speed = presentation.speed { items.append(Stat(id: "Speed", value: speed)) }
         if let remaining = presentation.timeRemaining { items.append(Stat(id: "Copy time left", value: remaining)) }
+        if let speed = presentation.speed { items.append(Stat(id: "Copy speed", value: speed)) }
+        if let count = presentation.countText { items.append(Stat(id: "Files", value: count)) }
         return items
     }
 
@@ -211,37 +258,34 @@ struct ProgressScreen: View {
         let items = statItems
         if !items.isEmpty {
             ViewThatFits(in: .horizontal) {
-                statGrid(items, columns: items.count)
-                if items.count > 2 { statGrid(items, columns: 2) }
-                if items.count > 1 { statGrid(items, columns: 1) }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(items.map { "\($0.id), \($0.value)" }.joined(separator: ", "))
-        }
-    }
-
-    /// Measure complete values before choosing columns. Large file counts
-    /// and long estimates must remain legible even inside a narrow inspector.
-    private func statGrid(_ items: [Stat], columns: Int) -> some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 10) {
-            ForEach(0..<((items.count + columns - 1) / columns), id: \.self) { row in
-                GridRow {
-                    ForEach(items.dropFirst(row * columns).prefix(columns)) { item in
-                        if item.id != items[row * columns].id {
-                            Spacer(minLength: 0).gridCellUnsizedAxes(.vertical)
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.id).font(.caption).foregroundStyle(.secondary)
+                            Text(item.value).font(.title3.weight(.semibold).monospacedDigit())
                         }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.id)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(item.value)
-                                .font(.body.monospacedDigit().weight(.medium))
+                        .fixedSize()
+                        if item.id != items.last?.id { Spacer(minLength: 0) }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(items) { item in
+                        let name = Text(item.id).font(.subheadline).foregroundStyle(.secondary)
+                        let value = Text(item.value).font(.headline.monospacedDigit())
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline) {
+                                name.fixedSize()
+                                Spacer(minLength: 4)
+                                value.fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 2) { name; value }
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .fixedSize(horizontal: columns > 1, vertical: true)
-                        .frame(minHeight: 38, alignment: .topLeading)
                     }
                 }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(items.map { "\($0.id), \($0.value)" }.joined(separator: ", "))
         }
     }
 
@@ -312,7 +356,7 @@ struct ProgressScreen: View {
     private var destinationList: some View {
         if !presentation.destinations.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Destinations")
+                Text("Backups")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 // Not lazy: a transfer has a handful of destinations. As a
@@ -372,7 +416,8 @@ private struct DestinationProgressRowView: View {
 
     private func content(nowUptime: TimeInterval) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            let name = Text(row.name).font(.subheadline.weight(.semibold))
+            let name = Label(row.name, systemImage: "externaldrive")
+                .font(.subheadline.weight(.semibold))
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     name
@@ -389,18 +434,26 @@ private struct DestinationProgressRowView: View {
                 }
             }
             if showsProgress, let fraction = row.fraction {
-                ProgressView(value: fraction)
-                    .progressViewStyle(.linear)
-                    .tint(tint)
-                    .frame(minHeight: 8)
+                // Keep the fill legible even when the Mac window is inactive.
+                Capsule()
+                    .fill(tint.opacity(0.14))
+                    .overlay(alignment: .leading) {
+                        GeometryReader { bounds in
+                            Capsule().fill(tint.gradient)
+                                .frame(width: bounds.size.width * fraction)
+                        }
+                    }
+                    .frame(height: 6)
             }
             if row.io != nil {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     if let detail = row.writeDetail(nowUptime: nowUptime) {
-                        Text(detail)
+                        Label(detail, systemImage: "arrow.down.to.line")
+                            .foregroundStyle(.primary)
+                            .fontWeight(.medium)
                     }
                     if let detail = row.readbackDetail(nowUptime: nowUptime) {
-                        Text(detail)
+                        Label(detail, systemImage: "arrow.up.to.line")
                     }
                 }
                 .font(.caption)
@@ -426,9 +479,7 @@ private struct DestinationProgressRowView: View {
         Label(row.stateLabel, systemImage: row.symbol)
             .font(.caption.weight(.semibold))
             .foregroundStyle(statusColor)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(statusColor.opacity(0.12), in: Capsule())
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder

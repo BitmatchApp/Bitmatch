@@ -96,6 +96,9 @@ final class WorkflowSnapshotTests: XCTestCase {
         let record = try XCTUnwrap(fixture.journal.records.first)
         XCTAssertEqual(record.state, .completed)
         XCTAssertTrue(app.hasLiveCardCheck(record.id))
+        XCTAssertEqual(record.backupWrites?.map(\.bytes), [11, 11])
+        XCTAssertTrue(record.backupWrites?.allSatisfy { $0.usbLinkRate == nil } == true)
+        XCTAssertTrue(TransferHistoryMetrics.activeWrites(record).isEmpty)
         XCTAssertEqual(app.queuePresentation.rows.first?.safetyState, .safeToErase)
         let paths = record.results.compactMap(\.destinationPath)
         XCTAssertEqual(paths.count, 2)
@@ -349,6 +352,35 @@ final class WorkflowSnapshotTests: XCTestCase {
         try await capture(AppleDoubleSelectionView(review: review).padding(), size: CGSize(width: 320, height: 650), name: "iphone-appledouble-selection")
         try await capture(AppleDoubleSelectionView(review: review).padding(), size: CGSize(width: 500, height: 650), name: "narrowpad-appledouble-selection")
         try await capture(AppleDoubleSelectionView(review: review).padding(), size: CGSize(width: 820, height: 650), name: "ipad-appledouble-selection")
+    }
+
+    func testCaptureActiveWriteHistory() async throws {
+        try requireCaptureConfiguration()
+        let f = try SnapshotFixture()
+        defer { f.restoreGlobalPreferences() }
+        let destinations = [f.backup, f.secondBackup]
+        let bytes: Int64 = 2_100_000_000
+        let id = try f.journal.enqueue(sourceURL: f.source, destinationURLs: destinations,
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false),
+            generateASCMHL: false)
+        try f.journal.markRunning(id: id)
+        try f.journal.recordPlan(id: id, fileCounts: [1, 1])
+        let results = destinations.map { url in
+            ResultRow(path: f.source.appendingPathComponent("A004_C01.mov").path,
+                status: ResultOutcome.verified.statusText, size: bytes, checksum: "synthetic",
+                destination: url.lastPathComponent, destinationPath: url.appendingPathComponent("A004_C01.mov").path)
+        }
+        try f.journal.finish(id: id, results: results, summary: "Fixture", hadIssues: false,
+            performanceTelemetry: .init(copyDurationSeconds: 72, verifyDurationSeconds: 39, copyBytes: bytes * 2),
+            backupWrites: [.init(bytes: bytes, seconds: 3), .init(bytes: bytes, seconds: 60)])
+        let record = try XCTUnwrap(f.journal.storedRecord(id: id))
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let device = phone ? "iphone" : "ipad"
+        let view = TransferMeasurementsView(record: record).padding()
+            .frame(maxHeight: .infinity, alignment: .top)
+        try await capture(view, size: CGSize(width: phone ? 320 : 520, height: phone ? 900 : 700),
+            name: "\(device)-drive-record", expectedText: ["Active write speed", "700", "35", "Backup 1", "Backup 2"],
+            appearance: phone ? .light : .dark)
     }
 
     func testCaptureExpandedHistoryMetrics() async throws {

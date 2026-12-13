@@ -477,11 +477,7 @@ struct TransferLibraryView: View {
                 Text("Review this card in its project before preparing another ingest.")
                     .foregroundStyle(.secondary)
             }
-            ForEach(TransferHistoryMetrics.make(record)) { metric in
-                Text("\(metric.title): \(metric.value)").textSelection(.enabled)
-            }
-            Text("Counts describe saved result rows, including exclusions. Missing measurements are shown as —.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TransferMeasurementsView(record: record)
             TransferRecoveryDetails(record: record, history: coordinator.transferJournal.records)
             Text("Source: \(record.source.url.path)").textSelection(.enabled)
             ForEach(record.destinations.indices, id: \.self) { index in
@@ -933,6 +929,53 @@ struct TransferRecoveryDetails: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+
+/// Keep the all-backups wall rate and active device writes visually separate.
+struct TransferMeasurementsView: View {
+    let record: LocalTransferRecord
+
+    var body: some View {
+        let writes = TransferHistoryMetrics.activeWrites(record)
+        VStack(alignment: .leading, spacing: 9) {
+            metrics(TransferHistoryMetrics.make(record))
+            Text("File counts include exclusions. A dash means no measurement was saved.")
+                .font(.caption).foregroundStyle(.secondary)
+            if !writes.isEmpty {
+                Divider().padding(.vertical, 3)
+                Label("Active write speed", systemImage: "externaldrive")
+                    .font(.subheadline.weight(.semibold))
+                metrics(writes)
+                Text("Each speed includes file flushes and excludes time spent waiting for other drives.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(12)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        .textSelection(.enabled)
+    }
+
+    private func metrics(_ items: [TransferHistoryMetric]) -> some View {
+        ForEach(items) { item in
+            let title = Text(item.title).foregroundStyle(.secondary)
+            let value = Text(item.value).fontWeight(.medium).monospacedDigit()
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    title.fixedSize()
+                    Spacer(minLength: 0)
+                    value.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                    value
+                }
+            }
+            .font(.callout)
+            .accessibilityElement(children: .combine)
         }
     }
 }
