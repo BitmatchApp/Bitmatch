@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import BitMatchEngine
 
@@ -69,7 +70,15 @@ struct LooseChecksumTests {
         }
         try writeReport(["old"])
         try Data("abc".utf8).write(to: root.appendingPathComponent("moved"))
-        let result = try await check()
+        let events = Mutex<[OperationProgress]>([])
+        let discovery = try await checker.discover(under: root)
+        let result = try await checker.check(discovery) { progress in
+            events.withLock { $0.append(progress) }
+        }
+        let updates = events.withLock { $0 }
+        #expect(updates.contains { $0.currentFile?.contains("possible move") == true })
+        #expect(updates.dropLast().allSatisfy { $0.overallProgress < 1 })
+        #expect(updates.last?.overallProgress == 1)
         #expect(!result.isIntact && result.missingPaths == ["old"] && result.newPaths == ["moved"])
         #expect(result.possibleMoves == ["old": "moved"])
         let second = root.appendingPathComponent("second")

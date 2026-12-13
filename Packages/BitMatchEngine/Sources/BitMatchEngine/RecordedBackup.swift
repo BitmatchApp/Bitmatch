@@ -60,7 +60,7 @@ public struct RecordedBackupFile: Codable, Sendable, Equatable {
             }
         }
         let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
-        guard actual == sha256 else { throw BackupRecoveryError.changed(path) }
+        guard actual == sha256.lowercased() else { throw BackupRecoveryError.changed(path) }
         try Task.checkCancellation()
         try inspect(handle)
         guard file.nameStillMatchesPinnedFile(info),
@@ -104,7 +104,7 @@ public struct BackupRecoveryPlan: Sendable {
               record.destinations.indices.contains(index), TransferJournal.hasCompletePlannedResults(record),
               let count = record.plannedFileCounts?[index], count > 0,
               record.results.allSatisfy({ !$0.isUnsupportedSourceEntry }) else { throw BackupRecoveryError.evidence }
-        let source = record.runSourceURL ?? record.source.url
+        let source = record.resolvedManifestRoot ?? record.runSourceURL ?? record.source.url
         let root = record.resultDestinationURLs[index]
         var selected: [RecordedBackupFile] = []
         var total: Int64 = 0

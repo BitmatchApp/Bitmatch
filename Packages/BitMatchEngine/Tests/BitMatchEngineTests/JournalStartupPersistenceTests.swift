@@ -739,6 +739,8 @@ final class JournalStartupPersistenceTests: XCTestCase {
 
     func testDottedReportNamesDoNotRecurseOrBorrowAnotherReportsProof() throws {
         try checkIndependentReportGroups(ownedName: "Day", foreignName: "Day.2")
+        try checkIndependentReportGroups(ownedName: "Day.2", foreignName: "Day")
+        try checkIndependentReportGroups(ownedName: "Day", foreignName: "Day.sha-256")
     }
 
     private func checkIndependentReportGroups(ownedName: String, foreignName: String) throws {
@@ -749,13 +751,13 @@ final class JournalStartupPersistenceTests: XCTestCase {
         try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
         record.destinations = [try LocalTransferResource(url: backup)]
         record.runDestinationURLs = [backup]
-        let owned = ["json", "pdf"].map { reports.appendingPathComponent(ownedName + "." + $0) }
-        let foreign = ["json", "pdf"].map { reports.appendingPathComponent(foreignName + "." + $0) }
+        let owned = ["json", "pdf", "sha-256.txt", "md5.txt", "sha-1.txt"].map { reports.appendingPathComponent(ownedName + "." + $0) }
+        let foreign = ["json", "pdf", "sha-256.txt"].map { reports.appendingPathComponent(foreignName + "." + $0) }
         try JSONSerialization.data(withJSONObject: ["jobId": record.id.uuidString]).write(to: owned[0])
-        try Data("stale".utf8).write(to: owned[1])
+        for file in owned.dropFirst() { try Data("stale".utf8).write(to: file) }
         let other = try JSONSerialization.data(withJSONObject: ["jobId": UUID().uuidString])
         try other.write(to: foreign[0])
-        try Data("keep".utf8).write(to: foreign[1])
+        for file in foreign.dropFirst() { try Data("keep".utf8).write(to: file) }
         record.pendingReportPaths = (foreign + owned).map(\.path)
         try fixture.write([record])
         let journal = TransferJournal(fileURL: fixture.journal)
@@ -764,7 +766,7 @@ final class JournalStartupPersistenceTests: XCTestCase {
         XCTAssertEqual(Set(recovered.pendingWithdrawalPaths ?? []), Set(foreign.map(\.path)))
         for url in owned { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path)) }
         XCTAssertEqual(try Data(contentsOf: foreign[0]), other)
-        XCTAssertEqual(try Data(contentsOf: foreign[1]), Data("keep".utf8))
+        for file in foreign.dropFirst() { XCTAssertEqual(try Data(contentsOf: file), Data("keep".utf8)) }
     }
 
     func testDuplicateReportPathsLeaveEveryFilePending() throws {

@@ -33,7 +33,7 @@ public struct PortableBackup: Codable, Sendable {
         hadIssues = record.state != .completed || record.retryOf != nil
         plannedCount = counts[index]
         files = plan.files
-        let source = record.runSourceURL ?? record.source.url
+        let source = record.resolvedManifestRoot ?? record.runSourceURL ?? record.source.url
         let omitted = try record.results.filter { !$0.isInSelectedPlan }.map { row in
             guard let path = RecordedBackupFile.relative(row.path, under: source) else {
                 throw BackupRecoveryError.evidence

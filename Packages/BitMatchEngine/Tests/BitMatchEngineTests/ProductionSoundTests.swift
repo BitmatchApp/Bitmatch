@@ -3,6 +3,11 @@ import Foundation
 @testable import BitMatchEngine
 
 struct ProductionSoundTests {
+    @Test func combiningMarksCannotHideCSVDelimiters() {
+        let csv = EvidenceWriter.csvRow(["A,\u{301}B", "C\"\u{301}D", "=1+1", "line\r\nbreak"])
+        #expect(csv == "\"A,\u{301}B\",\"C\"\"\u{301}D\",'=1+1,\"line\r\nbreak\"\n")
+    }
+
     private func le(_ n: UInt64, _ size: Int = 4) -> Data {
         Data((0..<size).map { UInt8(truncatingIfNeeded: n >> (8 * $0)) })
     }

@@ -8,6 +8,17 @@ import Darwin
 @testable import BitMatchEngine
 
 struct FanOutTests {
+    #if canImport(Darwin)
+    @Test func negativeDeviceNumberPreservesIdentityWithoutTrapping() {
+        var info = stat()
+        info.st_dev = -1
+        let identity = VerifiedFileIdentity(info)
+        #expect(identity.device == UInt64.max)
+        info.st_dev = 1
+        #expect(VerifiedFileIdentity(info).device != identity.device)
+    }
+    #endif
+
     @Test func threeBackupsShareOneReadAndOnlyTheFailedDriveNeedsNewWrites() async throws {
         try await FileOperationsTestLock.shared.run {
             let f = try FanOutFixture(name: "mixed-speeds")
@@ -686,6 +697,7 @@ struct FanOutTests {
             let failed = try #require(operation.results.first { $0.recopyOutcome == "stillFailed" })
             #expect(!failed.success)
             #expect(failed.failureReason == ResultFailureReason.sourceUnstable.rawValue)
+            #expect(failed.outcome == .checksumMismatch)
             #expect(failed.destinationURL.lastPathComponent == "clip.bin.bitmatch-failed")
             #expect(FileManager.default.fileExists(atPath: failed.destinationURL.path))
             #expect(failed.verificationResult == nil)

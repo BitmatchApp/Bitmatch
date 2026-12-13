@@ -339,7 +339,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
             let status = name.withCString { fstatat(parentFD, $0, &info, AT_SYMLINK_NOFOLLOW) }
             guard status == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
             return VerifiedFileIdentity(
-                device: UInt64(info.st_dev), inode: UInt64(info.st_ino), size: Int64(info.st_size),
+                device: UInt64(bitPattern: Int64(info.st_dev)), inode: UInt64(info.st_ino), size: Int64(info.st_size),
                 modificationSeconds: Int64(info.st_mtimespec.tv_sec),
                 modificationNanoseconds: Int64(info.st_mtimespec.tv_nsec),
                 changeSeconds: Int64(info.st_ctimespec.tv_sec),
@@ -2623,7 +2623,7 @@ public final class DestinationWriter {
 
     private static func verifiedIdentity(from info: stat) -> VerifiedFileIdentity {
         VerifiedFileIdentity(
-            device: UInt64(info.st_dev),
+            device: UInt64(bitPattern: Int64(info.st_dev)),
             inode: UInt64(info.st_ino),
             size: Int64(info.st_size),
             modificationSeconds: Int64(info.st_mtimespec.tv_sec),

@@ -339,14 +339,23 @@ public struct SavedChecksumCheck: Sendable {
         var changed: [String] = []
         var missing: [String] = []
         var checkedMedia: [URL: (identity: ClassicMHLFile.Identity, onChange: CheckError)] = [:]
-        await progress(Self.progress(processed: 0, total: paths.count, path: nil))
+        // Checking an unexpected file for a possible move can mean hashing
+        // a large clip. Reserve completion until that work and the final
+        // identity checks finish. Keep the recorded inventory count intact.
+        let lookForMoves = paths.contains { actual[$0] == nil }
+            && actual.keys.contains { expected[$0] == nil }
+        func report(_ processed: Int, _ path: String?) async {
+            if lookForMoves && processed == paths.count { return }
+            await progress(Self.progress(processed: processed, total: paths.count, path: path))
+        }
+        await report(0, nil)
 
         for (index, path) in paths.enumerated() {
             try Task.checkCancellation()
             try await PauseGate.waitIfCurrentIsPaused()
             guard let file = actual[path], let entry = expected[path] else {
                 missing.append(path)
-                await progress(Self.progress(processed: index + 1, total: paths.count, path: path))
+                await report(index + 1, path)
                 continue
             }
             if entry.record.kind != .bitMatchReport {
@@ -367,11 +376,14 @@ public struct SavedChecksumCheck: Sendable {
                     changed.append(path)
                 }
             }
-            await progress(Self.progress(processed: index + 1, total: paths.count, path: path))
+            await report(index + 1, path)
         }
 
         try Task.checkCancellation()
-        let moves = try await possibleMoves(missing: missing, expected: expected, actual: actual, checked: &checkedMedia)
+        let moves = try await possibleMoves(missing: missing, expected: expected, actual: actual, checked: &checkedMedia) { path in
+            await progress(Self.progress(processed: paths.count, total: paths.count,
+                                         path: "Checking possible move · \(path)", finishing: true))
+        }
         let finalFiles = try await fileAccess.getFileList(from: root)
         try Self.validateList(discovery)
         try Task.checkCancellation()
@@ -395,6 +407,10 @@ public struct SavedChecksumCheck: Sendable {
         let stagingEntries = try workingEntries.nonFileStagingEntries(files: files, root: root)
         let newPaths = Set(actual.keys).union(stagingEntries.keys).subtracting(expected.keys).sorted()
         let used = Set(expected.values.map(\.record.url))
+        if lookForMoves {
+            try Task.checkCancellation()
+            await progress(Self.progress(processed: paths.count, total: paths.count, path: nil))
+        }
         return Result(
             root: root,
             matchingPaths: matching,
@@ -1144,9 +1160,10 @@ public struct SavedChecksumCheck: Sendable {
             requiredDigests: digests, expectedSize: entry.expectedSize ?? previous.expectedSize)
     }
 
-    private static func progress(processed: Int, total: Int, path: String?) -> OperationProgress {
-        OperationProgress(
-            overallProgress: total == 0 ? 1 : Double(processed) / Double(total),
+    private static func progress(processed: Int, total: Int, path: String?, finishing: Bool = false) -> OperationProgress {
+        let fraction = total == 0 ? 1 : Double(processed) / Double(total)
+        return OperationProgress(
+            overallProgress: finishing ? min(0.99, fraction) : fraction,
             currentFile: path,
             filesProcessed: processed,
             totalFiles: total,
@@ -1400,7 +1417,8 @@ extension SavedChecksumCheck {
     /// Read only new files with a plausible length. Require a unique match
     /// in both directions, never infer a move from a name or an empty file.
     private func possibleMoves(missing: [String], expected: [String: ExpectedFile], actual: [String: URL],
-                               checked: inout [URL: (identity: ClassicMHLFile.Identity, onChange: CheckError)]) async throws
+                               checked: inout [URL: (identity: ClassicMHLFile.Identity, onChange: CheckError)],
+                               inspecting: (String) async -> Void) async throws
         -> [String: String] {
         guard !missing.isEmpty else { return [:] }
         var byDigest: [String: ExpectedFile] = [:]
@@ -1434,6 +1452,7 @@ extension SavedChecksumCheck {
                 let file = try ClassicMHLFile(url: url)
                 let identity = file.identity
                 guard sizes.contains(identity.size) else { continue }
+                await inspecting(path)
                 var hasher = SHA256()
                 var remaining = identity.size
                 while remaining > 0 {

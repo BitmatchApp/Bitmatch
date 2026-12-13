@@ -60,7 +60,11 @@ public enum SourceFaultLineage {
         // A reason that leaves the card unproven (an existing backup file
         // whose contents differ) explains nothing about the card.
         let anyUnexplainedRow = unsuccessful.contains { row in
-            if row.isSkippedFinderMetadata { return true }
+            // A failed second attempt can explain its own error (for example
+            // no space) without explaining why the first checksum differed.
+            // Earlier journals stored just that error plus the retry marker.
+            if row.isSkippedFinderMetadata || row.recopyOutcome == "stillFailed"
+                || ResultOutcome(statusText: row.status) == .checksumMismatch { return true }
             guard let reason = row.failureReason.flatMap(ResultFailureReason.init(rawValue:)) else { return true }
             return reason.leavesCardUnproven
         }

@@ -41,6 +41,20 @@ struct SourceFaultLineageTests {
                   size: 4, checksum: "abc", destination: "backup")
     }
 
+    @Test func aFailedRecopyDoesNotExplainAwayTheInitialMismatch() throws {
+        // Older journals keep the second error but give this row the generic failure status.
+        for status in [ResultOutcome.failed, .checksumMismatch] {
+            let row = ResultRow(path: "CLIPS/clip.MOV", status: status.statusText,
+                size: 4, checksum: nil, destination: "backup", failedOutputMarking: "marked",
+                recopyOutcome: "stillFailed", failureReason: ResultFailureReason.outOfSpace.rawValue)
+            let first = try record(rows: [row], state: .issues)
+            defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+            let retry = try record(retryOf: first.id, rows: [successRow()])
+            defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
+            #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .lineageIncomplete([]))
+        }
+    }
+
     @Test func verifiedRetryKeepsEarlierSourceFault() throws {
         let first = try record(rows: [faultRow(.sourceReadFailed)])
         let retry = try record(retryOf: first.id, rows: [successRow()])

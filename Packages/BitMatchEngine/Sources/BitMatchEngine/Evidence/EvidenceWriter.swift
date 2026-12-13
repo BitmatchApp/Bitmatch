@@ -1502,13 +1502,16 @@ public enum EvidenceWriter: Sendable {
 
     private static func escapeCSV(_ string: String) -> String {
         let neutralized = neutralizeCSVFormula(string)
-        let needsQuotes = neutralized.contains(",")
-            || neutralized.contains("\"")
-            || neutralized.contains("\n")
-            || neutralized.contains("\r")
-        if needsQuotes {
-            let escaped = neutralized.replacingOccurrences(of: "\"", with: "\"\"")
-            return "\"\(escaped)\""
+        // Delimiters are ASCII bytes. A combining mark can make the comma
+        // or quote part of a different Swift Character.
+        if neutralized.utf8.contains(where: { $0 == 44 || $0 == 34 || $0 == 10 || $0 == 13 }) {
+            var output = "\""
+            for scalar in neutralized.unicodeScalars {
+                if scalar.value == 34 { output.append("\"") }
+                output.unicodeScalars.append(scalar)
+            }
+            output.append("\"")
+            return output
         }
         return neutralized
     }

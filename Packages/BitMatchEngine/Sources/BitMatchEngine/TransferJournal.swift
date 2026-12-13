@@ -293,6 +293,9 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     /// The source spelling used to name this attempt's output folders.
     /// Nil for records written before this field was introduced.
     public var runSourceURL: URL? = nil
+    /// Frozen while the selected source is in scope. Only used to strip
+    /// the manifest root, never to open files or authorize a later action.
+    public fileprivate(set) var resolvedManifestRoot: URL? = nil
     /// Backup paths actually opened by this attempt; nil in older records.
     public var runDestinationURLs: [URL]? = nil
 
@@ -364,7 +367,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt, revision
         case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, copyUSBLinkRate, backupWrites, summary, results, sourceFingerprint
         case independentDestinationCount, retryOf, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
-        case expectedExclusionQueueQualification, skippedFinderMetadataPaths, runSourceURL, runDestinationURLs, pendingReportPaths, reportStagingPath, reportStagingPaths, cleanupOnlyStagingPaths, relativeReportPaths, pendingWithdrawalPaths, withdrawalReportsNotFound, operationID, reportPublicationID, reportFileFacts, intendedReportFileFacts, withdrawalReason, lastWithdrawnReportPaths, projectCardSnapshot
+        case expectedExclusionQueueQualification, skippedFinderMetadataPaths, runSourceURL, resolvedManifestRoot, runDestinationURLs, pendingReportPaths, reportStagingPath, reportStagingPaths, cleanupOnlyStagingPaths, relativeReportPaths, pendingWithdrawalPaths, withdrawalReportsNotFound, operationID, reportPublicationID, reportFileFacts, intendedReportFileFacts, withdrawalReason, lastWithdrawnReportPaths, projectCardSnapshot
     }
 
     public init(from decoder: Decoder) throws {
@@ -415,6 +418,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         failureReason = try c.decodeIfPresent(String.self, forKey: .failureReason)
         skippedFinderMetadataPaths = try c.decodeIfPresent([String].self, forKey: .skippedFinderMetadataPaths)
         runSourceURL = try c.decodeIfPresent(URL.self, forKey: .runSourceURL)
+        resolvedManifestRoot = try c.decodeIfPresent(URL.self, forKey: .resolvedManifestRoot)
         runDestinationURLs = try c.decodeIfPresent([URL].self, forKey: .runDestinationURLs)
         pendingReportPaths = try c.decodeIfPresent([String].self, forKey: .pendingReportPaths)
         reportStagingPath = try c.decodeIfPresent(String.self, forKey: .reportStagingPath)
@@ -1358,7 +1362,17 @@ public final class TransferJournal: Sendable {
                     let url = URL(fileURLWithPath: path)
                     let folder = url.deletingLastPathComponent().standardizedFileURL
                     let inStaging = (folder.lastPathComponent.hasPrefix(".BitMatch-report-staging-") || isStagingName(folder.lastPathComponent, recordID: record.id)) && folder.deletingLastPathComponent() == parent
-                    let name = url.deletingPathExtension().lastPathComponent
+                    let name: String
+                    if url.pathExtension == "txt" {
+                        // EvidenceWriter emits a compound extension. Strip only an
+                        // exact, supported algorithm suffix, never a dotted stem.
+                        guard let suffix = ChecksumAlgorithm.allCases
+                            .map({ ".\($0.rawValue.lowercased()).txt" })
+                            .first(where: { url.lastPathComponent.hasSuffix($0) }) else { return false }
+                        name = String(url.lastPathComponent.dropLast(suffix.count))
+                    } else {
+                        name = url.deletingPathExtension().lastPathComponent
+                    }
                     if folder == parent { return name == stem }
                     return inStaging && (name == stem || name == "backup-" + stem)
                 }
@@ -2227,6 +2241,8 @@ public final class TransferJournal: Sendable {
                 record.withdrawalReason = nil
                 record.startedAt = Date()
                 record.runSourceURL = source
+                let manifestRoot = source.resolvingSymlinksKeepingCase()
+                record.resolvedManifestRoot = manifestRoot.path == source.path ? nil : manifestRoot
                 record.runDestinationURLs = destinations
                 record.endedAt = nil
                 record.summary = "Copying and verifying"

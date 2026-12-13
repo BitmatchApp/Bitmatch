@@ -3,6 +3,48 @@ import Testing
 @testable import BitMatchEngine
 
 struct PortableBackupTests {
+    @Test func recordedSourceAliasDoesNotNeedToRemainMounted() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let parent = f.root.appendingPathComponent("source-alias")
+        let actual = f.record.source.url
+        // The recovery fixture starts with both of these disconnected.
+        for url in [actual, f.record.destinations[1].url] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        try FileManager.default.createSymbolicLink(at: parent, withDestinationURL: actual.deletingLastPathComponent())
+        let alias = parent.appendingPathComponent(actual.lastPathComponent)
+        do {
+            let journal = TransferJournal(fileURL: f.journal)
+            let id = try journal.enqueue(sourceURL: alias, destinationURLs: f.record.destinations.map(\.url),
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            try journal.markRunning(id: id, sourceURL: alias)
+            try journal.recordPlan(id: id, fileCounts: [1, 1])
+            try journal.finish(id: id, results: f.record.results, summary: "Fixture", hadIssues: true)
+        }
+        try FileManager.default.removeItem(at: parent)
+        let saved = try #require(TransferJournal(fileURL: f.journal).records.first)
+        #expect(saved.runSourceURL?.path == alias.path)
+        let receipt = try PortableBackup(record: saved, index: 0)
+        #expect(receipt.files.map(\.path) == ["Sound/clip.wav"])
+    }
+
+    @Test func uppercaseHexInAnImportedReceiptChecksTheSameBytes() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        record.endedAt = Date()
+        let receipt = try PortableBackup(record: record, index: 0)
+        let original = try #require(receipt.files.first?.sha256)
+        let json = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
+            .replacingOccurrences(of: original, with: original.uppercased())
+        let imported = try JSONDecoder().decode(PortableBackup.self, from: Data(json.utf8))
+        let plan = try BackupRecoveryPlan(imported: imported, resource: record.destinations[0])
+        try plan.check()
+        try Data("modified".utf8).write(to: f.donorFile)
+        #expect(throws: (any Error).self) { try plan.check() }
+    }
+
     @Test func absentMacAndOtherBackup() async throws {
         let f = try RecordedFixture()
         defer { f.clean() }

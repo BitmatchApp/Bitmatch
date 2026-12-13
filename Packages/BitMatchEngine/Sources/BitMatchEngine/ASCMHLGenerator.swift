@@ -760,7 +760,7 @@ public enum ASCMHLGenerator: Sendable {
 
     private static func verifiedIdentity(from info: stat) -> VerifiedFileIdentity {
         VerifiedFileIdentity(
-            device: UInt64(info.st_dev),
+            device: UInt64(bitPattern: Int64(info.st_dev)),
             inode: UInt64(info.st_ino),
             size: Int64(info.st_size),
             modificationSeconds: Int64(info.st_mtimespec.tv_sec),

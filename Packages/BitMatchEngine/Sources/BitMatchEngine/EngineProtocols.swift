@@ -186,6 +186,10 @@ public struct FileOperationResult: Sendable {
         if let verification = verificationResult {
             return verification.isValid ? .verified : .checksumMismatch
         }
+        // A second I/O error must not erase the initial readback mismatch.
+        // Its specific reason stays attached to the failed re-copy. Do not
+        // assign the first file's digests to an unverified replacement.
+        if !success, recopyOutcome == "stillFailed" { return .checksumMismatch }
         return success ? .copiedUnverified : .failed
     }
 
