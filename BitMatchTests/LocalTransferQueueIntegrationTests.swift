@@ -11,6 +11,44 @@ import Synchronization
 
 @MainActor
 final class LocalTransferQueueIntegrationTests: XCTestCase {
+    func testUSBHistoryUsesRunningBackupAndDropsPausedCopies() async throws {
+        struct ReportedUSB: DriveConnectionInfoProviding {
+            let backup: URL
+            func connectionInfo(for url: URL) -> DriveConnectionInfo? {
+                url.standardizedFileURL == backup.standardizedFileURL ? .usb2HighSpeed : nil
+            }
+        }
+        for pause in [false, true] {
+            let f = try QueueFixture(); defer { f.cleanup() }
+            let journal = LocalTransferJournal(fileURL: f.journalURL)
+            let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false),
+                generateASCMHL: false)
+            let pipeline = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+            let operations = GatedRealQueueOperations(pipeline: pipeline)
+            let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: operations),
+                transferJournal: journal, defaults: f.defaults, connectionProvider: ReportedUSB(backup: f.destination))
+            coordinator.startQueue()
+            let started = await waitUntil(timeout: .seconds(10)) { await operations.starts.count == 1 }
+            if started && pause {
+                await coordinator.pauseOperation()
+                XCTAssertTrue(coordinator.isPaused)
+                await coordinator.resumeOperation()
+            }
+            await operations.release()
+            XCTAssertTrue(started)
+            let ended = await waitUntil(timeout: .seconds(10)) {
+                journal.storedRecord(id: id)?.state == .completed && !coordinator.isOperationInProgress
+            }
+            XCTAssertTrue(ended)
+            let data = try Data(contentsOf: f.journalURL)
+            let record = try XCTUnwrap(JSONDecoder().decode([LocalTransferRecord].self, from: data).first)
+            XCTAssertEqual(record.performanceTelemetry?.copyBytes, 4)
+            XCTAssertEqual(record.copyUSBLinkRate, pause ? nil : 480_000_000)
+            XCTAssertEqual(record.state, .completed)
+        }
+    }
+
     func testCancellationAfterFreshSettlementPublicationTracksEveryStem() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)

@@ -24,12 +24,20 @@ struct MacSetupLocations: View {
             context: context,
             advanced: AnyView(Group {
                 DriveConnectionDetailsSection(volumes: volumeMonitor.connectedVolumes,
-                                              source: coordinator.sourceURL, backups: coordinator.destinationURLs)
+                    source: coordinator.sourceURL, backups: coordinator.destinationURLs,
+                    journal: coordinator.transferJournal, mode: coordinator.verificationMode,
+                    workload: workload)
                 advanced
             }),
             platform: platform,
             transferTransitionContext: transferTransitionContext
         )
+    }
+
+    private var workload: USBCopyHistory.Workload? {
+        guard let url = coordinator.sourceURL, let info = coordinator.sourceFolderInfo,
+              info.url.standardizedFileURL == url.standardizedFileURL else { return nil }
+        return .init(bytes: info.totalSize, files: info.fileCount)
     }
 
     private var platform: SetupLocationsPlatform {

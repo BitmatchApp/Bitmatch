@@ -210,7 +210,11 @@ On Mac, BitMatch checks whether disk images share a host drive. Two images on on
 
 On Mac, select a source and backups, then expand **Drive connections** in Setup. Supported connections show the SD bus mode or a USB link speed. A slower USB link or shared bandwidth appears in the collapsed heading. If a fast SSD shows 480 Mb/s, check the cable, hub and port. The connection alone can’t identify which component sets the limit.
 
-These are hardware limits. The time remaining comes from measured copy speed. A faster link cannot guarantee faster verification. A shared USB path also tells you nothing conclusive about whether the two locations are independent backups. Unsupported connections stay hidden.
+**Slower USB connection** means this backup previously copied faster than the current link can carry. Expand the message to compare past copies and see which cable and port speed to try. A blank history for the current link means BitMatch hasn’t measured a comparable copy yet. It never guesses USB 2 performance from a faster connection.
+
+The Mac learns from verified transfers to one backup at a time. It groups copies by volume ID, USB link speed, verification mode and average file size. It gives recent transfers more weight and uses up to ten comparable copies from the last 180 days. Copies to several backups, paused or interrupted transfers, retries and reused files stay out of the average. A slower USB reader or a known shared USB path also disqualifies a sample. The card, reader and file mix can still limit the speed you see.
+
+USB link speeds are hardware limits. The time remaining comes from measured copy speed. A faster link cannot guarantee faster verification. A shared USB path also tells you nothing conclusive about whether the two locations are independent backups. Unsupported connections stay hidden.
 
 - **Sony VENICE SxS and AXS cards (Mac).** If macOS sees a connected card but cannot read it, BitMatch shows a setup notice with driver guidance when it recognizes the card. A copied folder of Sony files passing a test is not the same as testing the original card and reader; that hardware still needs its own check.
 - **exFAT backup drives.** Use the latest release: recent updates fixed copy publication and ASC MHL handoff on exFAT. macOS can also create hidden companion files on these drives. If an existing companion differs from the source, BitMatch refuses to overwrite it and explains the conflict. Keep the source and review the results.

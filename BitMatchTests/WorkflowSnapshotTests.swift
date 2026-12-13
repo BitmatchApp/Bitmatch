@@ -54,6 +54,42 @@ final class WorkflowSnapshotTests: XCTestCase {
         try await finished.assertCompletionRoute()
     }
 
+    func testCaptureUSBCopyHistory() throws {
+        try requireCaptureConfiguration()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let card = root.appendingPathComponent("Card")
+        let backup = root.appendingPathComponent("Shuttle SSD")
+        for url in [card, backup] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        let journal = TransferJournal(fileURL: root.appendingPathComponent("history.json"))
+        let volumeID = try XCTUnwrap(backup.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString)
+        let row = DriveConnectionDetail(url: backup, title: "Shuttle SSD", connection: .usb2HighSpeed)
+        let selection = DriveConnectionDetailsSection.Selection(mount: backup, volumeID: volumeID,
+            role: "Backup 1", isBackup: true)
+        for (rate, mbps, captureRun) in [(10_000_000_000, 742, false), (10_000_000_000, 742, true),
+                                         (480_000_000, 38, false), (480_000_000, 38, true)] {
+            let bytes = Int64(mbps) * 10_000_000
+            let id = try journal.enqueue(sourceURL: card, destinationURLs: [backup], verificationMode: .standard,
+                cameraSettings: .init(), reportSettings: .init(makeReport: false), generateASCMHL: false)
+            try journal.markRunning(id: id)
+            try journal.recordPlan(id: id, fileCounts: [1])
+            let result = ResultRow(path: card.appendingPathComponent("A.mov").path, status: ResultOutcome.verified.statusText,
+                size: bytes, checksum: "synthetic", destination: backup.lastPathComponent,
+                destinationPath: backup.appendingPathComponent("A.mov").path)
+            try journal.finish(id: id, results: [result], summary: "Fixture", hadIssues: false,
+                performanceTelemetry: .init(copyDurationSeconds: 10, copyBytes: bytes), copyUSBLinkRate: UInt64(rate))
+            guard captureRun else { continue }
+            let history = USBCopyHistory(records: journal.records)
+            for expanded in [false, true] {
+                let view = DriveConnectionReadings(rows: [row], selection: [selection], expanded: .constant(expanded),
+                    history: history, mode: .standard, workload: .large, showHistory: true)
+                try capture(view.padding(), size: CGSize(width: expanded ? 480 : 380, height: expanded ? 275 : 106),
+                    name: "mac-usb-\(mbps)-\(expanded ? "expanded" : "compact")",
+                    expectedText: ["Slower USB connection", "742"] + (mbps == 38 ? ["38"] : []))
+            }
+        }
+    }
+
     func testCaptureMacWorkflowSnapshots() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()

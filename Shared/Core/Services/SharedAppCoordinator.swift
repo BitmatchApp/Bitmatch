@@ -192,6 +192,7 @@ class SharedAppCoordinator: ObservableObject {
     // MARK: - Platform Manager
     private let platformManager: PlatformManager
     private let physicalDiskIdentityProvider: any PhysicalDiskIdentityProviding
+    private let connectionProvider: any DriveConnectionInfoProviding
     /// The single preference store used by the coordinator and the settings
     /// models it owns. The app uses `.standard`; tests inject isolated suites.
     let defaults: UserDefaults
@@ -1072,6 +1073,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     private var activeStartID: UUID?
+    private var pausedCopyID: UUID?
     private var startCancellationRequested = false
     private var cancellationOrigin: TransferCancelOrigin = .user
     private var activeProjectCardID: UUID?
@@ -1095,6 +1097,7 @@ class SharedAppCoordinator: ObservableObject {
         photographerJobViewModel: PhotographerJobViewModel? = nil,
         defaults: UserDefaults = .standard,
         physicalDiskIdentityProvider: any PhysicalDiskIdentityProviding = SystemPhysicalDiskIdentityProvider(),
+        connectionProvider: any DriveConnectionInfoProviding = SystemDriveConnectionInfoProvider(),
         sourceEjectability: (@Sendable (URL) -> Bool)? = nil,
         driveAccessWorker: DriveAccessWorker? = nil,
         beforeFinalReportSettlement: (() throws -> Void)? = nil,
@@ -1120,6 +1123,7 @@ class SharedAppCoordinator: ObservableObject {
         self.sourceAvailability = SourceAvailabilityModel(worker: worker, ejectabilityProbe: sourceEjectability)
         self.sourceEjectability = sourceEjectability
         self.physicalDiskIdentityProvider = physicalDiskIdentityProvider
+        self.connectionProvider = connectionProvider
         self.defaults = defaults
         self.appleDoubleSelection = AppleDoubleReviewModel(defaults: defaults)
         let environment = ProcessInfo.processInfo.environment
@@ -1376,6 +1380,7 @@ class SharedAppCoordinator: ObservableObject {
                         presentation.setProgressMessage("Preparing")
                     }
                 case .paused:
+                    self.pausedCopyID = self.activeStartID
                     // Paused time is left out of speed and time remaining.
                     presentation.notePaused()
                     self.liveProgress.updateActivity(.suspend)
@@ -2842,6 +2847,23 @@ class SharedAppCoordinator: ObservableObject {
         presentedDestinationCount = context.destinationURLs.count
 
         let runResults = TransferRunResults()
+        // Read the actual queued selection, never Setup's next card. This
+        // lookup is optional and never holds up copying, settlement or eject.
+        let link = DriveConnectionDetailsModel(provider: connectionProvider)
+        #if os(macOS)
+        var lookup: Task<Void, Never>?
+        if destinationURLs.count == 1, let url = destinationURLs.first,
+           let record = transferJournal.storedRecord(id: recordID), record.retryOf == nil,
+           record.verificationMode != .quick, let volume = record.destinations.first?.volumeID,
+           UUID(uuidString: volume) != nil {
+            var expected = [url: volume]
+            expected[sourceURL] = record.source.volumeID
+            lookup = Task {
+                await link.refresh(destinations: [url, sourceURL], expectedVolumes: expected)
+            }
+        }
+        defer { lookup?.cancel() }
+        #endif
         let projectIdentity = context.projectIdentity
         let runBelongsToQueueSession = currentTransferBelongsToQueueSession
         let expectedExclusionQueueIdentity = SavedExpectedExclusionQueueIdentity.matching(
@@ -3149,6 +3171,8 @@ class SharedAppCoordinator: ObservableObject {
                     copyDurationSeconds: durations.copySeconds,
                     verifyDurationSeconds: durations.verifySeconds,
                     performanceTelemetry: copyVerifyExecutor.completedPerformanceTelemetry,
+                    copyUSBLinkRate: pausedCopyID == startID ? nil
+                        : link.singleBackupRate(source: sourceURL, destinations: destinationURLs),
                     sourceFingerprint: currentOperation?.sourceFingerprint,
                     liveCheck: liveCheck,
                     skippedFinderMetadataPaths: currentOperation?.skippedFinderMetadataPaths,

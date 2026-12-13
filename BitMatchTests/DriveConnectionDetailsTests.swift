@@ -39,6 +39,32 @@ final class DriveConnectionDetailsTests: XCTestCase {
         XCTAssertEqual(model.rows.first?.connectionLabel, "USB 2 connection (480 Mb/s)")
     }
 
+    func testAReaderLimitOrSharedHubCannotBecomeTheDrivesOwnSpeed() async {
+        struct Links: DriveConnectionInfoProviding {
+            let input: DriveConnectionInfo?
+            func connectionInfo(for url: URL) -> DriveConnectionInfo? {
+                url.lastPathComponent == "Card" ? input : .usbLink(rate: 10_000_000_000, devices: [1, 2])
+            }
+        }
+        let card = URL(fileURLWithPath: "/Volumes/Card")
+        let backup = URL(fileURLWithPath: "/Volumes/Shuttle")
+        let fast: UInt64 = 10_000_000_000
+        let cases: [(DriveConnectionInfo?, UInt64?)] = [
+            (.usb2HighSpeed, nil),
+            (.usbLink(rate: fast, devices: [2, 3]), nil),
+            (.usbLink(rate: fast, devices: [4, 5]), fast),
+            (.sd(mode: "SDR104"), fast),
+            (nil, fast)
+        ]
+        for (input, expected) in cases {
+            let model = DriveConnectionDetailsModel(provider: Links(input: input))
+            await model.refresh(destinations: [card, backup])
+            XCTAssertEqual(model.singleBackupRate(source: card, destinations: [backup]), expected)
+            XCTAssertNil(model.singleBackupRate(source: card, destinations: [backup, backup]))
+            XCTAssertNil(model.singleBackupRate(source: card, destinations: []))
+        }
+    }
+
     func testSupersededLookupCannotPublishOverNewSelection() async {
         let old = URL(fileURLWithPath: "/Volumes/Old")
         let new = URL(fileURLWithPath: "/Volumes/New")

@@ -133,7 +133,7 @@ public struct SystemDriveConnectionInfoProvider: DriveConnectionInfoProviding {
 /// Consume each acquired handle. A hub can limit a known device rate but
 /// never supply a missing one. Only the nearest device gets the USB 2 fallback.
 enum DriveConnectionRegistryWalk {
-    private static let knownRates: Set<UInt64> = [
+    static let knownRates: Set<UInt64> = [
         12_000_000, 480_000_000, 5_000_000_000, 10_000_000_000, 20_000_000_000, 40_000_000_000
     ]
     static func find<Handle>(

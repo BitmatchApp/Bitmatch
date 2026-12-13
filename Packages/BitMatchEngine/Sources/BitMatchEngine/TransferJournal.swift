@@ -256,6 +256,9 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     public var copyDurationSeconds: TimeInterval? = nil
     public var verifyDurationSeconds: TimeInterval? = nil
     public var performanceTelemetry: TransferPerformanceTelemetry? = nil
+    /// Local advisory for a single backup only. Never infer the link
+    /// from throughput, or attach a later mount's speed to an old transfer.
+    public fileprivate(set) var copyUSBLinkRate: UInt64? = nil
     public var summary: String = "Ready to copy"
     /// Why the attempt failed when it has no rows to say so (not connected,
     /// refused by policy, a card read failure before any file). A
@@ -357,7 +360,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings, outputReservation
         case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt, revision
-        case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, summary, results, sourceFingerprint
+        case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, copyUSBLinkRate, summary, results, sourceFingerprint
         case independentDestinationCount, retryOf, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
         case expectedExclusionQueueQualification, skippedFinderMetadataPaths, runSourceURL, runDestinationURLs, pendingReportPaths, reportStagingPath, reportStagingPaths, cleanupOnlyStagingPaths, relativeReportPaths, pendingWithdrawalPaths, withdrawalReportsNotFound, operationID, reportPublicationID, reportFileFacts, intendedReportFileFacts, withdrawalReason, lastWithdrawnReportPaths, projectCardSnapshot
     }
@@ -381,6 +384,8 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
         copyDurationSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .copyDurationSeconds)
         verifyDurationSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .verifyDurationSeconds)
+        // An absent or damaged advisory must never block History or recovery.
+        copyUSBLinkRate = try? c.decode(UInt64.self, forKey: .copyUSBLinkRate)
         performanceTelemetry = try c.decodeIfPresent(TransferPerformanceTelemetry.self, forKey: .performanceTelemetry)
             ?? ((copyDurationSeconds != nil || verifyDurationSeconds != nil)
                 ? TransferPerformanceTelemetry(
@@ -2430,6 +2435,7 @@ public final class TransferJournal: Sendable {
         copyDurationSeconds: TimeInterval? = nil,
         verifyDurationSeconds: TimeInterval? = nil,
         performanceTelemetry: TransferPerformanceTelemetry? = nil,
+        copyUSBLinkRate: UInt64? = nil,
         sourceFingerprint: String? = nil,
         skippedFinderMetadataPaths: [String]? = nil,
         projectCardSnapshot: Data? = nil,
@@ -2502,6 +2508,21 @@ public final class TransferJournal: Sendable {
             }
             if pendingWithdrawalReason != nil { record.state = .issues; Self.appendPendingNote(&record) }
             record.endedAt = Date()
+            // Simultaneous backups can run at the pace of the slowest one.
+            // Keep only new, uninterrupted copies with measured work.
+            if let rate = copyUSBLinkRate, DriveConnectionRegistryWalk.knownRates.contains(rate),
+               record.state == .completed, record.retryOf == nil, record.destinations.count == 1,
+               let bytes = performanceTelemetry?.copyBytes, bytes > 0 {
+                var remaining = bytes
+                for row in results where !row.isSkippedFinderMetadata {
+                    guard !row.wasReused, row.recopyOutcome == nil, (0...remaining).contains(row.size) else {
+                        remaining = -1
+                        break
+                    }
+                    remaining -= row.size
+                }
+                if remaining == 0 { record.copyUSBLinkRate = rate }
+            }
             record.expectedExclusionQueueQualification = expectedExclusionQueueQualification
             if !Self.permitsExpectedExclusionQueueContinuation(record) {
                 record.expectedExclusionQueueQualification = nil
