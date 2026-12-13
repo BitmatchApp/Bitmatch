@@ -208,8 +208,9 @@ struct BackupHistoryView: View {
     private func refresh() async {
         let journal = journal, id = record.id
         do {
-            attempts = try await Task.detached { try BackupRecoveryReceipt.history(journal: journal, transferID: id) }.value
-            historyIssue = nil
+            let history = try await Task.detached { try BackupRecoveryReceipt.loadHistory(journal: journal, transferID: id) }.value
+            attempts = history.attempts
+            historyIssue = history.unreadable == 0 ? nil : "Some recovery records couldn’t be read. History may be incomplete."
         } catch { historyIssue = "Couldn’t read recovery history. \(error.localizedDescription)" }
     }
 }

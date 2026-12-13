@@ -72,6 +72,8 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         sample.display = RemoteProgressDisplay(title: "Copying", fraction: 0.25, speed: "50 MB/s",
                                               timeRemaining: nil, issue: nil, destinations: ["Backup A"])
         view.receive(.progress(sample), at: now)
+        #expect(view.currentProgress(at: now) != nil)
+        #expect(view.currentProgress(at: now.addingTimeInterval(11)) == nil)
         #expect(view.cartDisplay(at: now)?.fraction == 0.25)
         #expect(view.cartDisplay(at: now)?.title == "Copying")
         #expect(view.cartDisplay(at: now.addingTimeInterval(11)) == nil)
@@ -81,6 +83,7 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         }
         let later = now.addingTimeInterval(30)
         #expect(view.cartDisplay(at: later)?.fraction == nil)
+        #expect(view.currentProgress(at: later) == nil)
         #expect(view.cartDisplay(at: later)?.title == "Waiting for progress")
         view.noteDisconnected()
         #expect(view.cartDisplay(at: later) == nil)
@@ -127,6 +130,19 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         let fresh = claim(revision: 23)
         view.receive(.snapshot(snapshot(state: 23, claim: fresh)), at: now)
         #expect(view.currentSafetyClaim(at: now) == fresh)
+    }
+
+    @Test func aTapAfterLeaseExpiryNeverStartsAnUnconfirmedRequest() async {
+        let view = RemoteCoordinatorView()
+        let sender = FakeRemoteCommandSender()
+        let expired = now.addingTimeInterval(20)
+        view.useSender(sender, now: { expired }, onGap: { [weak view] in view?.noteDisconnected() })
+        view.receive(.snapshot(snapshot(state: 20, claim: claim(revision: 20))), at: now)
+        let outcome = await view.startQueue()
+        #expect(outcome == .rejected(.unsupported(wording: RemoteCoordinatorView.notConnectedWording)))
+        #expect(!view.startBlocked)
+        #expect(sender.requests.isEmpty)
+        #expect(view.currentSafetyClaim(at: expired) == nil)
     }
 
     @Test func backgroundingAsksTheClientCoreToDropTheLinkSoAReattachRestoresTheClaim() {

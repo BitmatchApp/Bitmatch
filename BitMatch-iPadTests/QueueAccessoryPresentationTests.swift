@@ -4,6 +4,23 @@ import Testing
 import BitMatchEngine
 
 struct QueueAccessoryPresentationTests {
+    @MainActor @Test(arguments: [true, false])
+    func cartAndTransferRestoreIdleTimerOnlyAfterLastOwner(original: Bool) {
+        let cart = UUID(), copy = UUID()
+        var disabled = original
+        let wake = DisplayWakeRequests(read: { disabled }, write: { disabled = $0 })
+        for (first, second) in [(cart, copy), (copy, cart)] {
+            wake.set(true, for: cart)
+            wake.set(true, for: copy)
+            wake.set(true, for: copy)
+            wake.set(false, for: first)
+            wake.set(false, for: first)
+            #expect(disabled)
+            wake.set(false, for: second)
+            #expect(disabled == original)
+        }
+    }
+
     @Test func emptyQueueIsHidden() {
         #expect(QueueAccessoryPresentation.make(queue: queue([])) == .hidden)
     }

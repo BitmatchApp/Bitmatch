@@ -5,7 +5,8 @@ import SwiftUI
 struct RemoteCartScreen: View {
     @ObservedObject var remote: RemoteCoordinatorView
     @Environment(\.scenePhase) private var phase
-    @State private var originalTimer: Bool?
+    @State private var displayOwner = UUID()
+    @AppStorage("PreventAutoLockDuringTransfer") private var keepAwake = true
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -15,19 +16,12 @@ struct RemoteCartScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { updateTimer(active: phase == .active) }
         .onChange(of: phase) { _, new in updateTimer(active: new == .active) }
+        .onChange(of: keepAwake) { _, _ in updateTimer(active: phase == .active) }
         .onDisappear { updateTimer(active: false) }
     }
 
     private func updateTimer(active: Bool) {
-        if active {
-            guard originalTimer == nil,
-                  UserDefaults.standard.object(forKey: "PreventAutoLockDuringTransfer") as? Bool ?? true else { return }
-            originalTimer = UIApplication.shared.isIdleTimerDisabled
-            UIApplication.shared.isIdleTimerDisabled = true
-        } else if let originalTimer {
-            UIApplication.shared.isIdleTimerDisabled = originalTimer
-            self.originalTimer = nil
-        }
+        DisplayWakeRequests.shared.set(active && keepAwake, for: displayOwner)
     }
 }
 

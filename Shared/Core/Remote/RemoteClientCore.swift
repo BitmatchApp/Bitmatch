@@ -59,7 +59,7 @@ final class RemoteClientCore: RemoteCommandSender {
         self.replyTimeout = replyTimeout
         self.scheduler = scheduler
         self.now = now
-        view.useSender(self, onGap: { [weak self] in self?.stop() })
+        view.useSender(self, now: now, onGap: { [weak self] in self?.stop() })
     }
 
     /// A delivered command can reach the Mac before the transport returns

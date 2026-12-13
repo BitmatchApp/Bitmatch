@@ -391,6 +391,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             heroSubtitle: makeHeroSubtitle(
                 fileCount: sourceFileCount ?? sourceEvidence.fileCount,
                 backupCount: destinations.count,
+                sharedStorage: claimedDestinationCount < destinations.count,
                 verificationMode: verificationMode,
                 duration: duration
             )
@@ -400,13 +401,15 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     private static func makeHeroSubtitle(
         fileCount: Int,
         backupCount: Int,
+        sharedStorage: Bool,
         verificationMode: VerificationMode?,
         duration: TimeInterval?
     ) -> String {
         let files = fileCount == 1 ? "1 file" : "\(fileCount) files"
-        let counted = backupCount <= 1 ? "the backup" : "\(backupCount) backups"
+        let counted = sharedStorage ? "\(backupCount) folders" : (backupCount <= 1 ? "the backup" : "\(backupCount) backups")
         let readBackFrom: String
         switch backupCount {
+        case _ where sharedStorage: readBackFrom = counted
         case ...1: readBackFrom = "the backup"
         case 2: readBackFrom = "both backups"
         default: readBackFrom = "all \(backupCount) backups"
@@ -825,6 +828,8 @@ struct LiveResultsCounts: Equatable {
         guard issues == 0 else { return nil }
         switch (verified, copiedNotVerified) {
         case (0, 0): return nil
+        case (1, 0): return "1 file verified"
+        case (0, 1): return "1 file copied, not verified"
         case (_, 0): return "All \(verified) files verified"
         case (0, _): return "\(copiedNotVerified) files copied, not verified"
         default: return "\(verified) verified, \(copiedNotVerified) copied but not verified"

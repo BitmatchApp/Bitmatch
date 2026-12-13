@@ -2032,6 +2032,16 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let start = Task { await coordinator.startRemoteProject() }
         let preparing = await waitUntil { coordinator.isPreparingTransferStart && worker.queuedCount > 0 }
         XCTAssertTrue(preparing)
+        coordinator.startQueue()
+        XCTAssertFalse(coordinator.queueIsRunning)
+        XCTAssertTrue(coordinator.queueMessage?.contains("setup") == true)
+        do {
+            try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit, preparationTimeout: .milliseconds(30))
+            XCTFail("Quit must be refused while the worker still owns preparation")
+        } catch let error as SharedAppCoordinator.CancellationSettlementError {
+            XCTAssertEqual(error, .preparationPending)
+        }
+        XCTAssertTrue(coordinator.isPreparingTransferStart)
         let settled = Locked(false)
         let quit = Task {
             try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit)

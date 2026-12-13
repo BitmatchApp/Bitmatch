@@ -127,17 +127,26 @@ private struct RemoteTransferControls: View {
                     Button("Cart display", systemImage: "rectangle.expand.vertical") { showCart = true }
                     .accessibilityIdentifier("remoteCartDisplay")
                     Button("Mac transfer history") { showHistory = true }
-                    if let sample = remote.latestProgress, sample.operationID == snapshot.operationID {
-                        ProgressView(value: sample.display?.fraction) {
-                            Text(sample.display?.title ?? "Transfer in progress")
+                    if snapshot.operationID != nil {
+                        TimelineView(.periodic(from: .now, by: 1)) { tick in
+                            if let sample = remote.currentProgress(at: tick.date) {
+                                VStack(alignment: .leading, spacing: 9) {
+                                    ProgressView(value: sample.display?.fraction) {
+                                        Text(sample.display?.title ?? "Transfer in progress")
+                                    }
+                                    if let display = sample.display {
+                                        if let speed = display.speed { LabeledContent("Speed", value: speed) }
+                                        if let remaining = display.timeRemaining { LabeledContent("Time left", value: remaining) }
+                                        ForEach(display.destinations.indices, id: \.self) { index in Text(display.destinations[index]) }
+                                        if let issue = display.issue { Text(issue) }
+                                    }
+                                    Text("\(sample.progress.filesProcessed) of \(sample.progress.totalFiles) files")
+                                }
+                            } else {
+                                Label("Waiting for progress", systemImage: "clock")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        if let display = sample.display {
-                            if let speed = display.speed { LabeledContent("Speed", value: speed) }
-                            if let remaining = display.timeRemaining { LabeledContent("Time left", value: remaining) }
-                            ForEach(display.destinations.indices, id: \.self) { index in Text(display.destinations[index]) }
-                            if let issue = display.issue { Text(issue) }
-                        }
-                        Text("\(sample.progress.filesProcessed) of \(sample.progress.totalFiles) files")
                     }
                     if let claim = remote.currentSafetyClaim(at: Date()) {
                         Text(claim.wording).bold()

@@ -73,6 +73,7 @@ final class RemoteCoordinatorView: ObservableObject {
     let pendingOutcomes = RemotePendingOutcomes()
 
     private var sender: (any RemoteCommandSender)?
+    private var senderClock: (@Sendable () -> Date)?
     private var onGap: (@MainActor () -> Void)?
     let leaseLength: TimeInterval
     private var lease: RemoteSafetyLease
@@ -84,12 +85,15 @@ final class RemoteCoordinatorView: ObservableObject {
     func cartDisplay(at now: Date) -> RemoteCartDisplay? {
         guard connection == .live, let snapshot, let lastActivity,
               (0...leaseLength).contains(now.timeIntervalSince(lastActivity)) else { return nil }
-        let current = latestProgress.flatMap { sample -> RemoteProgressSample? in
-            guard sample.operationID == snapshot.operationID, let progressReceivedAt,
-                  (0..<30).contains(now.timeIntervalSince(progressReceivedAt)) else { return nil }
-            return sample
-        }
-        return RemoteCartDisplay(snapshot: snapshot, sample: current)
+        return RemoteCartDisplay(snapshot: snapshot, sample: currentProgress(at: now))
+    }
+
+    /// An active heartbeat confirms the connection, not the last speed or ETA.
+    func currentProgress(at now: Date) -> RemoteProgressSample? {
+        guard connection == .live, let lastActivity, (0...leaseLength).contains(now.timeIntervalSince(lastActivity)),
+              let sample = latestProgress, sample.operationID == snapshot?.operationID,
+              let progressReceivedAt, (0..<30).contains(now.timeIntervalSince(progressReceivedAt)) else { return nil }
+        return sample
     }
     /// When the installed state was last known current; set while a gap
     /// leaves it behind.
@@ -105,7 +109,9 @@ final class RemoteCoordinatorView: ObservableObject {
     /// after the view and installs itself here. `onGap` runs when an update
     /// shows the installed state is behind: the core closes the link so the
     /// transport reconnects and the attach snapshot repairs the state.
-    func useSender(_ sender: any RemoteCommandSender, onGap: (@MainActor () -> Void)? = nil) {
+    func useSender(_ sender: any RemoteCommandSender, now: (@Sendable () -> Date)? = nil,
+                   onGap: (@MainActor () -> Void)? = nil) {
+        self.senderClock = now
         self.sender = sender
         self.onGap = onGap
     }
@@ -419,6 +425,9 @@ final class RemoteCoordinatorView: ObservableObject {
     /// Registers the request before transmitting it, so a reply that beats
     /// the await is kept, then waits for the host's `.outcome`.
     private func transmit(_ body: RemoteCommandBody) async -> RemoteCommandOutcome {
+        // An expired lease can synchronously tear down the link. Check before
+        // registering a waiter, so a tap that never left is not "unconfirmed".
+        if let senderClock { refreshConnection(at: senderClock()) }
         guard connection == .live, let sender else { return notConnected() }
         let request = RequestID()
         if body.startsTransfer {

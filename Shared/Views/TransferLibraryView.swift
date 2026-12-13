@@ -775,7 +775,9 @@ struct ReauthorizeLocationsView: View {
             }
             .onAppear {
                 // Returning from the picker must not cancel a reconnect it just started.
-                if accessTask == nil || accessTask?.isCancelled == true { refresh() }
+                // A picker or retry error stays visible until an explicit check.
+                guard accessError == nil, !retrying, !showingPicker else { return }
+                if accessTask?.isCancelled == true || (accessTask == nil && checkedRevision == nil) { refresh() }
             }
             .onDisappear {
                 accessTask?.cancel()

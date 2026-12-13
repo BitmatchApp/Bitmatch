@@ -141,6 +141,16 @@ struct TransferOutcomePresentationTests {
         #expect(outcome.safetyState != .safeToErase)
     }
 
+    @Test func twoFoldersOnOneDiskAreNeverDescribedAsTwoBackups() {
+        let outcome = TransferOutcomePresentation.make(
+            state: done, rows: [row("C.mov", .verified, backup: backupA), row("C.mov", .verified, backup: backupB)],
+            destinations: [backupA, backupB], hasErrors: false, hasCriticalErrors: false, errorCount: 0,
+            warningCount: 0, duration: nil, sourceFileCount: 1, verificationMode: .standard,
+            canRetry: false, canExport: true, independentDestinationCount: 1)
+        #expect(outcome.heroSubtitle.contains("2 folders"))
+        #expect(!outcome.heroSubtitle.contains("both backups"))
+    }
+
     @Test func heroSubtitleIsExactForStandardVerify() {
         let outcome = make(state: done, mode: .standard, files: 486, destinations: 2, seconds: 95)
         #expect(outcome.heroSubtitle == "486 files read back from both backups and matched to the card. 1m 35s.")

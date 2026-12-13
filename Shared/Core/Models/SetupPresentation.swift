@@ -55,6 +55,7 @@ struct StartButtonPresentation: Equatable, Sendable {
     /// How many backups a ready Start will copy to, for the action bar's
     /// "Start · 2 backups" label. Zero when no plan is ready.
     var backupCount: Int = 0
+    var countsFolders = false
 
     static func make(
         plan: TransferPlanPresentation,
@@ -74,8 +75,10 @@ struct StartButtonPresentation: Equatable, Sendable {
         sourceFileCount: Int?,
         sourceBytes: Int64?,
         destinationCount: Int,
-        physicalSeparationNote: String? = nil
+        physicalSeparationNote: String? = nil,
+        sharesStorage: Bool = false
     ) -> Self {
+        let countsFolders = sharesStorage || (destinationCount > 1 && physicalSeparationNote != nil)
         let isProject = usesProjectWorkflow || hasPreparedCard
         let unit = projectUnit.lowercased()
         let cardCount = stagedCardCount + (hasComposerCard ? 1 : 0)
@@ -160,7 +163,8 @@ struct StartButtonPresentation: Equatable, Sendable {
                         destinationRouteIdentities: destinationRouteIdentities
                     ), separationNote),
                     accessibilityHint: "Starts each staged card in queue order and leaves every card unchanged",
-                    backupCount: destinationRoutes.first?.count ?? destinationCount
+                    backupCount: destinationRoutes.first?.count ?? destinationCount,
+                    countsFolders: (destinationRoutes.first?.count ?? destinationCount) > 1
                 )
             }
             return Self(
@@ -230,7 +234,7 @@ struct StartButtonPresentation: Equatable, Sendable {
                         destinationRouteIdentities: destinationRouteIdentities
                     ), separationNote)
                     : withSeparationNote(
-                        readyLine(fileCount: sourceFileCount, bytes: sourceBytes, destinationCount: destinationCount),
+                        readyLine(fileCount: sourceFileCount, bytes: sourceBytes, destinationCount: destinationCount, countsFolders: countsFolders),
                         separationNote
                     ))
                 : nil,
@@ -239,7 +243,8 @@ struct StartButtonPresentation: Equatable, Sendable {
                     ? "Starts each card in queue order and leaves every card unchanged"
                     : "Copies files to each backup and leaves the card unchanged")
                 : (blocker ?? "Not ready to start"),
-            backupCount: destinationCount
+            backupCount: destinationCount,
+            countsFolders: countsFolders
         )
     }
 
@@ -302,8 +307,8 @@ struct StartButtonPresentation: Equatable, Sendable {
         }
     }
 
-    private static func readyLine(fileCount: Int?, bytes: Int64?, destinationCount: Int) -> String {
-        let backups = destinationCount == 1 ? "1 backup" : "\(destinationCount) backups"
+    private static func readyLine(fileCount: Int?, bytes: Int64?, destinationCount: Int, countsFolders: Bool) -> String {
+        let backups = destinationCount == 1 ? "1 backup" : (countsFolders ? "\(destinationCount) folders" : "\(destinationCount) backups")
         guard let fileCount else {
             return "Copies to \(backups). Card files stay in place."
         }
@@ -359,6 +364,7 @@ struct SetupPresentation: Equatable {
         destinationCount: Int,
         hasProjectEvidence: Bool,
         physicalSeparationNote: String? = nil,
+        sharesStorage: Bool = false,
         informationalLines: [String] = [],
         projectName: String? = nil,
         projectDay: String? = nil
@@ -384,7 +390,8 @@ struct SetupPresentation: Equatable {
                 sourceFileCount: sourceFileCount,
                 sourceBytes: sourceBytes,
                 destinationCount: destinationCount,
-                physicalSeparationNote: physicalSeparationNote
+                physicalSeparationNote: physicalSeparationNote,
+                sharesStorage: sharesStorage
             ),
             workflow: isProject ? .project : .quick,
             modeDescription: (isProject ? TransferWorkflowPresentation.project : .quick)

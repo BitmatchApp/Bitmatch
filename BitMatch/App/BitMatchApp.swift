@@ -505,7 +505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } catch {
                 _ = exitGuard.settlementFinished(success: false)
                 finish(action: action, allowExit: false)
-                presentSettlementError(error.localizedDescription)
+                presentSettlementError(error)
             }
         }
     }
@@ -517,11 +517,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func presentSettlementError(_ message: String) {
+    private func presentSettlementError(_ error: any Error) {
         _ = focusExistingContentWindow()
         let alert = NSAlert()
-        alert.messageText = "Could Not Save the Interrupted Transfer"
-        alert.informativeText = message
+        alert.messageText = (error as? SharedAppCoordinator.CancellationSettlementError) == .preparationPending
+            ? "Waiting for the Drive" : "Could Not Save the Interrupted Transfer"
+        alert.informativeText = error.localizedDescription
         alert.addButton(withTitle: "OK")
         if let window = contentWindow ?? Self.contentWindowCandidate() {
             alert.beginSheetModal(for: window)

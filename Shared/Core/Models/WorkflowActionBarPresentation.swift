@@ -76,6 +76,7 @@ struct WorkflowActionBarPresentation: Equatable, Sendable {
         guard start.backupCount > 0,
               start.title == "Start verified copy" || start.title == "Start project transfer"
         else { return start.title }
+        if start.countsFolders && start.backupCount > 1 { return "Start · \(start.backupCount) folders" }
         return start.backupCount == 1 ? "Start · 1 backup" : "Start · \(start.backupCount) backups"
     }
 

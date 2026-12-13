@@ -81,6 +81,7 @@ extension SetupPresentation {
             destinationCount: independence.selectedDestinationCount,
             hasProjectEvidence: !(jobs.dashboardJob?.cardIngests.isEmpty ?? true),
             physicalSeparationNote: independence.physicalSeparationNote,
+            sharesStorage: independence.independentCopyCount < independence.selectedDestinationCount,
             informationalLines: [coordinator.alreadyBackedUpLine].compactMap { $0 },
             projectName: (jobs.dashboardJob ?? jobs.activeJob)?.jobName,
             projectDay: (jobs.dashboardJob ?? jobs.activeJob)?.eventDate

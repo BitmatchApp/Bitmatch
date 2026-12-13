@@ -282,6 +282,7 @@ import BitMatchEngine
         let claim = try #require(builder.snapshot(now: now).safetyClaim)
         #expect(claim.recordID == older?.id)
         #expect(claim.media == media)
+        #expect(!claim.isSafeToErase) // No saved per-file evidence.
 
         host.registerCard(card(media: MediaIncarnation(volumeIdentity: "vol-third-card", mountGeneration: 1)),
                           url: folder, registeredAt: mountedAt)
@@ -355,6 +356,14 @@ import BitMatchEngine
         surface.queueSessionRecordIDs = Set(journal.records.map(\.id))
         let original = builder.snapshot(now: now)
         try #require(original.safetyClaim?.isSafeToErase == true)
+        let claim = try #require(original.safetyClaim)
+        surface.withheldChecks.insert(claim.recordID)
+        let withheld = try #require(builder.snapshot(now: now).safetyClaim)
+        #expect(withheld.recordID == claim.recordID)
+        #expect(!withheld.isSafeToErase)
+        #expect(withheld.wording.contains("Keep the card"))
+        surface.withheldChecks.remove(claim.recordID)
+        #expect(builder.snapshot(now: now).safetyClaim == claim)
         let other = directory.appendingPathComponent("Other", isDirectory: true)
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
         // A different path on a different recorded volume must leave the

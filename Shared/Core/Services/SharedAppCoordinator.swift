@@ -177,10 +177,13 @@ enum SavedExpectedExclusionQueueIdentity {
 class SharedAppCoordinator: ObservableObject {
     enum CancellationSettlementError: LocalizedError, Equatable {
         case journalRecordMissing
+        case preparationPending
         case journalStillRunning(String)
 
         var errorDescription: String? {
             switch self {
+            case .preparationPending:
+                return "A drive is still responding to the cancelled transfer. BitMatch stayed open to protect your files. Wait for the drive, then try quitting again."
             case .journalRecordMissing:
                 return "The transfer stopped, but BitMatch could not confirm its saved history. Keep the app open and review Transfers."
             case .journalStillRunning(let detail):
@@ -822,6 +825,7 @@ class SharedAppCoordinator: ObservableObject {
             throw FileOperationError.unsafeOperation("Choose a card and backups first.")
         }
         try Task.checkCancellation()
+        endStartPreparation(start)
         startQueue()
         return id
     }
@@ -1950,7 +1954,10 @@ class SharedAppCoordinator: ObservableObject {
 
     func startQueue() {
         guard !inspectingBackup else { queueMessage = "Finish checking the backup first."; return }
-        guard pendingStart?.cancelled != true else { return }
+        guard pendingStart == nil else {
+            queueMessage = "Wait for transfer setup to finish before starting the queue."
+            return
+        }
         if let invocationID = queueInvocationID, cancelledQueueInvocationID == invocationID {
             queueMessage = "Wait for the queue to stop, then try again."
             return
@@ -3199,17 +3206,29 @@ class SharedAppCoordinator: ObservableObject {
                    finished.reportSettings.makeReport, finished.verificationMode != .quick {
                     let unavailable = await Task.detached(priority: .utility) {
                         var missing: [String] = []
+                        var oversized = false
                         for index in finished.destinations.indices {
+                            if PortableBackup.exceedsFileLimit(record: finished, index: index) {
+                                oversized = true
+                                continue
+                            }
                             do { try PortableBackup.publish(record: finished, index: index) }
                             catch {
                                 missing.append(String(index + 1))
                                 SharedLogger.warning("Portable inventory unavailable for backup \(index + 1): \(error.localizedDescription)", category: .transfer)
                             }
                         }
-                        return missing
+                        var notes: [String] = []
+                        if oversized {
+                            notes.append("Portable History receipts support up to \(PortableBackup.maximumFiles.formatted()) files per backup.")
+                        }
+                        if !missing.isEmpty {
+                            notes.append("Couldn’t confirm a portable History receipt for backup \(missing.joined(separator: ", ")).")
+                        }
+                        return notes
                     }.value
                     if !unavailable.isEmpty {
-                        receiptNotices[recordID] = "Couldn’t confirm a portable History receipt for backup \(unavailable.joined(separator: ", ")). Keep the local record."
+                        receiptNotices[recordID] = (unavailable + ["Keep the local record."]).joined(separator: " ")
                     }
                 }
                 pendingProjectFinalization = nil
@@ -3604,7 +3623,8 @@ class SharedAppCoordinator: ObservableObject {
     /// platform, and the run uses the job's folder recipe.
     @discardableResult
     func startProjectOperation(onJournalStart: ((UUID) -> Void)? = nil) async -> Bool {
-        guard let preparation = beginStartPreparation() else { return false }
+        guard !queueIsRunning, !isProcessingQueue, activeStartID == nil, !isOperationInProgress,
+              let preparation = beginStartPreparation() else { return false }
         defer { endStartPreparation(preparation) }
         let generation = selectionGeneration
         let expectedCard = photographerJobViewModel.activeCard?.id
@@ -3733,9 +3753,10 @@ class SharedAppCoordinator: ObservableObject {
         updateProjectLifecycle(for: .cancelled)
     }
 
-    private func waitForStartPreparation(_ preparation: StartPreparation?) async throws {
+    private func waitForStartPreparation(_ preparation: StartPreparation?, until deadline: ContinuousClock.Instant) async throws {
         guard let preparation else { return }
         while pendingStart === preparation {
+            guard ContinuousClock.now < deadline else { throw CancellationSettlementError.preparationPending }
             try await Task.sleep(for: .milliseconds(10))
         }
     }
@@ -3743,7 +3764,11 @@ class SharedAppCoordinator: ObservableObject {
     /// Requests cancellation, then waits until the running task has unwound,
     /// released its security scopes and durably moved its journal record out
     /// of `.running`. App termination and window closure must await this.
-    func cancelOperationAndWaitForSettlement(origin: TransferCancelOrigin = .user) async throws {
+    func cancelOperationAndWaitForSettlement(origin: TransferCancelOrigin = .user,
+                                             preparationTimeout: Duration = .seconds(15)) async throws {
+        // If a drive is stuck in synchronous setup, decline Quit. Do not
+        // release scopes early or put a deadline on a running journal write.
+        let deadline = ContinuousClock.now.advanced(by: preparationTimeout)
         let startID = activeStartID
         let recordID = activeJournalRecordID
         let invocationID = queueInvocationID
@@ -3759,14 +3784,15 @@ class SharedAppCoordinator: ObservableObject {
                 cancelPendingQueueWork()
                 SharedLogger.cancelEvent(origin, run: invocationID)
                 while queueInvocationID == invocationID {
+                    guard ContinuousClock.now < deadline else { throw CancellationSettlementError.preparationPending }
                     try await Task.sleep(for: .milliseconds(10))
                 }
             }
-            try await waitForStartPreparation(preparation)
+            try await waitForStartPreparation(preparation, until: deadline)
             return
         }
         cancelOperation(origin: origin)
-        try await waitForStartPreparation(preparation)
+        try await waitForStartPreparation(preparation, until: deadline)
 
         if let startID {
             while activeStartID == startID || isOperationInProgress {

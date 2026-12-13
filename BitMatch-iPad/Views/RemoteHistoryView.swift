@@ -9,6 +9,7 @@ struct RemoteHistoryView: View {
     @State private var historySnapshot: RemoteSnapshot?
     @State private var hasMore = true
     @State private var loading = false
+    @State private var needsReload = false
     @State private var showQueueChange = false
     @State private var status = ""
     @State private var document: TransferHistoryDocument?
@@ -64,19 +65,33 @@ struct RemoteHistoryView: View {
     }
 
     private func reload() async {
-        guard !loading else { return }
+        guard !loading else { needsReload = true; return }
+        needsReload = false
         rows = []
         historySnapshot = nil
         hasMore = true
         await page()
     }
 
+    // Coalesce refreshes that arrive during a page, export or retry. Never
+    // append a response to a newer History or resend an action automatically.
+    private func finishRequest() {
+        loading = false
+        if needsReload {
+            needsReload = false
+            Task { await reload() }
+        }
+    }
+
     private func page() async {
         guard !loading else { return }
         loading = true
-        defer { loading = false }
-        guard let snapshot = historySnapshot ?? remote.snapshot,
-              let data = read(await remote.history(after: rows.last?.recordID.uuidString, from: snapshot)) else { return }
+        defer { finishRequest() }
+        guard let snapshot = historySnapshot ?? remote.snapshot else { return }
+        let outcome = await remote.history(after: rows.last?.recordID.uuidString, from: snapshot)
+        guard !Task.isCancelled, !needsReload, remote.connection == .live,
+              remote.snapshot?.session == snapshot.session, remote.snapshot?.host == snapshot.host,
+              let data = read(outcome) else { return }
         do {
             let next = try JSONDecoder().decode([RemoteQueueRow].self, from: data)
             historySnapshot = snapshot
@@ -89,15 +104,15 @@ struct RemoteHistoryView: View {
         guard !loading else { return }
         loading = true
         let outcome = await remote.retryTransferPrepared(row.recordID, from: snapshot)
-        loading = false
-        if case .done = outcome { await reload() }
+        defer { finishRequest() }
+        if case .done = outcome { needsReload = true }
         else { _ = read(outcome) }
     }
 
     private func export(_ row: RemoteQueueRow, format: String, from snapshot: RemoteSnapshot) async {
         guard !loading else { return }
         loading = true
-        defer { loading = false }
+        defer { finishRequest() }
         guard let data = read(await remote.export(row.recordID, format: format, from: snapshot)),
               remote.connection == .live else { return }
         document = TransferHistoryDocument(data: data)

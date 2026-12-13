@@ -21,6 +21,35 @@ import UserNotifications
 import BackgroundTasks
 #endif
 
+/// Several windows and a local copy can request the same global setting.
+/// Only the last owner restores the value observed by the first owner.
+@MainActor
+final class DisplayWakeRequests {
+    static let shared = DisplayWakeRequests(
+        read: { UIApplication.shared.isIdleTimerDisabled },
+        write: { UIApplication.shared.isIdleTimerDisabled = $0 }
+    )
+    private let read: () -> Bool
+    private let write: (Bool) -> Void
+    private var original = false
+    private var owners = Set<UUID>()
+
+    init(read: @escaping () -> Bool, write: @escaping (Bool) -> Void) {
+        self.read = read
+        self.write = write
+    }
+
+    func set(_ awake: Bool, for owner: UUID) {
+        if awake {
+            guard owners.insert(owner).inserted, owners.count == 1 else { return }
+            original = read()
+            write(true)
+        } else if owners.remove(owner) != nil && owners.isEmpty {
+            write(original)
+        }
+    }
+}
+
 /// Service that manages iOS background execution, screen dimming, and Live Activities
 @MainActor
 final class IOSBackgroundTaskService: ObservableObject {
@@ -36,7 +65,7 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     // MARK: - Private State
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
-    private var previousIdleTimerSetting: Bool?
+    private let displayOwner = UUID()
     private var previousBrightness: CGFloat?
     private var warnedLowBackgroundTime = false
     private var backgroundTimer: Timer?
@@ -97,8 +126,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     /// Call when starting a long-running operation
     func beginOperation(estimatedFiles: Int) {
         if isKeepAwakeEnabled() {
-            if previousIdleTimerSetting == nil { previousIdleTimerSetting = UIApplication.shared.isIdleTimerDisabled }
-            setIdleTimerDisabled(true)
+            DisplayWakeRequests.shared.set(true, for: displayOwner)
             maybeDimScreen(true)
         }
         beginBackgroundTask()
@@ -118,10 +146,7 @@ final class IOSBackgroundTaskService: ObservableObject {
         lastOperationEnd = end
         endBackgroundTask()
         maybeDimScreen(false)
-        if let previousIdleTimerSetting {
-            setIdleTimerDisabled(previousIdleTimerSetting)
-            self.previousIdleTimerSetting = nil
-        }
+        DisplayWakeRequests.shared.set(false, for: displayOwner)
 
         #if canImport(ActivityKit)
         if #available(iOS 16.1, *) {
@@ -411,10 +436,6 @@ final class IOSBackgroundTaskService: ObservableObject {
     }
 
     // MARK: - Screen Management
-
-    private func setIdleTimerDisabled(_ disabled: Bool) {
-        UIApplication.shared.isIdleTimerDisabled = disabled
-    }
 
     private func maybeDimScreen(_ enable: Bool) {
         if enable {

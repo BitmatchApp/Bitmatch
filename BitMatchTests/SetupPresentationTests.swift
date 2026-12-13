@@ -155,7 +155,7 @@ struct SetupPresentationTests {
 
         #expect(presentation.canStart)
         #expect(presentation.blocker == nil)
-        #expect(presentation.readyLine?.contains("to 2 backups") == true)
+        #expect(presentation.readyLine?.contains("to 2 folders") == true)
         #expect(presentation.readyLine?.hasSuffix(note) == true)
 
         let preparedProject = StartButtonPresentation.make(
@@ -283,7 +283,8 @@ struct SetupPresentationTests {
 
         let presentation = SetupPresentation.make(coordinator: fixture.coordinator)
         #expect(presentation.start.canStart)
-        #expect(presentation.start.readyLine?.contains("to 2 backups") == true)
+        #expect(presentation.start.readyLine?.contains("to 2 folders") == true)
+        #expect(WorkflowActionBarPresentation.make(start: presentation.start).buttonTitle == "Start · 2 folders")
         #expect(presentation.start.readyLine?.contains(BackupIndependenceAssessment.unconfirmedStorageNote) == false)
     }
 
