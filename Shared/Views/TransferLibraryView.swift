@@ -16,6 +16,7 @@ struct TransferLibraryView: View {
     @State private var showDiagnostics = false
     @State private var diagnosticsDocument: TransferDiagnosticsDocument?
     @State private var reauthorizeRecord: LocalTransferRecord?
+    @State private var retriedFromReconnect = false
     @State private var reportsToMarkHandled: LocalTransferRecord?
     @State private var exportType = UTType.json
     @State private var expandedIDs: Set<UUID> = []
@@ -110,8 +111,13 @@ struct TransferLibraryView: View {
             } message: { record in
                 Text("These files may still read safe:\n" + (record.pendingWithdrawalPaths ?? []).joined(separator: "\n"))
             }
-            .sheet(item: $reauthorizeRecord) { record in
-                ReauthorizeLocationsView(coordinator: coordinator, journal: journal, recordID: record.id)
+            .sheet(item: $reauthorizeRecord, onDismiss: {
+                guard retriedFromReconnect else { return }
+                retriedFromReconnect = false
+                onBack?()
+            }) { record in
+                ReauthorizeLocationsView(coordinator: coordinator, journal: journal, recordID: record.id,
+                                         onRetryAdmitted: { retriedFromReconnect = true })
             }
             .fileExporter(isPresented: $showExport, document: exportDocument, contentType: exportType,
                           defaultFilename: "BitMatch-transfer") { result in
@@ -492,8 +498,11 @@ struct ReauthorizeLocationsView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @ObservedObject var journal: LocalTransferJournal
     let recordID: UUID
+    let onRetryAdmitted: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var stale: [Int]?
+    @State private var checkedRevision: UInt64?
+    @State private var retrying = false
     @State private var pickingIndex: Int?
     @State private var showingPicker = false
     @State private var accessTask: Task<Void, Never>?
@@ -504,7 +513,17 @@ struct ReauthorizeLocationsView: View {
     @Environment(\.dynamicTypeSize) private var textSize
     #endif
 
-    private var isBusy: Bool { accessTask != nil }
+    private var isBusy: Bool { accessTask != nil || retrying }
+
+    private var reconnectAction: TransferLibraryPresentation.ReconnectAction {
+        guard let record else { return .none }
+        return TransferLibraryPresentation.reconnectAction(
+            record, stale: stale, checkedRevision: checkedRevision, history: journal.records)
+    }
+
+    private var canRetry: Bool {
+        !isBusy && !showingPicker && accessError == nil && reconnectAction == .retry
+    }
 
     private var locationLayout: AnyLayout {
         #if os(iOS)
@@ -519,12 +538,12 @@ struct ReauthorizeLocationsView: View {
         journal.records.first { $0.id == recordID }
     }
 
-    private var locations: [(index: Int, title: String, path: String, identityCanBeConfirmed: Bool)] {
+    private var locations: [(index: Int, title: String, url: URL, identityCanBeConfirmed: Bool)] {
         guard let record else { return [] }
         let resources = [record.source] + record.destinations
         let urls = resources.map(\.url)
         return urls.indices.map { i in
-            (index: i, title: i == 0 ? "Source" : "Destination \(i)", path: urls[i].path,
+            (index: i, title: i == 0 ? "Source" : "Backup \(i)", url: urls[i],
              identityCanBeConfirmed: TransferLibraryPresentation.canConfirmIdentity(resources[i]))
         }
     }
@@ -534,9 +553,15 @@ struct ReauthorizeLocationsView: View {
             Form {
                 if let record {
                     Section {
-                        if let accessError {
+                        if retrying {
+                            ProgressView("Preparing retry…")
+                        } else if let accessError {
                             Label(accessError, systemImage: "exclamationmark.triangle")
                                 .fixedSize(horizontal: false, vertical: true)
+                        } else if reconnectAction == .checkAgain {
+                            Text("This transfer changed. Check the folders again.")
+                        } else if reconnectAction == .alreadyQueued {
+                            Text("A retry is already in the queue.")
                         } else if let guidance = TransferLibraryPresentation.reconnectGuidance(for: record, stale: stale) {
                             Text(guidance)
                                 .font(.callout)
@@ -544,24 +569,60 @@ struct ReauthorizeLocationsView: View {
                         } else {
                             ProgressView("Checking folder access…")
                         }
-                        Button("Check again") { refresh() }
-                            .disabled(isBusy)
+                        if canRetry {
+                            Button(action: retry) {
+                                // A Form lays out a Label's icon in a separate gutter.
+                                // Keep the title centered inside the button itself.
+                                Text("Retry transfer")
+                                    #if os(iOS)
+                                    .fontWeight(.semibold)
+                                    .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    #endif
+                            }
+                            .buttonStyle(.borderedProminent)
+                            #if os(iOS)
+                            .tint(CardSafetyTint.blue.lightComponents.color)
+                            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                            #endif
+                        }
+                        Button { refresh() } label: {
+                            Text("Check again")
+                                #if os(iOS)
+                                .frame(maxWidth: .infinity, alignment: canRetry ? .center : .leading)
+                                #endif
+                        }
+                        .disabled(isBusy)
+                        #if os(iOS)
+                        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                        #endif
                     }
                     Section("Locations") {
                         ForEach(locations, id: \.index) { location in
                             locationLayout {
-                                VStack(alignment: .leading) {
-                                    Text(location.title).font(.headline)
-                                    Text(URL(fileURLWithPath: location.path).lastPathComponent)
-                                    Text(location.path)
-                                        .font(.caption)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label(location.title, systemImage: location.index == 0 ? "sdcard" : "externaldrive")
+                                        .font(.subheadline.weight(.medium))
                                         .foregroundStyle(.secondary)
-                                        .textSelection(.enabled)
+                                        .accessibilityAddTraits(.isHeader)
+                                    Text(TransferOutcomePresentation.destinationLabel(location.url))
+                                        .font(.headline)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    #if os(iOS)
+                                    DisclosureGroup("Full path") {
+                                        pathText(location.url)
+                                    }
+                                    .font(.subheadline)
+                                    .accessibilityHint("Show the saved path for \(location.title)")
+                                    #else
+                                    pathText(location.url)
+                                    #endif
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 if stale == nil && isBusy {
                                     ProgressView().controlSize(.small)
-                                } else if stale == nil {
+                                } else if stale == nil || reconnectAction == .checkAgain {
                                     Label("Status unavailable", systemImage: "exclamationmark.triangle")
                                         .font(.callout)
                                         .foregroundStyle(ResultStatusTone.warning.color)
@@ -572,11 +633,12 @@ struct ReauthorizeLocationsView: View {
                                         .foregroundStyle(ResultStatusTone.warning.color)
                                         .labelStyle(.titleAndIcon)
                                 } else if stale?.contains(location.index) == true {
-                                    Button("Choose") {
+                                    Button("Choose original folder…") {
                                         pickingIndex = location.index
                                         showingPicker = true
                                     }
                                     .disabled(isBusy)
+                                    .buttonStyle(.bordered)
                                     .accessibilityLabel("Choose folder for \(location.title)")
                                     .modifier(TouchTarget())
                                 } else {
@@ -598,10 +660,13 @@ struct ReauthorizeLocationsView: View {
             .navigationTitle("Reconnect folders")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #else
+            .formStyle(.grouped)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(retrying) }
             }
+            .interactiveDismissDisabled(retrying)
             .fileImporter(isPresented: $showingPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
                 guard let index = pickingIndex else { return }
                 pickingIndex = nil
@@ -627,11 +692,39 @@ struct ReauthorizeLocationsView: View {
         #endif
     }
 
+    private func pathText(_ url: URL) -> some View {
+        Text(url.path)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
+    private func retry() {
+        guard canRetry else { return }
+        retrying = true
+        accessTask = Task { @MainActor in
+            defer { retrying = false; accessTask = nil }
+            let admitted = await coordinator.retryTransferPrepared(recordID)
+            guard !Task.isCancelled else { return }
+            guard admitted != nil else {
+                stale = nil
+                checkedRevision = nil
+                accessError = coordinator.queueMessage ?? "Couldn’t retry this transfer. Check the folders again."
+                return
+            }
+            onRetryAdmitted()
+            dismiss()
+        }
+    }
+
     private func refresh(reconnecting pick: (index: Int, url: URL)? = nil) {
+        guard !retrying else { return }
         accessTask?.cancel()
         let request = UUID()
         requestGeneration = request
         stale = nil
+        checkedRevision = nil
         accessError = nil
         let scoped = pick?.url.startAccessingSecurityScopedResource() == true
         accessTask = Task { @MainActor in
@@ -655,8 +748,14 @@ struct ReauthorizeLocationsView: View {
             }
             guard !Task.isCancelled, requestGeneration == request else { return }
             do {
+                let revision = record?.revision ?? 0
                 let result = try await coordinator.reauthorizationStatusPrepared(id: recordID)
                 guard !Task.isCancelled, requestGeneration == request else { return }
+                guard revision == (record?.revision ?? 0) else {
+                    accessError = "This transfer changed. Check the folders again."
+                    return
+                }
+                checkedRevision = revision
                 stale = result
             } catch {
                 guard !Task.isCancelled, requestGeneration == request else { return }
@@ -702,10 +801,16 @@ struct TransferRecoveryDetails: View {
                     }
                 }
                 ForEach(summaries) { summary in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(summary.title).font(.caption.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(summary.title).font(.subheadline.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
                         if let note = summary.reviewNote {
                             Label(note, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                        }
+                        if let advice = summary.recoveryAdvice {
+                            Label(advice, systemImage: "exclamationmark.triangle")
+                                .font(.callout)
+                                .labelStyle(.titleAndIcon)
                         }
                         Text("Verified: \(summary.reused) reused · \(summary.copied) copied")
                         if summary.unverified > 0 {

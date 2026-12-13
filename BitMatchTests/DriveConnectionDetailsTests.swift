@@ -95,4 +95,38 @@ final class DriveConnectionDetailsTests: XCTestCase {
         XCTAssertTrue(model.rows.isEmpty)
         XCTAssertEqual(provider.calls, [destination])
     }
+
+    func testChangedMountAtSamePathDoesNotInheritPriorConnection() async throws {
+        let provider = Provider()
+        let model = DriveConnectionDetailsModel(provider: provider)
+        let url = FileManager.default.temporaryDirectory
+        let actual = try XCTUnwrap(url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString)
+        await model.refresh(destinations: [url], expectedVolumes: [url: actual])
+        XCTAssertEqual(model.rows.count, 1)
+        await model.refresh(destinations: [url], expectedVolumes: [url: UUID().uuidString])
+        XCTAssertTrue(model.rows.isEmpty)
+        XCTAssertEqual(provider.calls, [url])
+    }
+}
+
+@MainActor
+final class DriveConnectionSelectionTests: XCTestCase {
+    func testSelectionUsesMountAndVolumeIdentityNotMatchingNames() {
+        func volume(_ name: String, id: String?) -> ConnectedDrivesPresentation.Volume {
+            .init(name: "Untitled", url: URL(fileURLWithPath: "/Volumes/" + name, isDirectory: true),
+                  totalBytes: nil, freeBytes: nil, isRemovable: true, isInternal: false, volumeID: id)
+        }
+        let card = volume("Untitled", id: UUID().uuidString)
+        let backup = volume("Untitled 1", id: UUID().uuidString)
+        let unknown = volume("Other", id: nil)
+        let urls = [backup.url.appendingPathComponent("Shoot"), backup.url, unknown.url]
+        let selected = DriveConnectionDetailsSection.Selection.make(volumes: [card, backup, unknown],
+            source: card.url.appendingPathComponent("DCIM"), backups: urls)
+        XCTAssertTrue(selected.map(\.role) == ["Source", "Backup 1"])
+        XCTAssertTrue(selected.map(\.mount) == [card.url, backup.url])
+        XCTAssertTrue(DriveConnectionDetailsSection.Selection.make(volumes: [card], source: nil, backups: urls).isEmpty)
+        let replacement = volume("Untitled 1", id: UUID().uuidString)
+        XCTAssertTrue(selected != DriveConnectionDetailsSection.Selection.make(volumes: [card, replacement],
+            source: card.url, backups: urls))
+    }
 }

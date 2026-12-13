@@ -117,8 +117,9 @@ public struct ResultRow: Identifiable, Sendable {
     public let clipIntegrity: ClipIntegrityFinding?
     public let wasReused: Bool
     /// Failed-readback marking outcome for this row, when marking applied:
-    /// `marked`, `nameOccupied`, `fileChanged`, `fileMissing`, `nameTooLong`
-    /// or `swapped`. Nil when no marking was attempted.
+    /// `marked`, `markedButNotSynced`, `exclusiveRenameUnavailable`,
+    /// `nameOccupied`, `fileChanged`, `fileMissing`, `nameTooLong`, `swapped`,
+    /// or `swappedNotRestored`. Nil when no marking was attempted.
     public let failedOutputMarking: String?
     /// One-time re-copy outcome after a failed readback (`recovered` or
     /// `stillFailed`); nil when no re-copy ran.
@@ -169,6 +170,8 @@ public struct ResultRow: Identifiable, Sendable {
     public var markingNote: String? {
         switch failedOutputMarking {
         case "marked": "failed file renamed with .bitmatch-failed suffix"
+        case "exclusiveRenameUnavailable": "this drive cannot safely rename the failed copy. Check the original filename and keep the card"
+        case "markedButNotSynced": "failed copy renamed with .bitmatch-failed, but the drive could not confirm the change. Keep the card"
         case "nameOccupied": "failed file could not be renamed (marked name already in use), still at original name"
         case "fileChanged": "failed file could not be renamed (file changed after checking), still at original name"
         case "fileMissing": "failed file could not be renamed (file no longer there)"

@@ -18,6 +18,63 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+class PhysicalDrivePlanTests(unittest.TestCase):
+    def test_capacity_includes_the_retained_card_outputs_on_each_backup(self):
+        gib = 1024**3
+        standard = runner.space_required(compact=False, large=False, image_host=None)
+        for role in ('ssdA', 'ssdB'):
+            self.assertGreater(standard[role], 8 * 2 * gib)
+        large = runner.space_required(compact=False, large=True, image_host='ssdA')
+        self.assertGreaterEqual(large['ssdA'], standard['ssdA'] + 119_600_000_000 + 160 * gib)
+        self.assertEqual(large['ssdB'], standard['ssdB'])
+
+    def test_rechecks_space_after_build_before_making_any_root(self):
+        run = self.mock_run(compact=False)
+        with patch.object(runner.shutil, 'disk_usage', return_value=MagicMock(free=7 * 1024**3)), \
+             self.assertRaisesRegex(runner.UnsafeFixture, 'ssdA'):
+            run.execute()
+        run.make_root.assert_not_called()
+
+    def mock_run(self, compact):
+        run = runner.Run.__new__(runner.Run)
+        run.project = Path(__file__).resolve().parent.parent
+        run.workspace, run.build = Path('/mock'), Path('/mock/build')
+        run.volumes = {role: {'path': Path('/Volumes') / role, 'parent': role, 'uuid': role}
+                       for role in ('sd', 'ssdA', 'ssdB')}
+        run.large, run.compact, run.image_host = False, compact, None
+        run.swift, run.passed = ['swift'], []
+        run.make_root, run.command, run.prepare_image = MagicMock(), MagicMock(), MagicMock()
+        run.write_config = MagicMock(return_value=run.workspace / 'config.json')
+        return run
+
+    def test_compact_cases_use_distinct_logs_and_cannot_enable_large_case(self):
+        run = self.mock_run(compact=True)
+        with patch.object(runner.shutil, 'disk_usage', return_value=MagicMock(free=3 * 1024**3)), \
+             patch.object(runner, 'physical_volume', side_effect=run.volumes.values()), \
+             patch.dict(os.environ, {'BITMATCH_HARDWARE_LARGE': '1'}), \
+             patch.object(runner, 'require_execution') as check:
+            run.execute()
+        expected = ['testCompactCardAcrossModesAndReuse', 'testSmallStandardRetryPreservesEmptyFilesAndPriorHistories',
+                    'testNestedMismatchOnMountedBackups']
+        self.assertEqual(run.passed, expected)
+        calls = run.command.call_args_list[1:]
+        self.assertEqual([c.args[1].name for c in calls], ['card.log', 'retry.log', 'mismatch.log'])
+        for call, method in zip(calls, expected):
+            self.assertNotIn('BITMATCH_HARDWARE_LARGE', call.args[2])
+            self.assertEqual(call.args[0][-1], 'PhysicalDriveTransferTests/' + method)
+            check.assert_any_call(call.args[1], method)
+        run.prepare_image.assert_not_called()
+
+    def test_compact_and_large_are_mutually_exclusive_before_disk_lookup(self):
+        with patch.object(sys, 'argv', ['runner', '--source-volume', 'sd', '--backup-volume', 'one',
+                                        '--backup-volume', 'two', '--large', '--compact']), \
+             patch.object(runner, 'physical_volume') as probe, contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaises(SystemExit) as error:
+            runner.main()
+        self.assertEqual(error.exception.code, 2)
+        probe.assert_not_called()
+
+
 class PhysicalDrivePreflightTests(unittest.TestCase):
     def setUp(self):
         self.volume = {'MountPoint': '/Volumes/Fixture', 'VolumeUUID': 'FIXTURE', 'Internal': False,

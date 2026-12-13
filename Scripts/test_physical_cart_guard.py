@@ -181,6 +181,16 @@ class PhysicalCartGuardTests(unittest.TestCase):
         with patch("subprocess.check_output", return_value=sample):
             self.assertEqual(cart["usb_interfaces"](), "en3")
 
+    def test_walkthrough_faults_are_isolated_and_use_the_simulated_receiver(self):
+        for case, values in (("walkthrough", ("1", "0", "0")), ("lost-reply", ("1", "1", "0")),
+                             ("changed-plan", ("1", "0", "1")), ("parashoot-timeout", ("timeout", "0", "0"))):
+            with self.subTest(case=case):
+                flags = ("PARASHOOT", "DROP_START_REPLY", "CHANGE_PLAN")
+                self.assertEqual(cart["walkthrough_environment"](case),
+                                 {"TEST_RUNNER_BITMATCH_REMOTE_UI_" + k: v for k, v in zip(flags, values)})
+        with self.assertRaises(ValueError):
+            cart["walkthrough_environment"]("routes")
+
 
 if __name__ == "__main__":
     unittest.main()

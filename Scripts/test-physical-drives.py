@@ -181,9 +181,29 @@ def remove_tree_at(parent_fd, name, identity, device):
     os.rmdir(name, dir_fd=parent_fd)
 
 
+def space_required(*, compact, large, image_host):
+    # Eight fresh two-GiB outputs stay on EACH backup until the runner
+    # cleans up. The ninth trial reuses an existing pair of outputs.
+    gib = 1024**3
+    required = {'sd': 4 * gib, 'ssdA': 20 * gib, 'ssdB': 20 * gib}
+    if compact:
+        required = {role: 2 * gib for role in required}
+    if large:
+        required['ssdA'] += 119_600_000_000 + 4 * gib
+        required[image_host or 'ssdB'] += 160 * gib if image_host else 119_600_000_000
+    return required
+
+
+def require_space(volumes, **options):
+    for role, minimum in space_required(**options).items():
+        if shutil.disk_usage(volumes[role]['path']).free < minimum:
+            raise UnsafeFixture('Insufficient free space for ' + role + '; no fixture folders created.')
+
+
 class Run:
-    def __init__(self, volumes, large, image_host):
+    def __init__(self, volumes, large, image_host, *, compact=False):
         self.volumes, self.large, self.image_host = volumes, large, image_host
+        self.compact = compact
         self.nonce = str(uuid.uuid4())
         self.workspace = Path(tempfile.mkdtemp(prefix='bitmatch-physical-', dir='/private/tmp'))
         self.root_name = 'BitMatch-validation-' + dt.datetime.now().strftime('%Y%m%d-') + self.nonce
@@ -316,23 +336,28 @@ class Run:
             raise UnsafeFixture('This checkout does not contain PhysicalDriveTransferTests.swift.')
         self.command(self.swift + ['build', '--build-tests', '--jobs', '4', '--package-path',
                      str(self.project / 'Packages/BitMatchEngine'), '--scratch-path', str(self.build)], self.workspace / 'build.log')
+        require_space(self.volumes, compact=self.compact, large=self.large, image_host=self.image_host)
         for key, volume in self.volumes.items():
             refreshed = physical_volume(str(volume['path']))
             if refreshed['uuid'] != volume['uuid'] or refreshed['parent'] != volume['parent']:
                 raise UnsafeFixture('A selected physical volume changed before provisioning.')
             self.make_root(key, volume['path'], volume['uuid'])
-        methods = ['testCardToTwoPhysicalBackupsAcrossModesAndReuse']
+        methods = [('card', 'testCardToTwoPhysicalBackupsAcrossModesAndReuse')]
+        if self.compact:
+            methods = [('card', 'testCompactCardAcrossModesAndReuse'),
+                       ('retry', 'testSmallStandardRetryPreservesEmptyFilesAndPriorHistories'),
+                       ('mismatch', 'testNestedMismatchOnMountedBackups')]
         if self.large:
-            methods.append('testEightLargeFilesThroughPhysicalCopyVerificationAndMHL')
-        for index, method in enumerate(methods):
-            if index == 1 and self.image_host:
+            methods.append(('large', 'testEightLargeFilesThroughPhysicalCopyVerificationAndMHL'))
+        for case, method in methods:
+            if case == 'large' and self.image_host:
                 self.prepare_image()
             env = dict(os.environ, BITMATCH_HARDWARE_CONFIG=str(self.write_config()))
-            if index == 1:
+            if case == 'large':
                 env['BITMATCH_HARDWARE_LARGE'] = '1'
             else:
                 env.pop('BITMATCH_HARDWARE_LARGE', None)
-            log = self.workspace / ('large.log' if index else 'card.log')
+            log = self.workspace / (case + '.log')
             self.command(self.swift + ['test', '--skip-build', '--disable-swift-testing', '--no-parallel', '--jobs', '4',
                          '--package-path', str(self.project / 'Packages/BitMatchEngine'), '--scratch-path', str(self.build),
                          '--filter', 'PhysicalDriveTransferTests/' + method], log, env)
@@ -401,7 +426,10 @@ def main():
     parser.add_argument('--source-volume', required=True, metavar='/Volumes/CARD')
     parser.add_argument('--backup-volume', required=True, action='append', metavar='/Volumes/SSD',
                         help='Repeat twice. First seeds the large source; second is the default large destination. Three distinct physical disks are required; an internal removable SD reader is allowed.')
-    parser.add_argument('--large', action='store_true', help='Also run the 119.6 GB / eight-file case.')
+    size = parser.add_mutually_exclusive_group()
+    size.add_argument('--compact', action='store_true',
+                      help='Use a 12 MiB card fixture plus retry and injected readback mismatch tests.')
+    size.add_argument('--large', action='store_true', help='Also run the 119.6 GB / eight-file case.')
     parser.add_argument('--fast-large-image-on', metavar='/Volumes/SSD',
                         help='With --large, put a 160 GiB sparse exFAT image on one authorized backup.')
     args = parser.parse_args()
@@ -425,17 +453,12 @@ def main():
             image_host = next((key for key in ('ssdA', 'ssdB') if volumes[key]['path'] == chosen), None)
             if image_host is None:
                 raise UnsafeFixture('The image host must be one of the two explicitly authorized backups.')
-        required = {'sd': 4 * 1024**3, 'ssdA': 6 * 1024**3, 'ssdB': 6 * 1024**3}
         if args.large:
-            required['ssdA'] = 119_600_000_000 + 8 * 1024**3
-            required[image_host or 'ssdB'] += (160 * 1024**3 if image_host else 119_600_000_000)
             for key in {'ssdA', image_host or 'ssdB'}:
                 if 'fat32' in str(volumes[key]['filesystem']).lower() or str(volumes[key]['filesystem']).lower() == 'msdos':
                     raise UnsafeFixture('The large case requires support for individual 45 GB files.')
-        for key, volume in volumes.items():
-            if shutil.disk_usage(volume['path']).free < required[key]:
-                raise UnsafeFixture('Insufficient free space for ' + key + '; no fixture folders created.')
-        run = Run(volumes, args.large, image_host)
+        require_space(volumes, compact=args.compact, large=args.large, image_host=image_host)
+        run = Run(volumes, args.large, image_host, compact=args.compact)
         def interrupt(signum, frame):
             raise KeyboardInterrupt('Interrupted by signal ' + str(signum))
         signal.signal(signal.SIGINT, interrupt)
@@ -463,7 +486,8 @@ def main():
                 run.warnings.append(str(error))
             if run.warnings:
                 status = 1
-            summary = {'exitStatus': status, 'largeRequested': args.large, 'imageSharesHostSSD': bool(image_host),
+            summary = {'exitStatus': status, 'largeRequested': args.large, 'compactRequested': args.compact,
+                       'imageSharesHostSSD': bool(image_host),
                        'fixturePolicy': 'retainFailedValidation' if preserve_fixtures else 'cleanupAfterPassingValidation',
                        'imageSharesLargeSourceSSD': image_host == 'ssdA',
                        'passedXCTests': run.passed, 'cleanupWarnings': run.warnings,

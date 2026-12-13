@@ -564,35 +564,54 @@ struct FanOutTests {
 
     /// Plant: the copy stream is corrupted once. First readback fails, the
     /// bad file is marked, exactly one re-copy runs clean and verifies.
-    @Test
-    func recopyRecoversAfterOneTimeCorruption() async throws {
+    @Test(arguments: ["clip.bin", "DCIM/100CAM/clip.bin"], [false, true])
+    func recopyRecoversAfterOneTimeCorruption(path: String, pipelined: Bool) async throws {
         try await FileOperationsTestLock.shared.run {
             let fixture = try FanOutFixture(name: "recopy-recover")
             defer { fixture.cleanup() }
             let original = Data(repeating: 0x33, count: 4096)
-            try fixture.write(original, to: "clip.bin")
+            try fixture.write(original, to: path)
             let probe = FanOutProbe()
             let hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, data in
                 guard probe.takeOnce() else { return data }
                 var corrupted = data
                 if !corrupted.isEmpty { corrupted[corrupted.startIndex] ^= 0xff }
                 return corrupted
-            })
+            }, forceDirectFinalPublication: { $0 == 1 })
             let settings = CameraLabelSettings()
-            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+            let operation = try await TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                pipelinedVerification: pipelined, fanOutHooks: hooks
+            ).performFileOperation(
                 sourceURL: fixture.source, destinationURLs: fixture.destinations,
                 verificationMode: .thorough, settings: settings,
                 progressCallback: { _ in }, onFileResult: nil
             )
-            let recovered = try #require(operation.results.first { $0.destinationURL.path.hasSuffix("clip.bin") })
-            #expect(recovered.success)
-            #expect(recovered.recopyOutcome == "recovered")
-            #expect(recovered.failedOutputMarking == "marked")
-            let root = SafetyValidator.resolvedDestinationRoot(
-                source: fixture.source, destination: fixture.destinations[1], settings: settings)
-            #expect(try Data(contentsOf: root.appendingPathComponent("clip.bin")) == original)
-            let marked = try Data(contentsOf: root.appendingPathComponent("clip.bin.bitmatch-failed"))
-            #expect(marked != original)
+            #expect(operation.results.count == fixture.destinations.count)
+            for destination in fixture.destinations {
+                let root = SafetyValidator.resolvedDestinationRoot(
+                    source: fixture.source, destination: destination, settings: settings)
+                let output = root.appendingPathComponent(path)
+                if destination == fixture.destinations[1] {
+                    let statuses = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                        .filter { TransferStatusMarker.hasExactName($0.lastPathComponent) }
+                    #expect(statuses.count == 1)
+                    let marker = try #require(statuses.first)
+                    #expect(TransferStatusMarker.validatedStatus(
+                        at: marker, relativePath: marker.lastPathComponent) == .filesVerified)
+                }
+                if path.contains("/") {
+                    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("clip.bin").path))
+                }
+                let recovered = try #require(operation.results.first { $0.destinationURL.path == output.path })
+                #expect(recovered.success)
+                #expect(recovered.recopyOutcome == "recovered")
+                #expect(recovered.failedOutputMarking == "marked")
+                #expect(try Data(contentsOf: output) == original)
+                let marked = try Data(contentsOf: root.appendingPathComponent(path + ".bitmatch-failed"))
+                #expect(marked != original)
+            }
+            #expect(try Data(contentsOf: fixture.source.appendingPathComponent(path)) == original)
             #expect(fixture.verdict(for: operation, settings: settings).success)
         }
     }
@@ -623,6 +642,8 @@ struct FanOutTests {
             let failed = try #require(operation.results.first { $0.recopyOutcome == "stillFailed" })
             #expect(!failed.success)
             #expect(failed.failureReason == ResultFailureReason.sourceUnstable.rawValue)
+            #expect(failed.destinationURL.lastPathComponent == "clip.bin.bitmatch-failed")
+            #expect(FileManager.default.fileExists(atPath: failed.destinationURL.path))
             #expect(failed.verificationResult == nil)
         }
     }

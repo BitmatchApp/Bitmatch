@@ -2,6 +2,38 @@ import XCTest
 @testable import BitMatchEngine
 
 final class DriveConnectionInfoTests: XCTestCase {
+    func testUSBPathRateRequiresEveryHopAndStopsAtTheRegistryRoot() {
+        func read(_ hops: [UInt64?]) -> DriveConnectionInfo? {
+            var releases = [Int]()
+            let result = DriveConnectionRegistryWalk.find(
+                startingAt: 0, isCancelled: { false }, isUSBDevice: { $0 < hops.count }, speed: { _ in nil },
+                link: { index in hops[index].map { (UInt64(index + 1), $0) } },
+                isRoot: { $0 == hops.count }, parent: { $0 + 1 }, release: { releases.append($0) })
+            XCTAssertEqual(releases, Array(0..<releases.count))
+            return result
+        }
+        let fast: UInt64 = 10_000_000_000
+        let limited = read([fast, 480_000_000])
+        XCTAssertEqual(limited?.bitsPerSecond, 480_000_000)
+        XCTAssertEqual(read([fast])?.bitsPerSecond, fast)
+        XCTAssertEqual(limited?.sharesUSBPath(with: .usbLink(rate: fast, devices: [2, 7])), true)
+        XCTAssertEqual(limited?.sharesUSBPath(with: .usbLink(rate: fast, devices: [3])), false)
+        XCTAssertNil(read([nil, fast]))
+        XCTAssertNil(read([fast, nil]))
+        XCTAssertNil(read([480_000_001]))
+        XCTAssertNil(read([]))
+    }
+
+    func testSDModeDoesNotClaimAMeasuredTransferRate() {
+        for mode in ["UHS: SDR104", "unknown"] {
+            let info = DriveConnectionRegistryWalk.find(startingAt: 0, isCancelled: { false },
+                isUSBDevice: { _ in false }, speed: { _ in nil }, sdMode: { _ in mode },
+                parent: { _ in nil }, release: { _ in })
+            XCTAssertEqual(info, mode == "unknown" ? nil : .sd(mode: "SDR104"))
+            XCTAssertNil(info?.bitsPerSecond)
+        }
+    }
+
     func testOnlyUSBHostHighSpeedProducesHint() {
         // IOUSBHost high-speed is 3. Legacy USBDeviceSpeed uses 2; it must
         // not accidentally label low/full-speed or unknown links USB 2.

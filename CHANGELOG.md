@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- On Mac, Setup shows reported USB speeds and SD bus modes for supported drives. Expand **Drive connections** to check for a slow link or shared USB bandwidth.
+- On Mac, iPhone and iPad, **Reconnect** now offers **Retry transfer** once the original folders are accessible. History and the queue explain common problems alongside the affected backup.
+- A one-time re-copy after a checksum mismatch now keeps the original folder path, including nested camera folders such as `DCIM/100CAM`. It uses the same transfer status file.
+- Marking a failed copy protects existing filenames, including symbolic links. If the drive cannot guarantee an exclusive rename, BitMatch leaves the failed copy in place and asks you to keep the card.
+
 ## [0.3.0] - 2026-12-12
 
 - **BitMatch → Set Up ParaShoot…** opens a dedicated Mac settings pane. Check the running app and its request channel before enabling the optional handoff. You still review and confirm in ParaShoot.

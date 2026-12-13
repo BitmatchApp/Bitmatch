@@ -22,7 +22,11 @@ struct MacSetupLocations: View {
         CoordinatorSetupLocations(
             coordinator: coordinator,
             context: context,
-            advanced: advanced,
+            advanced: AnyView(Group {
+                DriveConnectionDetailsSection(volumes: volumeMonitor.connectedVolumes,
+                                              source: coordinator.sourceURL, backups: coordinator.destinationURLs)
+                advanced
+            }),
             platform: platform,
             transferTransitionContext: transferTransitionContext
         )

@@ -386,6 +386,36 @@ final class WorkflowSnapshotTests: XCTestCase {
                 appearance: appearance
             )
         }
+        let largeTypeSheet = Color(uiColor: .systemBackground).sheet(isPresented: .constant(true)) {
+            SettingsSheetView(coordinator: fixture.coordinator).dynamicTypeSize(.accessibility2)
+        }
+        try await capture(largeTypeSheet, size: size, name: "\(device)-settings-large-type",
+                          expectedText: ["File handling", "Ignore AppleDouble"], appearance: .light)
+    }
+
+    func testCaptureReconnectRetry() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedInterruptedTransfer()
+        let record = try XCTUnwrap(fixture.journal.records.first { $0.state == .interrupted })
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let device = phone ? "iphone" : "ipad"
+        let reconnect = ReauthorizeLocationsView(coordinator: fixture.coordinator, journal: fixture.journal,
+                                                 recordID: record.id, onRetryAdmitted: {})
+        for appearance in [UIUserInterfaceStyle.light, .dark] {
+            let style = appearance == .light ? "light" : "dark"
+            try await capture(reconnect, size: phone ? CGSize(width: 390, height: 844) : CGSize(width: 560, height: 680),
+                              name: "\(device)-reconnect-\(style)",
+                              expectedText: ["Source"], centeredLabels: ["Retry transfer", "Check again"],
+                              appearance: appearance)
+        }
+        try await capture(reconnect.dynamicTypeSize(.accessibility2),
+                          size: phone ? CGSize(width: 390, height: 844) : CGSize(width: 560, height: 680),
+                          name: "\(device)-reconnect-large-type",
+                          centeredLabels: ["Retry transfer", "Check again"], appearance: .light)
+        XCTAssertEqual(fixture.journal.records.count, 1)
+        XCTAssertEqual(fixture.journal.records.first?.state, .interrupted)
     }
 
     func testCaptureAppleDoubleSettings() async throws {
@@ -839,8 +869,37 @@ final class WorkflowSnapshotTests: XCTestCase {
             expectedText: ["Portrait viewport"])
     }
 
+    /// Vision can pad just one side of a large title. Use it to find the
+    /// text row, then measure the visible strokes against the solid fill.
+    private func titleCenter(_ observation: VNRecognizedTextObservation, in image: CGImage) throws -> CGFloat {
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        let box = observation.boundingBox
+        // Skip the form margins and the rounded ends of the full-width button.
+        let band = CGRect(x: width / 8, y: (1 - box.midY - box.height / 3) * height,
+                          width: width * 0.75, height: box.height * height * 2 / 3).integral
+        let crop = try XCTUnwrap(image.cropping(to: band))
+        let context = try XCTUnwrap(CGContext(data: nil, width: crop.width, height: crop.height,
+            bitsPerComponent: 8, bytesPerRow: crop.width, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(crop, in: CGRect(origin: .zero, size: band.size))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        var left = crop.width
+        var right = -1
+        for y in 0..<crop.height {
+            let row = pixels.advanced(by: y * context.bytesPerRow)
+            for x in 0..<crop.width where abs(Int(row[x]) - Int(row[0])) > 50 {
+                left = min(left, x)
+                right = max(right, x)
+            }
+        }
+        XCTAssertLessThan(left, right, "No contrasting title found")
+        return (band.minX + CGFloat(left + right + 1) / 2) / width
+    }
+
     private func capture<V: View>(_ view: V, size: CGSize, name: String,
                                  expectedText: [String] = [], textOccurrences: [String: Int] = [:],
+                                 centeredLabels: [String] = [],
                                  expectedComposerText: [String] = [], composerBounds: ComposerCaptureBounds? = nil,
                                  scrollableComposer: Bool = false,
                                  actionBounds: WorkflowActionCaptureBounds? = nil,
@@ -972,12 +1031,21 @@ final class WorkflowSnapshotTests: XCTestCase {
                 XCTAssertFalse(primary.intersects(cancel), "Action targets collide in \(name)")
             }
         }
-        if !expectedText.isEmpty || !textOccurrences.isEmpty {
+        if !expectedText.isEmpty || !textOccurrences.isEmpty || !centeredLabels.isEmpty {
             let cgImage = try XCTUnwrap(image.cgImage)
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             try VNImageRequestHandler(cgImage: cgImage).perform([request])
             let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ").lowercased()
+            // Inspect the rendered title, since the button frame can be centered
+            // while Form reserves a leading gutter inside the button.
+            for title in centeredLabels {
+                let match = try XCTUnwrap(request.results?.first {
+                    $0.topCandidates(1).first?.string.lowercased() == title.lowercased()
+                }, "\(name) did not render \(title). Recognized: \(text)")
+                XCTAssertEqual(try titleCenter(match, in: cgImage) * size.width, size.width / 2, accuracy: 3,
+                               "\(title) is off center in \(name)")
+            }
             for expected in expectedText {
                 XCTAssertTrue(text.contains(expected.lowercased()), "\(name) did not render \(expected). Recognized: \(text)")
             }
@@ -1034,13 +1102,16 @@ final class WorkflowSnapshotTests: XCTestCase {
             destinationPath: fixture.backup.appendingPathComponent("a.mov").path, wasReused: true),
             ResultRow(path: "b.mov", status: ResultOutcome.failed.statusText, size: 1, checksum: nil,
             destination: fixture.secondBackup.lastPathComponent,
-            destinationPath: fixture.secondBackup.appendingPathComponent("b.mov").path)]
+            destinationPath: fixture.secondBackup.appendingPathComponent("b.mov").path,
+            failureReason: ResultFailureReason.outOfSpace.rawValue)]
         try await capture(TransferRecoveryDetails(record: retry, history: [retry, previous])
             .padding().frame(maxWidth: .infinity, alignment: .leading),
-            size: CGSize(width: 393, height: 480), name: "iphone-recovery-details")
+            size: CGSize(width: 393, height: 480), name: "iphone-recovery-details",
+            expectedText: ["ran out of space"])
         try await capture(TransferRecoveryDetails(record: retry, history: [retry, previous])
             .padding().frame(maxWidth: .infinity, alignment: .leading),
-            size: CGSize(width: 820, height: 600), name: "ipad-recovery-details")
+            size: CGSize(width: 820, height: 600), name: "ipad-recovery-details",
+            expectedText: ["ran out of space"])
 
         // Same-named backup folders with contradictory saved results.
         let folders = [fixture.backup, fixture.secondBackup].map { $0.appendingPathComponent("Shoot") }

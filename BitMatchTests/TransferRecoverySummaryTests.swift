@@ -4,6 +4,29 @@ import Testing
 import BitMatchEngine
 
 struct TransferRecoverySummaryTests {
+    @Test func recoveryAdviceIsBoundToUnambiguousFailedBackups() {
+        func summary(reason: ResultFailureReason?, marking: String? = nil, success: Bool = false) -> DestinationResultSummary {
+            let row = ResultRow(path: "DCIM/clip.mov",
+                status: (success ? ResultOutcome.verified : .failed).statusText, size: 1,
+                checksum: success ? "digest" : nil, destination: "Media",
+                failedOutputMarking: marking, failureReason: reason?.rawValue)
+            return DestinationResultSummary(id: "backup", title: "Media", rows: [row])
+        }
+        let advice = TransferRecoverySummary.advice
+        #expect(advice(summary(reason: .outOfSpace))?.contains("space") == true)
+        #expect(advice(summary(reason: .existingDestinationContentDiffers))?.contains("empty folder") == true)
+        #expect(advice(summary(reason: .destinationReadbackFailed))?.contains("connection") == true)
+        #expect(advice(summary(reason: .sourceReadFailed)) == nil)
+        #expect(advice(summary(reason: nil, marking: "exclusiveRenameUnavailable"))?.contains("original name") == true)
+        #expect(advice(summary(reason: nil, marking: "marked", success: true)) == nil)
+        var ambiguous = summary(reason: .outOfSpace)
+        ambiguous.hasKnownBackup = false
+        #expect(advice(ambiguous) == nil)
+        ambiguous.hasKnownBackup = true
+        ambiguous.conflictingPaths = ["DCIM/clip.mov"]
+        #expect(advice(ambiguous) == nil)
+    }
+
     /// Plant: remove the saved mode's Quick check from recovery classification;
     /// a legacy match row must not become a verified copied/reused file.
     @MainActor @Test(arguments: [VerificationMode.quick, .standard, .thorough, .paranoid],

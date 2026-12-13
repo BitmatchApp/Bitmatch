@@ -76,6 +76,21 @@ final class FailedReadbackMarkingTests: XCTestCase {
                        "previous-mark")
     }
 
+    func testDanglingSymlinkOccupiesMarkedName() throws {
+        let (root, pinned) = try fixture()
+        let file = root.appendingPathComponent("clip.mov")
+        let marked = root.appendingPathComponent("clip.mov.bitmatch-failed")
+        try write(file, "failed")
+        try FileManager.default.createSymbolicLink(atPath: marked.path, withDestinationPath: "previous.mov")
+        let identity = try XCTUnwrap(try pinned.currentRegularFileIdentity(at: "clip.mov"))
+
+        let outcome = try pinned.markFailedReadbackOutput(at: "clip.mov", expectedIdentity: identity)
+
+        XCTAssertEqual(outcome, .markedNameOccupied)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: marked.path), "previous.mov")
+        XCTAssertEqual(try Data(contentsOf: file), Data("failed".utf8))
+    }
+
     /// Rows persisted before marking existed have no marking field; they
     /// must still decode, with marking absent.
     func testResultRowWithoutMarkingFieldDecodes() throws {

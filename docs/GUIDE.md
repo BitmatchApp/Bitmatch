@@ -6,6 +6,8 @@ Choose the next source, backups, and settings, then use **Add to queue** while a
 
 On iPhone and iPad, keep BitMatch open while it works. iOS can interrupt a transfer; the saved attempt will be marked interrupted when you reopen the app. Project cards stay with their project and need review there before another ingest.
 
+If a drive disconnects, keep the card. Reconnect the original drives, open **History** and choose **Reconnect…** on the interrupted transfer. Choose the original folder wherever BitMatch asks. When all folders are connected, choose **Retry transfer** in that sheet. A retry checks the original set of backups and can reuse matching files. If one backup already holds the right file and the other is missing it, only the missing copy needs to be written. A conflicting file stays untouched.
+
 Notifications say when a card is safe to erase, when something needs you, and when the queue is done. Change them in Settings.
 
 **Selected files verified** covers only the files you chose. If you picked a folder such as DCIM, other folders on the card may still contain footage, audio or sidecars. Keep the card and select its root to verify the entire card. A Files provider may hide the location of the volume root, so confirm your selection before you copy.
@@ -62,7 +64,9 @@ For new copies, Standard verifies the backup against the bytes obtained during t
 
 An existing file is reused only after the selected verification checks establish that it matches. Conflicting files are never overwritten. A failed, cancelled or interrupted attempt keeps its partial results and stays unsafe. A retry is a new attempt, not permission to trust the old one.
 
-If a newly copied file fails its readback check, BitMatch renames it to `<name>.bitmatch-failed` on that backup, so bad output is unmistakable next to the good files. The bytes are kept for inspection; the rename only happens when identity checks prove the file is exactly the one this attempt wrote and checked. A file that was already there and reused is never renamed, and a read error (rather than a mismatch) leaves the file at its normal name — History shows the real path and the unsafe verdict either way. The History row also says which happened: renamed with the `.bitmatch-failed` suffix, or why it could not be renamed (for example the marked name was already in use, or the file changed after checking) and that it is still at its original name.
+If a new copy has the wrong checksum, BitMatch tries to move it to `<name>.bitmatch-failed` in the same folder. It keeps those bytes for inspection and tries the file once more at its original path. Only a verified second copy counts as recovered. BitMatch leaves reused files alone, and a read error stops verification without renaming the file.
+
+If the drive can’t protect an existing name during a rename, or another file already has that name, BitMatch leaves the failed copy in place. Some exFAT drives behave this way. **Keep the card.** Check the file path in History and retry into a fresh backup folder. A file at its normal name can still be incomplete or damaged.
 
 When a backup runs out of space, that backup pauses for the rest of the attempt while the others finish, and the queue row, Review and History say so: "BMMID ran out of space · 3 files failed", with "backup out of space" on each affected row. Free space or choose another backup, then retry; the retry is a new attempt with a fresh space check.
 
@@ -163,6 +167,10 @@ Found a problem? Follow the [diagnostics guide](DIAGNOSTICS.md), include the exa
 The [latest release notes](https://github.com/BitmatchApp/Bitmatch/releases/latest) have the current fixes, build checks, and download checksum.
 
 ## Cards and Drives
+
+On Mac, select a source and backups, then expand **Drive connections** in Setup. Supported connections show the SD bus mode or a USB link speed. A slower USB link or shared bandwidth appears in the collapsed heading. If a fast SSD shows 480 Mb/s, check the cable, hub and port. The connection alone can’t identify which component sets the limit.
+
+These are hardware limits. The time remaining comes from measured copy speed. A faster link cannot guarantee faster verification. A shared USB path also tells you nothing conclusive about whether the two locations are independent backups. Unsupported connections stay hidden.
 
 - **Sony VENICE SxS and AXS cards (Mac).** If macOS sees a connected card but cannot read it, BitMatch shows a setup notice with driver guidance when it recognizes the card. A copied folder of Sony files passing a test is not the same as testing the original card and reader; that hardware still needs its own check.
 - **exFAT backup drives.** Use the latest release: recent updates fixed copy publication and ASC MHL handoff on exFAT. macOS can also create hidden companion files on these drives. If an existing companion differs from the source, BitMatch refuses to overwrite it and explains the conflict. Keep the source and review the results.

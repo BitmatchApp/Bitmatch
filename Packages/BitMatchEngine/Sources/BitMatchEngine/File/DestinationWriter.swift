@@ -286,6 +286,10 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         case identityChanged
         /// The marked name already exists; the failed file was left in place.
         case markedNameOccupied
+        /// The drive cannot promise a no-replace move. Never emulate one with a preflight.
+        case exclusiveRenameUnavailable
+        /// The file moved, but the parent directory could not be flushed.
+        case markedButNotSynced(toRelativePath: String)
         /// The marked name would exceed the filesystem name limit.
         case markedNameTooLong
         /// A different file was moved (identity changed across the rename);
@@ -340,17 +344,22 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
 
         guard let current = identity(named: leaf) else { return .missing }
         guard current == expectedIdentity else { return .identityChanged }
-        guard identity(named: markedLeaf) == nil else { return .markedNameOccupied }
-
-        let (renameStatus, renameError) = leaf.withCString { leafPointer in
-            markedLeaf.withCString { markedPointer in
-                (renameat(parentFD, leafPointer, parentFD, markedPointer), errno)
+        // A lookup followed by renameat can replace a link, a special file,
+        // or another writer's new entry. Require exclusion in the move itself,
+        // including when restoring a file swapped during marking.
+        func moveExclusively(_ from: String, _ to: String) -> Int32 {
+            from.withCString { old in
+                to.withCString { new in
+                    renameatx_np(parentFD, old, parentFD, new, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+                }
             }
         }
-        if renameStatus < 0 {
-            if renameError == EEXIST || renameError == ENOTEMPTY { return .markedNameOccupied }
-            if renameError == ENOENT { return .missing }
-            throw Self.posixError("Unable to mark failed readback output")
+        switch moveExclusively(leaf, markedLeaf) {
+        case 0: break
+        case EEXIST, ENOTEMPTY, EISDIR: return .markedNameOccupied
+        case ENOENT: return .missing
+        case ENOTSUP, EINVAL, ENOSYS: return .exclusiveRenameUnavailable
+        case let code: throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
         // A rename updates ctime, so the moved file is matched on the fields
         // a rename cannot change: device, inode, size and mtime.
@@ -363,19 +372,11 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
                 && identity.modificationNanoseconds == expectedIdentity.modificationNanoseconds
         }
         guard sameFileAfterRename(identity(named: markedLeaf)) else {
-            var restored = false
-            if identity(named: leaf) == nil {
-                let (restoreStatus, _) = markedLeaf.withCString { markedPointer in
-                    leaf.withCString { leafPointer in
-                        (renameat(parentFD, markedPointer, parentFD, leafPointer), errno)
-                    }
-                }
-                restored = restoreStatus == 0
-            }
-            return .swappedDuringMark(restored: restored)
+            return .swappedDuringMark(restored: moveExclusively(markedLeaf, leaf) == 0)
         }
-        try Self.synchronizeDirectory(parentFD)
         let markedPath = (components.dropLast() + [markedLeaf]).joined(separator: "/")
+        do { try Self.synchronizeDirectory(parentFD) }
+        catch { return .markedButNotSynced(toRelativePath: markedPath) }
         return .marked(toRelativePath: markedPath)
     }
 
@@ -1191,11 +1192,40 @@ public final class DestinationWriter {
         )
     }
 
+    /// Retry just the marked file. Keep the original root, publication
+    /// marker and relative path. Never walk the tree or replace the marker
+    /// while other files in the same attempt may still be in flight.
+    static func recopyMarkedFile(
+        from source: URL, sourceRoot: URL, relativePath: String,
+        destination: FanOutDestination, verificationMode: VerificationMode,
+        checksumService: any ChecksumService, pauseCheck: @escaping @Sendable () async throws -> Void,
+        hooks: FanOutHooks?, onIOBytes: IOByteCallback?
+    ) async throws {
+        try await pauseCheck()
+        let resolved = try RelativePathResolver(base: sourceRoot).resolve(source)
+        guard resolved.utf8.elementsEqual(relativePath.utf8),
+              let components = safeRelativeComponents(relativePath),
+              PathContainment.isWithin(source.resolvingSymlinksKeepingCase().path,
+                                       root: sourceRoot.resolvingSymlinksKeepingCase().path) else {
+            throw FileOperationError.unsafeOperation("The source path changed before re-copy. Keep the card.")
+        }
+        let failure = Mutex<(any Error)?>(nil)
+        try await copyFileFanOut(
+            from: source, relativePath: relativePath, components: components,
+            destinations: [destination], allowReuse: false, verificationMode: verificationMode,
+            checksumService: checksumService, pauseCheck: pauseCheck, hooks: hooks,
+            onIOBytes: onIOBytes, onSourceReadEvidence: { _, _ in }, onProgress: { _, _, _, _ in },
+            onError: { _, _, error in failure.withLock { $0 = error } },
+            spaceExhausted: SpacePauseTracker())
+        if let error = failure.withLock({ $0 }) { throw error }
+    }
+
     private static func copyFileFanOut(
         from source: URL,
         relativePath: String,
         components: [String],
         destinations: [FanOutDestination],
+        allowReuse: Bool = true,
         verificationMode: VerificationMode,
         checksumService: any ChecksumService,
         pauseCheck: (@Sendable () async throws -> Void)?,
@@ -1235,6 +1265,9 @@ public final class DestinationWriter {
                     if !parentOwnedByTemporaryFile { _ = Darwin.close(parentFD) }
                 }
                 if try PinnedDestinationDirectory.isExistingRegularFile(named: filename, relativeTo: parentFD) {
+                    guard allowReuse else {
+                        throw FileOperationError.unsafeOperation("Another file appeared before re-copy. Keep the card.")
+                    }
                     let destinationFile = try PinnedDestinationFile.open(named: filename, relativeTo: parentFD)
                     // Reuse either proves the existing file or throws. It never
                     // returns false: a conflicting file must not be overwritten.

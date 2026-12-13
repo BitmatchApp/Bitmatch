@@ -154,9 +154,6 @@ struct CoordinatorSetupScreen<Locations: View, Problems: View, ProjectSetup: Vie
                 Divider()
 #endif
                 labelContent
-#if os(macOS)
-                DriveConnectionDetailsSection(destinations: coordinator.destinationURLs)
-#endif
             },
             projectEvidence: { projectEvidence }
         )

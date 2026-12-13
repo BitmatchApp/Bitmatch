@@ -118,8 +118,22 @@ def stop(process):
             process.wait()
 
 
+UI_CASES = ("walkthrough", "lost-reply", "changed-plan", "parashoot-timeout")
+
+
+def walkthrough_environment(case):
+    if case not in UI_CASES:
+        raise ValueError("Expected a paired UI walkthrough")
+    # The station injects its in-memory receiver for both of these values.
+    return {
+        "TEST_RUNNER_BITMATCH_REMOTE_UI_PARASHOOT": "timeout" if case == "parashoot-timeout" else "1",
+        "TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY": "1" if case == "lost-reply" else "0",
+        "TEST_RUNNER_BITMATCH_REMOTE_UI_CHANGE_PLAN": "1" if case == "changed-plan" else "0",
+    }
+
+
 def run(args, root):
-    ui = args.case in ("walkthrough", "lost-reply")
+    ui = args.case in UI_CASES
     mux = args.case == "usb-bridge"
     source = root / "invite"
     # Xcode passes TEST_RUNNER_ values only to the test processes. No
@@ -127,8 +141,7 @@ def run(args, root):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TEST_RUNNER_BITMATCH_")}
     if ui:
         source.with_suffix(".ready").touch()
-        env.update(TEST_RUNNER_BITMATCH_REMOTE_UI_PARASHOOT="1",
-                   TEST_RUNNER_BITMATCH_REMOTE_UI_DROP_START_REPLY=str(int(args.case == "lost-reply")))
+        env.update(walkthrough_environment(args.case))
         mac_test = "BitMatchTests/RemoteNetworkTests/testStationForMobileWalkthrough"
         device_test = "BitMatch-iPadUITests/BitMatch_iPadUITests/testPairedMacCopy"
     else:
@@ -212,7 +225,7 @@ def main():
     parser.add_argument("--device", help="Physical device UDID")
     parser.add_argument("--mobile-run", type=Path, required=True, help="Isolated Debug iphoneos .xctestrun")
     parser.add_argument("--mac-run", type=Path, required=True, help="Matching Debug macOS .xctestrun")
-    parser.add_argument("--case", choices=["walkthrough", "lost-reply", "routes", "usb-bridge"])
+    parser.add_argument("--case", choices=(*UI_CASES, "routes", "usb-bridge"))
     args = parser.parse_args()
     if not args.check_only:
         if not args.case or not re.fullmatch(r"(?=.{20,40}$)[a-fA-F0-9]+(?:-[a-fA-F0-9]+)?", args.device or ""):

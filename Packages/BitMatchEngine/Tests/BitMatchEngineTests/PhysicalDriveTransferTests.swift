@@ -115,14 +115,94 @@ final class PhysicalDriveTransferTests: XCTestCase {
         print("PHYSICAL_SMALL_RETRY_SUMMARY transfers=2 backups=2 zeroByteFile=true priorHistoryUnchanged=true sourceSnapshotCompared=true")
     }
 
+    /// Inject bad bytes into the first copy stream, never into a card file.
+    /// The writer must either quarantine exclusively and recover at the same
+    /// relative path, or leave the failed copy and its visible warning intact.
+    func testNestedMismatchOnMountedBackups() async throws {
+        let fixture = try PhysicalFixture.load()
+        let path = "DCIM/100CAM/clip.bin"
+        let bytes = Data(repeating: 0x37, count: 65536)
+        for pipelined in [false, true] {
+            let label = "nested-\(UUID())"
+            let source = try fixture.child("sd", label)
+            let media = source.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: media.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: media, options: .withoutOverwriting)
+            let before = try snapshot(source)
+            let targets = try [fixture.child("ssdA", label), fixture.child("ssdB", label)]
+            let reads = Mutex(0)
+            let hooks = DestinationWriter.FanOutHooks(sourceDidRead: { url, data in
+                guard url.lastPathComponent == "clip.bin" else { return data }
+                let first = reads.withLock { count in
+                    count += 1
+                    return count == 1
+                }
+                return first ? Data(repeating: 0x28, count: data.count) : data
+            })
+            let operation = try await withPrivatePhysicalDiagnostics(label: label, scope: "operation") {
+                try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                    pipelinedVerification: pipelined, fanOutHooks: hooks).performFileOperation(
+                        sourceURL: source, destinationURLs: targets, verificationMode: .thorough,
+                        settings: .init(), progressCallback: { _ in }, onFileResult: nil)
+            }
+            XCTAssertEqual(try snapshot(source), before)
+            // Finder can add AppleDouble companions on FAT. Account for
+            // every row, and target only the deliberately damaged clip.
+            XCTAssertEqual(operation.results.count, before.count * targets.count)
+            XCTAssertTrue(operation.results.filter { $0.sourceURL.lastPathComponent != "clip.bin" }.allSatisfy(\.success))
+            for (index, target) in targets.enumerated() {
+                let root = SafetyValidator.resolvedDestinationRoot(source: source, destination: target, settings: .init())
+                let file = root.appendingPathComponent(path)
+                let marked = file.appendingPathExtension("bitmatch-failed")
+                let result = try XCTUnwrap(operation.results.first { $0.destinationURL.path == file.path })
+                XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("clip.bin").path))
+                let markers = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    .filter { TransferStatusMarker.hasExactName($0.lastPathComponent) }
+                XCTAssertLessThanOrEqual(markers.count, 1)
+                if let marker = markers.first {
+                    XCTAssertEqual(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent),
+                                   result.success ? .filesVerified : .incomplete)
+                }
+                if result.success {
+                    XCTAssertEqual(result.recopyOutcome, "recovered")
+                    XCTAssertEqual(result.failedOutputMarking, "marked")
+                    XCTAssertEqual(result.verificationResult?.isValid, true)
+                    XCTAssertEqual(try Data(contentsOf: file), bytes)
+                    XCTAssertNotEqual(try Data(contentsOf: marked), bytes)
+                } else {
+                    XCTAssertEqual(result.failedOutputMarking, "exclusiveRenameUnavailable")
+                    XCTAssertNil(result.recopyOutcome)
+                    XCTAssertEqual(result.verificationResult?.isValid, false)
+                    XCTAssertFalse(FileManager.default.fileExists(atPath: marked.path))
+                    XCTAssertNotEqual(try Data(contentsOf: file), bytes)
+                }
+                print("PHYSICAL_NESTED pipelined=\(pipelined) destination=\(index) marking=\(result.failedOutputMarking ?? "none") markers=\(markers.count) recovered=\(result.success)")
+            }
+            let verdict = TransferCompletion.verdict(
+                rows: TransferCompletion.rows(from: operation), sourceFiles: operation.sourceManifest,
+                destinations: targets, source: source, settings: .init(), mode: .thorough,
+                generateASCMHL: false, handoffIssues: [], reportIssue: nil, project: .init(didPersist: true, locallySafe: nil))
+            XCTAssertEqual(verdict.success, operation.results.allSatisfy(\.success))
+        }
+    }
+
     func testCardToTwoPhysicalBackupsAcrossModesAndReuse() async throws {
+        try await cardAcrossModes(clipSizes: (536_870_925, 1_610_612_765), sidecarCount: 128)
+    }
+
+    /// Same checks on slow cards, with files straddling the 4 MiB boundary.
+    func testCompactCardAcrossModesAndReuse() async throws {
+        try await cardAcrossModes(clipSizes: (4_194_303, 4_194_304), sidecarCount: 8)
+    }
+
+    private func cardAcrossModes(clipSizes: (Int64, Int64), sidecarCount: Int) async throws {
         let fixture = try PhysicalFixture.load()
         let attempt = UUID().uuidString
         let source = try fixture.child("sd", "Card-\(attempt)")
         var files: [(String, Int64)] = [("empty.bin", 0), ("one.bin", 1),
             ("nested/café & 'take'.bin", 4_097), ("boundary.bin", 4_194_321),
-            ("clip01.bin", 536_870_925), ("clip02.bin", 1_610_612_765)]
-        files += (0..<128).map { ("sidecars/deep/level/sidecar-\($0).txt", Int64($0 * 13 + 1)) }
+            ("clip01.bin", clipSizes.0), ("clip02.bin", clipSizes.1)]
+        files += (0..<sidecarCount).map { ("sidecars/deep/level/sidecar-\($0).txt", Int64($0 * 13 + 1)) }
         let original = try seed(source, files: files)
         var runs = 0
         for mode in VerificationMode.allCases {

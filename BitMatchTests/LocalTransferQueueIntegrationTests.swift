@@ -2659,6 +2659,60 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(starts.isEmpty)
     }
 
+    func testPreparedRecoveryAfterRelaunchRechecksTheIntactBackupAndWritesTheMissingOne() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let second = f.root.appendingPathComponent("Backup B")
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        let destinations = [f.destination, second]
+        let bytes = try Data(contentsOf: f.source.appendingPathComponent("clip.mov"))
+        let clips = destinations.map {
+            $0.appendingPathComponent(f.source.lastPathComponent).appendingPathComponent("clip.mov")
+        }
+        let original: UUID
+        do {
+            let journal = LocalTransferJournal(fileURL: f.journalURL)
+            original = try journal.enqueue(sourceURL: f.source, destinationURLs: destinations,
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false),
+                generateASCMHL: false)
+            _ = try await journal.reserveAndStart(id: original, independentDestinationCount: 1, source: f.source,
+                destinations: destinations, sessionIDs: [], operationID: UUID(), projectRetryID: nil,
+                using: DriveAccessWorker(), jobKey: "two-backup-relaunch")
+            try bytes.write(to: clips[0], options: .withoutOverwriting)
+            try journal.interrupt(id: original, summary: "Interrupted before the second copy")
+        }
+        let initial = try FileManager.default.attributesOfItem(atPath: clips[0].path)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared
+            )), transferJournal: journal, defaults: f.defaults)
+        let stale = try await coordinator.reauthorizationStatusPrepared(id: original)
+        let prior = try XCTUnwrap(journal.records.first { $0.id == original })
+        XCTAssertEqual(TransferLibraryPresentation.reconnectAction(prior, stale: stale,
+            checkedRevision: prior.revision ?? 0, history: journal.records), .retry)
+        let retry = await coordinator.retryTransferPrepared(original)
+        let id = try XCTUnwrap(retry)
+        let finished = await waitUntil(timeout: .seconds(15)) { @MainActor in
+            !coordinator.isOperationInProgress && !coordinator.queueIsRunning &&
+                journal.records.contains { $0.id == id && $0.state != .queued && $0.state != .running }
+        }
+        XCTAssertTrue(finished)
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertEqual(saved.count, 2)
+        XCTAssertEqual(saved.first { $0.id == original }?.state, .interrupted)
+        let record = try XCTUnwrap(saved.first { $0.id == id })
+        XCTAssertEqual(record.retryOf, original)
+        XCTAssertEqual(record.results.count, 2)
+        XCTAssertTrue(record.results.allSatisfy(\.hasVerifiedCopyEvidence))
+        XCTAssertEqual(TransferRecoverySummary.make(record).map(\.reused), [1, 0])
+        XCTAssertEqual(TransferRecoverySummary.make(record).map(\.copied), [0, 1])
+        let after = try FileManager.default.attributesOfItem(atPath: clips[0].path)
+        XCTAssertEqual(try XCTUnwrap(initial[.systemFileNumber] as? NSNumber), after[.systemFileNumber] as? NSNumber)
+        XCTAssertEqual(try XCTUnwrap(initial[.modificationDate] as? Date), after[.modificationDate] as? Date)
+        for clip in clips { XCTAssertEqual(try Data(contentsOf: clip), bytes) }
+    }
+
     func testPreparedRetryOfMissingBackupReturnsNoAttemptAndKeepsTheError() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }

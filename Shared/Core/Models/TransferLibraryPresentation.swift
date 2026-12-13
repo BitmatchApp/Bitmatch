@@ -453,6 +453,21 @@ enum TransferLibraryPresentation {
         resource.volumeID != nil && resource.resourceID != nil
     }
 
+    /// A successful folder check applies only to the attempt that was checked.
+    /// The journal validates the bookmarks again before committing a retry.
+    enum ReconnectAction { case none, checkAgain, alreadyQueued, retry }
+
+    static func reconnectAction(_ record: LocalTransferRecord, stale: [Int]?,
+                                checkedRevision: UInt64?, history: [LocalTransferRecord]) -> ReconnectAction {
+        guard let stale else { return .none }
+        guard checkedRevision == (record.revision ?? 0) else { return .checkAgain }
+        guard stale.isEmpty, actions(for: record).retry else { return .none }
+        if history.contains(where: { $0.retryOf == record.id && ($0.state == .queued || $0.state == .running) }) {
+            return .alreadyQueued
+        }
+        return .retry
+    }
+
     /// A saved bookmark only updates one location. Give the next step from the
     /// fresh check of the entire transfer, including the other backups.
     static func reconnectGuidance(for record: LocalTransferRecord, stale: [Int]?) -> String? {
@@ -466,7 +481,7 @@ enum TransferLibraryPresentation {
             return remaining + " Choose the original folder on each drive. Earlier attempts are kept."
         }
         if actions(for: record).retry {
-            return "All folders are connected. Choose Done, then choose Retry from the transfer’s menu in History."
+            return "All folders are connected. Retry checks existing copies and keeps the previous attempt in History."
         }
         if record.state == .queued {
             return "All folders are connected. Return to the queue to continue."

@@ -470,6 +470,30 @@ struct TransferLibraryPresentationTests {
         }
     }
 
+    @Test func retryOnReconnectRequiresTheLatestCompleteCheckAndNoActiveRetry() {
+        var record = PresentationTestSupport.record(state: .interrupted)
+        let action = TransferLibraryPresentation.reconnectAction
+        #expect(action(record, nil, nil, []) == .none)
+        #expect(action(record, [0], 0, []) == .none)
+        #expect(action(record, [1], 0, []) == .none)
+        #expect(action(record, [], 0, []) == .retry)
+        record.revision = 2
+        #expect(action(record, [], 1, []) == .checkAgain)
+        #expect(action(record, [], nil, []) == .checkAgain)
+        var next = LocalTransferRecord(
+            id: UUID(), createdAt: Date(), source: record.source, destinations: record.destinations,
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(), generateASCMHL: true, projectID: nil, retryOf: record.id)
+        for active in [LocalTransferState.queued, .running] {
+            next.state = active
+            #expect(action(record, [], 2, [next, record]) == .alreadyQueued)
+        }
+        for state in allStates {
+            record.state = state
+            #expect((action(record, [], 2, [record]) == .retry) == TransferLibraryPresentation.actions(for: record).retry)
+        }
+    }
+
     @Test func missingOriginalIdentityNeverSuggestsRetryWhileUnavailable() throws {
         var record = PresentationTestSupport.record(state: .failed)
         let data = try JSONEncoder().encode(record.source)

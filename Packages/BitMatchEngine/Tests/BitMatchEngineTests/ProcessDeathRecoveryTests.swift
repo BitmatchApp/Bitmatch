@@ -307,7 +307,7 @@ private final class ProcessDeathHarness {
         try deathRequire(persisted[0].state == .interrupted, "Recovered interrupted state was not persisted")
         let copied = SafetyValidator.resolvedDestinationRoot(source: control.source, destination: control.destination, settings: .init())
         if phase == .mhlPublished { try await assertCheckIntact(copied) }
-        else { try await assertCannotCheckGreen(copied) }
+        else { try await assertCannotCheckGreen(copied, phase: phase) }
         let beforeRetry = try snapshot(control.destination)
         let retryReads = ProcessDeathCounter()
         let retry = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
@@ -333,7 +333,7 @@ private final class ProcessDeathHarness {
                 startTime: retry.startTime, source: control.source, toolVersion: "process-death-retry")
             try deathRequire(!issues.isEmpty, "Retry replaced existing public history")
             if phase == .mhlPublished { try await assertCheckIntact(copied) }
-            else { try await assertCannotCheckGreen(copied) }
+            else { try await assertCannotCheckGreen(copied, phase: phase) }
             let afterMHL = try snapshot(control.destination)
             for (path, bytes) in beforeRetry { try deathRequire(afterMHL[path] == bytes, "MHL retry overwrote \(path)") }
         } else {
@@ -404,8 +404,16 @@ private final class ProcessDeathHarness {
         }
     }
 
-    private func assertCannotCheckGreen(_ root: URL) async throws {
+    private func assertCannotCheckGreen(_ root: URL, phase: ProcessDeathPhase) async throws {
         let checker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+        if phase == .mhlPrivateStaged {
+            // A complete ASC manifest outside the published ascmhl directory
+            // is found by classic MHL discovery, which must reject that format.
+            do {
+                _ = try await checker.discover(under: root)
+                throw deathFailure("Discovered an unpublished private history")
+            } catch SavedChecksumCheck.CheckError.unsupportedEvidence { return }
+        }
         do {
             let discovery = try await checker.discover(under: root)
             let result = try await checker.check(discovery, progress: { _ in })

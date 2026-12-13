@@ -74,7 +74,18 @@ Before sharing evidence, review it for local paths, usernames, device identifier
 
 `Scripts/test-physical-drives.py` provisions fresh, owner-marked folders on three explicitly selected physical volumes. It runs Quick, Standard, Thorough and Paranoid with pipelining off/on, plus a Standard retry that preserves existing MHL histories. It never formats or ejects those drives or selects existing footage.
 
+For a slow card, add `--compact` to the usual `--source-volume` and two `--backup-volume` arguments. This uses about 12 MiB of generated payload for the mode matrix and adds empty-file retry and nested readback mismatch tests. Only the generated data stream is deliberately corrupted. The same three physical disk checks apply. Compact runs require 2 GiB free on each volume and cannot include `--large`.
+
+The default card matrix requires 4 GiB free on the source and 20 GiB on each backup. Eight fresh copies of roughly 2 GiB each remain on each backup until cleanup. The large case needs additional space. The runner checks capacity before and after building.
+
 After a failed or interrupted run, the runner retains its marked folders, backing image if used, and build for inspection. It detaches an owned image only after the child process ends and its identity and attachment checks pass. A live child or uncertain attachment leaves everything in place. `summary.json` records the retention policy and remaining roles; inspect that evidence before requesting ownership-checked cleanup. Passing runs keep the existing descriptor-checked cleanup. Never remove a volume's contents to clean a test fixture.
+
+### Remote controller checks
+
+Use the isolated Cart Test builds and the [paired device procedure](validation/physical-remote-2026-12-11.md). Run one device at a time. The following additional cases for `Scripts/test-physical-cart.py` use disposable Mac folders and an in-memory receiver. They never contact ParaShoot.
+
+- `--case changed-plan` changes the Mac’s MHL setting between preview and Start. The first Start must be declined before the journal changes. The controller reviews the revised plan and starts exactly one transfer.
+- `--case parashoot-timeout` stalls the test receiver. The controller must show the timeout, with no sent request and no second transfer.
 
 ### Physical app workflow and paired measurements
 

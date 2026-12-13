@@ -8,18 +8,22 @@ nonisolated struct DriveConnectionDetail: Identifiable, Equatable, Sendable {
     let title: String
     let connection: DriveConnectionInfo
 
+    var hasLimitedUSBRate: Bool {
+        connection.bitsPerSecond.map { $0 <= 480_000_000 } ?? false
+    }
+
     var connectionLabel: String {
         switch connection {
         case .usb2HighSpeed: "USB 2 connection (480 Mb/s)"
+        case .usbLink(let rate, _) where rate >= 1_000_000_000: "USB · \(rate / 1_000_000_000) Gb/s"
+        case .usbLink(let rate, _): "USB · \(rate / 1_000_000) Mb/s"
+        case .sd(let mode): "SD · \(mode)"
         }
     }
 }
 
-/// Owns only the expanded Setup hint. A removed or replaced selection cannot
-/// publish a late registry lookup into the current setup.
-/// This is a snapshot refreshed when Advanced opens or selected backups change,
-/// not a live cable monitor. Reopening Advanced refreshes an unchanged URL after
-/// a reconnect; the provider's media-ID check protects only an active lookup.
+/// Cleared on selection or mount changes. The mount UUID brackets the
+/// lookup, and the provider independently checks the registry identity.
 @MainActor
 final class DriveConnectionDetailsModel: ObservableObject {
     @Published private(set) var rows: [DriveConnectionDetail] = []
@@ -33,7 +37,7 @@ final class DriveConnectionDetailsModel: ObservableObject {
 
     deinit { worker?.cancel() }
 
-    func refresh(destinations: [URL]) async {
+    func refresh(destinations: [URL], expectedVolumes: [URL: String] = [:]) async {
         clear()
         guard !destinations.isEmpty, !Task.isCancelled else { return }
         let currentGeneration = generation
@@ -41,7 +45,14 @@ final class DriveConnectionDetailsModel: ObservableObject {
             var details: [DriveConnectionDetail] = []
             for url in destinations {
                 guard !Task.isCancelled else { break }
-                guard let connection = provider.connectionInfo(for: url), !Task.isCancelled else { continue }
+                func matchesSelection() -> Bool {
+                    guard let expected = expectedVolumes[url] else { return expectedVolumes.isEmpty }
+                    guard let id = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString,
+                          let expectedID = UUID(uuidString: expected) else { return false }
+                    return UUID(uuidString: id) == expectedID
+                }
+                guard matchesSelection(), let connection = provider.connectionInfo(for: url),
+                      !Task.isCancelled, matchesSelection() else { continue }
                 details.append(DriveConnectionDetail(
                     url: url,
                     title: DestinationIdentityPresentation.title(for: url),

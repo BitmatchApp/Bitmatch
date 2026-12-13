@@ -9,8 +9,21 @@ import IOUSBHost
 /// A reported connection fact, not a drive benchmark or a safety verdict.
 public enum DriveConnectionInfo: Equatable, Sendable {
     case usb2HighSpeed
+    case usbLink(rate: UInt64, devices: Set<UInt64>)
+    case sd(mode: String)
 
-    public var bitsPerSecond: UInt64 { 480_000_000 }
+    public var bitsPerSecond: UInt64? {
+        switch self {
+        case .usb2HighSpeed: 480_000_000
+        case .usbLink(let rate, _): rate
+        case .sd: nil
+        }
+    }
+
+    public func sharesUSBPath(with other: Self) -> Bool {
+        guard case .usbLink(_, let devices) = self, case .usbLink(_, let others) = other else { return false }
+        return !devices.isDisjoint(with: others)
+    }
 }
 
 public protocol DriveConnectionInfoProviding: Sendable {
@@ -34,6 +47,8 @@ public struct SystemDriveConnectionInfoProvider: DriveConnectionInfoProviding {
             return nil
         }
 
+        let root = IORegistryGetRootEntry(kIOMainPortDefault)
+        defer { if root != 0 { IOObjectRelease(root) } }
         let fact = DriveConnectionRegistryWalk.find(
             startingAt: service,
             isCancelled: { Task.isCancelled },
@@ -50,6 +65,20 @@ public struct SystemDriveConnectionInfoProvider: DriveConnectionInfoProviding {
                 guard number.isFinite, number.rounded() == number,
                       (0...7).contains(number) else { return nil }
                 return Int(number)
+            },
+            link: { entry in
+                var id: UInt64 = 0
+                guard IORegistryEntryGetRegistryEntryID(entry, &id) == KERN_SUCCESS, id != 0,
+                      let number = IORegistryEntryCreateCFProperty(entry, "UsbLinkSpeed" as CFString,
+                          kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber,
+                      let rate = UInt64(exactly: number.doubleValue) else { return nil }
+                return (id, rate)
+            },
+            isRoot: { root != 0 && IOObjectIsEqualTo($0, root) != 0 },
+            sdMode: { entry in
+                guard IOObjectConformsTo(entry, "AppleSDXCSlot") != 0 else { return nil }
+                return IORegistryEntryCreateCFProperty(entry, "Speed Mode" as CFString,
+                    kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
             },
             parent: { entry in
                 var parent: io_registry_entry_t = 0
@@ -101,29 +130,47 @@ public struct SystemDriveConnectionInfoProvider: DriveConnectionInfoProviding {
 #endif
 }
 
-/// Consumes its initial handle and every retained parent. Stop at the nearest
-/// USB device: a hub's speed must never stand in for its attached drive.
+/// Consume each acquired handle. A hub can limit a known device rate but
+/// never supply a missing one. Only the nearest device gets the USB 2 fallback.
 enum DriveConnectionRegistryWalk {
+    private static let knownRates: Set<UInt64> = [
+        12_000_000, 480_000_000, 5_000_000_000, 10_000_000_000, 20_000_000_000, 40_000_000_000
+    ]
     static func find<Handle>(
         startingAt initial: Handle,
         limit: Int = 64,
         isCancelled: () -> Bool,
         isUSBDevice: (Handle) -> Bool,
         speed: (Handle) -> Int?,
+        link: (Handle) -> (id: UInt64, rate: UInt64)? = { _ in nil },
+        isRoot: (Handle) -> Bool = { _ in false },
+        sdMode: (Handle) -> String? = { _ in nil },
         parent: (Handle) -> Handle?,
         release: (Handle) -> Void
     ) -> DriveConnectionInfo? {
         var current = initial
         defer { release(current) }
         guard limit > 0 else { return nil }
+        var devices = Set<UInt64>()
+        var slowest: UInt64?
         for depth in 0..<limit {
             guard !isCancelled() else { return nil }
+            if isRoot(current) {
+                guard let slowest, !isCancelled() else { return nil }
+                return .usbLink(rate: slowest, devices: devices)
+            }
+            if devices.isEmpty, let mode = sdMode(current) {
+                guard ["UHS: SDR12", "UHS: SDR25", "UHS: SDR50", "UHS: SDR104", "UHS: DDR50"].contains(mode),
+                      !isCancelled() else { return nil }
+                return .sd(mode: String(mode.dropFirst(5)))
+            }
             if isUSBDevice(current) {
-                let value = speed(current)
-                guard !isCancelled() else { return nil }
-                // IOUSBHostCIDeviceSpeedHigh = 3 (480 Mb/s). USB low/full speed
-                // and all faster or unknown values are deliberately omitted.
-                return value == 3 ? .usb2HighSpeed : nil
+                guard let hop = link(current) else {
+                    guard devices.isEmpty, !isCancelled(), speed(current) == 3, !isCancelled() else { return nil }
+                    return .usb2HighSpeed
+                }
+                guard knownRates.contains(hop.rate), hop.id != 0, devices.insert(hop.id).inserted else { return nil }
+                slowest = min(slowest ?? hop.rate, hop.rate)
             }
             guard depth + 1 < limit, !isCancelled(), let next = parent(current) else { return nil }
             release(current)

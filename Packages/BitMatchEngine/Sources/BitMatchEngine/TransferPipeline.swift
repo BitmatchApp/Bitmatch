@@ -303,6 +303,9 @@ private func markedDestination(pinnedRoot: PinnedDestinationDirectory, relativeP
     case .missing: return (originalURL, "fileMissing")
     case .identityChanged: return (originalURL, "fileChanged")
     case .markedNameOccupied: return (originalURL, "nameOccupied")
+    case .exclusiveRenameUnavailable: return (originalURL, "exclusiveRenameUnavailable")
+    case .markedButNotSynced(let markedPath):
+        return (pinnedRoot.logicalRootURL.appendingPathComponent(markedPath), "markedButNotSynced")
     case .markedNameTooLong: return (originalURL, "nameTooLong")
     case .swappedDuringMark(let restored):
         if restored { return (originalURL, "swapped") }
@@ -638,53 +641,22 @@ public final class TransferPipeline: FileOperationsService, Sendable {
     private func attemptRecopyAfterFailedReadback(
         source: URL, destination: URL, relativePath: String, fileSize: Int64,
         destinationIndex: Int, pinnedRoot: PinnedDestinationDirectory,
-        verificationMode: VerificationMode, attemptID: UUID,
-        initialVerification: VerificationResult, initialMarking: String?,
+        verificationMode: VerificationMode, sourceRoot: URL,
+        markedURL: URL,
         sourceReadEvidence: DestinationWriter.SourceReadEvidence?,
         hooks: DestinationWriter.FanOutHooks?,
         onIOBytes: DestinationWriter.IOByteCallback?
     ) async throws -> FileOperationResult {
         let started = Date()
-        func stillFailed(marking: String?, verification: VerificationResult) -> FileOperationResult {
-            FileOperationResult(
-                sourceURL: source, destinationURL: destination, success: false, error: nil,
-                fileSize: fileSize, verificationResult: verification,
-                processingTime: Date().timeIntervalSince(started),
-                failedOutputMarking: marking, recopyOutcome: "stillFailed")
-        }
-        func sourceFailure(_ error: Error) -> FileOperationResult {
-            FileOperationResult(
-                sourceURL: source, destinationURL: destination, success: false, error: error,
-                fileSize: fileSize, verificationResult: nil,
-                processingTime: Date().timeIntervalSince(started),
-                failedOutputMarking: initialMarking, recopyOutcome: "stillFailed")
-        }
+        var published = false
         do {
             try Task.checkCancellation()
-            let copyError = Mutex(false)
-            let sourceError = Mutex<NSError?>(nil)
-            try await DestinationWriter.copyAllSafelyFanOut(
-                from: source.deletingLastPathComponent(),
-                toPinnedRoots: [DestinationWriter.FanOutDestination(index: destinationIndex, root: pinnedRoot)],
-                verificationMode: verificationMode, workers: 1,
-                checksumService: checksumService, preEnumeratedFiles: [source],
-                attemptID: attemptID, pauseCheck: { try await self.waitIfPaused() },
-                hooks: hooks, onIOBytes: onIOBytes,
-                onSourceReadEvidence: { _, _ in },
-                onProgress: { _, _, _, _ in },
-                onError: { _, _, error in
-                    copyError.withLock { $0 = true }
-                    let nsError = error as NSError
-                    let reason = nsError.userInfo[ResultFailureReason.userInfoKey] as? String
-                    if reason == ResultFailureReason.sourceUnstable.rawValue || reason == ResultFailureReason.sourceReadFailed.rawValue {
-                        sourceError.withLock { $0 = nsError }
-                    }
-                }
-            )
-            if let error = sourceError.withLock({ $0 }) { return sourceFailure(error) }
-            if copyError.withLock({ $0 }) {
-                return stillFailed(marking: initialMarking, verification: initialVerification)
-            }
+            try await DestinationWriter.recopyMarkedFile(
+                from: source, sourceRoot: sourceRoot, relativePath: relativePath,
+                destination: .init(index: destinationIndex, root: pinnedRoot),
+                verificationMode: verificationMode, checksumService: checksumService,
+                pauseCheck: { try await self.waitIfPaused() }, hooks: hooks, onIOBytes: onIOBytes)
+            published = true
             let identityBeforeVerify = (try? pinnedRoot.currentRegularFileIdentity(at: relativePath)) ?? nil
             let checked = try await DestinationWriter.verifyPinnedDestinationFileAndInspectClip(
                 source: source, pinnedRoot: pinnedRoot, relativePath: relativePath,
@@ -698,27 +670,27 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     fileSize: fileSize, verificationResult: checked.verification,
                     processingTime: Date().timeIntervalSince(started),
                     clipIntegrity: checked.clipIntegrity,
-                    failedOutputMarking: initialMarking, recopyOutcome: "recovered")
+                    failedOutputMarking: "marked", recopyOutcome: "recovered")
             }
-            var retryMarking = initialMarking
             let marked = markedDestination(
                 pinnedRoot: pinnedRoot, relativePath: relativePath,
                 identityBeforeVerify: identityBeforeVerify, originalURL: destination)
-            retryMarking = marked.marking
             return FileOperationResult(
                 sourceURL: source, destinationURL: marked.url, success: false, error: nil,
                 fileSize: fileSize, verificationResult: checked.verification,
                 processingTime: Date().timeIntervalSince(started),
                 clipIntegrity: checked.clipIntegrity,
-                failedOutputMarking: retryMarking, recopyOutcome: "stillFailed")
+                failedOutputMarking: marked.marking, recopyOutcome: "stillFailed")
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            let reason = (error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String
-            if reason == ResultFailureReason.sourceUnstable.rawValue || reason == ResultFailureReason.sourceReadFailed.rawValue {
-                return sourceFailure(error)
-            }
-            return stillFailed(marking: initialMarking, verification: initialVerification)
+            // Before publication the only file this attempt can vouch
+            // for is the marked first copy. Preserve the underlying error.
+            return FileOperationResult(
+                sourceURL: source, destinationURL: published ? destination : markedURL,
+                success: false, error: error, fileSize: fileSize,
+                verificationResult: nil, processingTime: Date().timeIntervalSince(started),
+                failedOutputMarking: "marked", recopyOutcome: "stillFailed")
         }
     }
 
@@ -1087,12 +1059,12 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     clipIntegrity: checked.clipIntegrity,
                     failedOutputMarking: failedOutputMarking
                 )
-                if !verificationResult.matches, failedOutputMarking != nil {
+                if failedOutputMarking == "marked" {
                     verified = try await self.attemptRecopyAfterFailedReadback(
                         source: job.source, destination: job.destination, relativePath: job.relativePath,
                         fileSize: job.fileSize, destinationIndex: job.destinationIndex, pinnedRoot: job.pinnedRoot,
-                        verificationMode: operation.verificationMode, attemptID: operation.id,
-                        initialVerification: verificationResult, initialMarking: failedOutputMarking,
+                        verificationMode: operation.verificationMode, sourceRoot: operation.sourceURL,
+                        markedURL: effectiveDestination,
                         sourceReadEvidence: job.sourceReadEvidence, hooks: self.fanOutHooks, onIOBytes: onIOBytes)
                     if verified.success { workMeter.verified(path: job.relativePath, destination: job.destinationIndex) }
                 }
@@ -1428,12 +1400,12 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                                     clipIntegrity: checked.clipIntegrity,
                                     failedOutputMarking: failedOutputMarking
                                 )
-                                if !verificationResult.matches, failedOutputMarking != nil {
+                                if failedOutputMarking == "marked" {
                                     result = try await self.attemptRecopyAfterFailedReadback(
                                         source: fileURL, destination: destinationFileURL, relativePath: relativePath,
                                         fileSize: fileSize, destinationIndex: destIndex, pinnedRoot: pinnedDestination,
-                                        verificationMode: operation.verificationMode, attemptID: operation.id,
-                                        initialVerification: verificationResult, initialMarking: failedOutputMarking,
+                                        verificationMode: operation.verificationMode, sourceRoot: operation.sourceURL,
+                                        markedURL: effectiveDestination,
                                         sourceReadEvidence: await sourceReadEvidence.evidence(for: relativePath),
                                         hooks: fanOutHooks, onIOBytes: onIOBytes)
                                     if result.success { workMeter.verified(path: relativePath, destination: destIndex) }
