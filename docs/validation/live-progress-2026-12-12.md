@@ -16,7 +16,7 @@ The first screen checks passed on the Mac and iPhone. Two iPad checks correctly 
 
 The screenshots also showed a second Pause or Resume button in the scrolling row and setup text visible beneath the queue. The sheet now has an opaque background and keeps the active controls in the bottom bar. On the Mac, an expanded row keeps those controls with the progress details.
 
-## Final checks
+## Progress and queue checks
 
 The isolated Mac and iOS test builds succeeded. All 147 focused cases passed with no skips.
 
@@ -25,3 +25,17 @@ The isolated Mac and iOS test builds succeeded. All 147 focused cases passed wit
 - Visual review confirmed that the mobile sheet keeps one set of active controls, the low-battery guidance is readable and the iPad action bar sits at the bottom of its sheet. Missing per-backup counts during report generation now show “Result pending.”
 
 The device runs exercised seeded app views. They did not drain a battery, disconnect storage, measure sustained throughput or simulate an actual loss of power. The tests used the existing development signing setup. No distribution build was uploaded.
+
+## Card name follow-up
+
+At 375 points, the full setup screen split `CameraCard` into “CameraC-” and “ard”. The separate setup preview had more room and missed the problem. The full-screen light and dark checks now look for the intact name. The picker gives up its decorative drive icon when the label needs the space.
+
+An expanded run exposed another split on both mobile devices. At the largest accessibility size, the picker arrow squeezed “Location” onto two lines and the folder symbol extended beyond its control. Only the symbols have size limits. The name still uses the selected text size and as many lines as needed at accessibility sizes. The checks still require the full word, separate controls, and at least 44 by 44 points per touch target.
+
+## Mobile setup instruction
+
+The 760-point iPad capture showed “Choose a card to start” nearly disappearing in dark mode. Vision missed the word “a”. The mobile bar now gives disabled instructions neutral, readable text while keeping Start disabled. The full-screen checks cover the instruction in both appearances and check that setup cannot start without a card.
+
+In the same iPad dark view, the approximate contrast of the instruction rose from 1.24:1 to 10.50:1. At 375 points, the final samples ranged from 9.21:1 to 11.29:1 across both devices and appearances. These estimates compare the most common background pixel with the bright or dark end of the text pixels in the center of the line, excluding the outermost 1%. They describe the saved images only.
+
+Both test builds succeeded. The final focused run passed all 153 cases with zero skips, including the earlier progress coverage. The Mac passed 113. The physical iPhone 14 and iPad Air each passed 20, including the two additional setup checks. Each mobile device ran the same build concurrently with its own test fixtures. These counts replace the earlier totals.

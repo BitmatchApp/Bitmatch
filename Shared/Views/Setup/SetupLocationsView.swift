@@ -225,6 +225,7 @@ struct SetupLocationsView: View {
             Button(action: actions.clearSource) {
                 Image(systemName: "xmark.circle.fill")
                     .font(dynamicTypeSize.isAccessibilitySize ? .title2 : .body)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .frame(width: 24, height: 24)
                     .setupLocationTouchTarget()
                     .foregroundStyle(.secondary)
@@ -237,53 +238,73 @@ struct SetupLocationsView: View {
         }
     }
 
+    @ViewBuilder
+    private var sourcePickerLabel: some View {
+        if dynamicTypeSize.isAccessibilitySize || presentation.source == nil {
+            sourcePickerContent(showsIcon: !dynamicTypeSize.isAccessibilitySize)
+        } else {
+            // Give the card name the icon's space before wrapping it.
+            ViewThatFits(in: .horizontal) {
+                sourcePickerContent(showsIcon: true)
+                sourcePickerContent(showsIcon: false)
+            }
+        }
+    }
+
+    private func sourcePickerContent(showsIcon: Bool) -> some View {
+        HStack(spacing: 9) {
+            if showsIcon {
+                Image(systemName: sourceIconName)
+                    .font(.title3)
+                    .foregroundStyle(isSourceTargeted ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if let source = presentation.source {
+                    Text(source.title)
+                        .font(.headline)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let camera = source.cameraName {
+                        Text(camera).font(.footnote).foregroundStyle(.secondary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let detail = source.detail {
+                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text("Choose a card…").font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(drops == nil ? "A card or folder, from Files" : "A card or folder, or drop it here")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+            Image(systemName: "chevron.down")
+                .font(dynamicTypeSize.isAccessibilitySize ? .title3 : .caption)
+                // Keep the decorative arrow from crowding the full-size name.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+    }
+
     private var sourcePickerButton: some View {
         // With nothing connected to list, the popover would only hold the
         // folder button: a second tap for nothing. Open the picker directly.
         Button {
             if connectedSources.isEmpty { actions.pickSource() } else { isSourcePickerPresented = true }
         } label: {
-            HStack(spacing: 9) {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Image(systemName: sourceIconName)
-                        .font(.title3)
-                        .foregroundStyle(isSourceTargeted ? Color.accentColor : Color.secondary)
-                        .accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    if let source = presentation.source {
-                        Text(source.title)
-                            .font(.headline)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let camera = source.cameraName {
-                            Text(camera).font(.footnote).foregroundStyle(.secondary)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if let detail = source.detail {
-                            Text(detail).font(.caption).foregroundStyle(.secondary)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } else {
-                        Text("Choose a card…").font(.headline)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(drops == nil ? "A card or folder, from Files" : "A card or folder, or drop it here")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+            sourcePickerLabel
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
-                Image(systemName: "chevron.down")
-                    .font(dynamicTypeSize.isAccessibilitySize ? .title3 : .caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .setupLocationTouchTarget()
-            .contentShape(Rectangle())
+                .setupLocationTouchTarget()
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .layoutPriority(1)
@@ -507,6 +528,7 @@ struct SetupLocationsView: View {
                 if symbolOnly {
                     Image(systemName: "folder.badge.plus")
                         .font(.title2)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .frame(width: 24, height: 24)
                 } else {
                     ViewThatFits(in: .horizontal) {

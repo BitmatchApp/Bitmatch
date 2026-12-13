@@ -387,6 +387,17 @@ private struct StartGlow: View {
     }
 }
 
+/// The disabled mobile control also explains what to do next. Keep that
+/// instruction legible without using the ready button's accent or glow.
+private struct SetupInstructionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color.primary.opacity(0.8))
+            .padding(8)
+            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 /// The same readiness and action label in either the inline Mac placement or
 /// the mobile viewport bar. Real blockers remain visible in both placements.
 struct SetupStartControl: View {
@@ -394,14 +405,24 @@ struct SetupStartControl: View {
     let action: () -> Void
     var usesBottomBar = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var button: some View {
+        Button(action: action) {
+            Label(start.title, systemImage: start.symbol)
+                .font(.body)
+                .frame(maxWidth: .infinity, minHeight: usesBottomBar ? 52 : 32)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .center, spacing: 8) {
-            Button(action: action) {
-                Label(start.title, systemImage: start.symbol)
-                    .font(.body)
-                    .frame(maxWidth: .infinity, minHeight: usesBottomBar ? 52 : 32)
+            Group {
+                if usesBottomBar && !start.canStart {
+                    button.buttonStyle(SetupInstructionStyle())
+                } else {
+                    button.buttonStyle(.borderedProminent)
+                }
             }
-            .buttonStyle(.borderedProminent)
             .controlSize(.regular)
             .buttonBorderShape(.roundedRectangle(radius: usesBottomBar ? 12 : 8))
             .disabled(!start.canStart)

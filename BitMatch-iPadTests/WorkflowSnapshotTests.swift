@@ -564,13 +564,13 @@ final class WorkflowSnapshotTests: XCTestCase {
             XCTAssertTrue(SetupPresentation.make(coordinator: fixture.coordinator).start.canStart)
             let ready = WorkflowActionCaptureBounds()
             try await capture(ContentView(coordinator: fixture.coordinator), size: size,
-                name: "mobile-whole-ready-\(Int(size.width))", expectedText: ["Start verified copy"],
+                name: "mobile-whole-ready-\(Int(size.width))", expectedText: ["CameraCard", "Start verified copy"],
                 textOccurrences: ["Start verified copy": 1], actionBounds: ready, expectedActions: [.primary])
 
             if size.width == 375 {
                 let light = WorkflowActionCaptureBounds()
                 try await capture(ContentView(coordinator: fixture.coordinator), size: size,
-                    name: "mobile-whole-ready-light", expectedText: ["Start verified copy"],
+                    name: "mobile-whole-ready-light", expectedText: ["CameraCard", "Start verified copy"],
                     textOccurrences: ["Start verified copy": 1], actionBounds: light,
                     expectedActions: [.primary], appearance: .light)
             }
@@ -580,6 +580,13 @@ final class WorkflowSnapshotTests: XCTestCase {
             try await capture(ContentView(coordinator: fixture.coordinator), size: size,
                 name: "mobile-whole-blocked-\(Int(size.width))", expectedText: ["Choose a card to start"],
                 actionBounds: blocked, expectedActions: [.primary])
+            XCTAssertFalse(SetupPresentation.make(coordinator: fixture.coordinator).start.canStart)
+            if size.width == 375 {
+                let light = WorkflowActionCaptureBounds()
+                try await capture(ContentView(coordinator: fixture.coordinator), size: size,
+                    name: "mobile-whole-blocked-light", expectedText: ["Choose a card to start"],
+                    actionBounds: light, expectedActions: [.primary], appearance: .light)
+            }
 
             try fixture.seedRunning()
             let running = WorkflowActionCaptureBounds()
