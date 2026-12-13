@@ -52,21 +52,28 @@ struct QueueRowContent<Headline: View, Controls: View>: View {
 
     private var textBlock: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                headline.layoutPriority(1)
-                Spacer(minLength: 4)
-                QueueStateLabel(row: row)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    headline
+                    Spacer(minLength: 4)
+                    QueueStateLabel(row: row, detail: detail)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    headline
+                    QueueStateLabel(row: row, detail: detail)
+                }
             }
             Text(detail?.metaLine ?? metaLine)
                 .font(.callout).monospacedDigit()
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .lineLimit(detail?.phase == .paused ? nil : 2)
             if row.isRunning, showsFile && shownFile != nil || shownTimeAndRate != nil {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(showsFile ? shownFile ?? "" : "")
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Text(shownTimeAndRate ?? "").lineLimit(1).fixedSize()
+                    Text(shownTimeAndRate ?? "").fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
                 }
                 .font(.callout).monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -123,6 +130,7 @@ struct QueueRowContent<Headline: View, Controls: View>: View {
 /// iOS light and Increase Contrast values from the token palette.
 struct QueueStateLabel: View {
     let row: QueueSessionRow
+    let detail: RunningRowDetail?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var accessibilityContrast
 
@@ -149,16 +157,17 @@ struct QueueStateLabel: View {
                         Capsule().strokeBorder(Color.primary.opacity(0.5), lineWidth: 1)
                     }
                 }
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
         } else {
-            Label(row.queueLabel, systemImage: row.queueSymbol)
+            Label(detail?.title ?? row.queueLabel,
+                  systemImage: detail?.phase.map(TransferProgressPresentation.symbol(for:)) ?? row.queueSymbol)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(
-                    row.statusTint.color(
+                    (detail?.phase == .paused ? CardSafetyTint.amber : row.statusTint).color(
                         scheme: colorScheme, increasedContrast: increasedContrast
                     )
                 )
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

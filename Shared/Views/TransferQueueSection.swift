@@ -37,6 +37,7 @@ struct TransferQueueSection: View {
 
     private let offersAddCard: Bool
     private let showsHeaderTitle: Bool
+    private let hasPinnedTransferControls: Bool
     private let ejectSource: ((UUID) async -> String?)?
     private let transferTransitionContext: QueueTransferTransitionContext?
 
@@ -44,6 +45,7 @@ struct TransferQueueSection: View {
         coordinator: SharedAppCoordinator,
         offersAddCard: Bool = false,
         showsHeaderTitle: Bool = true,
+        hasPinnedTransferControls: Bool = false,
         initiallyExpandedIDs: Set<UUID> = [],
         ejectSource: ((UUID) async -> String?)? = nil,
         transferTransitionContext: QueueTransferTransitionContext? = nil
@@ -51,6 +53,7 @@ struct TransferQueueSection: View {
         self.coordinator = coordinator
         self.offersAddCard = offersAddCard
         self.showsHeaderTitle = showsHeaderTitle
+        self.hasPinnedTransferControls = hasPinnedTransferControls
         _expandedIDs = State(initialValue: initiallyExpandedIDs)
         self.ejectSource = ejectSource
         self.transferTransitionContext = transferTransitionContext
@@ -368,11 +371,7 @@ struct TransferQueueSection: View {
 
     private func collapsedRow(_ row: QueueSessionRow) -> some View {
         let detail = row.isRunning
-            ? row.runningDetail(
-                progress: progress.progress,
-                timeRemaining: liveProgressPresentation.timeRemaining,
-                rate: liveProgressPresentation.speed
-            )
+            ? row.runningDetail(progress: progress.progress, live: liveProgressPresentation)
             : nil
         let meta = detail?.metaLine ?? row.metaLine()
         return VStack(alignment: .leading, spacing: 5) {
@@ -404,7 +403,7 @@ struct TransferQueueSection: View {
         .contextMenu { rowMenuItems(row) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "\(row.queueLabel), \(row.cardName), "
+            "\(detail?.title ?? row.queueLabel), \(row.cardName), "
                 + meta.replacingOccurrences(of: " · ", with: ", ")
         )
         .accessibilityValue(runningAccessibilityValue(row, detail: detail))
@@ -447,6 +446,12 @@ struct TransferQueueSection: View {
 
     private func primary(for row: QueueSessionRow) -> RowPrimary? {
         if isLive(row) {
+            // The sheet and inspector already have a persistent action bar.
+            // The Mac puts the same controls inside its expanded progress view.
+            guard !hasPinnedTransferControls else { return nil }
+            #if os(macOS)
+            if expandedIDs.contains(row.id) { return nil }
+            #endif
             switch liveProgressPresentation.controls.primary {
             case .some(.pause): return .pause
             case .some(.resume): return .resume

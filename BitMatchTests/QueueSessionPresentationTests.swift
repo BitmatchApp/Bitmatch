@@ -36,6 +36,33 @@ struct QueueSessionPresentationTests {
         #expect(detail.timeAndRate == "About 12 min · 557 MB/s")
     }
 
+    @MainActor @Test func collapsedRowUsesTheLivePauseAndReportStageWithoutStaleRateOrFilename() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let record = try fixture.record(name: "B_CAM", state: .running)
+        let copy = runningProgress(stage: .copying, speed: 23_000_000, perDestination: nil)
+        let row = try runningRow(record, copy)
+        func detail(_ state: OperationState, _ progress: OperationProgress) throws -> RunningRowDetail {
+            let live = TransferProgressPresentation.make(state: state, isRunning: true,
+                progress: progress, sourceName: "B_CAM", destinations: record.destinations.map(\.url),
+                speed: "23 MB/s", timeRemaining: "<1 min", elapsed: "4 min", issueCount: 0, device: .mac)
+            return try #require(row.runningDetail(progress: progress, live: live))
+        }
+        #expect(try detail(.copying, copy).timeAndRate == "<1 min · 23 MB/s")
+        let paused = try detail(.paused(.init(pausedAt: Date(), currentFile: nil,
+            filesProcessed: 10, totalFiles: 20, bytesProcessed: 0, reason: .lowBattery)), copy)
+        #expect(paused.phase == .paused)
+        #expect(paused.metaLine.contains("Connect power"))
+        #expect(paused.currentFile == nil && paused.timeAndRate == nil)
+        let handoff = CopyVerifyExecutor.mhlProgress(.init(bytesProcessed: 20, totalBytes: 40,
+            filesProcessed: 10, totalFiles: 20, published: false))
+        let reporting = try detail(.inProgress, handoff)
+        #expect(reporting.phase == .writingReports)
+        #expect(reporting.title == "Creating ASC MHL")
+        #expect(!reporting.metaLine.contains("Copying"))
+        #expect(reporting.currentFile == nil && reporting.timeAndRate == nil)
+    }
+
     @Test func runningDetailCoversPhasesAndFallbacks() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }

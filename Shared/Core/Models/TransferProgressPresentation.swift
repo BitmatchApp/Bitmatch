@@ -53,11 +53,14 @@ struct DestinationProgressRow: Equatable, Identifiable, Sendable {
         /// Every file was processed for this backup; failures may be included.
         case copied
         case verifying
+        case paused
+        /// Media work ended without a complete set of per-backup counts.
+        case resultPending
     }
 
     let id: String
     let name: String
-    /// Complete selected-folder path shown beneath the drive name.
+    /// Complete selected-folder path retained independently of the label.
     let path: String
     /// Complete path, available on hover without crowding the row.
     let helpPath: String
@@ -77,6 +80,8 @@ struct DestinationProgressRow: Equatable, Identifiable, Sendable {
         case .copying: "Copying"
         case .copied: "Processed"
         case .verifying: "Verifying"
+        case .paused: "Paused"
+        case .resultPending: "Result pending"
         }
     }
 
@@ -122,6 +127,8 @@ struct DestinationProgressRow: Equatable, Identifiable, Sendable {
         case .copying: "arrow.right.doc.on.clipboard"
         case .copied: "doc.on.doc"
         case .verifying: "magnifyingglass"
+        case .paused: "pause.circle"
+        case .resultPending: "hourglass"
         }
     }
 }
@@ -214,18 +221,14 @@ struct TransferProgressPresentation: Equatable, Sendable {
     static let cancelKeepAction = "Keep going"
 
     static func compactSourceName(_ name: String, limit: Int = 32) -> String {
-        let ns = name as NSString
-        let stem = ns.deletingPathExtension
-        let suffix = stem.split(separator: "_").last.map(String.init)
-        let withoutGeneratedID: String
-        if let suffix, UUID(uuidString: suffix) != nil {
-            withoutGeneratedID = String(stem.dropLast(suffix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "_- "))
-        } else {
-            withoutGeneratedID = stem
+        // A card or folder is not a filename. Dots and trailing reel numbers
+        // distinguish cards, even when the operator picks a long name.
+        var value = name
+        if let split = name.lastIndex(of: "_"), UUID(uuidString: String(name[name.index(after: split)...])) != nil {
+            let stem = name[..<split].trimmingCharacters(in: CharacterSet(charactersIn: "_- "))
+            if !stem.isEmpty { value = stem }
         }
-        let value = withoutGeneratedID.isEmpty ? name : withoutGeneratedID
-        guard value.count > limit else { return value }
-        return String(value.prefix(max(1, limit - 1))) + "…"
+        return TransferOutcomePresentation.shortenedDestinationName(value, limit: limit)
     }
 
     static func make(
@@ -259,11 +262,14 @@ struct TransferProgressPresentation: Equatable, Sendable {
             canCancel: isRunning || state.canCancel
         )
         let tone: ProgressTone = isPaused ? .paused : (issueCount > 0 ? .attention : .active)
+        let rows = Self.rows(destinations: destinations, destinationNames: destinationNames,
+                             progress: progress, ioProgress: ioProgress,
+                             minimumRateUptime: minimumRateUptime, phase: phase)
         return Self(
             phase: phase,
             title: isCreatingASCMHL ? "Creating ASC MHL" : Self.title(for: phase),
             sourceName: sourceName.flatMap { $0.isEmpty ? nil : $0 } ?? "the card",
-            destinationNames: destinationNames ?? destinations.map { DestinationVolumeLabel.name(for: $0) },
+            destinationNames: rows.map(\.name),
             symbol: Self.symbol(for: phase),
             detail: isCreatingASCMHL
                 ? "Checking destination media and saving handoff records. Keep source media intact."
@@ -281,14 +287,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
             // The phase explanation above already describes that work.
             currentFile: isASCMHL ? nil : progress?.currentFile.flatMap { $0.isEmpty ? nil : $0 },
             issueLine: Self.issueLine(issueCount),
-            destinations: Self.rows(
-                destinations: destinations,
-                destinationNames: destinationNames,
-                progress: progress,
-                ioProgress: ioProgress,
-                minimumRateUptime: minimumRateUptime,
-                phase: phase
-            ),
+            destinations: rows,
             controls: controls,
             deviceNotes: Self.notes(for: device)
         )
@@ -314,13 +313,12 @@ struct TransferProgressPresentation: Equatable, Sendable {
         }
     }
 
-    /// Decimal MB or GB per second, as the progress screen shows it.
+    /// Allow smaller units for slow readers. Restricting the formatter to
+    /// MB and GB turns an active 41 KB/s copy into "0 MB/s".
     static func measuredSpeedText(bytesPerSecond: Double) -> String? {
-        guard bytesPerSecond > 0 else { return nil }
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useMB, .useGB]
-        formatter.countStyle = .decimal
-        return formatter.string(fromByteCount: Int64(bytesPerSecond)) + "/s"
+        guard bytesPerSecond > 0, let bytes = Int64(exactly: bytesPerSecond.rounded(.down)) else { return nil }
+        guard bytes > 0 else { return "<1 byte/s" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal) + "/s"
     }
 
     static func speedText(phase: ProgressPhase, measured: String?) -> String? {
@@ -398,7 +396,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
     private static func issueLine(_ count: Int) -> String? {
         guard count > 0 else { return nil }
         let problems = count == 1 ? "1 problem" : "\(count) problems"
-        return "\(problems) so far. The transfer continues; details appear when it ends."
+        return "\(problems) so far. Review the details when the transfer ends."
     }
 
     static func rows(
@@ -413,6 +411,15 @@ struct TransferProgressPresentation: Equatable, Sendable {
         let totals = progress?.perDestinationTotals
         let completed = progress?.perDestinationCompleted
         let hasCounts = totals?.count == destinations.count && completed?.count == destinations.count
+        let names = destinations.enumerated().map { index, url in
+            if let destinationNames, destinationNames.indices.contains(index) {
+                let label = destinationNames[index].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !label.isEmpty { return label }
+            }
+            return DestinationVolumeLabel.name(for: url)
+        }
+        let keys = names.map { $0.lowercased() }
+        let occurrences = Dictionary(grouping: keys, by: { $0 })
         return destinations.enumerated().map { index, url in
             var fraction: Double?
             var countText: String?
@@ -432,9 +439,14 @@ struct TransferProgressPresentation: Equatable, Sendable {
                measuredFraction.count == destinations.count {
                 fraction = min(0.99, max(0, measuredFraction[index]))
             }
-            let name = destinationNames.flatMap { names in
-                names.indices.contains(index) ? names[index] : nil
-            } ?? DestinationVolumeLabel.name(for: url)
+            // The number is the original Setup slot, independent of transfer
+            // speed, name collisions and the order in which drives finish.
+            let repeated = (occurrences[keys[index]]?.count ?? 0) > 1
+            let name = repeated ? "Backup \(index + 1) · \(names[index])" : names[index]
+            if phase == .paused, state != .copied { state = .paused }
+            if phase == .writingReports || phase == .finishing, state != .copied {
+                state = .resultPending
+            }
             let measured = ioProgress.flatMap { update in
                 update.destinations.indices.contains(index) ? update.destinations[index] : nil
             }

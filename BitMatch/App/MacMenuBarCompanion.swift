@@ -98,7 +98,8 @@ struct MacMenuBarCompanion: View {
                 ProgressView().accessibilityLabel(presentation.title)
             }
             if let detail = presentation.detail {
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !presentation.destinations.isEmpty {
                 Divider()
@@ -106,7 +107,8 @@ struct MacMenuBarCompanion: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(presentation.destinations) { destination in
                             HStack(spacing: 8) {
-                                Text(destination.name).lineLimit(1)
+                                Text(destination.name).lineLimit(2).truncationMode(.middle)
+                                    .help(destination.helpPath)
                                 Spacer(minLength: 4)
                                 Text(MenuBarDestinationLabel.text(for: destination.state))
                                     .font(.caption)
@@ -256,6 +258,8 @@ enum MenuBarDestinationLabel {
         case .copying: "Copying"
         case .copied: "Processed · result pending"
         case .verifying: "Verifying"
+        case .paused: "Paused"
+        case .resultPending: "Result pending"
         }
     }
 }

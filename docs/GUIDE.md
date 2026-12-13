@@ -4,7 +4,9 @@
 
 Choose the next source, backups, and settings, then use **Add to queue** while another transfer is running, right on the main screen. Open **History** from the toolbar to see what happened earlier. Each queued transfer keeps its own source, backups, and settings. The queue stops when something needs attention. Reviewed AppleDouble exclusions can let it continue when every selected file verified; the exclusions stay in the report, and the whole card stays unsafe to erase. A retry keeps the old attempt in history and checks the original folders before starting again; verified existing files can be reused after checking them.
 
-On iPhone and iPad, keep BitMatch open while it works. iOS can interrupt a transfer; the saved attempt will be marked interrupted when you reopen the app. Project cards stay with their project and need review there before another ingest.
+Expand a running transfer to see each backup. If two drives have the same name, their numbers follow the order you picked in Setup. **Copy time left** estimates how long it will take to copy the remaining bytes. Verification and reports can continue afterward. A full file count means BitMatch has processed the files. Wait for the final result before deciding what to do with the card.
+
+On iPhone and iPad, keep BitMatch open while it works. If iOS interrupts a transfer, BitMatch marks the saved attempt as interrupted when you reopen the app. Project cards stay with their project and need review there before another ingest.
 
 If a drive disconnects, keep the card. Reconnect the original drives, open **History** and choose **Reconnect…** on the interrupted transfer. Choose the original folder wherever BitMatch asks. When all folders are connected, choose **Retry transfer** in that sheet. A retry checks the original set of backups and can reuse matching files. If one backup already holds the right file and the other is missing it, only the missing copy needs to be written. A conflicting file stays untouched.
 

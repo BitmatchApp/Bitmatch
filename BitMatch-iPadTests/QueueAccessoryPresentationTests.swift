@@ -24,6 +24,22 @@ struct QueueAccessoryPresentationTests {
         #expect(result.tone == .progress)
     }
 
+    @Test func pauseKeepsPositionWithoutPromisingACompletionTime() {
+        let active = row("B002", state: .copying(progress: 42), progress: 0.42)
+        let paused = QueueAccessoryPresentation.make(queue: queue([active]), timeRemaining: "12 min",
+                                                     isPaused: true)
+        #expect(paused.title == "Paused · B002")
+        #expect(paused.tone == .paused)
+        #expect(paused.symbol == "pause.circle")
+        #expect(paused.detail == "1 of 1 · 42%")
+        let preparing = QueueAccessoryPresentation.make(queue: queue([active]),
+            timeRemaining: TransferProgressPresentation.estimatingTimeLeft)
+        #expect(preparing.detail == "1 of 1 · 42% · Estimating…")
+        let issue = QueueAccessoryPresentation.make(
+            queue: queue([row("A001", state: .failed, cause: "Backup disconnected"), active]), isPaused: true)
+        #expect(issue.tone == .failure)
+    }
+
     @Test func safeToEraseFlashTemporarilyReplacesRunningProgress() {
         let safe = row("A001", state: .safeToErase)
         let result = QueueAccessoryPresentation.make(

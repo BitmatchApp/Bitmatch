@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Expanded progress keeps file counts and copy estimates readable in narrow windows and at larger text sizes. Card names keep their reel suffixes, and matching drive names get backup numbers in setup order.
+- Pausing a transfer updates the queue and the backup rows together. The speed display ignores preparation time and uses smaller units for slow copies.
 - On Mac, Setup shows reported USB speeds and SD bus modes for supported drives. Expand **Drive connections** to check for a slow link or shared USB bandwidth.
 - On Mac, iPhone and iPad, **Reconnect** now offers **Retry transfer** once the original folders are accessible. History and the queue explain common problems alongside the affected backup.
 - A one-time re-copy after a checksum mismatch now keeps the original folder path, including nested camera folders such as `DCIM/100CAM`. It uses the same transfer status file.

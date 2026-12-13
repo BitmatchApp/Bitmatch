@@ -10,7 +10,7 @@ struct QueueAttentionToken: Hashable, Sendable {
 /// iPad inspector control. Green is reserved for `.safeToErase` verdicts.
 struct QueueAccessoryPresentation: Equatable, Sendable {
     enum Tone: Equatable, Sendable {
-        case neutral, progress, safeToErase, warning, failure
+        case neutral, progress, paused, safeToErase, warning, failure
     }
 
     let title: String
@@ -34,6 +34,7 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
     static func make(
         queue: QueueSessionPresentation,
         timeRemaining: String? = nil,
+        isPaused: Bool = false,
         backgroundMessage: String? = nil,
         flashedSafeRecordID: UUID? = nil,
         acknowledgedAttention: Set<QueueAttentionToken> = [],
@@ -79,13 +80,16 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
             let overall = weightedProgress(rows: queue.rows)
             var details = ["\(index + 1) of \(queue.rows.count)"]
             if let overall { details.append(percent(overall)) }
-            if let timeRemaining { details.append("\(timeRemaining) left") }
+            if !isPaused, let timeRemaining {
+                details.append(timeRemaining == TransferProgressPresentation.estimatingTimeLeft
+                    ? "Estimating…" : "\(timeRemaining) left")
+            }
             return Self(
-                title: running.cardName,
+                title: isPaused ? "Paused · \(running.cardName)" : running.cardName,
                 detail: details.joined(separator: " · "),
                 backgroundMessage: backgroundMessage,
-                symbol: "arrow.triangle.2.circlepath",
-                tone: .progress,
+                symbol: isPaused ? "pause.circle" : "arrow.triangle.2.circlepath",
+                tone: isPaused ? .paused : .progress,
                 progressFraction: overall,
                 attentionRecordID: nil
             )

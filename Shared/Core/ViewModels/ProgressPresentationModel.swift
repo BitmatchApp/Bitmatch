@@ -227,7 +227,11 @@ final class ProgressPresentationModel: ObservableObject {
 
         // Update EMA with time-aware alpha to keep smooth but responsive
         let alpha = 1 - exp(-timeDelta / emaSmoothingSeconds)
-        if let prev = emaBytesPerSecond {
+        if lastBytesProcessed == 0 {
+            // This interval includes preparation. Seed the displayed rate
+            // with the same first copy-only interval used for time remaining.
+            emaBytesPerSecond = nil
+        } else if let prev = emaBytesPerSecond {
             emaBytesPerSecond = prev + alpha * (instantaneousBps - prev)
         } else {
             emaBytesPerSecond = instantaneousBps

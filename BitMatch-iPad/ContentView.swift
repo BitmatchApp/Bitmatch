@@ -112,6 +112,7 @@ struct ContentView: View {
                         coordinator: coordinator,
                         offersAddCard: true,
                         showsHeaderTitle: false,
+                        hasPinnedTransferControls: coordinator.currentMode == .copyAndVerify,
                         initiallyExpandedIDs: initiallyExpandedQueueRows
                     )
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -124,6 +125,7 @@ struct ContentView: View {
                 .navigationBarTitleDisplayMode(.inline)
             }
             .presentationDetents([.medium, .large], selection: $queueDetent)
+            .presentationBackground(Color(uiColor: .systemBackground))
             .presentationDragIndicator(.visible)
         }
         .onChange(of: coordinator.queuePresentation.rows) { oldRows, newRows in

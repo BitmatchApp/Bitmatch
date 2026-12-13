@@ -12,20 +12,15 @@ struct ProgressActions {
 
 extension ProgressTone {
     /// Never green: green means verified.
-    var color: Color {
-        switch self {
-        case .active: .accentColor
-        case .paused: .orange
-        case .attention: .orange
-        }
+    func color(in scheme: ColorScheme) -> Color {
+        if scheme == .dark { return self == .active ? .accentColor : .orange }
+        return (self == .active ? CardSafetyTint.blue : .amber).lightComponents.color
     }
 }
 
 /// One progress screen for Mac, iPad and iPhone (UI plan step 4.9). It shows
 /// a `TransferProgressPresentation` and decides nothing itself. Layout follows
-/// the screen's own width (`AdaptiveNavigationPolicy`): one column when
-/// compact, backups in two columns at toolbar width, and at sidebar width the
-/// run on the leading side with its backups beside it.
+/// the space available inside the queue row and the actual size of the text.
 ///
 /// It has no scroll view of its own: every shell already scrolls.
 ///
@@ -37,6 +32,8 @@ struct ProgressScreen: View {
     /// Owned by the adapter so a keyboard command (Mac ⌘.) asks the same
     /// question as the Cancel button.
     @Binding var confirmingCancel: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     init(
         presentation: TransferProgressPresentation,
@@ -96,12 +93,16 @@ struct ProgressScreen: View {
     @ViewBuilder
     private var currentFile: some View {
         if let file = presentation.currentFile {
-            HStack(spacing: 6) {
-                Text("Current file")
-                    .foregroundStyle(.secondary)
-                Text(URL(fileURLWithPath: file).lastPathComponent)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            let name = (file as NSString).lastPathComponent
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text("Current file").foregroundStyle(.secondary)
+                    Text(name)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Current file").foregroundStyle(.secondary)
+                    Text(name).lineLimit(2).truncationMode(.middle)
+                }
             }
             .font(.caption)
             .help(file)
@@ -114,7 +115,13 @@ struct ProgressScreen: View {
     @ViewBuilder
     private var header: some View {
         #if os(macOS)
-        headerRow
+        ViewThatFits(in: .horizontal) {
+            headerRow
+            VStack(alignment: .leading, spacing: 8) {
+                heading
+                controls
+            }
+        }
         #else
         heading
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,15 +141,14 @@ struct ProgressScreen: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(presentation.displayHeading)
                 .font(.title2.weight(.semibold))
-                .lineLimit(presentation.phase == .writingReports ? 2 : 1)
+                .lineLimit(2)
                 .truncationMode(.middle)
                 .help(presentation.fullHeading)
             if let subtitle = progressSubtitle {
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
                     .help(fullProgressSubtitle)
             }
         }
@@ -153,13 +159,13 @@ struct ProgressScreen: View {
 
     private var destinationSummary: String {
         let names = presentation.destinationNames
-        guard !names.isEmpty else { return "destinations" }
-        if names.count == 1 { return names[0] }
-        if names.count == 2 { return "\(names[0]) and \(names[1])" }
-        return "\(names.count) destinations"
+        guard !names.isEmpty else { return "Preparing backups" }
+        if names.count == 1 { return "To \(names[0])" }
+        return "\(names.count) backups"
     }
 
     private var fullProgressSubtitle: String {
+        if presentation.phase == .paused, let detail = presentation.detail { return detail }
         let names = presentation.destinationNames
         let destinations = names.isEmpty ? "destinations" : names.joined(separator: ", ")
         return ["to \(destinations)", presentation.elapsed.map { "\($0) elapsed" }]
@@ -168,17 +174,17 @@ struct ProgressScreen: View {
 
     private var progressSubtitle: String? {
         if presentation.phase == .paused, let detail = presentation.detail { return detail }
-        return ["to \(destinationSummary)", presentation.elapsed.map { "\($0) elapsed" }]
+        return [destinationSummary, presentation.elapsed.map { "\($0) elapsed" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
     // MARK: Bar and numbers
 
     private var progressBar: some View {
-        ProgressView(value: presentation.fraction ?? 0)
+        ProgressView(value: presentation.fraction)
             .progressViewStyle(.linear)
-            .tint(presentation.tone.color)
-            .animation(.linear(duration: 0.3), value: presentation.fraction)
+            .tint(presentation.tone.color(in: colorScheme))
+            .animation(Motion.data(reduceMotion: reduceMotion), value: presentation.fraction)
             .accessibilityLabel("Transfer progress")
             .accessibilityValue(presentation.accessibilityValue)
     }
@@ -193,7 +199,7 @@ struct ProgressScreen: View {
         if let percent = presentation.percentText { items.append(Stat(id: "Done", value: percent)) }
         if let count = presentation.countText { items.append(Stat(id: "Files", value: count)) }
         if let speed = presentation.speed { items.append(Stat(id: "Speed", value: speed)) }
-        if let remaining = presentation.timeRemaining { items.append(Stat(id: "Time left", value: remaining)) }
+        if let remaining = presentation.timeRemaining { items.append(Stat(id: "Copy time left", value: remaining)) }
         return items
     }
 
@@ -201,23 +207,38 @@ struct ProgressScreen: View {
     private var stats: some View {
         let items = statItems
         if !items.isEmpty {
-            HStack(alignment: .top, spacing: 16) {
-                ForEach(items) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.id)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(item.value)
-                            .font(.body.monospacedDigit().weight(.medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .frame(minHeight: 38, alignment: .topLeading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            ViewThatFits(in: .horizontal) {
+                statGrid(items, columns: items.count)
+                if items.count > 2 { statGrid(items, columns: 2) }
+                if items.count > 1 { statGrid(items, columns: 1) }
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(items.map { "\($0.id), \($0.value)" }.joined(separator: ", "))
+        }
+    }
+
+    /// Measure complete values before choosing columns. Large file counts
+    /// and long estimates must remain legible even inside a narrow inspector.
+    private func statGrid(_ items: [Stat], columns: Int) -> some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 10) {
+            ForEach(0..<((items.count + columns - 1) / columns), id: \.self) { row in
+                GridRow {
+                    ForEach(items.dropFirst(row * columns).prefix(columns)) { item in
+                        if item.id != items[row * columns].id {
+                            Spacer(minLength: 0).gridCellUnsizedAxes(.vertical)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.id)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(item.value)
+                                .font(.body.monospacedDigit().weight(.medium))
+                        }
+                        .fixedSize(horizontal: columns > 1, vertical: true)
+                        .frame(minHeight: 38, alignment: .topLeading)
+                    }
+                }
+            }
         }
     }
 
@@ -300,7 +321,7 @@ struct ProgressScreen: View {
                     ForEach(presentation.destinations) { row in
                         DestinationProgressRowView(
                             row: row,
-                            tint: presentation.tone.color,
+                            tint: presentation.tone.color(in: colorScheme),
                             showsProgress: presentation.destinations.count > 1
                         )
                         if row.id != presentation.destinations.last?.id { Divider() }
@@ -348,28 +369,24 @@ private struct DestinationProgressRowView: View {
 
     private func content(nowUptime: TimeInterval) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(row.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 8)
-                Label(row.stateLabel, systemImage: row.symbol)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(statusColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(statusColor.opacity(0.12), in: Capsule())
-                if let count = row.countText {
-                    Text(count)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
+            let name = Text(row.name).font(.subheadline.weight(.semibold))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    name
+                    Spacer(minLength: 0)
+                    status
+                    count
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    name.fixedSize(horizontal: false, vertical: true)
+                    ViewThatFits(in: .horizontal) {
+                        HStack { status; Spacer(minLength: 8); count }
+                        VStack(alignment: .leading, spacing: 4) { status; count }
+                    }
                 }
             }
-            if showsProgress {
-                ProgressView(value: row.fraction ?? 0)
+            if showsProgress, let fraction = row.fraction {
+                ProgressView(value: fraction)
                     .progressViewStyle(.linear)
                     .tint(tint)
                     .frame(minHeight: 8)
@@ -402,10 +419,30 @@ private struct DestinationProgressRowView: View {
         ].compactMap { $0 }.joined(separator: ", "))
     }
 
+    private var status: some View {
+        Label(row.stateLabel, systemImage: row.symbol)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(statusColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(statusColor.opacity(0.12), in: Capsule())
+    }
+
+    @ViewBuilder
+    private var count: some View {
+        if let count = row.countText {
+            Text(count)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var statusColor: Color {
         switch row.state {
-        case .waiting, .copied: .secondary
-        case .copying, .verifying: tint
+        case .waiting, .copied, .resultPending: .secondary
+        case .copying, .verifying, .paused: tint
         }
     }
 }

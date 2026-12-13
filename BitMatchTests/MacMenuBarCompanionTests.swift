@@ -117,6 +117,8 @@ struct MacMenuBarCompanionTests {
 
     @Test func destinationCopyCountNeverBecomesAVerifiedVerdict() {
         #expect(MenuBarDestinationLabel.text(for: .waiting) == "Waiting")
+        #expect(MenuBarDestinationLabel.text(for: .paused) == "Paused")
+        #expect(MenuBarDestinationLabel.text(for: .resultPending) == "Result pending")
         #expect(MenuBarDestinationLabel.text(for: .copying) == "Copying")
         // The engine counts both successful and failed files as processed.
         #expect(MenuBarDestinationLabel.text(for: .copied) == "Processed · result pending")

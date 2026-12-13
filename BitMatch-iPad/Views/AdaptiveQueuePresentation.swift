@@ -133,6 +133,7 @@ struct CompactQueuePresentation<Content: View>: View {
         return QueueAccessoryPresentation.make(
             queue: coordinator.queuePresentation,
             timeRemaining: live.timeRemaining,
+            isPaused: live.phase == .paused,
             backgroundMessage: keepOpen,
             flashedSafeRecordID: state.flashedSafeRecordID,
             acknowledgedAttention: state.acknowledgedAttention,
@@ -162,17 +163,18 @@ private struct QueueAccessoryButton: View {
                     Text(presentation.title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                        .truncationMode(.middle)
                     if let detail = presentation.detail {
                         Text(detail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
                     }
                     if let message = presentation.backgroundMessage {
                         Text(message)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 6)
@@ -222,7 +224,7 @@ private struct QueueAccessoryButton: View {
     private var tint: Color {
         switch presentation.tone {
         case .safeToErase: .green
-        case .warning: .orange
+        case .warning, .paused: .orange
         case .failure: .red
         case .neutral: .secondary
         case .progress: .accentColor
@@ -261,6 +263,7 @@ struct RegularQueuePresentation<Content: View>: View {
             .inspector(isPresented: $isInspectorPresented) {
                 ScrollView {
                     TransferQueueSection(coordinator: coordinator, offersAddCard: true,
+                        hasPinnedTransferControls: showsTransferActions,
                         initiallyExpandedIDs: initiallyExpandedQueueRows)
                         .padding()
                 }
@@ -315,11 +318,13 @@ struct QueueInspectorToolbarButton: View {
         return QueueAccessoryPresentation.make(
             queue: coordinator.queuePresentation,
             timeRemaining: live.timeRemaining,
+            isPaused: live.phase == .paused,
             isQueueRunning: coordinator.queueIsRunning
         )
     }
 
     private var compactTitle: String {
+        if status.tone == .paused { return "Paused" }
         if status.tone == .warning || status.tone == .failure { return "Needs attention" }
         if let fraction = status.progressFraction, fraction < 1 {
             return "\(Int((fraction * 100).rounded(.down)))%"
@@ -330,7 +335,7 @@ struct QueueInspectorToolbarButton: View {
     private var tint: Color {
         switch status.tone {
         case .safeToErase: .green
-        case .warning: .orange
+        case .warning, .paused: .orange
         case .failure: .red
         case .neutral, .progress: .primary
         }

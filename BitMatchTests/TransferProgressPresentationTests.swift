@@ -12,6 +12,30 @@ struct TransferProgressPresentationTests {
         let full = "bitmatch_stress_src_7A63FAD7-6322-493D-80F3-5CACE6A9048D"
         #expect(TransferProgressPresentation.compactSourceName(full) == "bitmatch_stress_src")
         #expect(TransferProgressPresentation.compactSourceName("A001_CAMERA") == "A001_CAMERA")
+        #expect(TransferProgressPresentation.compactSourceName("Camera A.002") == "Camera A.002")
+        let long = TransferProgressPresentation.compactSourceName("Production_A_Camera_Long_Unit_Name.002")
+        #expect(long.count == 32)
+        #expect(long.hasPrefix("Production_A"))
+        #expect(long.hasSuffix(".002"))
+    }
+
+    @Test func tinyOrInvalidRatesNeverPresentAsZeroMegabytesOrTrap() {
+        let slow = TransferProgressPresentation.measuredSpeedText(bytesPerSecond: 41_000)
+        #expect(slow == ByteCountFormatter.string(fromByteCount: 41_000, countStyle: .decimal) + "/s")
+        #expect(TransferProgressPresentation.measuredSpeedText(bytesPerSecond: 0.3) == "<1 byte/s")
+        for invalid in [0, -1, Double.infinity, .nan, .greatestFiniteMagnitude] {
+            #expect(TransferProgressPresentation.measuredSpeedText(bytesPerSecond: invalid) == nil)
+        }
+    }
+
+    @Test func repeatedDriveNamesKeepSetupOrderAndDoNotReplaceTheActualPaths() {
+        let urls = ["/fixture/A/Backup", "/Volumes/Desk", "/fixture/B/Backup"].map { URL(fileURLWithPath: $0) }
+        let live = TransferProgressPresentation.make(state: .inProgress, isRunning: true,
+            progress: nil, sourceName: nil, destinations: urls, destinationNames: ["Shuttle", "", "shuttle "],
+            speed: nil, timeRemaining: nil, elapsed: nil, issueCount: 0, device: .mac)
+        #expect(live.destinationNames == ["Backup 1 · Shuttle", "Desk", "Backup 3 · shuttle"])
+        #expect(live.destinationNames == live.destinations.map(\.name))
+        #expect(live.destinations.map(\.helpPath) == urls.map(\.path))
     }
 
     private let primary = URL(fileURLWithPath: "/Volumes/Primary", isDirectory: true)
@@ -107,6 +131,7 @@ struct TransferProgressPresentationTests {
         let p = make(state: .inProgress, progress: update)
 
         #expect(p.title == "Creating ASC MHL")
+        #expect(p.destinations.allSatisfy { $0.state == .resultPending })
         #expect(p.phaseDetail == "Checking destination media and saving handoff records. Keep source media intact.")
         #expect(p.currentFile == nil)
         #expect(p.phase == .writingReports)
@@ -373,10 +398,11 @@ struct TransferProgressPresentationTests {
                 pausedAt: Date(), currentFile: nil, filesProcessed: 3, totalFiles: 8,
                 bytesProcessed: 0, reason: .lowBattery
             )),
-            progress: progress(stage: .copying, overall: 0.2)
+            progress: progress(stage: .copying, overall: 0.2, totals: [4, 4], completed: [4, 1])
         )
 
         #expect(paused.phase == .paused)
+        #expect(paused.destinations.map(\.stateLabel) == ["Processed", "Paused"])
         #expect(paused.tone == .paused)
         #expect(paused.controls.primary == .resume)
         #expect(paused.speed == nil)
@@ -472,6 +498,7 @@ struct TransferProgressPresentationTests {
 
         // 970 MB left at the measured 10 MB/s, not at 30 MB over 32 s.
         #expect(model.formattedTimeRemaining == "1 min")
+        #expect(model.averageBytesPerSecond == 10_000_000)
     }
 
     /// Time left counts every backup's copy: with two backups, one finished

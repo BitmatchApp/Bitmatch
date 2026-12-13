@@ -482,6 +482,42 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
+    /// A single file count can be wider than a quarter of the phone. Test
+    /// the expanded progress content independently of the scrolling shell.
+    func testCaptureReadableTransferProgress() async throws {
+        try requireCaptureConfiguration()
+        let update = OperationProgress(overallProgress: 0.42, currentFile: "DCIM/A001_C025_1212B5.mov",
+            filesProcessed: 12_345, totalFiles: 28_000, currentStage: .copying,
+            speed: nil, elapsedTime: 540, averageSpeed: nil, peakSpeed: nil,
+            bytesProcessed: nil, totalBytes: nil, perDestinationTotals: [14_000, 14_000],
+            perDestinationCompleted: [6_200, 6_145])
+        let destinations = ["North", "South"].map { URL(fileURLWithPath: "/fixture/\($0)/Backup") }
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let device = phone ? "iphone" : "ipad"
+        for (variant, width, large, paused) in [
+            ("copy", phone ? 375.0 : 760.0, false, false),
+            ("large", phone ? 375.0 : 500.0, true, false),
+            ("paused", phone ? 320.0 : 390.0, false, true)
+        ] {
+            let state: OperationState = paused ? .paused(PauseInfo(pausedAt: Date(), currentFile: nil,
+                filesProcessed: 12_345, totalFiles: 28_000, bytesProcessed: 0, reason: .lowBattery)) : .inProgress
+            let presentation = TransferProgressPresentation.make(state: state, isRunning: true, progress: update,
+                sourceName: "Camera A.002", destinations: destinations, destinationNames: ["Shuttle", "Shuttle"],
+                speed: "128 MB/s", timeRemaining: "12 min 34 sec", elapsed: "9 min", issueCount: 0,
+                device: .iOS(keepsScreenAwake: true, backgroundSecondsLeft: nil))
+            let screen = ProgressScreen(presentation: presentation,
+                actions: ProgressActions(pause: {}, resume: {}, cancel: {}), confirmingCancel: .constant(false))
+                .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .dynamicTypeSize(large ? .accessibility1 : .large)
+            let expected = ["Backup 1", "Backup 2", "Current file", "Camera A.002", update.totalFiles.formatted()]
+                + (paused ? ["Connect power", "then resume"] : ["128 MB/s", "12 min 34 sec"])
+            try await capture(screen, size: CGSize(width: width, height: large ? 1_440 : 860),
+                name: "\(device)-progress-\(variant)", expectedText: expected,
+                textOccurrences: paused ? ["Time left": 0, "128 MB/s": 0] : [:],
+                appearance: large ? .dark : .light)
+        }
+    }
+
     /// Actual shared progress content. The ASC MHL stage status must not be
     /// repeated as a pretend current filename beneath the explanation.
     /// Plant: remove phaseDetail's Text from ProgressScreen; OCR must fail.
@@ -502,7 +538,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                 expectedText: ["Creating ASC MHL for CameraCard", "Cancel", "Checking destination media", "saving handoff records",
                     "Keep source media intact"],
                 textOccurrences: ["Current file": 0, "Resume": 0, "Keep BitMatch open": 1],
-                actionBounds: bounds, expectedActions: [.cancel])
+                actionBounds: bounds, expectedActions: [.cancel], actionsInSheet: true)
         }
     }
 
@@ -560,7 +596,8 @@ final class WorkflowSnapshotTests: XCTestCase {
                 let sheet = WorkflowActionCaptureBounds()
                 try await capture(ContentView(coordinator: fixture.coordinator, initiallyShowingQueue: true), size: size,
                     name: "mobile-whole-queue-sheet", expectedText: ["Transfers", "Pause", "Cancel"],
-                    textOccurrences: ["Cancel": 1], actionBounds: sheet, expectedActions: [.primary, .cancel])
+                    textOccurrences: ["Cancel": 1], actionBounds: sheet, expectedActions: [.primary, .cancel],
+                    actionsInSheet: true)
             }
             if size.width > 1_000 {
                 let inspector = WorkflowActionCaptureBounds()
@@ -573,7 +610,8 @@ final class WorkflowSnapshotTests: XCTestCase {
                 try await capture(ContentView(coordinator: fixture.coordinator,
                     initiallyShowingQueue: true, initiallyShowingInspector: true), size: size,
                     name: "mobile-whole-regular-with-queue-sheet", expectedText: ["Transfers", "Pause", "Cancel"],
-                    textOccurrences: ["Cancel": 1], actionBounds: modal, expectedActions: [.primary, .cancel])
+                    textOccurrences: ["Cancel": 1], actionBounds: modal, expectedActions: [.primary, .cancel],
+                    actionsInSheet: true)
             }
 
             fixture.coordinator.operationState = .paused(PauseInfo(pausedAt: Date(), currentFile: "DCIM/clip.txt",
@@ -582,6 +620,18 @@ final class WorkflowSnapshotTests: XCTestCase {
             try await capture(ContentView(coordinator: fixture.coordinator), size: size,
                 name: "mobile-whole-paused-\(Int(size.width))", expectedText: ["Resume", "Cancel"],
                 textOccurrences: ["Cancel": 1], actionBounds: paused, expectedActions: [.primary, .cancel])
+
+            if size.width == 375 {
+                fixture.coordinator.operationState = .paused(PauseInfo(pausedAt: Date(), currentFile: "DCIM/clip.txt",
+                    filesProcessed: 0, totalFiles: 2, bytesProcessed: 9, reason: .lowBattery))
+                let battery = WorkflowActionCaptureBounds()
+                try await capture(ContentView(coordinator: fixture.coordinator, initiallyShowingQueue: true),
+                    size: size, name: "mobile-queue-low-battery",
+                    expectedText: ["Paused", "Connect power", "Resume", "Cancel"],
+                    textOccurrences: ["Copying to": 0, "Cancel": 1],
+                    actionBounds: battery, expectedActions: [.primary, .cancel], actionsInSheet: true,
+                    appearance: .light)
+            }
 
             let history = WorkflowActionCaptureBounds()
             try await capture(ContentView(coordinator: fixture.coordinator, initiallyShowingTransfers: true), size: size,
@@ -904,6 +954,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                                  scrollableComposer: Bool = false,
                                  actionBounds: WorkflowActionCaptureBounds? = nil,
                                  expectedActions: Set<WorkflowActionRole> = [], bottomOcclusion: CGFloat = 0,
+                                 actionsInSheet: Bool = false,
                                  appearance: UIUserInterfaceStyle = .dark) async throws {
         // NavigationStack and native sheets need a foreground scene and actor
         // yields. An unattached UIWindow can produce a black image while SwiftUI
@@ -1013,18 +1064,29 @@ final class WorkflowSnapshotTests: XCTestCase {
         if let actionBounds {
             let frames = actionBounds.frames
             XCTAssertEqual(Set(frames.keys), expectedActions, "Wrong visible actions in \(name)")
+            // An iPad sheet can float in the middle of the window. Measure
+            // its controls against the actual sheet, still in window coordinates.
+            var viewport = CGRect(origin: .zero, size: size)
+            if actionsInSheet {
+                let sheet = try XCTUnwrap(host.presentedViewController?.presentationController?.presentedView,
+                                         "No presented sheet in \(name)")
+                XCTAssertTrue(sheet.window === window, "Sheet is in another window in \(name)")
+                viewport = viewport.intersection(sheet.convert(sheet.bounds, to: window))
+                XCTAssertFalse(viewport.isEmpty, "Sheet outside window in \(name)")
+            }
+            let usableBottom = viewport.maxY - bottomOcclusion
             for role in expectedActions {
                 let frame = try XCTUnwrap(frames[role], "Missing action geometry in \(name)")
                 XCTAssertGreaterThanOrEqual(frame.width, 44, "Narrow touch target in \(name)")
                 XCTAssertGreaterThanOrEqual(frame.height, 44, "Short touch target in \(name)")
-                XCTAssertTrue(CGRect(origin: .zero, size: size).contains(frame), "Action outside viewport in \(name): \(frame)")
-                let usableHeight = size.height - bottomOcclusion
-                XCTAssertLessThanOrEqual(frame.maxY, usableHeight, "Action is hidden by the bottom safe area in \(name)")
-                XCTAssertGreaterThan(frame.midY, usableHeight * 0.6, "Action is not near the bottom in \(name)")
+                XCTAssertTrue(viewport.contains(frame), "Action outside viewport in \(name): \(frame)")
+                XCTAssertLessThanOrEqual(frame.maxY, usableBottom, "Action is hidden by the bottom safe area in \(name)")
+                XCTAssertGreaterThan(frame.midY, viewport.minY + (usableBottom - viewport.minY) * 0.6,
+                                     "Action is not near the bottom in \(name)")
             }
             if !expectedActions.isEmpty {
                 let lastActionBottom = frames.values.map(\.maxY).max() ?? 0
-                XCTAssertLessThanOrEqual(size.height - bottomOcclusion - lastActionBottom, 100,
+                XCTAssertLessThanOrEqual(usableBottom - lastActionBottom, 100,
                     "Actions float above the viewport bottom in \(name)")
             }
             if let primary = frames[.primary], let cancel = frames[.cancel] {

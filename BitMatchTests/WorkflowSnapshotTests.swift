@@ -386,6 +386,28 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
+    func testCaptureReadableTransferProgress() throws {
+        try requireCaptureConfiguration()
+        let update = OperationProgress(overallProgress: 0.42, currentFile: "DCIM/A001_C025_1212B5.mov",
+            filesProcessed: 12_345, totalFiles: 28_000, currentStage: .copying,
+            speed: nil, elapsedTime: 540, averageSpeed: nil, peakSpeed: nil,
+            bytesProcessed: nil, totalBytes: nil, perDestinationTotals: [14_000, 14_000],
+            perDestinationCompleted: [6_200, 6_145])
+        let presentation = TransferProgressPresentation.make(state: .inProgress, isRunning: true,
+            progress: update, sourceName: "Camera A.002",
+            destinations: ["North", "South"].map { URL(fileURLWithPath: "/fixture/\($0)/Backup") },
+            destinationNames: ["Shuttle", "Shuttle"], speed: "128 MB/s",
+            timeRemaining: "12 min 34 sec", elapsed: "9 min", issueCount: 0, device: .mac)
+        for width in [380.0, 760.0] {
+            try capture(ProgressScreen(presentation: presentation,
+                actions: ProgressActions(pause: {}, resume: {}, cancel: {}),
+                confirmingCancel: .constant(false)).padding().frame(maxHeight: .infinity, alignment: .top),
+                size: CGSize(width: width, height: 620), name: "mac-progress-\(Int(width))",
+                expectedText: ["Camera A.002", "Backup 1", "Backup 2", "128 MB/s", "12 min 34 sec",
+                               update.totalFiles.formatted(), "Pause", "Cancel"])
+        }
+    }
+
     /// Actual shared progress content. The ASC MHL stage status must not be
     /// repeated as a pretend current filename beneath the explanation.
     /// Plant: remove phaseDetail's Text from ProgressScreen; OCR must fail.

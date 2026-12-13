@@ -14,6 +14,8 @@ struct RunningRowDetail: Equatable, Sendable {
     let metaLine: String
     let currentFile: String?
     let timeAndRate: String?
+    var phase: ProgressPhase?
+    var title: String?
 }
 
 struct QueueSessionRow: Identifiable, Equatable, Sendable {
@@ -99,13 +101,34 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         timeFormatters.string(from: date, calendar: calendar)
     }
 
+    /// The journal remains running through a pause and report writing. The
+    /// badge and its supporting line must reflect the live phase together.
+    func runningDetail(progress: OperationProgress?, live: TransferProgressPresentation) -> RunningRowDetail? {
+        guard isRunning else { return nil }
+        var detail: RunningRowDetail?
+        switch live.phase {
+        case .paused:
+            detail = RunningRowDetail(metaLine: live.detail ?? live.title, currentFile: nil, timeAndRate: nil)
+        case .preparing, .resuming, .finishing, .writingReports:
+            detail = RunningRowDetail(metaLine: live.destinationNames.joined(separator: ", "), currentFile: nil,
+                                      timeAndRate: live.timeRemaining == nil ? nil : "Estimating…")
+        case .copying, .verifying:
+            detail = runningDetail(progress: progress, timeRemaining: live.timeRemaining, rate: live.speed,
+                                   names: live.destinationNames)
+        }
+        detail?.phase = live.phase
+        detail?.title = live.title
+        return detail
+    }
+
     /// Phase, backup index, file and pace for the one running row; nil otherwise.
     /// `rate` is the averaged copy rate the expanded screen shows
     /// (`TransferProgressPresentation.speed`); the raw sample is never used.
     func runningDetail(
-        progress: OperationProgress?, timeRemaining: String?, rate: String? = nil
+        progress: OperationProgress?, timeRemaining: String?, rate: String? = nil, names: [String]? = nil
     ) -> RunningRowDetail? {
         guard isRunning else { return nil }
+        let destinationNames = names.flatMap { $0.isEmpty ? nil : $0 } ?? self.destinationNames
         let size = progress?.totalBytes.map(ByteCountPresentation.fileSize)
             ?? evidence.flatMap { text in text.range(of: " · ").map { String(text[$0.upperBound...]) } }
         func joined(_ parts: [String?]) -> String { parts.compactMap { $0 }.joined(separator: " · ") }
@@ -128,7 +151,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         default:
             meta = "Preparing"
         }
-        let file = progress?.currentFile
+        let file = (progress?.isASCMHL == true ? nil : progress?.currentFile)
             .map { ($0 as NSString).lastPathComponent }
             .flatMap { $0.isEmpty ? nil : $0 }
         let rate = rate == TransferProgressPresentation.estimating ? nil : rate
@@ -136,7 +159,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         if timeRemaining == TransferProgressPresentation.estimatingTimeLeft {
             timeAndRate = "Estimating…"
         } else {
-            let parts = [timeRemaining.map { "About \($0)" }, rate].compactMap { $0 }
+            let parts = [timeRemaining.map { $0.hasPrefix("<") ? $0 : "About \($0)" }, rate].compactMap { $0 }
             timeAndRate = parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
         return RunningRowDetail(metaLine: meta, currentFile: file, timeAndRate: timeAndRate)
@@ -410,10 +433,10 @@ struct QueueSessionPresentation: Equatable, Sendable {
         let running = rows.first { $0.safetyState.isActiveQueueState }
         let finishedCount = rows.filter { $0.safetyState != .waiting && $0.id != running?.id }.count
         let waitingCount = rows.filter { $0.safetyState == .waiting }.count
-        // "Copying 2 of 4" reads at a glance; "0 finished · 0 waiting" did not.
+        // The row supplies the live phase, including pauses and report writing.
         let detail = running.map { _ -> String in
             let total = finishedCount + waitingCount + 1
-            return total == 1 ? "Copying 1 card" : "Card \(finishedCount + 1) of \(total)"
+            return total == 1 ? "1 card" : "Card \(finishedCount + 1) of \(total)"
         }
         let title = running.map { "\($0.safetyState.title.components(separatedBy: " ").first ?? "Copying") \($0.cardName)" }
         let paused = pausedRecordID.flatMap { id in rows.first { $0.id == id } }
