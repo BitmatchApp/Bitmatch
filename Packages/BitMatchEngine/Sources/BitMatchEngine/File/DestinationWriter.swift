@@ -811,6 +811,12 @@ public final class DestinationWriter {
     struct FanOutDestination: Sendable {
         let index: Int
         let root: PinnedDestinationDirectory
+        var clock: BackupWriteClock? = nil
+
+        func measure(bytes: Int, _ body: () throws -> Void) rethrows {
+            if let clock { try clock.measure(bytes: bytes, body) }
+            else { try body() }
+        }
     }
 
     /// Test seam for copy and verification timing. Like
@@ -1400,8 +1406,10 @@ public final class DestinationWriter {
                                 if file.directFinal && currentChunkIndex.isMultiple(of: 64) {
                                     try file.destination.root.requireIncompletePublicationStatus()
                                 }
-                                try writeAll(chunkData, to: file.temporaryFD) { count, seconds, ended in
-                                    onIOBytes?(file.destination.index, relativePath, .writing, count, seconds, ended)
+                                try file.destination.measure(bytes: chunkData.count) {
+                                    try writeAll(chunkData, to: file.temporaryFD) { count, seconds, ended in
+                                        onIOBytes?(file.destination.index, relativePath, .writing, count, seconds, ended)
+                                    }
                                 }
                                 return FanOutWriteResult(file: file, error: nil)
                             } catch {
@@ -1554,7 +1562,9 @@ public final class DestinationWriter {
                     }
                 }
                 try hooks?.beforeFlush?(file.destination.index, file.destination.root.logicalRootURL)
-                try PinnedDestinationDirectory.flushToMedium(file.temporaryFD)
+                try file.destination.measure(bytes: 0) {
+                    try PinnedDestinationDirectory.flushToMedium(file.temporaryFD)
+                }
                 try hooks?.beforeClose?(file.destination.index, file.destination.root.logicalRootURL)
                 if file.directFinal {
                     try PinnedDestinationDirectory.namedFileMatchesOpenFile(

@@ -259,6 +259,8 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     /// Local advisory for a single backup only. Never infer the link
     /// from throughput, or attach a later mount's speed to an old transfer.
     public fileprivate(set) var copyUSBLinkRate: UInt64? = nil
+    /// Same order as destinations. Never reconstructed from aggregate throughput.
+    public fileprivate(set) var backupWrites: [BackupWriteMeasurement]? = nil
     public var summary: String = "Ready to copy"
     /// Why the attempt failed when it has no rows to say so (not connected,
     /// refused by policy, a card read failure before any file). A
@@ -360,7 +362,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings, outputReservation
         case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt, revision
-        case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, copyUSBLinkRate, summary, results, sourceFingerprint
+        case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, copyUSBLinkRate, backupWrites, summary, results, sourceFingerprint
         case independentDestinationCount, retryOf, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
         case expectedExclusionQueueQualification, skippedFinderMetadataPaths, runSourceURL, runDestinationURLs, pendingReportPaths, reportStagingPath, reportStagingPaths, cleanupOnlyStagingPaths, relativeReportPaths, pendingWithdrawalPaths, withdrawalReportsNotFound, operationID, reportPublicationID, reportFileFacts, intendedReportFileFacts, withdrawalReason, lastWithdrawnReportPaths, projectCardSnapshot
     }
@@ -386,6 +388,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         verifyDurationSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .verifyDurationSeconds)
         // An absent or damaged advisory must never block History or recovery.
         copyUSBLinkRate = try? c.decode(UInt64.self, forKey: .copyUSBLinkRate)
+        backupWrites = try? c.decode([BackupWriteMeasurement].self, forKey: .backupWrites)
         performanceTelemetry = try c.decodeIfPresent(TransferPerformanceTelemetry.self, forKey: .performanceTelemetry)
             ?? ((copyDurationSeconds != nil || verifyDurationSeconds != nil)
                 ? TransferPerformanceTelemetry(
@@ -2436,6 +2439,7 @@ public final class TransferJournal: Sendable {
         verifyDurationSeconds: TimeInterval? = nil,
         performanceTelemetry: TransferPerformanceTelemetry? = nil,
         copyUSBLinkRate: UInt64? = nil,
+        backupWrites: [BackupWriteMeasurement]? = nil,
         sourceFingerprint: String? = nil,
         skippedFinderMetadataPaths: [String]? = nil,
         projectCardSnapshot: Data? = nil,
@@ -2510,8 +2514,8 @@ public final class TransferJournal: Sendable {
             record.endedAt = Date()
             // Simultaneous backups can run at the pace of the slowest one.
             // Keep only new, uninterrupted copies with measured work.
-            if let rate = copyUSBLinkRate, DriveConnectionRegistryWalk.knownRates.contains(rate),
-               record.state == .completed, record.retryOf == nil, record.destinations.count == 1,
+            if copyUSBLinkRate != nil || backupWrites != nil,
+               record.state == .completed, record.retryOf == nil,
                let bytes = performanceTelemetry?.copyBytes, bytes > 0 {
                 var remaining = bytes
                 for row in results where !row.isSkippedFinderMetadata {
@@ -2521,7 +2525,15 @@ public final class TransferJournal: Sendable {
                     }
                     remaining -= row.size
                 }
-                if remaining == 0 { record.copyUSBLinkRate = rate }
+                if remaining == 0, record.destinations.count == 1, let rate = copyUSBLinkRate,
+                   DriveConnectionRegistryWalk.knownRates.contains(rate) {
+                    record.copyUSBLinkRate = rate
+                } else if remaining == 0, let writes = backupWrites, writes.count > 1,
+                          writes.count == record.destinations.count, bytes % Int64(writes.count) == 0,
+                          writes.allSatisfy({ $0.bytes == bytes / Int64(writes.count)
+                              && $0.seconds.isFinite && $0.seconds > 0 }) {
+                    record.backupWrites = writes
+                }
             }
             record.expectedExclusionQueueQualification = expectedExclusionQueueQualification
             if !Self.permitsExpectedExclusionQueueContinuation(record) {

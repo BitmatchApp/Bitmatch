@@ -1,6 +1,7 @@
 import Foundation
 
-/// Effective copy speed, including the source, reader and per-file work.
+/// Single-drive copy speed and active multi-drive writes are different
+/// measurements. Never average them together, even for the same SSD.
 /// Never a benchmark, time estimate, drive-health signal or verification input.
 public struct USBCopyHistory: Sendable {
     public enum Workload: Sendable, Equatable {
@@ -22,7 +23,12 @@ public struct USBCopyHistory: Sendable {
         public let count: Int
     }
 
+    public enum Basis: Equatable, Sendable {
+        case singleCopy, activeWrites, sharedWrites
+    }
+
     public struct Reading: Sendable, Equatable {
+        public let basis: Basis
         public let workload: Workload
         public let current: Average?
         public let faster: Average?
@@ -36,25 +42,38 @@ public struct USBCopyHistory: Sendable {
         let end: Date
         let speed: Double
 
-        init?(_ record: LocalTransferRecord) {
+        let basis: Basis
+
+        static func from(_ record: LocalTransferRecord) -> [Sample] {
             guard record.state == .completed, record.retryOf == nil, record.verificationMode != .quick,
-                  record.destinations.count == 1,
-                  let id = record.destinations[0].volumeID.flatMap(UUID.init(uuidString:)),
-                  let rate = record.copyUSBLinkRate, DriveConnectionRegistryWalk.knownRates.contains(rate),
-                  let end = record.endedAt, let counts = record.plannedFileCounts, counts.count == 1,
-                  let bytes = record.performanceTelemetry?.copyBytes, bytes >= 32_000_000,
-                  let seconds = record.performanceTelemetry?.copyDurationSeconds, seconds.isFinite, seconds >= 2,
-                  let workload = Workload(bytes: bytes, files: counts[0]) else { return nil }
-            let speed = Double(bytes) / seconds
-            // Reject cache bursts and timing anomalies. Never substitute a
-            // theoretical USB link limit for a measurement.
-            guard speed > 0, speed <= Double(rate) / 8 else { return nil }
-            volume = id
-            link = rate
-            mode = record.verificationMode
-            self.workload = workload
-            self.end = end
-            self.speed = speed
+                  let end = record.endedAt, let counts = record.plannedFileCounts,
+                  counts.count == record.destinations.count,
+                  let bytes = record.performanceTelemetry?.copyBytes, bytes > 0 else { return [] }
+
+            func sample(_ write: BackupWriteMeasurement, volume: UUID, files: Int, basis: Basis) -> Sample? {
+                guard let rate = write.usbLinkRate, let speed = write.measuredRate,
+                      let workload = Workload(bytes: write.bytes, files: files) else { return nil }
+                return Sample(volume: volume, link: rate, workload: workload, mode: record.verificationMode,
+                              end: end, speed: speed, basis: basis)
+            }
+
+            let ids = record.destinations.map { $0.volumeID.flatMap(UUID.init(uuidString:)) }
+            if ids.count == 1, let volume = ids[0], let link = record.copyUSBLinkRate,
+               let seconds = record.performanceTelemetry?.copyDurationSeconds {
+                let copy = BackupWriteMeasurement(bytes: bytes, seconds: seconds, usbLinkRate: link)
+                return [sample(copy, volume: volume, files: counts[0], basis: .singleCopy)].compactMap { $0 }
+            }
+
+            guard let writes = record.backupWrites, writes.count > 1, writes.count == ids.count,
+                  bytes % Int64(writes.count) == 0,
+                  writes.allSatisfy({ $0.bytes == bytes / Int64(writes.count) }) else { return [] }
+            let groups = Dictionary(grouping: ids.compactMap { $0 }, by: { $0 })
+            return writes.indices.compactMap { index in
+                guard let volume = ids[index], groups[volume]?.count == 1 else { return nil }
+                let write = writes[index]
+                return sample(write, volume: volume, files: counts[index],
+                              basis: write.sharedUSBPath ? .sharedWrites : .activeWrites)
+            }
         }
     }
 
@@ -62,11 +81,11 @@ public struct USBCopyHistory: Sendable {
 
     public init(records: [LocalTransferRecord]) {
         // Read only small journal fields. No file scans or old result rows.
-        samples = Dictionary(grouping: records.compactMap(Sample.init), by: \.volume)
+        samples = Dictionary(grouping: records.flatMap(Sample.from), by: \.volume)
     }
 
     public func reading(volume: UUID, link: UInt64, mode: VerificationMode,
-                        workload: Workload?, now: Date = Date()) -> Reading? {
+                        workload: Workload?, preferred: Basis = .singleCopy, now: Date = Date()) -> Reading? {
         guard DriveConnectionRegistryWalk.knownRates.contains(link), let samples = samples[volume] else { return nil }
         let recent = samples.filter {
             $0.mode == mode && (0...180 * 86_400).contains(now.timeIntervalSince($0.end))
@@ -75,7 +94,27 @@ public struct USBCopyHistory: Sendable {
         // workload explicitly. Never mix file sizes to fill a missing sample.
         guard let selected = workload ?? recent.first(where: { $0.link == link })?.workload
                 ?? recent.first?.workload else { return nil }
-        let byLink = Dictionary(grouping: recent.filter { $0.workload == selected }, by: \.link)
+        let comparable = recent.filter { $0.workload == selected }
+        let order: [Basis] = switch preferred {
+        case .singleCopy: [.singleCopy, .activeWrites, .sharedWrites]
+        case .activeWrites: [.activeWrites, .singleCopy, .sharedWrites]
+        case .sharedWrites: [.sharedWrites, .activeWrites, .singleCopy]
+        }
+        // Prefer a measurement on the connected link. When it is new, a
+        // previously faster link can still be useful without guessing a rate.
+        var fallback: Reading?
+        for basis in order {
+            let matching = comparable.filter { $0.basis == basis }
+            guard !matching.isEmpty else { continue }
+            let reading = Self.average(matching, link: link, workload: selected, basis: basis)
+            if reading.current != nil { return reading }
+            if fallback == nil, reading.faster != nil { fallback = reading }
+        }
+        return fallback
+    }
+
+    private static func average(_ samples: [Sample], link: UInt64, workload: Workload, basis: Basis) -> Reading {
+        let byLink = Dictionary(grouping: samples, by: \.link)
         let averages = byLink.mapValues { runs -> Average in
             let latest = runs.prefix(10)
             var weight = 1.0, total = 0.0, weights = 0.0
@@ -91,7 +130,6 @@ public struct USBCopyHistory: Sendable {
         let faster = averages.values.filter {
             $0.linkBitsPerSecond > link && $0.bytesPerSecond > Double(link) / 8
         }.max { $0.bytesPerSecond < $1.bytesPerSecond }
-        guard averages[link] != nil || faster != nil else { return nil }
-        return Reading(workload: selected, current: averages[link], faster: faster)
+        return Reading(basis: basis, workload: workload, current: averages[link], faster: faster)
     }
 }

@@ -856,6 +856,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         // Perf 2: time-based throttle on progress callbacks (500ms)
         let ledger = RunLedger(destinationCount: destinationCount, filesPerDestination: perSourceFileCount, throttle: 0.5)
         let ioMeter = TransferIOMeter(destinationCount: destinationCount)
+        let writeClocks = destinationCount > 1 && operation.verificationMode != .quick
+            ? (0..<destinationCount).map { _ in BackupWriteClock() } : []
         // Retain an exclusion row for every source/destination pair before any
         // copying, so cancellation and saved history keep the selected scope.
         for (index, destination) in operation.destinationURLs.enumerated() {
@@ -1226,7 +1228,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 }
             )
             let fanOutDestinations = pinnedByIndex
-                .map { DestinationWriter.FanOutDestination(index: $0.key, root: $0.value) }
+                .map { DestinationWriter.FanOutDestination(index: $0.key, root: $0.value,
+                    clock: writeClocks.isEmpty ? nil : writeClocks[$0.key]) }
                 .sorted { $0.index < $1.index }
             for destination in fanOutDestinations {
                 SharedLogger.info(
@@ -1876,6 +1879,11 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         completed.reviewedAppleDoubleExclusionPaths = excluded.map(\.relativePath)
         completed.skippedFinderMetadataPaths = operation.settings.skipFinderViewFiles ? skipped.map(\.relativePath) : nil
         completed.concurrency = recordedConcurrency
+        if selectedFilesSucceeded, !writeClocks.isEmpty,
+           !selectedResults.contains(where: { $0.wasReused || $0.recopyOutcome != nil }) {
+            let writes = writeClocks.compactMap(\.measurement)
+            if writes.count == destinationCount { completed.backupWrites = writes }
+        }
         return completed
     }
 }

@@ -178,3 +178,80 @@ final class TransferIOMeter: Sendable {
         })
     }
 }
+
+/// One backup's active writes, including the final file flush. This can
+/// differ substantially from both the short live rate and whole-job speed.
+/// Indices in the journal always follow the original destination order.
+public struct BackupWriteMeasurement: Codable, Equatable, Sendable {
+    public let bytes: Int64
+    public let seconds: TimeInterval
+    public let usbLinkRate: UInt64?
+    public let sharedUSBPath: Bool
+
+    public init(bytes: Int64, seconds: TimeInterval, usbLinkRate: UInt64? = nil, sharedUSBPath: Bool = false) {
+        self.bytes = bytes
+        self.seconds = seconds
+        self.usbLinkRate = usbLinkRate
+        self.sharedUSBPath = sharedUSBPath
+    }
+
+    public var measuredRate: Double? {
+        guard bytes >= 32_000_000, seconds.isFinite, seconds >= 2 else { return nil }
+        let rate = Double(bytes) / seconds
+        if let usbLinkRate {
+            guard DriveConnectionRegistryWalk.knownRates.contains(usbLinkRate),
+                  rate <= Double(usbLinkRate) / 8 else { return nil }
+        }
+        return rate
+    }
+}
+
+/// One clock per destination. Concurrent files may write to the same disk.
+/// Time runs from the first worker entering to the last one leaving, with
+/// no lock held over I/O and no per-chunk sample list retained.
+final class BackupWriteClock: Sendable {
+    private struct State {
+        var workers = 0
+        var start: TimeInterval = 0
+        var seconds: TimeInterval = 0
+        var bytes: Int64 = 0
+        var invalid = false
+    }
+    private let state = Mutex(State())
+    private let now: @Sendable () -> TimeInterval
+
+    init(now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+    }
+
+    func measure(bytes: Int, _ body: () throws -> Void) rethrows {
+        state.withLock { value in
+            if value.workers == 0 { value.start = now() }
+            value.workers += 1
+        }
+        var succeeded = false
+        defer {
+            state.withLock { value in
+                let (total, overflow) = value.bytes.addingReportingOverflow(Int64(bytes))
+                value.bytes = total
+                if !succeeded || overflow || bytes < 0 { value.invalid = true }
+                value.workers -= 1
+                if value.workers == 0 {
+                    let duration = now() - value.start
+                    if duration < 0 || !duration.isFinite { value.invalid = true }
+                    value.seconds += duration
+                }
+            }
+        }
+        try body()
+        succeeded = true
+    }
+
+    var measurement: BackupWriteMeasurement? {
+        state.withLock { value in
+            guard value.workers == 0, !value.invalid, value.bytes > 0,
+                  value.seconds.isFinite, value.seconds > 0 else { return nil }
+            return BackupWriteMeasurement(bytes: value.bytes, seconds: value.seconds)
+        }
+    }
+}

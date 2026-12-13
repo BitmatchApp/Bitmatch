@@ -117,6 +117,8 @@ public struct FileOperation: Sendable {
     /// The copy and verify workers this run used, decided from the user's
     /// choice and the storage it found. Only the pipeline records it.
     public internal(set) var concurrency: TransferConcurrencyPlan? = nil
+    /// Active write and flush intervals, in destination order. Advisory only.
+    public internal(set) var backupWrites: [BackupWriteMeasurement]? = nil
     public let estimatedTotalBytes: Int64? // For improved ETA calculation
     
     public var duration: TimeInterval? {
