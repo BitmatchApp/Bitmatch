@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ## [0.3.1] - 2026-12-13
 
+- The queue counts verified selections by transfer. Exported SHA-256 manifests work with strict shasum checks without a blank-line warning.
 - Remote now lives alongside Copy & Verify, Check and Master Report. On iPhone or a narrow iPad, tap the task name to find it. A paired device can reopen directly in Remote. Close returns to your local setup.
 - A new BitMatch icon brings the same folded checkmark to Mac, iPhone and iPad.
 

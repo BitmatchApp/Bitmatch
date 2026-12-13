@@ -285,7 +285,7 @@ struct QueueTally: Equatable, Sendable {
     var queueHeaderText: String {
         var parts: [String] = []
         append(safeToErase, singular: "safe to erase", plural: "safe to erase", to: &parts)
-        append(selectedFilesVerified, singular: "selected files verified", plural: "selected files verified", to: &parts)
+        appendSelectedTransfers(to: &parts)
         append(needsAttention + interrupted, singular: "keep the card", plural: "keep the card", to: &parts)
         append(failed, singular: "didn't verify", plural: "didn't verify", to: &parts)
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
@@ -296,13 +296,18 @@ struct QueueTally: Equatable, Sendable {
     var text: String {
         var parts: [String] = []
         append(safeToErase, singular: "safe to erase", plural: "safe to erase", to: &parts)
-        append(selectedFilesVerified, singular: "selected transfer verified", plural: "selected transfers verified", to: &parts)
+        appendSelectedTransfers(to: &parts)
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
         append(needsAttention, singular: "keep the card", plural: "keep the card", to: &parts)
         append(failed, singular: "didn't verify", plural: "didn't verify", to: &parts)
         append(interrupted, singular: "interrupted", plural: "interrupted", to: &parts)
         append(notStarted, singular: "queued", plural: "queued", to: &parts)
         return parts.joined(separator: " · ")
+    }
+
+    // Each row represents a transfer, even for a folder with many files.
+    private func appendSelectedTransfers(to parts: inout [String]) {
+        append(selectedFilesVerified, singular: "selected transfer verified", plural: "selected transfers verified", to: &parts)
     }
 
     private func append(_ count: Int, singular: String, plural: String, to parts: inout [String]) {

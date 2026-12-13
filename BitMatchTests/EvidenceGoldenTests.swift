@@ -74,7 +74,9 @@ struct EvidenceGoldenTests {
         try Self.check(json, against: Self.expectedProjectJSON, name: "project-json")
     }
 
-    @Test func checksumManifestIsUnchanged() throws {
+    // Plant: an empty line after the header makes shasum --strict -c fail
+    // even when every recorded file matches.
+    @Test func checksumManifestHasNoEmptyRecords() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("golden-\(UUID().uuidString).sha256")
         defer { try? FileManager.default.removeItem(at: url) }
         let verifiedOnly = Self.rows.filter { $0.isSuccessStatus && $0.checksum != nil }
@@ -448,7 +450,6 @@ Notes,"Shot day 3, ""B"" camera."
 # BitMatch Checksum Manifest
 # Algorithm: SHA-256
 # Format: CHECKSUM  FILENAME
-
 aa11  /golden-missing/SSD A/CARD/A001C001.MXF
 ee55  /golden-missing/SSD A/CARD/=cmd, "quoted".WAV
 

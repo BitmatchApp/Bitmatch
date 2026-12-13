@@ -1479,7 +1479,8 @@ public enum EvidenceWriter: Sendable {
     /// Automatic reports use the checksums retained by verification. Re-reading
     /// files later would replace the evidence and outlive the transfer's access lease.
     public static func writeRecordedChecksumManifest(results: [ResultRow], algorithm: ChecksumAlgorithm, to url: URL) throws {
-        var content = "# BitMatch Checksum Manifest\n# Algorithm: \(algorithm.rawValue)\n# Format: CHECKSUM  FILENAME\n\n"
+        // shasum --strict counts a blank separator as a malformed checksum.
+        var content = "# BitMatch Checksum Manifest\n# Algorithm: \(algorithm.rawValue)\n# Format: CHECKSUM  FILENAME\n"
         for row in results where row.isSuccessStatus {
             try Task.checkCancellation()
             guard !row.hasUnresolvedCopyFailure, let checksum = row.checksum, !checksum.isEmpty else {

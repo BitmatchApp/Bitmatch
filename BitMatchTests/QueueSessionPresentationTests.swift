@@ -4,6 +4,16 @@ import Testing
 import BitMatchEngine
 
 struct QueueSessionPresentationTests {
+    // Plant: naming the counted unit "files" misreports a multi-file folder.
+    @Test func selectedHeaderCountsTransfersInsteadOfFiles() {
+        let one = QueueTally(selectedFilesVerified: 1)
+        let two = QueueTally(selectedFilesVerified: 2)
+        #expect(one.queueHeaderText == "1 selected transfer verified")
+        #expect(two.queueHeaderText == "2 selected transfers verified")
+        #expect(one.queueHeaderText == one.text)
+        #expect(two.queueHeaderText == two.text)
+    }
+
     private func metaRow(_ fixture: QueuePresentationFixture, state: LocalTransferState = .completed,
                          mode: VerificationMode = .standard, fileOutcome: ResultOutcome = .verified,
                          summary: String = "Ready", ended: Bool = true,
