@@ -13,7 +13,11 @@ mkdir "$MOUNT"
 MOUNT_CANONICAL=$(cd "$MOUNT" && pwd -P)
 
 is_fault_volume_mounted() {
-  mount | grep -Fq " on $MOUNT_CANONICAL ("
+  # Refuse cleanup on a failed listing. Avoid SIGPIPE from grep -q
+  # terminating mount early under pipefail on machines with many volumes.
+  local mounted
+  mounted=$(mount) || return 0
+  [[ "$mounted" == *" on $MOUNT_CANONICAL ("* ]]
 }
 
 cleanup() {

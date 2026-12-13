@@ -28,7 +28,12 @@ name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 with open(os.environ["APPCAST_TEST_COMMAND_LOG"], "a") as stream:
     stream.write(json.dumps([name, *args]) + "\\n")
-if name == "sign_update":
+if name == "xcrun":
+    if args[:2] != ["stapler", "validate"] or not pathlib.Path(args[2]).parent.name.startswith("bitmatch-appcast."):
+        raise SystemExit("Unexpected validation target")
+    if os.environ.get("APPCAST_TEST_UNSTAPLED"):
+        raise SystemExit(1)
+elif name == "sign_update":
     original = pathlib.Path(os.environ["APPCAST_TEST_DMG"])
     download = pathlib.Path(args[-1])
     if (args[:-1] != ["--account", "bitmatch"] or download.name != original.name
@@ -97,7 +102,7 @@ class AppcastMinimumTests(unittest.TestCase):
             {"identity": "sparkle", "state": {"version": "2.10.0"}}]}))
         self.bin = self.root / "fake-bin"
         self.bin.mkdir()
-        for path in [*(self.bin / name for name in ("gh", "git", "xcodebuild")), tools / "sign_update"]:
+        for path in [*(self.bin / name for name in ("gh", "git", "xcodebuild", "xcrun")), tools / "sign_update"]:
             path.write_text(STUB_COMMAND)
             path.chmod(0o755)
         self.commands = self.root / "commands.jsonl"
@@ -160,7 +165,7 @@ class AppcastMinimumTests(unittest.TestCase):
                     tuple(content(child) for child in element))
         self.assertEqual(content(old), content(original_old))
         commands = [json.loads(line) for line in self.commands.read_text().splitlines()]
-        self.assertEqual([command[0] for command in commands], ["gh", "sign_update", "gh", "gh", "gh", "git", "git", "git"])
+        self.assertEqual([command[0] for command in commands], ["gh", "xcrun", "sign_update", "gh", "gh", "gh", "git", "git", "git"])
         self.assertFalse(any(command[0] == "xcodebuild" for command in commands))
         self.assertFalse(list(self.root.glob("bitmatch-appcast.*")), "Script left its temporary site behind")
 
@@ -273,6 +278,24 @@ class AppcastMinimumTests(unittest.TestCase):
                     self.assertNotIn(["gh", "repo", "clone"], [command[:3] for command in commands])
                     self.assertFalse(any(command[0] == "git" for command in commands))
                     self.assertFalse(self.output.exists())
+
+    def test_missing_ticket_prevents_signing(self):
+        self.env["APPCAST_TEST_UNSTAPLED"] = "1"
+        result = self.run_shell()
+        self.assertEqual(result.returncode, 65)
+        self.assertIn("notarization ticket", result.stderr)
+        self.assertNotIn("sign_update", self.commands.read_text())
+        self.assertFalse(self.output.exists())
+
+    def test_update_cannot_reuse_or_regress_an_existing_build_number(self):
+        original = self.input_appcast.read_text()
+        for build in ("123", "124.1", "bad"):
+            with self.subTest(build=build):
+                self.input_appcast.write_text(original.replace(">18</sparkle:version>", f">{build}</sparkle:version>"))
+                result = self.run_shell()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("build number", result.stderr)
+                self.assertFalse(self.output.exists())
 
     def test_stubbed_publish_keeps_current_minimum_and_prior_signed_entry(self):
         self.assert_valid_appcast("15.5")

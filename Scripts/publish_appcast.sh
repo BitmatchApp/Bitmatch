@@ -21,7 +21,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for command in gh git xcodebuild /usr/bin/python3 /usr/libexec/PlistBuddy; do
+for command in gh git xcodebuild xcrun /usr/bin/python3 /usr/libexec/PlistBuddy; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "Required command not found: $command" >&2
     exit 69
@@ -63,6 +63,13 @@ fi
 PUBLISHED_SHA=$(shasum -a 256 "$DMG_PATH" | cut -d' ' -f1)
 if [[ "$PUBLISHED_SHA" != "$EXPECTED_SHA" ]]; then
   echo "The GitHub disk image differs from the local build. The update feed was left unchanged." >&2
+  exit 65
+fi
+
+# Check the exact private download, including old products from before
+# unnotarized builds were isolated. Fail before signing an update.
+if ! xcrun stapler validate "$DMG_PATH"; then
+  echo "The release image has no valid notarization ticket. The update feed was left unchanged." >&2
   exit 65
 fi
 
@@ -204,11 +211,28 @@ else:
 version = os.environ["APPCAST_VERSION"]
 download_url = f"https://github.com/BitmatchApp/Bitmatch/releases/download/v{version}/BitMatch-{version}.dmg"
 
+def build_number(value):
+    parts = (value or "").strip().split(".")
+    if not 1 <= len(parts) <= 3 or any(not p.isascii() or not p.isdecimal() for p in parts):
+        raise SystemExit("Missing or invalid update build number")
+    return tuple(map(int, parts)) + (0,) * (3 - len(parts))
+
+new_build = build_number(os.environ["APPCAST_BUNDLE_VERSION"])
 for old_item in list(channel.findall("item")):
     old_version = old_item.findtext(f"{{{SPARKLE_NS}}}shortVersionString")
     enclosure = old_item.find("enclosure")
     old_url = enclosure.get("url") if enclosure is not None else None
-    if old_version == version or old_url == download_url:
+    same_release = old_version == version or old_url == download_url
+    prior = old_item.findtext(f"{{{SPARKLE_NS}}}version")
+    if prior is None and enclosure is not None:
+        prior = enclosure.get(f"{{{SPARKLE_NS}}}version")
+    # Support rerunning the same release to correct its notes. Never send
+    # an older build to the front or reuse a build for another release.
+    if prior is not None or not same_release:
+        old_build = build_number(prior)
+        if new_build < old_build or (new_build == old_build and not same_release):
+            raise SystemExit("Update build number must advance beyond previous releases")
+    if same_release:
         channel.remove(old_item)
 
 item = ET.Element("item")

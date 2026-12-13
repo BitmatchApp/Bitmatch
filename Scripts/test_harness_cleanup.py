@@ -34,7 +34,8 @@ class HarnessCleanupTests(unittest.TestCase):
                            TRACE=str(root / 'trace'))
         script = '\n'.join([
             'set -euo pipefail', 'source "$1"',
-            'is_fault_volume_mounted() { return 1; }',
+            source[source.index('is_fault_volume_mounted() {'):source.index('cleanup() {')]
+            if harness == 'run_apfs_fault_tests.sh' else '',
             'hdiutil() { echo detached >> "$TRACE"; }',
             injected, cleanup, 'trap cleanup EXIT', 'exit 0'])
         run = subprocess.run(['bash', '-c', script, 'bash', str(SCRIPTS / 'harness_evidence.sh')],
@@ -50,6 +51,11 @@ class HarnessCleanupTests(unittest.TestCase):
         self.assertFalse((root / 'evidence/soak-result.json').exists())
         self.assertIn(str(work), run.stderr)
         self.assertIn('exit_status=1', (root / 'evidence/environment.txt').read_text())
+
+    def test_unavailable_mount_listing_preserves_fault_directory(self):
+        root, work, result, run = self.run_cleanup('run_apfs_fault_tests.sh', 'mount() { return 1; }')
+        self.assertEqual(run.returncode, 1)
+        self.assertTrue(work.exists())
 
     def test_still_mounted_volume_preserves_harness_and_reports_failure(self):
         root, work, result, run = self.run_cleanup(
