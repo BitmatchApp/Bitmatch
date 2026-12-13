@@ -53,7 +53,7 @@ struct EvidenceCompatibilityTests {
             : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         let md5 = kind == "bad-md5" ? String(repeating: "0", count: 32) : "d41d8cd98f00b204e9800998ecf8427e"
         let xxh = kind == "bad-xxh64" ? String(repeating: "0", count: 16) : "ef46db3751d8e999"
-        let extra = kind == "unsupported" ? "<sha1>unsupported</sha1>"
+        let extra = kind == "unsupported" ? "<unknown>unsupported</unknown>"
             : (kind == "duplicate" ? "<sha-256>\(sha)</sha-256>" : "")
         let size = kind == "bad-size" ? "1" : "0"
         let manifest = """
@@ -175,8 +175,48 @@ struct EvidenceCompatibilityTests {
         }
     }
 
+    /// Independent python-xxhash 3.6.0 answers over a full buffer and tail.
+    @Test func streamingXXH3AcrossReadBoundary() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var payload = Data()
+        for _ in 0..<4097 { payload.append(contentsOf: UInt8.min...UInt8.max) }
+        payload.append(contentsOf: "end".utf8)
+        try payload.write(to: root.appendingPathComponent("a.txt"))
+        let tags = "<xxh3>9f1392807e36af69</xxh3><xxh128>ab7bf759d5ec35799f1392807e36af69</xxh128>"
+        let manifest = xml().replacingOccurrences(of: "<md5>" + md5("A") + "</md5>", with: tags)
+        try write(manifest, path: "ascmhl/input.mhl", root: root)
+        let result = try await run(root)
+        #expect(result.isIntact)
+        #expect(result.recordedAlgorithms == [.xxh128, .xxh3])
+        payload[payload.count - 1] ^= 1
+        try payload.write(to: root.appendingPathComponent("a.txt"))
+        #expect(try await !run(root).isIntact)
+    }
+
+    /// Plant: accept the first digest and ignore a disagreeing XXH3-128.
+    @Test(arguments: ["valid", "wrong64", "wrong128", "short", "duplicate"])
+    func ascXXH3MixedDigests(_ variant: String) async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("media-hash-list", path: "a.txt", root: root)
+        let small = variant == "wrong64" ? "584b2ea1974f2b7c" : "6d4cbd75905c81aa"
+        let big = variant == "short" ? small : variant == "wrong128"
+            ? String(repeating: "0", count: 32) : "61A67C014F703A456EE7A776FD8C06BD"
+        var tags = "<xxh64>584b2ea1974f2b7c</xxh64><xxh3>" + small + "</xxh3><xxh128>" + big + "</xxh128>"
+        if variant == "duplicate" { tags += "<xxh3>" + small + "</xxh3>" }
+        let manifest = xml().replacingOccurrences(of: "<md5>" + md5("A") + "</md5>", with: tags)
+        try write(manifest, path: "ascmhl/input.mhl", root: root)
+        if variant == "short" || variant == "duplicate" {
+            await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) { _ = try await run(root) }
+        } else {
+            let result = try await run(root)
+            #expect(result.isIntact == (variant == "valid"))
+        }
+    }
+
     /// Plant: trim <path> text, or resolve nested manifests relative to the selected root.
-    @Test(arguments: ["md5", "xxh64"])
+    @Test(arguments: ["md5", "xxh64", "xxh128", "c4", "sha1"])
     func officialReferenceFilesIncludingWhitespaceAndNestedRoots(algorithm: String) async throws {
         let container = try copyReference(algorithm)
         defer { try? FileManager.default.removeItem(at: container) }
@@ -273,7 +313,7 @@ struct EvidenceCompatibilityTests {
         try write("B", path: "b.txt", root: root)
         let second: String
         switch kind {
-        case "unsupported": second = "<hash><path>b.txt</path><c4>unsupported</c4></hash>"
+        case "unsupported": second = "<hash><path>b.txt</path><unknown>unsupported</unknown></hash>"
         case "invalid-digest": second = "<hash><path>b.txt</path><md5>not-a-digest</md5></hash>"
         case "duplicate": second = "<hash><path>a.txt</path><md5>\(md5("B"))</md5></hash>"
         case "traversal": second = "<hash><path>../outside.txt</path><md5>\(md5("B"))</md5></hash>"
@@ -305,21 +345,50 @@ struct EvidenceCompatibilityTests {
         #expect(try await run(root).isIntact)
     }
 
-    /// Plant: silently ignore C4-only records beside supported histories.
     @Test(arguments: ["c4", "sha1", "xxh128"])
-    func unsupportedReferenceAlgorithmCannotHideBesideMD5(algorithm: String) async throws {
+    func externalInventoryBesideMD5CannotHideCorruption(algorithm: String) async throws {
         let root = try copyReference("md5")
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.copyItem(at: fixture("reference/\(algorithm)"), to: root.appendingPathComponent("unsupported"))
+        let other = root.appendingPathComponent("Other")
+        try FileManager.default.copyItem(at: fixture("reference/\(algorithm)"), to: other)
+        let intact = try await run(root)
+        #expect(intact.isIntact && intact.recordedFileCount == 7)
+        try Data([42]).write(to: other.appendingPathComponent("empty.bin"))
+        #expect(try await run(root).changedPaths == ["Other/empty.bin"])
+    }
+
+    @Test(arguments: [false, true])
+    func unknownAlgorithmIsExplicitAloneOrBesideMD5(withMD5: Bool) async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        if withMD5 {
+            try FileManager.default.copyItem(at: fixture("reference/md5"), to: root.appendingPathComponent("media"))
+        }
+        let content = xml().replacingOccurrences(of: "<md5>" + md5("A") + "</md5>", with: "<unknown>abcd</unknown>")
+        try write(content, path: "ascmhl/0001_other.mhl", root: root)
         await #expect(throws: SavedChecksumCheck.CheckError.unsupportedEvidence) { _ = try await checker.discover(under: root) }
     }
 
-    /// Plant: accept an unsupported-only inventory as an empty successful check.
-    @Test(arguments: ["c4", "sha1", "xxh128"])
-    func unsupportedReferenceAlgorithmIsExplicitWhenAlone(algorithm: String) async throws {
-        let root = try copyReference(algorithm)
+    @Test func c4CaseMattersEvenWhenMD5Matches() async throws {
+        let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        await #expect(throws: SavedChecksumCheck.CheckError.unsupportedEvidence) { _ = try await checker.discover(under: root) }
+        try write("A", path: "a.txt", root: root)
+        let c4 = ASCMHLGenerator.c4(Data("A".utf8))
+        let tags = "<md5>" + md5("A") + "</md5>"
+        let index = try #require(c4.indices.dropFirst(2).first { "abcdefghjkmnpqrstuvwxyz".contains(c4[$0]) })
+        var changedCase = c4
+        changedCase.replaceSubrange(index...index, with: c4[index].uppercased())
+        #expect(changedCase != c4)
+        for value in [c4, changedCase, "c4" + String(repeating: "0", count: 88)] {
+            let manifest = xml().replacingOccurrences(of: tags, with: tags + "<c4>" + value + "</c4>")
+            try write(manifest, path: "ascmhl/input.mhl", root: root)
+            if value.contains("0") {
+                await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) { _ = try await run(root) }
+            } else {
+                let result = try await run(root)
+                #expect(result.isIntact == (value == c4))
+            }
+        }
     }
 
     /// Plant: break XXH64's 32-byte lane loop or its 8/4/1-byte tails.

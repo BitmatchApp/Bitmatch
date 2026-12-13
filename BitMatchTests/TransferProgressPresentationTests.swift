@@ -500,6 +500,51 @@ struct TransferProgressPresentationTests {
 
     // MARK: Time left from observed copy speed (thesis decision, step 5)
 
+    /// Plant: ignore mixedFileEstimate and always divide remaining bytes by rate.
+    @Test func learnsPerFileDelayOnlyFromConsistentMixedWork() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let model = ProgressPresentationModel(clock: { now })
+        model.reset()
+        // Seven equal-byte intervals, then 100 MB of small files. 10 MB/s
+        // + 50 ms per file. First interval is preparation and excluded.
+        model.setFileCountTotal(1 + 3 * 11 + 100)
+        model.setPlannedTotalBytes(170_000_000)
+        for count in [1, 1, 10, 1, 10, 1, 10] {
+            model.fileCountCompleted += count
+            now.addTimeInterval(1 + 0.05 * Double(count))
+            model.updateBytesProcessed(10_000_000)
+        }
+        #expect(abs((model.measuredSecondsRemaining ?? 0) - 15) < 0.001)
+        model.notePaused()
+        now.addTimeInterval(600)
+        model.noteResumed()
+        #expect(abs((model.measuredSecondsRemaining ?? 0) - 15) < 0.001)
+        model.setReusedFileCopies(1)
+        #expect(abs((model.measuredSecondsRemaining ?? 0) - 12.75) < 0.001)
+        model.reset()
+        #expect(model.measuredSecondsRemaining == nil)
+    }
+
+    @Test func longGapRequiresNewTimingSamples() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let model = ProgressPresentationModel(clock: { now })
+        model.reset()
+        model.setPlannedTotalBytes(1_000_000)
+        for _ in 0..<5 {
+            now.addTimeInterval(1)
+            model.updateBytesProcessed(10_000)
+        }
+        #expect(model.measuredSecondsRemaining == 95)
+        now.addTimeInterval(30)
+        model.updateBytesProcessed(10_000)
+        #expect(model.measuredSecondsRemaining == nil)
+        for _ in 0..<2 {
+            now.addTimeInterval(1)
+            model.updateBytesProcessed(20_000)
+        }
+        #expect(model.measuredSecondsRemaining == 45)
+    }
+
     @Test func impossibleByteUpdatesAndUnrepresentableTimeDoNotReachTheDisplay() {
         var now = Date(timeIntervalSince1970: 1_000)
         let model = ProgressPresentationModel(clock: { now })

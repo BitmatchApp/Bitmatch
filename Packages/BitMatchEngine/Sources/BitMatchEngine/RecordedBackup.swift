@@ -1,0 +1,164 @@
+import Foundation
+import CryptoKit
+import Darwin
+
+/// A file recorded by a settled transfer. No absolute media path or bookmark
+/// leaves the journal. Each path is resolved relative to a pinned backup.
+public struct RecordedBackupFile: Codable, Sendable, Equatable {
+    public let path: String
+    public let backupPath: String
+    public let size: Int64
+    public let sha256: String
+
+    static func relative(_ path: String, under root: URL) -> String? {
+        guard path.hasPrefix("/"), !path.utf8.contains(0),
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        let parts = PathContainment.comparableComponents(path)
+        let prefix = PathContainment.comparableComponents(root.path)
+        guard parts.count > prefix.count, parts.starts(with: prefix) else { return nil }
+        return parts.dropFirst(prefix.count).joined(separator: "/")
+    }
+
+    init?(row: ResultRow, source: URL, root: URL) {
+        guard row.hasVerifiedCopyEvidence, row.isInSelectedPlan,
+              let digest = row.checksum, digest.utf8.count == 64,
+              digest.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+              let original = Self.relative(row.path, under: source),
+              let output = row.destinationPath.flatMap({ Self.relative($0, under: root) }),
+              output == original || output.hasSuffix("/" + original) else { return nil }
+        path = original
+        backupPath = output
+        size = row.size
+        sha256 = digest.lowercased()
+    }
+
+    /// Read an open file exactly once, optionally delivering its bytes to a
+    /// new output. A removed/replaced path cannot be validated via a stale fd.
+    func read(from root: PinnedDestinationDirectory, at relative: String,
+              expected: VerifiedFileIdentity? = nil,
+              inspect: (FileHandle) throws -> Void = { _ in },
+              consume: (Data) throws -> Void = { _ in }) throws -> VerifiedFileIdentity {
+        try Task.checkCancellation()
+        let file = try root.openExistingRegularFile(at: relative)
+        let info = try file.snapshot()
+        let identity = VerifiedFileIdentity(info)
+        guard info.st_size == size, expected == nil || identity == expected else {
+            throw BackupRecoveryError.changed(path)
+        }
+        let handle = try file.readingHandle()
+        defer { try? handle.close() }
+        var hash = SHA256()
+        var remaining = size
+        while remaining > 0 {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                guard let data = try handle.read(upToCount: Int(min(1_048_576, remaining))),
+                      !data.isEmpty else { throw BackupRecoveryError.changed(path) }
+                remaining -= Int64(data.count)
+                hash.update(data: data)
+                try consume(data)
+            }
+        }
+        let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        guard actual == sha256 else { throw BackupRecoveryError.changed(path) }
+        try Task.checkCancellation()
+        try inspect(handle)
+        guard file.nameStillMatchesPinnedFile(info),
+              try root.currentRegularFileIdentity(at: relative) == identity,
+              root.logicalRootStillMatchesPinnedDirectory() else { throw BackupRecoveryError.changed(path) }
+        return identity
+    }
+}
+
+public enum BackupRecoveryError: LocalizedError {
+    case evidence, storage, conflict, changed(String)
+    public var errorDescription: String? {
+        switch self {
+        case .evidence: "This backup lacks a complete, consistent list of verified files and SHA-256 checksums."
+        case .storage: "Choose a folder on a separate local drive. BitMatch must confirm both drives and exclude the original card."
+        case .conflict: "The recovery folder changed or its name is already in use. Keep all copies and inspect the drive."
+        case .changed(let path): "The file no longer matches the saved transfer. Check \(path) and keep all copies."
+        }
+    }
+}
+
+public struct BackupRecoveryPlan: Sendable {
+    public let transferID: UUID
+    public let index: Int
+    public let files: [RecordedBackupFile]
+    public let totalBytes: Int64
+    let resource: LocalTransferResource
+    let original: LocalTransferResource
+
+    public init(record: LocalTransferRecord, index: Int) throws {
+        guard record.state == .completed || record.state == .issues, record.verificationMode != .quick,
+              record.destinations.indices.contains(index), TransferJournal.hasCompletePlannedResults(record),
+              let count = record.plannedFileCounts?[index], count > 0,
+              record.results.allSatisfy({ !$0.isUnsupportedSourceEntry }) else { throw BackupRecoveryError.evidence }
+        let source = record.runSourceURL ?? record.source.url
+        let root = record.resultDestinationURLs[index]
+        var selected: [RecordedBackupFile] = []
+        var total: Int64 = 0
+        var evidence: [String: RecordedBackupFile] = [:]
+        for row in TransferJournal.plannedRows(record) {
+            try Task.checkCancellation()
+            guard let path = row.destinationPath else { throw BackupRecoveryError.evidence }
+            if PathContainment.isWithin(path, root: root.path) {
+                guard let file = RecordedBackupFile(row: row, source: source, root: root),
+                      evidence.updateValue(file, forKey: row.path) == nil else { throw BackupRecoveryError.evidence }
+                let (sum, overflow) = total.addingReportingOverflow(file.size)
+                guard !overflow else { throw BackupRecoveryError.evidence }
+                total = sum
+                selected.append(file)
+            }
+        }
+        guard selected.count == count, Set(selected.map(\.path)).count == count else {
+            throw BackupRecoveryError.evidence
+        }
+        for row in TransferJournal.plannedRows(record) {
+            guard let file = evidence[row.path], row.size == file.size,
+                  row.recordedChecksumBeforeFailure.map({ $0.lowercased() == file.sha256 }) ?? true,
+                  row.checksum.map({ $0.lowercased() == file.sha256 }) ?? !row.isVerifiedStatus else {
+                throw BackupRecoveryError.evidence
+            }
+        }
+        try SafetyValidator.validatePortableRelativePaths(selected.map(\.path))
+        transferID = record.id
+        self.index = index
+        files = selected.sorted { $0.path < $1.path }
+        totalBytes = total
+        resource = record.destinations[index]
+        original = record.source
+    }
+
+    public func check(progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws {
+        let access = try resource.beginReadAccess()
+        defer { access.release() }
+        let root = try PinnedDestinationDirectory.open(destination: access.url, rootComponents: [], createMissing: false)
+        progress(0, files.count)
+        _ = try revalidate(root, progress: progress)
+        try resource.validateIdentity(at: access.url)
+    }
+
+    func revalidate(_ root: PinnedDestinationDirectory,
+                    progress: @Sendable (Int, Int) -> Void) throws -> [VerifiedFileIdentity] {
+        var identities: [VerifiedFileIdentity] = []
+        for file in files {
+            identities.append(try file.read(from: root, at: file.backupPath))
+            progress(identities.count, files.count)
+        }
+        try confirm(root, identities, donor: true)
+        return identities
+    }
+
+    func confirm(_ root: PinnedDestinationDirectory, _ identities: [VerifiedFileIdentity], donor: Bool) throws {
+        guard identities.count == files.count else { throw BackupRecoveryError.evidence }
+        for (file, stamp) in zip(files, identities) {
+            try Task.checkCancellation()
+            guard try root.currentRegularFileIdentity(at: donor ? file.backupPath : file.path) == stamp else {
+                throw BackupRecoveryError.changed(file.path)
+            }
+        }
+        guard root.logicalRootStillMatchesPinnedDirectory() else { throw BackupRecoveryError.conflict }
+    }
+}

@@ -229,7 +229,12 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// Lists the pinned directory itself, independent of whether its pathname
     /// was renamed. This is the final destination-coverage check.
     public func regularFileMetadata() throws -> [FileEntry] {
-        try CardSource.enumerateTree(directoryFD: directoryFD, root: logicalRootURL).compactMap { entry in
+        // fdopendir on a dup advances the original descriptor's directory
+        // offset. Repeated coverage checks each need a fresh open description.
+        let scan = openat(directoryFD, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard scan >= 0 else { throw Self.posixError("Could not scan the pinned backup") }
+        defer { _ = Darwin.close(scan) }
+        return try CardSource.enumerateTree(directoryFD: scan, root: logicalRootURL).compactMap { entry in
             guard entry.kind == .regularFile else { return nil }
             return FileEntry(
                 url: entry.url,

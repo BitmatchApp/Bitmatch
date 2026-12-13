@@ -58,6 +58,44 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         RemoteQueueRow(recordID: id, title: "A00x", stateLabel: "x", summary: "", stateRaw: state.rawValue)
     }
 
+    /// Plant: use a live heartbeat as proof that the last speed sample is fresh.
+    @Test func cartHidesOldOperationsStaleProgressAndDisconnectedState() {
+        let view = RemoteCoordinatorView(leaseLength: 10)
+        var current = snapshot()
+        let id = UUID()
+        current.operationID = id
+        current.outcome = RemoteOutcome(recordID: UUID(), title: "Old card", message: "Finished", isSuccess: true)
+        view.receive(.snapshot(current), at: now)
+        let progress = OperationProgress(overallProgress: 0.25, currentFile: nil, filesProcessed: 1,
+                                         totalFiles: 4, currentStage: .copying, speed: nil)
+        var sample = RemoteProgressSample(operationID: id, hostTime: now.addingTimeInterval(99), progress: progress)
+        sample.display = RemoteProgressDisplay(title: "Copying", fraction: 0.25, speed: "50 MB/s",
+                                              timeRemaining: nil, issue: nil, destinations: ["Backup A"])
+        view.receive(.progress(sample), at: now)
+        #expect(view.cartDisplay(at: now)?.fraction == 0.25)
+        #expect(view.cartDisplay(at: now)?.title == "Copying")
+        #expect(view.cartDisplay(at: now.addingTimeInterval(11)) == nil)
+        for second in [9, 18, 27] {
+            view.receive(.heartbeat(.init(hostTime: now, stateRevision: 20)),
+                         at: now.addingTimeInterval(Double(second)))
+        }
+        let later = now.addingTimeInterval(30)
+        #expect(view.cartDisplay(at: later)?.fraction == nil)
+        #expect(view.cartDisplay(at: later)?.title == "Waiting for progress")
+        view.noteDisconnected()
+        #expect(view.cartDisplay(at: later) == nil)
+        view.receive(.snapshot(current), at: later)
+        #expect(view.cartDisplay(at: later)?.fraction == nil)
+        view.receive(.progress(sample), at: later)
+        #expect(view.cartDisplay(at: later)?.fraction == 0.25)
+        current.operationID = UUID()
+        current.revisions = ResourceRevisions(selection: 7, queue: 1, operation: 2, settings: 1, state: 21)
+        view.receive(.snapshot(current), at: later)
+        view.receive(.progress(sample), at: later)
+        #expect(view.cartDisplay(at: later)?.fraction == nil)
+        #expect(view.cartDisplay(at: later)?.backups.isEmpty == true)
+    }
+
     @Test func theViewShowsNoSafetyClaimAfterDisconnect() {
         let view = RemoteCoordinatorView(sender: FakeRemoteCommandSender())
         let claim = claim(revision: 20)

@@ -100,6 +100,7 @@ private struct RemoteTransferControls: View {
     @State private var editingLabel = false
     @State private var label = ""
     @State private var showHistory = false
+    @State private var showCart = false
     @State private var showChangeNotice = false
     @State private var changedStart = false
     @State private var confirmCancel = false
@@ -119,6 +120,8 @@ private struct RemoteTransferControls: View {
                     }
                     Text(snapshot.readinessWording)
                     if let message = snapshot.controls?.message { Text(message) }
+                    Button("Cart display", systemImage: "rectangle.expand.vertical") { showCart = true }
+                    .accessibilityIdentifier("remoteCartDisplay")
                     Button("Mac transfer history") { showHistory = true }
                     if let sample = remote.latestProgress, sample.operationID == snapshot.operationID {
                         ProgressView(value: sample.display?.fraction) {
@@ -334,6 +337,11 @@ private struct RemoteTransferControls: View {
             if let snapshot = projectSnapshot, let state = snapshot.controls?.project {
                 RemoteProjectForm(state: state) { action in run { await remote.project(action, from: snapshot) } }
             }
+        }
+        // Keep the display mounted while the connected section disappears.
+        // A reconnect should restore the cart without another tap.
+        .navigationDestination(isPresented: $showCart) {
+            RemoteCartScreen(remote: remote)
         }
         .sheet(isPresented: $showHistory) { RemoteHistoryView(remote: remote) }
         .confirmationDialog("Cancel this transfer on the Mac?", isPresented: $confirmCancel) {

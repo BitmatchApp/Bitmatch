@@ -4,7 +4,7 @@
 
 Choose the next source, backups, and settings, then use **Add to queue** while another transfer is running, right on the main screen. Open **History** from the toolbar to see what happened earlier. Each queued transfer keeps its own source, backups, and settings. The queue stops when something needs attention. Reviewed AppleDouble exclusions can let it continue when every selected file verified; the exclusions stay in the report, and the whole card stays unsafe to erase. A retry keeps the old attempt in history and checks the original folders before starting again; verified existing files can be reused after checking them.
 
-Expand a running transfer to see each backup. If two drives have the same name, their numbers follow the order you picked in Setup. **Copy time left** estimates how long it will take to copy the remaining bytes. Verification and reports can continue afterward. A full file count means BitMatch has processed the files. Wait for the final result before deciding what to do with the card.
+Expand a running transfer to see each backup. If two drives have the same name, their numbers follow the order you picked in Setup. **Copy time left** uses recent copying speed. When a mix of small files and large clips shows a consistent delay per file, the estimate also accounts for the number of files left. Pauses don't count. Verification and reports can continue afterward. A full file count means BitMatch has processed the files. Wait for the final result before deciding what to do with the card.
 
 On iPhone and iPad, keep BitMatch open while it works. If iOS interrupts a transfer, BitMatch marks the saved attempt as interrupted when you reopen the app. Project cards stay with their project and need review there before another ingest.
 
@@ -30,6 +30,14 @@ Expand a running transfer to see how much each backup has written and read back.
 
 After 30 seconds without reported progress during copying or verification, BitMatch hides the speed and time estimate. Keep the card and drives connected. The transfer may still be working. A new progress update clears the warning when work advances. BitMatch won’t restart or cancel the transfer on a timer.
 
+### Check a backup when the card is gone
+
+In **History**, open the transfer’s **…** menu and choose **Check a backup…**. Choose the original backup by number and path, then tap **Check recorded files**. Keep the drive connected. This reads the selected files and compares their sizes and SHA-256 checksums with the saved record. It needs a complete plan and verified checksums for that backup. Quick transfers lack this evidence.
+
+A match only covers the recorded files. It says nothing about excluded files, empty folders or the condition of the original card. The original result and any warnings stay in History.
+
+Mac development builds also offer **Check or recover a backup…**. Choose a folder on another local drive, then **Recover to a new folder**. BitMatch checks the original backup before copying, reads the new files back and saves a separate recovery record. It refuses unconfirmed drive identities. If a recovery stops, keep the incomplete folder and inspect the attempt in History. The next attempt uses a new folder. iPhone and iPad support checking only because the app cannot confirm that the drives are physically separate.
+
 ## Use an iPad or iPhone as a Mac remote
 
 Connect the card and backup drives to the Mac. Keep the Mac awake with BitMatch running. Start with both devices on the same local network and allow Local Network access when prompted.
@@ -44,6 +52,8 @@ Before you tap **Start copy on Mac**, review the waiting cards too. They will ru
 If the Mac declines Start because the setup changed, check the current backups, verification mode and queue. Tap Start again only when those choices match the job.
 
 If you leave BitMatch in Remote with a paired Mac, it reopens there and reconnects unless local work needs attention. **Close** returns to your local setup and leaves the Mac running. Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Revoke** in Mac settings to remove a controller when the cart changes hands.
+
+**Cart display.** Open **Cart display** in Remote after connecting. Put the device in its holder to watch progress, copy time and individual backups. Use Back to return to controls. If the Mac stops reporting, wait for a fresh update or check the Mac directly. A progress bar never authorizes removing a card.
 
 **Check the link before a job.** Tap the waveform in Remote, then **Check connection**. This reads a fresh page of History without starting a transfer. Check again if the network changes. **Wired network** can mean Ethernet through a dock or a working network over USB. Charging alone doesn’t confirm a data connection. A working Wi-Fi session can stay on Wi-Fi after you plug in. Keep Wi-Fi available for a job unless you’ve [tested the cable on your setup](REMOTE_PROTOCOL_CONTRACT.md#will-it-work-on-an-ordinary-ipad).
 
@@ -104,7 +114,7 @@ Choose **Check**, then pick the folder or drive you want to check. Use **Its sav
 
 If the backup or its saved checksums change during Check, wait for any writes to finish, choose the same folder again and run **Check**. Choosing the folder again reloads the records. A successful retry is included in later checks. If an older report mixes verification and failure in one status and BitMatch cannot confirm which files to check, compare the backup with a known good copy using **Another folder**.
 
-For ASC MHL, this checks recorded file contents, including inventories inside card subfolders. When an inventory chain is present, Check also validates its supported records. Older inventories without a chain get a contents-only check. Directory hashes, recorded renames and chain of custody aren't verified. If a record is damaged or includes checksums BitMatch cannot read, Check says so instead of silently checking only part of it.
+For ASC MHL, this checks recorded file contents, including inventories inside card subfolders. Check reads MD5, SHA-1, SHA-256, C4, XXH64, XXH3 (64-bit) and XXH128 (XXH3-128) file digests. Every recorded digest must match. The copy default stays SHA-256. When an inventory chain is present, Check also validates its supported records. Older inventories without a chain get a contents-only check. Directory hashes, recorded renames and chain of custody aren't verified. If a record is damaged or includes checksums BitMatch cannot read, Check says so instead of silently checking only part of it.
 
 Standalone classic MHL 1.1 supports UTF-8 filenames and MD5/SHA-1 file checksums. Check rereads each recorded file and requires every supplied checksum and size to match. Multiple classic inventories must agree on overlapping files. This checks recorded contents; it doesn't establish copy history, prove who created the inventory, validate signatures or mean the card is safe to erase. Classic history references, other encodings and unsupported hashes (including C4-only, size-only and XXH64 file checksums) are refused.
 
@@ -119,6 +129,12 @@ Transfer reports record the results for each destination. PDF, CSV, and JSON exp
 Automatic transfer reports go in **Reports** on the first destination. Each destination keeps its own ASC MHL record when enabled.
 
 **Advanced → Transfer details** has optional operator and notes fields. They're remembered for the next card; use **Clear details** when the job changes. Each queued card keeps the details it had when you added it. PDF, CSV, JSON and ASC MHL carry those saved details, including exports from History. They stay out of diagnostic logs.
+
+### Production sound report
+
+For a transfer containing WAVE recordings, open **History → … → Export report → Sound report (CSV)…**. Connect a verified backup and keep the app open. BitMatch reads the recording back to check its SHA-256 before using its metadata. It can try another verified copy if the first is missing. The report lists each recording once and flags unreadable metadata, changed or unavailable copies, and missing checksums.
+
+The CSV includes project, sound roll, scene, take, circled status, channels, track names, sample rate, bit depth, start samples, frame rate, timecode and notes when available. BitMatch leaves timecode blank if it cannot establish the start, rate and drop-frame setting. Audio metadata has no bearing on verification. Review filenames, notes and other production details before sharing the CSV.
 
 ## ASC MHL
 

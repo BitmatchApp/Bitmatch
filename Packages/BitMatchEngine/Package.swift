@@ -11,8 +11,11 @@ let package = Package(
         .library(name: "BitMatchEngine", targets: ["BitMatchEngine"]),
     ],
     targets: [
+        .target(name: "CXXHash"),
         .target(
             name: "BitMatchEngine",
+            dependencies: ["CXXHash"],
+            resources: [.copy("xxHash-LICENSE.txt")],
             linkerSettings: [
                 .linkedFramework("DiskArbitration", .when(platforms: [.macOS])),
                 .linkedFramework("IOKit", .when(platforms: [.macOS])),

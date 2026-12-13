@@ -18,6 +18,9 @@ public struct SavedChecksumCheck: Sendable {
         case md5 = "MD5"
         case sha1 = "SHA-1"
         case xxh64 = "XXH64"
+        case xxh3 = "XXH3"
+        case xxh128 = "XXH128"
+        case c4 = "C4"
     }
 
     public enum RecordKind: String, Codable, Equatable, Sendable {
@@ -123,6 +126,9 @@ public struct SavedChecksumCheck: Sendable {
         public let records: [Record]
         /// Validated inventory-byte chains only; no authenticity or directory/root hashes.
         public let validatedHistoryDirectories: [URL]
+        /// Algorithms required across the selected inventory. A missing file
+        /// still has a recorded algorithm, even though it could not be read.
+        public let recordedAlgorithms: [Algorithm]
 
         public init(
             root: URL,
@@ -131,7 +137,8 @@ public struct SavedChecksumCheck: Sendable {
             missingPaths: [String],
             newPaths: [String],
             records: [Record],
-            validatedHistoryDirectories: [URL] = []
+            validatedHistoryDirectories: [URL] = [],
+            recordedAlgorithms: [Algorithm] = []
         ) {
             self.root = root
             self.matchingPaths = matchingPaths
@@ -140,6 +147,7 @@ public struct SavedChecksumCheck: Sendable {
             self.newPaths = newPaths
             self.records = records
             self.validatedHistoryDirectories = validatedHistoryDirectories
+            self.recordedAlgorithms = recordedAlgorithms
         }
 
         public var isIntact: Bool { changedPaths.isEmpty && missingPaths.isEmpty }
@@ -380,7 +388,9 @@ public struct SavedChecksumCheck: Sendable {
             newPaths: newPaths,
             records: discovery.classicEvidence.isEmpty
                 ? discovery.records.filter { used.contains($0.url) } : discovery.records,
-            validatedHistoryDirectories: discovery.chainEvidence.map(\.directory)
+            validatedHistoryDirectories: discovery.chainEvidence.map(\.directory),
+            recordedAlgorithms: Set(expected.values.lazy.flatMap(\.requiredDigests).map(\.algorithm))
+                .sorted { $0.rawValue < $1.rawValue }
         )
     }
 
@@ -704,16 +714,20 @@ public struct SavedChecksumCheck: Sendable {
             return (false, file.identity)
         }
         let needsMD5 = entry.requiredDigests.contains { $0.algorithm == .md5 }
+        let needsC4 = entry.requiredDigests.contains { $0.algorithm == .c4 }
         let needsSHA1 = entry.requiredDigests.contains { $0.algorithm == .sha1 }
         let needsSHA256 = entry.requiredDigests.contains { $0.algorithm == .sha256 }
         let needsXXH64 = entry.requiredDigests.contains { $0.algorithm == .xxh64 }
+        let xxh3 = try entry.requiredDigests.contains { $0.algorithm == .xxh3 } ? ASCXXHash(.short) : nil
+        let xxh128 = try entry.requiredDigests.contains { $0.algorithm == .xxh128 } ? ASCXXHash(.long) : nil
         // Preserve the existing cache policy for each reader. Classic and
-        // XXH64 checks require this flag; SHA/MD5 ASC checks use best effort.
+        // xxHash checks require this flag; SHA/MD5 ASC checks use best effort.
         if fcntl(file.handle.fileDescriptor, F_NOCACHE, 1) == -1,
-           entry.record.kind == .classicMHL || needsXXH64 {
+           entry.record.kind == .classicMHL || needsXXH64 || xxh3 != nil || xxh128 != nil {
             throw CheckError.unreadableEvidence
         }
         var md5 = Insecure.MD5()
+        var c4 = SHA512()
         var sha1 = Insecure.SHA1()
         var sha256 = SHA256()
         var xxh64 = XXH64.State()
@@ -726,9 +740,12 @@ public struct SavedChecksumCheck: Sendable {
                 let data = try file.handle.read(upToCount: Int(min(1_048_576, remaining)) + 1) ?? Data()
                 guard data.count <= remaining else { throw CheckError.unreadableEvidence }
                 if needsMD5 { md5.update(data: data) }
+                if needsC4 { c4.update(data: data) }
                 if needsSHA1 { sha1.update(data: data) }
                 if needsSHA256 { sha256.update(data: data) }
                 if needsXXH64 { xxh64.update(data) }
+                try xxh3?.update(data)
+                try xxh128?.update(data)
                 return data.count
             }
             if count == 0 { break }
@@ -739,6 +756,7 @@ public struct SavedChecksumCheck: Sendable {
         try file.validateUnchanged()
         guard bytesRead == file.identity.size else { throw CheckError.unreadableEvidence }
         let md5Value = needsMD5 ? md5.finalize().map { String(format: "%02x", $0) }.joined() : ""
+        let c4Value = needsC4 ? ASCMHLGenerator.c4(digest: c4.finalize()) : ""
         let sha1Value = needsSHA1 ? sha1.finalize().map { String(format: "%02x", $0) }.joined() : ""
         let sha256Value = needsSHA256 ? sha256.finalize().map { String(format: "%02x", $0) }.joined() : ""
         let xxh64Value = needsXXH64 ? String(format: "%016llx", xxh64.finalize()) : ""
@@ -747,8 +765,11 @@ public struct SavedChecksumCheck: Sendable {
             switch digest.algorithm {
             case .md5: actual = md5Value
             case .sha1: actual = sha1Value
+            case .c4: return digest.value == c4Value // Base58 is case-sensitive.
             case .sha256: actual = sha256Value
             case .xxh64: actual = xxh64Value
+            case .xxh3: actual = xxh3?.hex ?? ""
+            case .xxh128: actual = xxh128?.hex ?? ""
             }
             return digest.value.caseInsensitiveCompare(actual) == .orderedSame
         }
@@ -881,12 +902,13 @@ public struct SavedChecksumCheck: Sendable {
             guard let path = safeRecordedPath(item.path),
                   let relative = relativePath(historyRoot.appendingPathComponent(path).path, root: root),
                   paths.insert(relative).inserted else { throw CheckError.unreadableEvidence }
-            let supplied: [(Algorithm, String?)] = [(.sha256, item.sha256), (.md5, item.md5), (.xxh64, item.xxh64)]
+            let supplied: [(Algorithm, String?)] = [(.sha256, item.sha256), (.md5, item.md5), (.xxh64, item.xxh64),
+                (.xxh3, item.xxh3), (.xxh128, item.xxh128), (.sha1, item.sha1), (.c4, item.c4)]
             let digests = try supplied.compactMap { pair -> Digest? in
                 let (algorithm, value) = pair
                 guard let value else { return nil }
                 guard isValid(value, for: algorithm) else { throw CheckError.unreadableEvidence }
-                return Digest(algorithm: algorithm, value: value.lowercased())
+                return Digest(algorithm: algorithm, value: algorithm == .c4 ? value : value.lowercased())
             }
             guard let primary = digests.first else { throw CheckError.unsupportedEvidence }
             return ExpectedFile(relativePath: relative, checksum: primary.value, algorithm: primary.algorithm,
@@ -901,6 +923,10 @@ public struct SavedChecksumCheck: Sendable {
             var sha256: String?
             var md5: String?
             var xxh64: String?
+            var xxh3: String?
+            var xxh128: String?
+            var sha1: String?
+            var c4: String?
             var expectedSize: Int64?
         }
         var items: [Item] = []
@@ -980,7 +1006,7 @@ public struct SavedChecksumCheck: Sendable {
                 guard namespaceURI == namespace else { reject(parser, .unsupportedEvidence); return }
                 let field = name == "sha-256" ? "sha256" : (name == "xxhash64" ? "xxh64" : name)
                 guard fields.insert(field).inserted else { reject(parser, .unreadableEvidence); return }
-                guard ["path", "metadata", "sha256", "md5", "xxh64", "xxhash64"].contains(name) || name == "sha-256" else {
+                guard ["path", "metadata", "sha256", "md5", "xxh64", "xxhash64", "xxh3", "xxh128", "sha1", "c4"].contains(name) || name == "sha-256" else {
                     reject(parser, .unsupportedEvidence); return
                 }
                 if name == "path", let size = attributeDict["size"] {
@@ -1018,6 +1044,10 @@ public struct SavedChecksumCheck: Sendable {
                 case "sha256", "sha-256": item?.sha256 = value
                 case "md5": item?.md5 = value
                 case "xxh64", "xxhash64": item?.xxh64 = value
+                case "xxh3": item?.xxh3 = value
+                case "xxh128": item?.xxh128 = value
+                case "sha1": item?.sha1 = value
+                case "c4": item?.c4 = value
                 default: break
                 }
             } else if stack == ["hashlist", "hashes", "hash"] {
@@ -1041,6 +1071,9 @@ public struct SavedChecksumCheck: Sendable {
             return try await checksum.generateChecksum(for: url, type: .sha1, progressCallback: nil)
         case .xxh64:
             return try await XXH64.checksum(of: url)
+        case .xxh3, .xxh128, .c4:
+            // ASC-only tags go through the pinned, all-digests reader.
+            throw CheckError.unsupportedEvidence
         }
     }
 
@@ -1128,9 +1161,13 @@ public struct SavedChecksumCheck: Sendable {
     private static func isValid(_ value: String, for algorithm: Algorithm) -> Bool {
         let expectedLength: Int
         switch algorithm {
+        case .c4:
+            return value.utf8.count == 90 && value.hasPrefix("c4") &&
+                value.dropFirst(2).utf8.allSatisfy { ASCMHLGenerator.c4Alphabet.utf8.contains($0) }
         case .sha256: expectedLength = 64
         case .sha1: expectedLength = 40
-        case .md5, .xxh64: expectedLength = algorithm == .md5 ? 32 : 16
+        case .md5, .xxh128: expectedLength = 32
+        case .xxh64, .xxh3: expectedLength = 16
         }
         return value.count == expectedLength && value.allSatisfy { $0.isASCII && $0.isHexDigit }
     }

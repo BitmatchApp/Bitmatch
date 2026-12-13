@@ -38,7 +38,7 @@ final class ProgressPresentationModel: ObservableObject {
     private var perDestinationCompleted: [Int] = []
     // Rolling average window for bytes/sec
     private var byteSamples: [(time: Date, bytes: Int64)] = []
-    private var rateSamples: [(time: Date, bytesDelta: Int64, duration: TimeInterval)] = []
+    private var rateSamples: [(time: Date, bytesDelta: Int64, files: Int, duration: TimeInterval)] = []
     private let rollingWindowSeconds: TimeInterval = 10
     // Exponential moving average (EMA) for smoother speed display
     private var emaBytesPerSecond: Double? = nil
@@ -130,7 +130,7 @@ final class ProgressPresentationModel: ObservableObject {
         lastProgressUpdate = lastProgressUpdate.addingTimeInterval(gap)
         byteSamples = byteSamples.map { (time: $0.time.addingTimeInterval(gap), bytes: $0.bytes) }
         rateSamples = rateSamples.map {
-            (time: $0.time.addingTimeInterval(gap), bytesDelta: $0.bytesDelta, duration: $0.duration)
+            (time: $0.time.addingTimeInterval(gap), bytesDelta: $0.bytesDelta, files: $0.files, duration: $0.duration)
         }
     }
 
@@ -241,7 +241,9 @@ final class ProgressPresentationModel: ObservableObject {
         // first bytes also spans the preparation before copying began, so it
         // is not a copy-speed sample.
         if lastBytesProcessed > 0 {
-            rateSamples.append((time: now, bytesDelta: bytesDelta, duration: timeDelta))
+            // A stalled interval cannot teach us a per-file cost.
+            if timeDelta >= rollingWindowSeconds { rateSamples.removeAll(keepingCapacity: true) }
+            else { rateSamples.append((time: now, bytesDelta: bytesDelta, files: filesDelta, duration: timeDelta)) }
         }
         byteSamples.append((time: now, bytes: totalBytesProcessed))
         // Drop samples older than window
@@ -285,9 +287,8 @@ extension ProgressPresentationModel {
     /// samples swing wildly (caches, the first small files).
     static let minimumObservedCopySeconds: TimeInterval = 2
 
-    /// Time left, from observed copy speed only (thesis decision: no drive
-    /// benchmark, no guess from file counts). The copy bytes still to go,
-    /// over the rate measured across the rolling window.
+    /// Copy time left from measured work. Only factor in file count when
+    /// this run has established an independent, stable per-file cost.
     /// - `TransferProgressPresentation.estimatingTimeLeft` while copy work
     ///   remains but less than `minimumObservedCopySeconds` of copying has
     ///   been measured.
@@ -310,9 +311,44 @@ extension ProgressPresentationModel {
         guard remainingBytes > 0,
               observedCopySeconds >= Self.minimumObservedCopySeconds,
               let rate = rollingActiveBytesPerSecond, rate > 0 else { return nil }
-        let seconds = Double(remainingBytes) / rate
+        let seconds = mixedFileEstimate(remainingBytes: remainingBytes) ?? Double(remainingBytes) / rate
         guard rate.isFinite, Int(exactly: seconds.rounded(.up)) != nil else { return nil }
         return seconds
+    }
+
+    /// Fit elapsed = seconds/byte × bytes + seconds/file × completed files
+    /// jointly. Adding a file penalty to the measured wall rate would charge
+    /// for opening and flushing each file twice. Both counts span all backups.
+    /// Use only a stable mixed workload. No calibration carries to another job.
+    private func mixedFileEstimate(remainingBytes: Int64) -> Double? {
+        guard reusedFileCopies == 0, fileCountCompleted > 0, fileCountCompleted < fileCountTotal,
+              rateSamples.count >= 6 else { return nil }
+        var bb = 0.0, ff = 0.0, bf = 0.0, bt = 0.0, ft = 0.0, tt = 0.0
+        var maxBytesPerFile = 0.0
+        var minBytesPerFile = Double.infinity
+        for sample in rateSamples {
+            guard sample.files > 0, sample.bytesDelta > 0 else { return nil }
+            let b = Double(sample.bytesDelta), f = Double(sample.files), t = sample.duration
+            bb += b * b
+            ff += f * f
+            bf += b * f
+            bt += b * t
+            ft += f * t
+            tt += t * t
+            minBytesPerFile = min(minBytesPerFile, b / f)
+            maxBytesPerFile = max(maxBytesPerFile, b / f)
+        }
+        let determinant = bb * ff - bf * bf
+        guard determinant > 0.05 * bb * ff else { return nil } // too little diversity
+        let byteCost = (bt * ff - ft * bf) / determinant
+        let fileCost = (ft * bb - bt * bf) / determinant
+        let files = Double(fileCountTotal - fileCountCompleted)
+        let mean = Double(remainingBytes) / files
+        // Avoid extrapolating outside observed file sizes or fitting a slowdown.
+        guard byteCost > 0, fileCost > 0, mean >= minBytesPerFile, mean <= maxBytesPerFile,
+              tt - byteCost * bt - fileCost * ft <= 0.02 * tt else { return nil }
+        let estimate = byteCost * Double(remainingBytes) + fileCost * files
+        return estimate.isFinite && estimate > 0 ? estimate : nil
     }
 
     /// Active copying (intervals in which bytes moved) in the rolling window.

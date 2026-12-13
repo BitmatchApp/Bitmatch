@@ -68,7 +68,7 @@ public final class SafetyValidator {
         SharedLogger.info("Comparison safety checks passed", category: .transfer)
     }
 
-    private static func validateDestination(_ destination: URL, source: URL) async throws {
+    static func validateDestination(_ destination: URL, source: URL) async throws {
         let fm = FileManager.default
 
         if isProtectedSystemPath(destination) {
@@ -119,7 +119,7 @@ public final class SafetyValidator {
         }
     }
 
-    private static func validateAvailableSpace(sourceSizeBytes: Int64, destinations: [URL]) async throws {
+    static func validateAvailableSpace(sourceSizeBytes: Int64, destinations: [URL]) async throws {
         let requiredSpace = try checkedRequiredSpace(
             sourceBytes: sourceSizeBytes,
             headroomBytes: requiredHeadroomBytes

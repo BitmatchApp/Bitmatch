@@ -509,6 +509,48 @@ final class WorkflowSnapshotTests: XCTestCase {
 
     /// A single file count can be wider than a quarter of the phone. Test
     /// the expanded progress content independently of the scrolling shell.
+    func testCaptureCartAndBackupTools() async throws {
+        try requireCaptureConfiguration()
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let size = phone ? CGSize(width: 390, height: 844) : CGSize(width: 1158, height: 756)
+        let prefix = phone ? "iphone" : "ipad"
+        let id = UUID()
+        var snapshot = RemoteSnapshot(
+            host: HostID(), hostName: "Cart Mac", session: SessionID(), takenAt: .now,
+            revisions: ResourceRevisions(selection: 1, queue: 1, operation: 1, settings: 1, state: 1),
+            mode: AppMode.copyAndVerify.rawValue, verificationMode: .standard,
+            cards: [], backups: [], selectedCardID: nil, selectedBackupIDs: [],
+            readinessWording: "", readinessStatus: "ready",
+            queue: [RemoteQueueRow(recordID: id, title: "A014 · Camera A", stateLabel: "Copying", summary: "", stateRaw: "running")],
+            outcome: nil, safetyClaim: nil, appleDoubleReview: nil,
+            settings: RemoteSettings(generateASCMHL: true, copyWorkers: 0, verifyWorkers: 0,
+                                     verifyWhileCopying: true, queueNewCardsAutomatically: false,
+                                     autoEjectWhenSafe: false, reportSettingsJSON: Data("{}".utf8)))
+        snapshot.operationID = id
+        var sample = RemoteProgressSample(operationID: id, hostTime: .now, progress: OperationProgress(
+            overallProgress: 0.64, currentFile: nil, filesProcessed: 128, totalFiles: 200, currentStage: .copying, speed: nil))
+        sample.display = RemoteProgressDisplay(title: "Copying", fraction: 0.64, speed: "283 MB/s", timeRemaining: "6 min",
+            issue: nil, destinations: ["DIT SSD · Copying · 72 of 100", "Shuttle · Copying · 56 of 100"])
+        let panel = RemoteCartPanel(display: .init(snapshot: snapshot, sample: sample))
+        try await capture(NavigationStack { panel.navigationTitle("Cart display").navigationBarTitleDisplayMode(.inline) },
+                          size: size, name: "\(prefix)-cart", expectedText: ["Copying", "Shuttle", "Camera A"])
+        if !phone {
+            try await capture(NavigationStack { panel.navigationTitle("Cart display").navigationBarTitleDisplayMode(.inline) },
+                              size: CGSize(width: 390, height: 844), name: "ipad-compact-cart",
+                              expectedText: ["Copying", "Shuttle", "left to copy"], appearance: .light)
+            try await capture(RemoteCartPanel(display: nil), size: size, name: "ipad-cart-offline",
+                              expectedText: ["Waiting for the Mac"])
+        }
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedCompletion()
+        let record = try XCTUnwrap(fixture.journal.records.first)
+        try await capture(BackupHistoryView(coordinator: fixture.coordinator, tool: .init(record: record, sound: false),
+                                             journal: fixture.journal.fileURL),
+                          size: phone ? size : CGSize(width: 560, height: 620), name: "\(prefix)-backup",
+                          expectedText: ["Check recorded files"], appearance: .light)
+    }
+
     func testCaptureReadableTransferProgress() async throws {
         try requireCaptureConfiguration()
         let update = OperationProgress(overallProgress: 0.42, currentFile: "DCIM/A001_C025_1212B5.mov",

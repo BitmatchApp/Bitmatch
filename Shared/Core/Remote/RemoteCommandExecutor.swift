@@ -90,6 +90,9 @@ final class RemoteCommandExecutor {
         // answered retries of the same request. A different request cannot
         // take credit for a queue another operator started during an await.
         if body.startsTransfer {
+            guard surface.projectStation?.inspectingBackup != true else {
+                return refused("Finish checking the backup on the Mac first.")
+            }
             guard !starting, !surface.queueIsRunning, !surface.isOperationInProgress,
                   surface.projectStation?.isPreparingTransferStart != true else {
                 return refused("A transfer is already starting or running.")

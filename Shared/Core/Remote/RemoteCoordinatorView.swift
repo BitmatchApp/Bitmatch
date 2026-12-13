@@ -77,6 +77,20 @@ final class RemoteCoordinatorView: ObservableObject {
     let leaseLength: TimeInterval
     private var lease: RemoteSafetyLease
     private var lastActivity: Date?
+    private var progressReceivedAt: Date?
+
+    /// Only project current host state. Device clocks may disagree, so both
+    /// ages are based on local receipt time. Heartbeats do not refresh a sample.
+    func cartDisplay(at now: Date) -> RemoteCartDisplay? {
+        guard connection == .live, let snapshot, let lastActivity,
+              (0...leaseLength).contains(now.timeIntervalSince(lastActivity)) else { return nil }
+        let current = latestProgress.flatMap { sample -> RemoteProgressSample? in
+            guard sample.operationID == snapshot.operationID, let progressReceivedAt,
+                  (0..<30).contains(now.timeIntervalSince(progressReceivedAt)) else { return nil }
+            return sample
+        }
+        return RemoteCartDisplay(snapshot: snapshot, sample: current)
+    }
     /// When the installed state was last known current; set while a gap
     /// leaves it behind.
     private var staleSince: Date?
@@ -159,6 +173,7 @@ final class RemoteCoordinatorView: ObservableObject {
             }
         case .progress(let sample):
             guard connection == .live, snapshot?.operationID == sample.operationID else { return }
+            progressReceivedAt = now
             latestProgress = sample
         case .heartbeat(let heartbeat):
             // A late heartbeat must not revive an expired lease between ticks.
@@ -200,6 +215,7 @@ final class RemoteCoordinatorView: ObservableObject {
     /// background would be the same old news the latch exists to hide.
     /// Open waits end `unknown`; their commands stay retryable.
     func noteBackgrounded() {
+        latestProgress = nil
         lease.noteBackgrounded()
         connection = .disconnected
         onGap?()
@@ -219,6 +235,9 @@ final class RemoteCoordinatorView: ObservableObject {
     /// after the iPad slept may be the last thing the host sent before it.
     private func noteInstalled(at now: Date, fromSnapshot: Bool) {
         guard let installed = applier.installed else { return }
+        if latestProgress?.operationID != installed.operationID || (fromSnapshot && connection != .live) {
+            latestProgress = nil
+        }
         staleSince = nil
         let media = installed.selectedCardID.flatMap { id in installed.cards.first { $0.id == id }?.media }
         lease.noteMedia(media)

@@ -420,7 +420,7 @@ struct ClassicMHLCheckTests {
     }
 
     /// Plant: fall back to classic content evidence after ASC parsing fails.
-    @Test(arguments: ["valid", "damaged", "unsupported"])
+    @Test(arguments: ["valid", "sha1", "damaged", "unsupported"])
     func ascEvidenceKeepsPrecedenceOverStandaloneClassic(kind: String) async throws {
         let fixture = try ClassicFixture(files: [("clip.mov", Data("original".utf8))])
         defer { fixture.remove() }
@@ -429,8 +429,8 @@ struct ClassicMHLCheckTests {
         let asc: String
         if kind == "damaged" { asc = "<hashlist xmlns=\"urn:ASC:MHL:v2.0\" version=\"2.0\"><broken" }
         else {
-            let algorithm = kind == "unsupported" ? "sha1" : "sha256"
-            let hash = kind == "unsupported" ? digest(fixture.files[0].1, algorithm: "sha1") : sha256(fixture.files[0].1)
+            let algorithm = kind == "unsupported" ? "unknown" : kind == "sha1" ? "sha1" : "sha256"
+            let hash = kind == "sha1" ? digest(fixture.files[0].1, algorithm: "sha1") : sha256(fixture.files[0].1)
             asc = """
             <hashlist xmlns="urn:ASC:MHL:v2.0" version="2.0"><creatorinfo><creationdate>2026-10-20T00:00:00Z</creationdate></creatorinfo>
             <hashes><hash><path>clip.mov</path><\(algorithm)>\(hash)</\(algorithm)></hash></hashes></hashlist>
@@ -438,10 +438,11 @@ struct ClassicMHLCheckTests {
         }
         try Data(asc.utf8).write(to: history.appendingPathComponent("0001_history.mhl"))
         let before = try fixture.snapshot()
-        if kind == "valid" {
+        if kind == "valid" || kind == "sha1" {
             let discovery = try await checker.discover(under: fixture.media)
             #expect(discovery.records.allSatisfy { $0.kind == .ascMHL })
             #expect(discovery.classicEvidence.isEmpty)
+            if kind == "sha1" { #expect(discovery.expectedFiles["clip.mov"]?.algorithm == .sha1) }
             #expect(try await checker.check(discovery) { _ in }.isIntact)
         } else {
             let expected: SavedChecksumCheck.CheckError = kind == "damaged" ? .unreadableEvidence : .unsupportedEvidence

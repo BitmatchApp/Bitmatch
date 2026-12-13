@@ -316,6 +316,9 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         if hasClassic {
             scope += " File contents checked against classic MHL; copy history and authenticity were not verified."
         }
+        if !result.recordedAlgorithms.isEmpty {
+            scope += " Recorded checksums include " + result.recordedAlgorithms.map(\.rawValue).joined(separator: ", ") + "."
+        }
         if result.isIntact {
             let newFiles = result.newPaths.isEmpty
                 ? ""

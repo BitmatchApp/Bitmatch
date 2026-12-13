@@ -15,6 +15,7 @@ struct TransferLibraryView: View {
     @State private var showExport = false
     @State private var showDiagnostics = false
     @State private var diagnosticsDocument: TransferDiagnosticsDocument?
+    @State private var backupTool: BackupHistoryTool?
     @State private var reauthorizeRecord: LocalTransferRecord?
     @State private var retriedFromReconnect = false
     @State private var reportsToMarkHandled: LocalTransferRecord?
@@ -111,6 +112,9 @@ struct TransferLibraryView: View {
                 Button("Cancel", role: .cancel) { reportsToMarkHandled = nil }
             } message: { record in
                 Text("These files may still read safe:\n" + (record.pendingWithdrawalPaths ?? []).joined(separator: "\n"))
+            }
+            .sheet(item: $backupTool) { tool in
+                BackupHistoryView(coordinator: coordinator, tool: tool, journal: journal.fileURL)
             }
             .sheet(item: $reauthorizeRecord, onDismiss: {
                 guard retriedFromReconnect else { return }
@@ -357,11 +361,21 @@ struct TransferLibraryView: View {
             }
         }
         if actions.export {
+            if record.verificationMode != .quick && (record.state == .completed || record.state == .issues) {
+                #if os(macOS) && DEBUG
+                Button("Check or recover a backup…") { backupTool = BackupHistoryTool(record: record, sound: false) }
+                #else
+                Button("Check a backup…") { backupTool = BackupHistoryTool(record: record, sound: false) }
+                #endif
+            }
             Menu("Export report") {
                 Button(preparingPDF ? "Preparing PDF…" : "PDF report") { exportPDF(record, previews: false) }.disabled(preparingPDF)
                 Button("PDF with clip previews") { exportPDF(record, previews: true) }.disabled(preparingPDF)
                 Button("JSON report") { export(record, asCSV: false) }
                 Button("CSV results") { export(record, asCSV: true) }
+                if ProductionSoundReport.canOfferReport(record) {
+                    Button("Sound report (CSV)…") { backupTool = BackupHistoryTool(record: record, sound: true) }
+                }
             }
         }
         if actions.removeFromQueue {

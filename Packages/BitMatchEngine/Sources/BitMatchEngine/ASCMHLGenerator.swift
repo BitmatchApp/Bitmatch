@@ -772,8 +772,14 @@ public enum ASCMHLGenerator: Sendable {
 
     /// C4 is the SHA-512 integer encoded in base 58, padded to 88 characters, prefixed c4.
     public static func c4(_ data: Data) -> String {
-        let alphabet = Array("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
-        var bytes = Array(SHA512.hash(data: data))
+        c4(digest: SHA512.hash(data: data))
+    }
+
+    static let c4Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+    static func c4(digest: SHA512.Digest) -> String {
+        let alphabet = Array(c4Alphabet)
+        var bytes = Array(digest)
         var output = ""
         while bytes.contains(where: { $0 != 0 }) {
             var remainder = 0

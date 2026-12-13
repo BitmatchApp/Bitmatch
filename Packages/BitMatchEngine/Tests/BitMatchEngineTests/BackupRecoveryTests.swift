@@ -1,0 +1,209 @@
+import Foundation
+import Testing
+import CryptoKit
+@testable import BitMatchEngine
+
+struct RecordedFixture {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("Recovery-" + UUID().uuidString)
+    let record: LocalTransferRecord
+    let target: LocalTransferResource
+    let donorFile: URL
+    var journal: URL { root.appendingPathComponent("history.json") }
+
+    init(data: Data = Data("original".utf8), name: String = "Sound/clip.wav", mode: VerificationMode = .standard) throws {
+        let card = root.appendingPathComponent("Card")
+        let donor = root.appendingPathComponent("Drive 1")
+        let other = root.appendingPathComponent("Drive 2")
+        let replacement = root.appendingPathComponent("Drive 3")
+        donorFile = donor.appendingPathComponent("Card/" + name)
+        for url in [card, donorFile.deletingLastPathComponent(), other, replacement] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        try data.write(to: donorFile)
+        target = try LocalTransferResource(url: replacement)
+        var record = LocalTransferRecord(id: UUID(), createdAt: Date(), source: try .init(url: card),
+                                         destinations: [try .init(url: donor), try .init(url: other)],
+                                         verificationMode: mode, cameraSettings: .init(), reportSettings: .init())
+        record.state = .issues
+        record.plannedFileCounts = [1, 1]
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        record.results = [
+            ResultRow(path: card.appendingPathComponent(name).path, status: ResultOutcome.verified.statusText,
+                      size: Int64(data.count), checksum: digest, destination: "Drive 1", destinationPath: donorFile.path),
+            ResultRow(path: card.appendingPathComponent(name).path, status: ResultOutcome.failed.statusText,
+                      size: Int64(data.count), checksum: nil, destination: "Drive 2",
+                      destinationPath: other.appendingPathComponent("Card/" + name).path)
+        ]
+        self.record = record
+        // No card and no second disk are needed for recovery.
+        try FileManager.default.removeItem(at: card)
+        try FileManager.default.removeItem(at: other)
+    }
+
+    func clean() { try? FileManager.default.removeItem(at: root) }
+    func attempts() throws -> [BackupRecoveryReceipt] {
+        try BackupRecoveryReceipt.history(journal: journal, transferID: record.id)
+    }
+    func run(id: UUID = UUID(), progress: @escaping BackupRecoveryPlan.Progress = { _, _, _ in }) async throws -> BackupRecoveryReceipt {
+        let plan = try BackupRecoveryPlan(record: record, index: 0)
+        return try await plan.run(to: target, journal: journal, progress: progress, id: id,
+                                  prove: { _, _, _ in RecoveryStorage(donor: 1, target: 2) })
+    }
+}
+
+struct BackupRecoveryTests {
+    @Test func cardAbsentAndVerifiedDonor() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        #expect(try f.attempts().isEmpty)
+        try BackupRecoveryPlan(record: f.record, index: 0).check()
+        let receipt = try await f.run()
+        #expect(receipt.isComplete)
+        #expect(try Data(contentsOf: receipt.destination.appendingPathComponent("Sound/clip.wav")) == Data("original".utf8))
+        #expect(try f.attempts().first?.isComplete == true)
+        #expect(try !String(decoding: receipt.json(), as: UTF8.self).contains("bookmark"))
+        #expect(!FileManager.default.fileExists(atPath: f.record.source.url.path))
+        #expect(f.record.state == .issues)
+    }
+
+    @Test func incompleteConflictingOrUnverifiedEvidence() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        #expect(throws: BackupRecoveryError.self) { try BackupRecoveryPlan(record: f.record, index: 1) }
+        var bad = f.record
+        bad.plannedFileCounts = [2, 1]
+        #expect(throws: BackupRecoveryError.self) { try BackupRecoveryPlan(record: bad, index: 0) }
+        bad = f.record
+        let row = bad.results[1]
+        bad.results[1] = ResultRow(path: row.path, status: row.status, size: row.size, checksum: nil,
+                                   destination: row.destination, destinationPath: row.destinationPath,
+                                   recordedChecksumBeforeFailure: String(repeating: "0", count: 64))
+        #expect(throws: BackupRecoveryError.self) { try BackupRecoveryPlan(record: bad, index: 0) }
+        bad = f.record
+        bad.state = .interrupted
+        #expect(throws: BackupRecoveryError.self) { try BackupRecoveryPlan(record: bad, index: 0) }
+        let quick = try RecordedFixture(mode: .quick)
+        defer { quick.clean() }
+        #expect(throws: BackupRecoveryError.self) { try BackupRecoveryPlan(record: quick.record, index: 0) }
+    }
+
+    @Test func storageProofCannotBeBypassedBySeparateFolders() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let plan = try BackupRecoveryPlan(record: f.record, index: 0)
+        await #expect(throws: BackupRecoveryError.self) { try await plan.recover(to: f.target, journal: f.journal) }
+        #expect(try f.attempts().first?.failure != nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.target.url.path).isEmpty)
+    }
+
+    @Test func sameLengthCorruptionAndSymlinkAreRefusedBeforeWrites() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        try Data("tampered".utf8).write(to: f.donorFile)
+        await #expect(throws: (any Error).self) { try await f.run() }
+        let other = f.root.appendingPathComponent("other.wav")
+        try Data("original".utf8).write(to: other)
+        try FileManager.default.removeItem(at: f.donorFile)
+        try FileManager.default.createSymbolicLink(at: f.donorFile, withDestinationURL: other)
+        await #expect(throws: (any Error).self) { try await f.run() }
+        #expect(try f.attempts().allSatisfy { $0.donorVerifiedAt == nil && !$0.isComplete })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.target.url.path).isEmpty)
+    }
+
+    @Test func raceKeepsOtherWritersFileAndOriginalReceipt() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let first = try await f.run()
+        let output = first.destination.appendingPathComponent("Sound/clip.wav")
+        try Data("someone else".utf8).write(to: output)
+        let id = UUID()
+        let raced = f.target.url.appendingPathComponent("BitMatch Recovery " + id.uuidString)
+        try FileManager.default.createDirectory(at: raced, withIntermediateDirectories: false)
+        await #expect(throws: BackupRecoveryError.self) { try await f.run(id: id) }
+        #expect(try Data(contentsOf: output) == Data("someone else".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: raced.path).isEmpty)
+        #expect(try f.attempts().filter(\.isComplete).count == 1)
+    }
+
+    @Test(arguments: [BackupRecoveryPlan.Phase.checking, .copying, .publishing])
+    func replacementRace(phase: BackupRecoveryPlan.Phase) async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let id = UUID()
+        let output = f.target.url.appendingPathComponent("BitMatch Recovery " + id.uuidString + "/Sound/clip.wav")
+        await #expect(throws: (any Error).self) {
+            try await f.run(id: id) { current, done, _ in
+                guard current == phase && done == 1 else { return }
+                try? Data("tampered".utf8).write(to: phase == .checking ? f.donorFile : output, options: .atomic)
+            }
+        }
+        let receipt = try #require(f.attempts().first)
+        #expect(!receipt.isComplete && receipt.failure != nil)
+        #expect((receipt.outputVerifiedAt != nil) == (phase == .publishing))
+        if phase != .checking { #expect(try Data(contentsOf: output) == Data("tampered".utf8)) }
+    }
+
+    @Test func disconnectedDuringReadNeverPublishes() throws {
+        let f = try RecordedFixture(data: Data(repeating: 0x62, count: 1_048_577))
+        defer { f.clean() }
+        let plan = try BackupRecoveryPlan(record: f.record, index: 0)
+        let donor = try PinnedDestinationDirectory.open(destination: f.record.destinations[0].url,
+                                                         rootComponents: [], createMissing: false)
+        let file = try #require(plan.files.first)
+        var reads = 0
+        #expect(throws: (any Error).self) {
+            _ = try file.read(from: donor, at: file.backupPath, consume: { _ in
+                reads += 1
+                if reads == 1 { try FileManager.default.removeItem(at: f.donorFile) }
+            })
+        }
+        #expect(reads >= 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.target.url.path).isEmpty)
+    }
+
+    // Reopen the actual on-disk evidence from each phase, as a fresh launch
+    // would see it after process death. The completed folder is deliberately
+    // present when these old receipts are reloaded.
+    @Test(arguments: [BackupRecoveryPlan.Phase.checking, .copying, .publishing])
+    func interruptedReceiptsNeverPromotedByFilePresence(phase: BackupRecoveryPlan.Phase) async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let snapshot = f.root.appendingPathComponent("Snapshot")
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: false)
+        let result = try await f.run { current, done, _ in
+            if current == phase && (done == 0 || phase == .publishing) {
+                try? FileManager.default.copyItem(at: f.root.appendingPathComponent("BackupRecovery"),
+                                                  to: snapshot.appendingPathComponent("BackupRecovery"))
+            }
+        }
+        #expect(result.isComplete)
+        let stale = try BackupRecoveryReceipt.history(journal: snapshot.appendingPathComponent("history.json"),
+                                                       transferID: f.record.id)
+        let receipt = try #require(stale.first)
+        #expect(receipt.id == result.id && !receipt.isComplete && receipt.publishedAt == nil)
+        #expect((receipt.donorVerifiedAt != nil) == (phase != .checking))
+        #expect((receipt.outputVerifiedAt != nil) == (phase == .publishing))
+    }
+
+    @Test func noWritableReceiptNoDriveMutation() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        try Data("occupied".utf8).write(to: f.root.appendingPathComponent("BackupRecovery"))
+        await #expect(throws: (any Error).self) { try await f.run() }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: f.target.url.path).isEmpty)
+    }
+
+    @Test func cancellationLeavesInterruptedEvidence() async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let task = Task {
+            try await f.run { phase, _, _ in
+                if phase == .copying { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let receipt = try #require(f.attempts().first)
+        #expect(receipt.donorVerifiedAt != nil && receipt.outputVerifiedAt == nil && !receipt.isComplete)
+        #expect(receipt.failure?.contains("Cancelled") == true)
+    }
+}

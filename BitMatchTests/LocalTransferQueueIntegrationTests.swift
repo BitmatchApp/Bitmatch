@@ -1113,6 +1113,43 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertFalse(coordinator.queueIsRunning)
     }
 
+    func testInspectionBlocksQueueThenRechecksRealJournalWithoutTheCard() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+                                     verificationMode: .standard, cameraSettings: .init(),
+                                     reportSettings: .init(makeReport: false), generateASCMHL: false)
+        let pipeline = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: pipeline),
+                                               transferJournal: journal, defaults: f.defaults)
+        XCTAssertTrue(coordinator.beginBackupInspection())
+        XCTAssertFalse(coordinator.beginBackupInspection())
+        coordinator.startQueue()
+        XCTAssertFalse(coordinator.queueIsRunning)
+        XCTAssertThrowsError(try coordinator.startSetupTransfers())
+        XCTAssertFalse(coordinator.canStartOperation)
+        XCTAssertTrue(coordinator.isModeSwitchLocked)
+        coordinator.endBackupInspection()
+        coordinator.startQueue()
+        let finished = await waitUntil(timeout: .seconds(15)) { @MainActor in
+            !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(finished)
+        let before = try Data(contentsOf: f.journalURL)
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: before)
+        let record = try XCTUnwrap(saved.first { $0.id == id })
+        XCTAssertEqual(record.state, .completed, record.summary)
+        try FileManager.default.removeItem(at: f.source)
+        let plan = try BackupRecoveryPlan(record: record, index: 0)
+        try plan.check()
+        XCTAssertEqual(plan.files.map(\.path), ["clip.mov"])
+        XCTAssertEqual(try Data(contentsOf: f.journalURL), before)
+        let path = try XCTUnwrap(record.results.first?.destinationPath)
+        try Data("card".utf8.reversed()).write(to: URL(fileURLWithPath: path))
+        XCTAssertThrowsError(try plan.check())
+    }
+
     func testRealTwoCardQueueCopiesVerifiesAndPersistsBothAttempts() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }

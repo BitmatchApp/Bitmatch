@@ -255,6 +255,19 @@ class SharedAppCoordinator: ObservableObject {
     }
     let transferJournal: LocalTransferJournal
     @Published private(set) var queueIsRunning = false
+    @Published private(set) var inspectingBackup = false
+
+    /// Checking history can read a whole drive. Hold the same admission gate
+    /// for local and Remote starts until the worker releases its bookmarks.
+    func beginBackupInspection() -> Bool {
+        guard !inspectingBackup, !isOperationInProgress, !queueIsRunning, !isProcessingQueue,
+              activeStartID == nil, pendingStart == nil, pendingRetryIDs.isEmpty else { return false }
+        inspectingBackup = true
+        return true
+    }
+
+    func endBackupInspection() { inspectingBackup = false }
+
     @Published private(set) var queueMessage: String?
     @Published private(set) var activeOutputFolderMessage: String?
     /// Set when a portable-settings import could not be finished or its
@@ -1038,7 +1051,7 @@ class SharedAppCoordinator: ObservableObject {
     var isPreparingTransferStart: Bool { pendingStart != nil }
 
     private func beginStartPreparation() -> StartPreparation? {
-        guard pendingStart == nil else { return nil }
+        guard pendingStart == nil, !inspectingBackup else { return nil }
         let preparation = StartPreparation()
         pendingStart = preparation
         return preparation
@@ -1744,6 +1757,7 @@ class SharedAppCoordinator: ObservableObject {
     /// every other queued card, then the existing serial queue runs them.
     @discardableResult
     func startSetupTransfers() throws -> UUID? {
+        guard !inspectingBackup else { throw LocalTransferJournalError.busy }
         guard !usesProjectWorkflow, !photographerJobViewModel.hasPreparedIngestAwaitingStart else {
             throw FileOperationError.unsafeOperation("Finish setting up the project card before starting.")
         }
@@ -1918,6 +1932,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func startQueue() {
+        guard !inspectingBackup else { queueMessage = "Finish checking the backup first."; return }
         guard pendingStart?.cancelled != true else { return }
         if let invocationID = queueInvocationID, cancelledQueueInvocationID == invocationID {
             queueMessage = "Wait for the queue to stop, then try again."
@@ -2192,6 +2207,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func retryTransfer(_ id: UUID, generateASCMHL: Bool? = nil) {
+        guard !inspectingBackup else { return }
         do {
             if let record = transferJournal.records.first(where: { $0.id == id }),
                let projectID = record.projectID,
@@ -2266,7 +2282,7 @@ class SharedAppCoordinator: ObservableObject {
     /// Only the original-folder review can approve retrying a known conflict.
     /// A queued UI task may start after that record has changed.
     func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool? = nil, reviewedRevision: UInt64?) async -> UUID? {
-        guard pendingRetryIDs.insert(id).inserted else { return nil }
+        guard !inspectingBackup, pendingRetryIDs.insert(id).inserted else { return nil }
         defer { pendingRetryIDs.remove(id) }
         let history = transferJournal.records
         guard let record = history.first(where: { $0.id == id }),
@@ -4022,7 +4038,7 @@ class SharedAppCoordinator: ObservableObject {
 
     /// Decision C-2: no mode switch while anything runs, on any platform.
     var isModeSwitchLocked: Bool {
-        ModeSwitchPolicy.isLocked(isOperationInProgress: isOperationInProgress, queueIsRunning: queueIsRunning)
+        inspectingBackup || ModeSwitchPolicy.isLocked(isOperationInProgress: isOperationInProgress, queueIsRunning: queueIsRunning)
     }
 
     func switchMode(to mode: AppMode) {
@@ -4085,7 +4101,7 @@ class SharedAppCoordinator: ObservableObject {
     // MARK: - Computed Properties
 
     var canStartOperation: Bool {
-        guard !hasUnresolvedQueueRecords else { return false }
+        guard !inspectingBackup, !hasUnresolvedQueueRecords else { return false }
         switch currentMode {
         case .copyAndVerify:
             return operationReadinessAssessment.isReady && !isOperationInProgress

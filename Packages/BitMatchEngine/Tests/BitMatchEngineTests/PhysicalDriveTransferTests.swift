@@ -440,7 +440,7 @@ final class PhysicalDriveTransferTests: XCTestCase {
                         // source baseline above. Never compare unlike hashes.
                         XCTAssertNotNil(entry.checksum.range(of: "^[a-f0-9]{32}$", options: .regularExpression))
                     case .sha1: XCTFail("This writer does not request SHA-1")
-                    case .xxh64: XCTFail("This writer does not request XXH64")
+                    case .xxh64, .xxh3, .xxh128, .c4: XCTFail("Unexpected manifest digest for this writer")
                     }
                 }
                 let checked = try await checker.check(discovery) { _ in samples.withLock { $0.sampleMemory() } }

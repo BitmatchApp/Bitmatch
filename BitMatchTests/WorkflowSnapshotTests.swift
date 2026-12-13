@@ -345,6 +345,18 @@ final class WorkflowSnapshotTests: XCTestCase {
         try capture(Form { Section("File handling") { AppleDoubleSelectionView(review: review) } }.formStyle(.grouped), size: CGSize(width: 580, height: 260), name: "mac-appledouble-settings")
     }
 
+    func testCaptureBackupHistoryTools() throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedCompletion()
+        let record = try XCTUnwrap(fixture.journal.records.first)
+        let view = BackupHistoryView(coordinator: fixture.sharedCoordinator, tool: .init(record: record, sound: false),
+                                     journal: fixture.journal.fileURL)
+        try capture(view, size: CGSize(width: 520, height: 575), name: "mac-recovery",
+                    expectedText: ["Check recorded files", "separate drive"])
+    }
+
     func testCaptureHistoryRepairAndArchive() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture(damagedResults: true)
