@@ -18,10 +18,18 @@ public struct PortableBackup: Codable, Sendable {
 
     static let prefix = "BitMatch_Backup_"
     static let maximumBytes = 32 * 1024 * 1024
+    public static let maximumFiles = 100_000
+
+    /// Check before constructing another copy of a large in-memory inventory.
+    public static func exceedsFileLimit(record: LocalTransferRecord, index: Int) -> Bool {
+        guard let counts = record.plannedFileCounts, counts.indices.contains(index) else { return false }
+        return counts[index] > maximumFiles
+    }
     var fileName: String { "\(Self.prefix)\(transferID.uuidString)_\(index + 1).bitmatch" }
 
     init(record: LocalTransferRecord, index: Int) throws {
-        guard record.resultDestinationURLs.count == record.destinations.count,
+        guard !Self.exceedsFileLimit(record: record, index: index),
+              record.resultDestinationURLs.count == record.destinations.count,
               let end = record.endedAt, let counts = record.plannedFileCounts, counts.indices.contains(index)
         else { throw BackupRecoveryError.evidence }
         let plan = try BackupRecoveryPlan(record: record, index: index)
@@ -45,8 +53,8 @@ public struct PortableBackup: Codable, Sendable {
     }
 
     func validate() throws -> Int64 {
-        guard version == 1, (0..<1024).contains(index), (1...100_000).contains(plannedCount),
-              files.count == plannedCount, omittedPaths.count <= 100_000,
+        guard version == 1, (0..<1024).contains(index), (1...Self.maximumFiles).contains(plannedCount),
+              files.count == plannedCount, omittedPaths.count <= Self.maximumFiles,
               (0...32_503_680_000).contains(finished.timeIntervalSince1970)
         else { throw BackupRecoveryError.evidence }
         let sourcePaths = files.map(\.path) + omittedPaths

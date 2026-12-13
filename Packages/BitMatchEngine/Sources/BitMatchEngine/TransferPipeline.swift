@@ -28,6 +28,7 @@ public actor RunLedger {
         public let filesCopied: Int
         public let bytesCopied: Int64
         public let filesVerified: Int
+        public let reusedCopies: Int
         public let perDestinationTotals: [Int]
         public let perDestinationCompleted: [Int]
     }
@@ -47,6 +48,7 @@ public actor RunLedger {
     private var filesCopied = 0
     private var bytesCopied: Int64 = 0
     private var filesVerified = 0
+    private var reusedCopies = 0
     private var perDestinationCompleted: [Int]
     private let perDestinationTotals: [Int]
     private var lastEmit = Date.distantPast
@@ -68,6 +70,7 @@ public actor RunLedger {
     ) -> Event {
         store(row, relativePath: relativePath, destination: destination)
         filesCopied += 1
+        if row.wasReused { reusedCopies += 1 }
         bytesCopied += max(0, row.fileSize)
         completeOne(on: destination)
         let log = filesCopied - lastLoggedCopies >= 25 || filesCopied == totalFiles
@@ -121,7 +124,7 @@ public actor RunLedger {
     }
 
     public func snapshot() -> Snapshot {
-        Snapshot(filesCopied: filesCopied, bytesCopied: bytesCopied, filesVerified: filesVerified,
+        Snapshot(filesCopied: filesCopied, bytesCopied: bytesCopied, filesVerified: filesVerified, reusedCopies: reusedCopies,
                  perDestinationTotals: perDestinationTotals, perDestinationCompleted: perDestinationCompleted)
     }
 
@@ -956,6 +959,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                         cached = RunLedger.Snapshot(filesCopied: max(previous.filesCopied, incoming.filesCopied),
                             bytesCopied: max(previous.bytesCopied, incoming.bytesCopied),
                             filesVerified: max(previous.filesVerified, incoming.filesVerified),
+                            reusedCopies: max(previous.reusedCopies, incoming.reusedCopies),
                             perDestinationTotals: incoming.perDestinationTotals,
                             perDestinationCompleted: zip(previous.perDestinationCompleted, incoming.perDestinationCompleted).map { max($0, $1) })
                     } else { cached = incoming }
@@ -979,7 +983,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     bytesProcessed: snapshot.bytesCopied,
                     totalBytes: manifestBytes,
                     stageProgress: nil,
-                    reusedCopies: nil,
+                    reusedCopies: snapshot.reusedCopies,
                     perDestinationTotals: snapshot.perDestinationTotals,
                     perDestinationCompleted: snapshot.perDestinationCompleted,
                     workBytesProcessed: work.completed, totalWorkBytes: work.total,

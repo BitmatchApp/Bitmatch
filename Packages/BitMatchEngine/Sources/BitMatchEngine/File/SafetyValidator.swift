@@ -377,6 +377,17 @@ public final class SafetyValidator {
     }
 
     public static func validateResolvedDestinationRoots(source: URL, destinations: [URL], settings: CameraLabelSettings) throws {
+        // The saved journal attributes each output to a selected destination.
+        // Nested selections are ambiguous even when their generated subfolders
+        // are siblings. Reject them before the first reservation or write.
+        let selected = destinations.map(canonicalPath)
+        for (index, path) in selected.enumerated() {
+            for other in selected.dropFirst(index + 1) where !PathContainment.isSamePath(path, other) {
+                if PathContainment.isWithin(path, root: other) || PathContainment.isWithin(other, root: path) {
+                    throw FileOperationError.unsafeOperation("One backup folder is inside another. Choose separate folders.")
+                }
+            }
+        }
         let roots = try destinations.map {
             try resolvedDestinationRootChecked(source: source, destination: $0, settings: settings)
         }

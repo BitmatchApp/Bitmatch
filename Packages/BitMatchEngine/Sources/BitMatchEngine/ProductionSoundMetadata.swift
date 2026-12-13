@@ -8,6 +8,7 @@ struct ProductionSoundMetadata {
     var sampleRate = 0
     var bits = 0
     var samples: UInt64?
+    var conflictingTimestamps = false
     var fields: [String: String] = [:]
     var tracks: [String] = []
 
@@ -110,7 +111,10 @@ struct ProductionSoundMetadata {
                 result.tracks = xml.tracks
             default: break
             }
-            offset += length + length % 2
+            // Some recorders omit the final alignment byte. Never skip
+            // a missing interior byte or accept a truncated payload.
+            offset += length
+            if offset < limit { offset += length % 2 }
         }
         guard offset == limit, seen.contains("fmt "), seen.contains("data") else { throw Invalid.wave }
         guard (result.fields["TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI"] == nil) ==
@@ -119,8 +123,13 @@ struct ProductionSoundMetadata {
            let lo = result.fields["TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO"] {
             guard let high = UInt32(hi), let low = UInt32(lo) else { throw Invalid.xml }
             let stamp = UInt64(high) << 32 | UInt64(low)
-            guard result.samples == nil || result.samples == stamp else { throw Invalid.xml }
-            result.samples = stamp
+            if let bwf = result.samples, bwf != stamp {
+                // A conflict invalidates the time reference, not the slate.
+                result.conflictingTimestamps = true
+                result.samples = nil
+            } else {
+                result.samples = stamp
+            }
         }
         return result
     }

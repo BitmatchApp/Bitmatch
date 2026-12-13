@@ -11,6 +11,27 @@ struct BackupIndependencePolicyTests {
         }
     }
 
+    @Test func nestedSelectionsAreBlockedEvenWithSeparateGeneratedRoots() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let card = base.appendingPathComponent("Card")
+        let a = base.appendingPathComponent("A")
+        let b = base.appendingPathComponent("AB")
+        let child = a.appendingPathComponent("Second")
+        let alias = base.appendingPathComponent("Alias")
+        for folder in [card, child, b] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: child)
+        for pair in [[a, child], [child, a], [a, alias]] {
+            #expect(throws: FileOperationError.self) {
+                try SafetyValidator.validateResolvedDestinationRoots(source: card, destinations: pair, settings: .init())
+            }
+        }
+        try SafetyValidator.validateResolvedDestinationRoots(source: card, destinations: [a, b], settings: .init())
+        #expect(try FileManager.default.contentsOfDirectory(atPath: child.path).isEmpty)
+    }
+
     @Test func destinationsOnOnePhysicalDriveCountOnceAndWarnByName() {
         let first = URL(fileURLWithPath: "/Volumes/SHUTTLE A")
         let second = URL(fileURLWithPath: "/Volumes/SHUTTLE B")

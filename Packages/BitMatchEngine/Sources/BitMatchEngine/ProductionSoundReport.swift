@@ -66,7 +66,9 @@ public enum ProductionSoundReport {
                         try record.destinations[index].validateIdentity(at: access.url)
                         backup = "Backup \(index + 1)"
                         metadata = parsed
-                        if let parsed {
+                        if parsed?.conflictingTimestamps == true {
+                            status = "SHA-256 checked, conflicting timestamps"
+                        } else if let parsed {
                             status = parsed.timecode == nil ? "SHA-256 checked, timecode unavailable" : "SHA-256 checked"
                         } else { status = "SHA-256 checked, unreadable WAVE metadata" }
                         break

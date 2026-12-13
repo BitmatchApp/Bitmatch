@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import XCTest
+import Synchronization
 @testable import BitMatchEngine
 
 final class PublicationReuseTests: XCTestCase {
@@ -46,9 +47,17 @@ final class PublicationReuseTests: XCTestCase {
                     fanOutHooks: .init(beforePublish: { _, root in
                         try bytes.write(to: root.appendingPathComponent(entry.key), options: .withoutOverwriting)
                     }))
+                let reuse = Mutex<[Int]>([])
                 let operation = try await service.performFileOperation(sourceURL: fixture.source,
                     destinationURLs: fixture.destinations, verificationMode: mode, settings: CameraLabelSettings(),
-                    estimatedTotalBytes: nil, progressCallback: { _ in }, onFileResult: nil)
+                    estimatedTotalBytes: nil, progressCallback: { progress in
+                        if let count = progress.reusedCopies { reuse.withLock { $0.append(count) } }
+                    }, onFileResult: nil)
+                if mode != .quick {
+                    let counts = reuse.withLock { $0 }
+                    XCTAssertEqual(counts.last, fixture.destinations.count)
+                    XCTAssertEqual(counts, counts.sorted())
+                }
                 XCTAssertEqual(operation.results.count, fixture.destinations.count)
                 for result in operation.results {
                     XCTAssertEqual(result.success, mode != .quick, "\(mode)")

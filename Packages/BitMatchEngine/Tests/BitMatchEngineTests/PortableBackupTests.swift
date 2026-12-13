@@ -3,6 +3,17 @@ import Testing
 @testable import BitMatchEngine
 
 struct PortableBackupTests {
+    @Test func oversizedInventoriesAreIdentifiedBeforePublication() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        record.plannedFileCounts = [100_000, 100_001]
+        #expect(!PortableBackup.exceedsFileLimit(record: record, index: 0))
+        #expect(PortableBackup.exceedsFileLimit(record: record, index: 1))
+        #expect(!PortableBackup.exceedsFileLimit(record: record, index: -1))
+        #expect(throws: BackupRecoveryError.self) { try PortableBackup(record: record, index: 1) }
+    }
+
     @Test func recordedSourceAliasDoesNotNeedToRemainMounted() throws {
         let f = try RecordedFixture()
         defer { f.clean() }

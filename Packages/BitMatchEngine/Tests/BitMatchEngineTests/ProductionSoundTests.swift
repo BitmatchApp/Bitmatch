@@ -118,6 +118,37 @@ struct ProductionSoundTests {
         #expect(csv.split(separator: "\n").count == 2)
     }
 
+    @Test func onlyTheFinalAlignmentByteMayBeAbsent() throws {
+        var xml = "<BWFXML><SCENE>9C</SCENE></BWFXML>"
+        if xml.utf8.count.isMultiple(of: 2) { xml += " " }
+        var bytes = wav(xml)
+        bytes.removeLast()
+        bytes.replaceSubrange(4..<8, with: le(UInt64(bytes.count - 8)))
+        let fixture = try RecordedFixture(data: bytes)
+        defer { fixture.clean() }
+        let csv = String(decoding: try ProductionSoundReport.csv(record: fixture.record), as: UTF8.self)
+        #expect(csv.contains(",9C,"))
+        let truncated = try RecordedFixture(data: Data(bytes.dropLast()))
+        defer { truncated.clean() }
+        let invalid = String(decoding: try ProductionSoundReport.csv(record: truncated.record), as: UTF8.self)
+        #expect(invalid.contains("unreadable WAVE metadata"))
+    }
+
+    @Test func conflictingTimeReferencesKeepTheSlateAndOmitBothTimes() throws {
+        let xml = """
+        <BWFXML><TAPE>S07</TAPE><SCENE>28</SCENE><TAKE>3</TAKE><SPEED>
+        <TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>0</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>
+        <TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>125</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>
+        <TIMECODE_RATE>24/1</TIMECODE_RATE><TIMECODE_FLAG>NDF</TIMECODE_FLAG></SPEED></BWFXML>
+        """
+        let fixture = try RecordedFixture(data: wav(xml))
+        defer { fixture.clean() }
+        let csv = String(decoding: try ProductionSoundReport.csv(record: fixture.record), as: UTF8.self)
+        #expect(csv.contains("conflicting timestamps"))
+        #expect(csv.contains(",S07,28,3,"))
+        #expect(csv.contains(",48000,24,,24/1,NDF,,"))
+    }
+
     @Test func malformedMetadataCannotChangeVerification() throws {
         for invalid in [Data("RIFF".utf8), wav("<BWFXML><TAKE>1"), wav("<!DOCTYPE X><BWFXML/>"),
                         wav(String(repeating: "x", count: 1_048_577)), wav("<BWFXML><SCENE>1</SCENE><SCENE>2</SCENE></BWFXML>")] {
