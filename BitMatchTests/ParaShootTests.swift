@@ -140,7 +140,7 @@ struct ParaShootTests {
 
     enum Scenario: CaseIterable {
         case verified, queued, disabled, quick, folder, replaced, preferenceChanged, noListener, wrongVolume, stillQueued
-        case newFile, changedBackup, laterReadFailure, reentered, stalledPreparation, stalledCheck
+        case newFile, changedBackup, laterReadFailure, reentered, stalledPreparation, stalledCheck, cancelAfterCommit, refreshing
     }
 
     @Test(arguments: Scenario.allCases)
@@ -169,6 +169,16 @@ struct ParaShootTests {
             preparations += 1
             let record = try #require(coordinator?.transferJournal.records.first)
             #expect(record.state == .completed)
+            if scenario == .cancelAfterCommit {
+                #expect(coordinator?.cancellationTargetID == nil)
+                coordinator?.cancelOperation()
+                if case .cancelled = coordinator?.operationState { Issue.record("Cancelled a settled transfer") }
+            }
+            if scenario == .refreshing, let coordinator {
+                let journal = coordinator.transferJournal
+                journal.refreshLiveChecks(using: coordinator.selectionWorker)
+                #expect(!coordinator.hasLiveCardCheck(record.id))
+            }
             if scenario == .noListener { throw ParaShootPipe.Failure.unavailable }
             if scenario == .reentered, preparations == 1, let coordinator {
                 // A second callback arrives before the first preparation returns.
@@ -236,7 +246,7 @@ struct ParaShootTests {
             #expect(await waitUntil { returned.withLock { $0 } })
         }
         if stalls { #expect(coordinator.paraShootNotices[record.id]?.contains("timed out") == true) }
-        #expect(sent == ([.verified, .queued, .reentered].contains(scenario) ? [source] : []))
+        #expect(sent == ([.verified, .queued, .reentered, .refreshing].contains(scenario) ? [source] : []))
         let skipped: Set<Scenario> = [.disabled, .quick, .folder, .wrongVolume]
         #expect(preparations == (skipped.contains(scenario) ? 0 : 1))
         let message = coordinator.paraShootNotices[record.id]

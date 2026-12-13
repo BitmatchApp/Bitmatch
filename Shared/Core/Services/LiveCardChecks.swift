@@ -13,11 +13,24 @@ struct LiveCardCheck: Sendable {
     }
 
     @MainActor
-    func validate(_ record: LocalTransferRecord, using worker: DriveAccessWorker, jobKey: String) async throws -> Bool {
+    func validate(_ record: LocalTransferRecord, using worker: DriveAccessWorker, jobKey: String,
+                  stillCurrent: @MainActor () -> Bool = { true }) async throws -> Bool {
         let keys = Set(([record.source] + record.destinations).map { DriveAccessWorker.mountKey(for: $0.url) })
-        return try await worker.performCancellable(mountKeys: keys, jobKey: jobKey) { check in
-            try unchanged(record, check)
+        // Queue pressure says nothing about file identity. Wait outside
+        // the bounded worker queue, respecting replacement and cancellation.
+        var delay = 50
+        while stillCurrent() {
+            try Task.checkCancellation()
+            do {
+                return try await worker.performCancellable(mountKeys: keys, jobKey: jobKey) { check in
+                    try unchanged(record, check)
+                }
+            } catch DriveAccessWorker.WorkerError.busy {
+                try await Task.sleep(for: .milliseconds(delay))
+                delay = min(500, delay * 2)
+            }
         }
+        throw CancellationError()
     }
 
     init(unchanged: @escaping @Sendable (LocalTransferRecord, @Sendable () throws -> Void) throws -> Bool) {
@@ -51,8 +64,12 @@ extension LocalTransferJournal {
         objectWillChange.send()
     }
 
+    func canRecheck(_ id: UUID) -> Bool {
+        liveChecks[id] != nil && historyAvailable && persistenceError == nil
+    }
+
     func hasLiveCheck(_ id: UUID) -> Bool {
-        liveChecks[id] != nil && pendingChecks[id] == nil && historyAvailable && persistenceError == nil
+        canRecheck(id) && pendingChecks[id] == nil
     }
 
     /// Run a new check immediately before acting. Never trust an earlier UI
@@ -63,8 +80,11 @@ extension LocalTransferJournal {
         // Coalesce mount and file notifications on a slow volume. They
         // cannot substitute for the separate last check before an action.
         let key = background ? "live-card.refresh.\(id)" : "live-card.action.\(id)"
+        let ticket = pendingChecks[id]
         do {
-            let unchanged = try await validation.validate(record, using: worker, jobKey: key)
+            let unchanged = try await validation.validate(record, using: worker, jobKey: key) {
+                self.canRecheck(id) && self.pendingChecks[id] == ticket
+            }
             guard unchanged else { retireCheck(id); return false }
             return !Task.isCancelled && liveChecks[id] != nil
                 && records.first(where: { $0.id == id })?.revision == record.revision

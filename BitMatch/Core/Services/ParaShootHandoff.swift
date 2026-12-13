@@ -93,7 +93,7 @@ struct ParaShootHandoff {
                   let current = records.first(where: { $0.id == id }),
                   current.revision == record.revision,
                   TransferLibraryPresentation.safetyState(for: current, in: records) == .safeToErase else { return false }
-            return coordinator.hasLiveCardCheck(id)
+            return coordinator.canRecheckCard(id)
         }
 
         guard stillEligible(), coordinator.claimParaShootAttempt(id) else { return Failure.changed.message }
@@ -119,7 +119,7 @@ struct ParaShootHandoff {
                 guard let ready = try await group.next() else { throw Failure.changed }
                 return ready
             }
-            guard stillEligible() else { return Failure.changed.message }
+            guard stillEligible(), coordinator.hasLiveCardCheck(id) else { return Failure.changed.message }
             guard ContinuousClock.now < deadline else { return Failure.timeout.message }
             try deliver()
             return "Request sent to ParaShoot. Review it on the Mac."

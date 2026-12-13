@@ -94,8 +94,12 @@ private struct RemoteTransferControls: View {
     @State private var lastConnectedName: String?
     @State private var feedback = ""
     @State private var waiting = false
-    @State private var projectSnapshot: RemoteSnapshot?
-    @State private var showProject = false
+    private struct ProjectSheet: Identifiable {
+        let id = UUID()
+        let snapshot: RemoteSnapshot
+        let state: RemoteProjectState
+    }
+    @State private var projectSheet: ProjectSheet?
     @State private var labelSnapshot: RemoteSnapshot?
     @State private var editingLabel = false
     @State private var label = ""
@@ -180,8 +184,7 @@ private struct RemoteTransferControls: View {
                             if let note = project.setupMessage { Text(note) }
                             if !project.prepared {
                                 Button("Set up project card") {
-                                    projectSnapshot = snapshot
-                                    showProject = true
+                                    projectSheet = ProjectSheet(snapshot: snapshot, state: project)
                                 }.disabled(snapshot.operationID != nil)
                             }
                             ForEach(project.uploadStatus.indices, id: \.self) { index in
@@ -333,9 +336,9 @@ private struct RemoteTransferControls: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(isPresented: $showProject) {
-            if let snapshot = projectSnapshot, let state = snapshot.controls?.project {
-                RemoteProjectForm(state: state) { action in run { await remote.project(action, from: snapshot) } }
+        .sheet(item: $projectSheet) { draft in
+            RemoteProjectForm(state: draft.state) { action in
+                run { await remote.project(action, from: draft.snapshot) }
             }
         }
         // Keep the display mounted while the connected section disappears.

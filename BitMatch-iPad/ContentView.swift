@@ -90,7 +90,14 @@ struct ContentView: View {
             let setupWidth = proxy.size.width
                 - (usesInspector && showingQueueInspector ? inspectorWidth : 0)
             let navigation = AdaptiveNavigationPolicy.presentation(for: setupWidth)
-            if !usesInspector {
+            // History owns the backup check. Moving between compact and
+            // regular widths must not destroy its sheet or cancel that job.
+            if showingTransfers {
+                NavigationStack {
+                    TransferLibraryView(coordinator: coordinator, journal: coordinator.transferJournal,
+                                        onBack: { showingTransfers = false })
+                }
+            } else if !usesInspector {
                 CompactQueuePresentation(coordinator: coordinator, state: compactQueueState,
                     showsTransferActions: !showingTransfers && coordinator.currentMode == .copyAndVerify) {
                     PhoneContentView(coordinator: coordinator, showingTransfers: $showingTransfers, openRemote: openRemote)

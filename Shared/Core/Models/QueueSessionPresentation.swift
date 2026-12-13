@@ -222,13 +222,14 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     }
 
     fileprivate func withholdingLiveClaim() -> Self {
-        guard safetyState == .safeToErase, action != .ejected, action != .removed else { return self }
+        guard safetyState == .safeToErase else { return self }
         var row = self
         row.safetyState = .needsAttention
         row.outcome = outcome?.withholdingLiveClaim()
         row.cause = "Verify again before erasing"
         row.copySummary = row.outcome?.copySummary ?? "Keep the card"
-        row.action = .review
+        // Keep the physical status visible without extending the live verdict after unmount.
+        if action != .ejected && action != .removed { row.action = .review }
         return row
     }
 
@@ -423,7 +424,12 @@ struct QueueSessionPresentation: Equatable, Sendable {
                 earlierAttemptIDs: attempt.earlier
             )
         }
-        let rows = results.map { unconfirmedIDs.contains($0.id) ? $0.withholdingLiveClaim() : $0 }
+        let rows = results.map { row in
+            if unconfirmedIDs.contains(row.id) || row.action == .ejected || row.action == .removed {
+                return row.withholdingLiveClaim()
+            }
+            return row
+        }
         var tally = QueueTally()
         for row in rows {
             if row.selectedFilesVerified {

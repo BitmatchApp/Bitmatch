@@ -263,6 +263,7 @@ struct TransferLibraryView: View {
         if let onBack {
             ToolbarItem(placement: .navigation) {
                 Button(action: onBack) { Label("Back", systemImage: "chevron.left") }
+                    .disabled(coordinator.inspectingBackup)
                     .accessibilityHint("Returns to the transfer screen")
             }
         }

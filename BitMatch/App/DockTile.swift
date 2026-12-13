@@ -64,12 +64,15 @@ enum DockTileState: Equatable {
 
     @MainActor
     static func makeTransfer(coordinator: SharedAppCoordinator) -> DockTileState {
-        makeTransfer(
+        let record = coordinator.outcomeRecord
+        let state = makeTransfer(
             state: coordinator.operationState,
-            record: coordinator.outcomeRecord,
+            record: record,
             history: coordinator.transferJournal.records,
             fraction: coordinator.liveProgress.progress?.overallProgress
         )
+        guard state == .verified, let record else { return state }
+        return coordinator.hasLiveCardCheck(record.id) ? .verified : .needsReview
     }
 }
 
@@ -88,6 +91,10 @@ final class DockTileController {
             .sink { [weak self] _, _ in
                 self?.refresh()
             }
+            .store(in: &cancellables)
+        coordinator.transferJournal.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refresh() }
             .store(in: &cancellables)
         coordinator.objectWillChange
             .receive(on: RunLoop.main)

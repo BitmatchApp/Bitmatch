@@ -438,6 +438,7 @@ struct MacMainView: View {
                     Label("Back", systemImage: "chevron.left")
                 }
                 .keyboardShortcut("[", modifiers: .command)
+                .disabled(coordinator.inspectingBackup)
                 .accessibilityHint("Returns to the transfer screen")
             }
         }
@@ -603,10 +604,7 @@ struct MacMainView: View {
     }
 
     private var isModeSwitchLocked: Bool {
-        ModeSwitchPolicy.isLocked(
-            isOperationInProgress: coordinator.isOperationInProgress,
-            queueIsRunning: coordinator.queueIsRunning
-        )
+        coordinator.isModeSwitchLocked
     }
 
     private var queueTransferTransitionContext: QueueTransferTransitionContext {
@@ -703,6 +701,7 @@ struct MacMainView: View {
 
     /// The one way to pick a tab (strip, ⌘1/2/3): History closes first.
     private func selectTab(_ mode: AppMode) {
+        guard !isModeSwitchLocked else { return }
         if HeaderPresentationPolicy.modeSelectionClosesHistory(showingHistory: showingTransfers) {
             closeHistory()
         }
@@ -710,6 +709,7 @@ struct MacMainView: View {
     }
 
     private func closeHistory() {
+        guard !coordinator.inspectingBackup else { return }
         showingTransfers = false
         transferToReviewID = nil
     }

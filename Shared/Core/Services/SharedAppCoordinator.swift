@@ -1074,6 +1074,8 @@ class SharedAppCoordinator: ObservableObject {
 
     private var activeStartID: UUID?
     private var pausedCopyID: UUID?
+    // Receipt publication and handoff may continue after History has committed.
+    private var settledStartID: UUID?
     private var startCancellationRequested = false
     private var cancellationOrigin: TransferCancelOrigin = .user
     private var activeProjectCardID: UUID?
@@ -2689,6 +2691,7 @@ class SharedAppCoordinator: ObservableObject {
             if activeStartID == startID {
                 activeOutputFolderMessage = nil
                 activeStartID = nil
+                settledStartID = nil
                 startCancellationRequested = false
                 isOperationInProgress = false
                 if queueIsRunning && !isProcessingQueue {
@@ -3127,7 +3130,8 @@ class SharedAppCoordinator: ObservableObject {
                 if publicationFailure == nil, info.success, let liveCheck {
                     guard let running = transferJournal.storedRecord(id: recordID),
                           try await liveCheck.validate(running, using: driveAccessWorker,
-                              jobKey: driveJobNamespace + ".settle.\(recordID)") else {
+                              jobKey: driveJobNamespace + ".settle.\(recordID)",
+                              stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested }) else {
                         throw FileOperationError.unsafeOperation(
                             "The source or a backup changed after verification. Keep the card and verify again.")
                     }
@@ -3185,7 +3189,10 @@ class SharedAppCoordinator: ObservableObject {
                     cleanupOnlyStagingPaths: publicationFailure == nil ? Array(copyVerifyExecutor.stagingCleanupNotes.keys) : [],
                     pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths()
                 )
+                settledStartID = startID
                 attemptingJournalFinish = false
+                // Start observing before the first suspension after commit.
+                transferJournal.observeVerifiedFiles(recordID, using: driveAccessWorker)
                 // An optional portable inventory must never precede the durable
                 // verdict, change its meaning, or delay work until after eject.
                 if publicationFailure == nil, let finished = transferJournal.storedRecord(id: recordID),
@@ -3205,7 +3212,6 @@ class SharedAppCoordinator: ObservableObject {
                         receiptNotices[recordID] = "Couldn’t confirm a portable History receipt for backup \(unavailable.joined(separator: ", ")). Keep the local record."
                     }
                 }
-                transferJournal.observeVerifiedFiles(recordID, using: driveAccessWorker)
                 pendingProjectFinalization = nil
                 if publicationFailure == nil, let projectIdentity,
                    let finished = transferJournal.records.first(where: { $0.id == recordID }),
@@ -3463,10 +3469,24 @@ class SharedAppCoordinator: ObservableObject {
             && !removedQueueSourceIDs.contains(id) && !transferJournal.busySourceIDs.contains(id)
     }
 
+    func canRecheckCard(_ id: UUID) -> Bool {
+        transferJournal.canRecheck(id) && !ejectedQueueSourceIDs.contains(id)
+            && !removedQueueSourceIDs.contains(id) && !transferJournal.busySourceIDs.contains(id)
+    }
+
     func recheckCard(_ id: UUID) async -> Bool {
-        guard hasLiveCardCheck(id), await transferJournal.recheck(id, using: driveAccessWorker),
-              !Task.isCancelled, hasLiveCardCheck(id) else { return false }
-        return true
+        // An event-triggered refresh temporarily hides the claim. Never use
+        // the refresh itself to authorize an action. Perform a new check.
+        while canRecheckCard(id), !Task.isCancelled {
+            if transferJournal.pendingChecks[id] != nil {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+                continue
+            }
+            let unchanged = await transferJournal.recheck(id, using: driveAccessWorker)
+            if transferJournal.pendingChecks[id] != nil { continue }
+            return unchanged && !Task.isCancelled && hasLiveCardCheck(id)
+        }
+        return false
     }
 
     #if os(macOS)
@@ -3484,7 +3504,7 @@ class SharedAppCoordinator: ObservableObject {
         let busyMessage = "Another transfer needs this volume. Wait for it to finish before ejecting."
         guard !transferJournal.busySourceIDs.contains(id) else { return busyMessage }
         let changed = "The card or a backup may have changed. Verify again before ejecting."
-        guard hasLiveCardCheck(id) else { return changed }
+        guard canRecheckCard(id) else { return changed }
         // Claim the card before the first await so a second call arriving
         // during prepare is refused; every exit path clears the flag.
         ejectingQueueSourceIDs.insert(id)
@@ -3672,7 +3692,8 @@ class SharedAppCoordinator: ObservableObject {
     /// Identity captured when presenting a delayed cancellation confirmation.
     /// Preparation owns a start ID before the state service admits the run.
     var cancellationTargetID: UUID? {
-        activeStartID ?? stateService.currentOperationId
+        if settledStartID != nil { return nil }
+        return activeStartID ?? stateService.currentOperationId
     }
 
     /// A confirmation for an earlier attempt must never cancel its replacement.
@@ -3693,6 +3714,9 @@ class SharedAppCoordinator: ObservableObject {
         if activeStartID != nil {
             startCancellationRequested = true
         }
+        // Stop future work (including a pending handoff), but do not cancel
+        // the completed project card or overwrite its finished state.
+        if settledStartID != nil { return }
         copyVerifyExecutor.cancel()
         if currentMode == .compareFolders {
             comparisonCoordinator.requestCancellation()
@@ -3896,7 +3920,7 @@ class SharedAppCoordinator: ObservableObject {
     // MARK: - Folder Comparison (delegated to ComparisonCoordinator)
 
     func compareFolders() async {
-        guard currentMode == .compareFolders else { return }
+        guard !inspectingBackup, currentMode == .compareFolders else { return }
         if checkAgainst == .savedChecksums {
             await checkSavedChecksums()
             return

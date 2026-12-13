@@ -7,6 +7,7 @@ final class CompactQueuePresentationState: ObservableObject {
     @Published private(set) var acknowledgedAttention: Set<QueueAttentionToken> = []
     @Published private(set) var successFeedbackCount = 0
     private var flashTask: Task<Void, Never>?
+    private var announcedSafeIDs: Set<UUID> = []
 
     func openQueue(rows: [QueueSessionRow]) {
         acknowledgedAttention.formUnion(QueueAccessoryPresentation.attentionTokens(in: rows))
@@ -22,10 +23,16 @@ final class CompactQueuePresentationState: ObservableObject {
     }
 
     private func showSafeFlash(previousRows: [QueueSessionRow], currentRows: [QueueSessionRow]) {
-        guard let newlySafe = currentRows.first(where: { row in
-            row.safetyState == .safeToErase
-                && previousRows.first(where: { $0.id == row.id })?.safetyState != .safeToErase
-        }) else { return }
+        // Refreshing an existing verification can hide the claim and bring
+        // it back. That is not another completed transfer.
+        announcedSafeIDs.formUnion(previousRows.filter { $0.safetyState == .safeToErase }.map(\.id))
+        announcedSafeIDs.formIntersection(currentRows.map(\.id))
+        if let id = flashedSafeRecordID, !currentRows.contains(where: { $0.id == id && $0.safetyState == .safeToErase }) {
+            flashTask?.cancel()
+            flashedSafeRecordID = nil
+        }
+        guard let newlySafe = currentRows.first(where: { $0.safetyState == .safeToErase && !announcedSafeIDs.contains($0.id) }) else { return }
+        announcedSafeIDs.insert(newlySafe.id)
         beginSafeFlash(for: newlySafe)
     }
 

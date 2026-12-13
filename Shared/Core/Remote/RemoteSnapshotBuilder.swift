@@ -235,8 +235,11 @@ struct RemoteSnapshotBuilder {
 
     /// A saved success sentence can outlive its evidence or be superseded
     /// by an earlier source fault. Never relay it after a downgrade.
-    private static func historicalSummary(_ record: LocalTransferRecord, verified: Bool) -> String {
+    private static func historicalSummary(_ record: LocalTransferRecord, verified: Bool, history: [LocalTransferRecord]) -> String {
         if verified { return "Verified at transfer" }
+        if TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history) {
+            return "Selected files verified. Keep the card."
+        }
         if record.state == .completed {
             return "Verification cannot be confirmed. Keep the source and review History on the Mac."
         }
@@ -255,7 +258,7 @@ struct RemoteSnapshotBuilder {
         let actions = TransferLibraryPresentation.actions(for: record, history: history)
         var row = RemoteQueueRow(recordID: record.id, title: record.title,
             stateLabel: label,
-            summary: actions.folderConflict ?? historicalSummary(record, verified: verified), stateRaw: record.state.rawValue)
+            summary: actions.folderConflict ?? historicalSummary(record, verified: verified, history: history), stateRaw: record.state.rawValue)
         row.canRetry = actions.retry
         row.canExport = actions.export
         return row
@@ -268,7 +271,7 @@ struct RemoteSnapshotBuilder {
         }
         guard let record = ended.max(by: { $0.endedAt! < $1.endedAt! }) else { return nil }
         let verified = TransferLibraryPresentation.safetyState(for: record, in: surface.transferJournal.records) == .safeToErase
-        var message = Self.historicalSummary(record, verified: verified)
+        var message = Self.historicalSummary(record, verified: verified, history: surface.transferJournal.records)
         #if os(macOS)
         if let notice = surface.projectStation?.paraShootNotices[record.id] { message += "\n" + notice }
         #endif

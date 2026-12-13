@@ -541,7 +541,12 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         coordinator.reviewQueuedTransfer(plannedRecord.id)
         XCTAssertNil(coordinator.activeRunContext)
         XCTAssertEqual(coordinator.outcomeRecord?.id, plannedRecord.id)
+        // A saved plan supports historical verification, never a fresh Dock claim by itself.
+        XCTAssertEqual(DockTileState.makeTransfer(coordinator: coordinator), .needsReview)
+        journal.liveChecks[plannedRecord.id] = LiveCardCheck { _, _ in true }
         XCTAssertEqual(DockTileState.makeTransfer(coordinator: coordinator), .verified)
+        journal.retireCheck(plannedRecord.id)
+        XCTAssertEqual(DockTileState.makeTransfer(coordinator: coordinator), .needsReview)
     }
 
     func testFailedPlanWriteBlocksAutomaticReportHandoff() async throws {
@@ -3285,6 +3290,46 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.queuePresentation.rows.first { $0.id == firstID }?.action, .ejected)
         XCTAssertEqual(coordinator.queuePresentation.rows.first { $0.id == secondID }?.action, .eject)
         XCTAssertEqual(coordinator.queuePresentation.rows.first { $0.id == unsafeID }?.action, .review)
+    }
+
+    func testBusyWorkerCannotTurnVerificationIntoACardChange() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+        try journal.markRunning(id: id)
+        try journal.recordPlan(id: id, fileCounts: [1])
+        let check = LiveCardCheck { _, _ in true }
+        let running = try XCTUnwrap(journal.storedRecord(id: id))
+        let worker = DriveAccessWorker(maxConcurrent: 1, maxQueued: 0, useBlockingThreads: true)
+        let gate = DriveWorkerGate()
+        let blocker = Task { try await worker.perform(mountKey: "other", jobKey: "block") { gate.wait() } }
+        defer { gate.release(); blocker.cancel() }
+        let blocked = await waitUntil { gate.didEnter }
+        XCTAssertTrue(blocked)
+        let settlement = Task { try await check.validate(running, using: worker, jobKey: "settle") }
+        let cancelled = Task { try await check.validate(running, using: worker, jobKey: "cancelled") }
+        try journal.finish(id: id, results: [ResultRow(path: "clip.mov", status: ResultOutcome.verified.statusText,
+            size: 4, checksum: "abc", destination: "backup", destinationPath: f.destination.appendingPathComponent("clip.mov").path)],
+            summary: "Verified", hadIssues: false, liveCheck: check)
+        journal.refreshLiveChecks(using: worker)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(journal.hasLiveCheck(id))
+        XCTAssertTrue(journal.canRecheck(id))
+        cancelled.cancel()
+        do { _ = try await cancelled.value; XCTFail("The cancelled check must not succeed") }
+        catch is CancellationError {}
+        gate.release()
+        try await blocker.value
+        let unchanged = try await settlement.value
+        XCTAssertTrue(unchanged)
+        let restored = await waitUntil { journal.hasLiveCheck(id) }
+        XCTAssertTrue(restored)
+        journal.liveChecks[id] = LiveCardCheck { _, _ in false }
+        let changed = await journal.recheck(id, using: worker)
+        XCTAssertFalse(changed)
+        XCTAssertFalse(journal.canRecheck(id))
     }
 
     /// Plant: in `ejectOutcomeSource`, eject `sourceURL` directly instead of

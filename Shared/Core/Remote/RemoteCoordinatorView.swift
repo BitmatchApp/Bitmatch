@@ -296,7 +296,7 @@ final class RemoteCoordinatorView: ObservableObject {
     }
 
     func project(_ action: RemoteProjectAction, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
-        await send(from: displayed) { .project(action, selectionRevision: $0.revisions.selection) }
+        await send(from: displayed, matching: .project) { .project(action, selectionRevision: $0.revisions.selection) }
     }
 
     func changeSettings(_ patch: RemoteSettingsPatch, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
@@ -381,13 +381,16 @@ final class RemoteCoordinatorView: ObservableObject {
     // MARK: - Sending
 
     private enum Resource {
-        case session, selection, settings, queue, operation
+        case session, selection, project, settings, queue, operation
 
         func isCurrent(_ displayed: RemoteSnapshot, on current: RemoteSnapshot) -> Bool {
             guard displayed.host == current.host, displayed.session == current.session else { return false }
             switch self {
             case .session: return true
             case .selection: return displayed.revisions.selection == current.revisions.selection
+            case .project:
+                return displayed.revisions.selection == current.revisions.selection
+                    && displayed.controls?.project == current.controls?.project
             case .settings: return displayed.revisions.settings == current.revisions.settings
             case .queue: return displayed.revisions.queue == current.revisions.queue
             case .operation:

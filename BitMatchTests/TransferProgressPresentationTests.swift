@@ -525,6 +525,22 @@ struct TransferProgressPresentationTests {
         #expect(model.measuredSecondsRemaining == nil)
     }
 
+    @Test func longCompletedClipsStillTeachTheRate() {
+        for seconds in [10.0, 16.0, 45.0] {
+            var now = Date(timeIntervalSince1970: 1_000)
+            let model = ProgressPresentationModel(clock: { now })
+            model.reset()
+            model.setPlannedTotalBytes(4_000_000_000)
+            for _ in 0..<3 {
+                now.addTimeInterval(seconds)
+                model.fileCountCompleted += 1
+                model.updateBytesProcessed(1_000_000_000)
+            }
+            #expect(abs((model.measuredSecondsRemaining ?? 0) - seconds) < 0.01)
+            #expect(model.formattedAverageDataRate != TransferProgressPresentation.estimating)
+        }
+    }
+
     @Test func longGapRequiresNewTimingSamples() {
         var now = Date(timeIntervalSince1970: 1_000)
         let model = ProgressPresentationModel(clock: { now })

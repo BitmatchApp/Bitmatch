@@ -241,9 +241,12 @@ final class ProgressPresentationModel: ObservableObject {
         // first bytes also spans the preparation before copying began, so it
         // is not a copy-speed sample.
         if lastBytesProcessed > 0 {
-            // A stalled interval cannot teach us a per-file cost.
+            // Expiring old samples must not discard the newest clip. Large
+            // files can each take longer than the whole rolling window.
             if timeDelta >= rollingWindowSeconds { rateSamples.removeAll(keepingCapacity: true) }
-            else { rateSamples.append((time: now, bytesDelta: bytesDelta, files: filesDelta, duration: timeDelta)) }
+            if timeDelta < 30 || filesDelta > 0 {
+                rateSamples.append((time: now, bytesDelta: bytesDelta, files: filesDelta, duration: timeDelta))
+            }
         }
         byteSamples.append((time: now, bytes: totalBytesProcessed))
         // Drop samples older than window

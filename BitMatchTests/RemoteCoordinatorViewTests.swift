@@ -289,6 +289,25 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         #expect(outcome == reply)
     }
 
+    @Test func projectFormRejectsChangesWithUnchangedDriveSelection() async {
+        let sender = FakeRemoteCommandSender()
+        let view = RemoteCoordinatorView(sender: sender)
+        sender.replyThrough = view
+        var original = snapshot()
+        original.controls = RemoteTransferControlsState(paused: false, runningQueue: false,
+            pausedCard: nil, message: nil, selectedSourceName: nil)
+        original.controls?.project = RemoteProjectState(enabled: true, prepared: false,
+            jobs: [], presets: [], activeJob: nil, preset: nil, clientName: "", jobName: "First",
+            eventDate: nil, camera: "", contributor: "", route: nil, uploadStatus: [], setupMessage: nil)
+        view.receive(.snapshot(original), at: now)
+        var current = original
+        current.revisions.state += 1
+        current.controls?.project = nil
+        view.receive(.snapshot(current), at: now)
+        #expect(await view.project(.enable(false), from: original) == .rejected(.staleRevision(current: current.revisions)))
+        #expect(sender.bodies.isEmpty)
+    }
+
     @Test func delayedTransferControlsCannotTargetTheNextOperationOrUndoANewerPause() async {
         let sender = FakeRemoteCommandSender()
         let view = RemoteCoordinatorView(sender: sender)

@@ -44,6 +44,21 @@ struct QueueAccessoryPresentationTests {
         #expect(issue.tone == .failure)
     }
 
+    @MainActor @Test func recheckingACardDoesNotRepeatTheSuccessAnnouncement() {
+        let state = CompactQueuePresentationState()
+        let first = row("A001", state: .safeToErase)
+        let checking = row("A001", id: first.id, state: .needsAttention)
+        state.update(previousRows: [], currentRows: [first])
+        #expect(state.successFeedbackCount == 1)
+        state.update(previousRows: [first], currentRows: [checking])
+        #expect(state.flashedSafeRecordID == nil)
+        state.update(previousRows: [checking], currentRows: [first])
+        #expect(state.successFeedbackCount == 1)
+        let next = row("A001", state: .safeToErase)
+        state.update(previousRows: [first], currentRows: [first, next])
+        #expect(state.successFeedbackCount == 2)
+    }
+
     @Test func safeToEraseFlashTemporarilyReplacesRunningProgress() {
         let safe = row("A001", state: .safeToErase)
         let result = QueueAccessoryPresentation.make(

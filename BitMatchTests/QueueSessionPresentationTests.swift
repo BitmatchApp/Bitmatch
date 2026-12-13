@@ -244,7 +244,7 @@ struct QueueSessionPresentationTests {
     @Test(arguments: ["/Volumes/A001",
                       "/private/var/mobile/Library/LiveFiles/com.apple.filesystems.userfsd/A001",
                       "/var/mobile/Library/LiveFiles/com.apple.filesystems.userfsd/A001"])
-    func verifiedFolderCannotClearItsParentCard(mount: String) throws {
+    @MainActor func verifiedFolderCannotClearItsParentCard(mount: String) throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }
         var record = try fixture.record(name: "DCIM", state: .completed, outcome: .verified)
@@ -257,6 +257,8 @@ struct QueueSessionPresentationTests {
         let row = try #require(queue.rows.first)
         #expect(row.selectedFilesVerified)
         #expect(row.queueLabel == "Selected files verified")
+        let remote = RemoteSnapshotBuilder.row(saved, history: [saved])
+        #expect(remote.summary == "Selected files verified. Keep the card.")
         #expect(row.action == nil && row.outcome?.canEject == false)
         #expect(queue.ejectableCardIDs.isEmpty)
         #expect(queue.tally.safeToErase == 0 && queue.tally.selectedFilesVerified == 1)
@@ -1177,9 +1179,13 @@ struct QueueSessionPresentationTests {
         let ejected = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
             progress: nil, mountedSourceIDs: [], ejectedSourceIDs: [record.id])
         #expect(ejected.rows[0].action == .ejected)
+        #expect(ejected.rows[0].safetyState != .safeToErase)
+        #expect(ejected.rows[0].outcome?.safetyState != .safeToErase)
         let removed = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
             progress: nil, mountedSourceIDs: [], ejectedSourceIDs: [record.id], removedSourceIDs: [record.id])
         #expect(removed.rows[0].action == .removed)
+        #expect(removed.rows[0].safetyState != .safeToErase)
+        #expect(removed.rows[0].outcome?.safetyState != .safeToErase)
         let ejecting = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
             progress: nil, mountedSourceIDs: [record.id], ejectingSourceIDs: [record.id])
         #expect(ejecting.rows[0].action == .ejecting)
