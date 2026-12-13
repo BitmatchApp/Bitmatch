@@ -40,9 +40,15 @@ final class RemoteCableTests: XCTestCase {
             let path = try XCTUnwrap(socket?.currentPath)
             XCTAssertTrue(path.usesInterfaceType(type))
             XCTAssertFalse(path.usesInterfaceType(type == .wifi ? .wiredEthernet : .wifi))
-            guard case .done(let reply) = await session.view.history(after: nil), reply.payload != nil else {
+            let shown = session.networkPath
+            XCTAssertEqual(shown.interfaces, RemotePathDiagnostic.interfaces(using: path.usesInterfaceType))
+            XCTAssertTrue(shown.label.contains(type == .wifi ? "Wi-Fi" : "Wired network"))
+            let reply = await session.view.history(after: nil)
+            guard RemoteConnectionCheck.receivedHistory(reply) else {
                 return XCTFail("No Mac reply on route \(index + 1)")
             }
+            XCTAssertEqual(session.view.snapshot?.session, previous)
+            XCTAssertEqual(session.networkPath, shown)
             print("BitMatch live route \(index + 1) after \(start.duration(to: .now))")
             if index == 2 {
                 guard case .done = await session.view.startSetupTransfersPrepared() else {

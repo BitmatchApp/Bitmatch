@@ -17,7 +17,8 @@ struct MobileRemoteView: View {
         NavigationStack {
             Group {
                 if let pair = session.saved {
-                    RemoteTransferControls(remote: session.view, message: session.message, forget: session.forget)
+                    RemoteTransferControls(remote: session.view, networkPath: session.networkPath,
+                                           message: session.message, forget: session.forget)
                         .id(pair.client)
                 } else {
                     Form {
@@ -58,7 +59,7 @@ struct MobileRemoteView: View {
                 }
             }
             .sheet(isPresented: $testingConnection) {
-                RemoteConnectionTestView(remote: session.view) { session.connectionInterfaces }
+                RemoteConnectionTestView(remote: session.view, session: session)
             }
             .sheet(isPresented: $scanning) {
                 NavigationStack {
@@ -83,6 +84,7 @@ struct MobileRemoteView: View {
 
 private struct RemoteTransferControls: View {
     @ObservedObject var remote: RemoteCoordinatorView
+    let networkPath: MobileRemotePath
     let message: String
     let forget: () -> Void
     @State private var lastConnectedName: String?
@@ -104,6 +106,12 @@ private struct RemoteTransferControls: View {
             if remote.connection == .live, let snapshot = remote.snapshot {
                 Section {
                     connectionStatus("Connected to " + snapshot.hostName, symbol: "link")
+                    if networkPath.interfaces != "unknown" {
+                        Text(networkPath.label)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("remoteNetworkPath")
+                    }
                     Text(snapshot.readinessWording)
                     if let message = snapshot.controls?.message { Text(message) }
                     Button("Mac transfer history") { showHistory = true }

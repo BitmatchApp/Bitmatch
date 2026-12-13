@@ -56,6 +56,24 @@ enum MobileRemoteRoute {
     }
 }
 
+/// Only expose the interface types used by the paired socket. A wired
+/// network can be a dock or adapter, so it doesn't establish USB use.
+struct MobileRemotePath: Equatable {
+    var interfaces = "unknown"
+    var revision: UInt64 = 0
+
+    var label: String {
+        interfaces.split(separator: ",").map { type in
+            switch type {
+            case "wifi": "Wi-Fi"
+            case "ethernet": "Wired network"
+            case "unknown": "Network type unknown"
+            default: type.capitalized
+            }
+        }.joined(separator: ", ")
+    }
+}
+
 @MainActor
 final class MobileRemoteSession: ObservableObject {
     // The presenting screen keeps this session across closing and reopening
@@ -63,6 +81,7 @@ final class MobileRemoteSession: ObservableObject {
     private(set) var view = RemoteCoordinatorView()
     @Published private(set) var saved: RemotePair?
     @Published private(set) var message = ""
+    @Published private(set) var networkPath = MobileRemotePath()
     @Published private(set) var pairing = false
     typealias StartSocket = @MainActor (NWConnection, @escaping @MainActor (NWConnection) -> Void,
                                         @escaping @MainActor (String) -> Void) -> Void
@@ -119,6 +138,7 @@ final class MobileRemoteSession: ObservableObject {
         retry = nil
         let previous = connection
         connection = nil
+        updatePath(nil)
         previous?.cancel()
         core?.stop()
         view.noteDisconnected()
@@ -178,9 +198,10 @@ final class MobileRemoteSession: ObservableObject {
         })
     }
 
-    var connectionInterfaces: String {
-        guard let path = connection?.currentPath else { return "unknown" }
-        return RemotePathDiagnostic.interfaces(using: path.usesInterfaceType)
+    private func updatePath(_ path: NWPath?) {
+        let types = path.map { RemotePathDiagnostic.interfaces(using: $0.usesInterfaceType) } ?? "unknown"
+        guard types != networkPath.interfaces else { return }
+        networkPath = MobileRemotePath(interfaces: types, revision: networkPath.revision &+ 1)
     }
 
     func forget() {
@@ -211,6 +232,14 @@ final class MobileRemoteSession: ObservableObject {
     private func open(_ pair: RemotePair, socket: NWConnection, route: MobileRemoteRoute) {
         var connected = false
         connection = socket
+        // RemoteSocket starts on the main queue. Discard late path changes
+        // from the old socket after a reconnect.
+        socket.pathUpdateHandler = { [weak self, weak socket] path in
+            MainActor.assumeIsolated {
+                guard let self, let socket, self.connection === socket else { return }
+                self.updatePath(path)
+            }
+        }
         if route != .automatic {
             // A Bonjour result can advertise an interface that cannot reach
             // this Mac. Bound only the preference, never a live connection
@@ -224,6 +253,7 @@ final class MobileRemoteSession: ObservableObject {
         startSocket(socket, { [weak self] socket in
             guard let self, self.connection === socket, self.active else { socket.cancel(); return }
             connected = true
+            self.updatePath(socket.currentPath)
             self.routeDeadline?.cancel()
             self.routeDeadline = nil
             let link = NetworkRemoteLink(socket)

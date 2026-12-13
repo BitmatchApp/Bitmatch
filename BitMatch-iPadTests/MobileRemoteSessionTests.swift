@@ -197,6 +197,27 @@ struct MobileRemoteSessionTests {
         #expect(check.recovery == nil)
     }
 
+    @Test func switchingAwayAndBackCannotValidateTheOldNetworkMeasurement() throws {
+        let time = ContinuousClock.now
+        var check = RemoteConnectionCheck()
+        check.observe(SessionID(), at: time)
+        check.begin(interfaces: "wifi", pathRevision: 2, at: time)
+        let request = try #require(check.attempt)
+        check.finish(request, success: true, interfaces: "wifi", pathRevision: 4, at: time + .milliseconds(50))
+        #expect(check.result == .replied(elapsed: .milliseconds(50), interfaces: "wifi", changed: true))
+        check.pathChanged()
+        #expect(check.result == .pathChanged)
+        check.begin(interfaces: "ethernet", pathRevision: 5, at: time)
+        let second = try #require(check.attempt)
+        check.finish(second, success: true, interfaces: "ethernet", pathRevision: 5, at: time + .milliseconds(60))
+        #expect(check.result == .replied(elapsed: .milliseconds(60), interfaces: "ethernet", changed: false))
+        check.pathChanged()
+        #expect(check.result == .pathChanged)
+        #expect(MobileRemotePath(interfaces: "wifi,ethernet").label == "Wi-Fi, Wired network")
+        #expect(!MobileRemotePath(interfaces: "ethernet").label.contains("USB"))
+        #expect(MobileRemotePath().label == "Network type unknown")
+    }
+
     @Test func aChangedInterfaceAndAMissingReplyDoNotLookLikeASteadyLink() throws {
         let time = ContinuousClock.now
         var check = RemoteConnectionCheck()

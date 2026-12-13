@@ -9,11 +9,13 @@ struct RemoteConnectionCheck {
         let session: SessionID
         let started: ContinuousClock.Instant
         let interfaces: String
+        let pathRevision: UInt64
     }
 
     enum Result: Equatable {
         case idle
         case noReply
+        case pathChanged
         case replied(elapsed: Duration, interfaces: String, changed: Bool)
     }
 
@@ -37,10 +39,14 @@ struct RemoteConnectionCheck {
         }
     }
 
-    mutating func begin(interfaces: String, at now: ContinuousClock.Instant = .now) {
+    mutating func begin(interfaces: String, pathRevision: UInt64 = 0, at now: ContinuousClock.Instant = .now) {
         guard let session, attempt == nil else { return }
         result = .idle
-        attempt = Attempt(session: session, started: now, interfaces: interfaces)
+        attempt = Attempt(session: session, started: now, interfaces: interfaces, pathRevision: pathRevision)
+    }
+
+    mutating func pathChanged() {
+        if case .replied = result { result = .pathChanged }
     }
 
     /// An empty History page is a valid reply. A missing or unreadable
@@ -50,18 +56,18 @@ struct RemoteConnectionCheck {
         return (try? JSONDecoder().decode([RemoteQueueRow].self, from: data)) != nil
     }
 
-    mutating func finish(_ request: Attempt, success: Bool, interfaces: String,
+    mutating func finish(_ request: Attempt, success: Bool, interfaces: String, pathRevision: UInt64 = 0,
                          at now: ContinuousClock.Instant = .now) {
         guard attempt == request, session == request.session else { return }
         attempt = nil
         result = success ? .replied(elapsed: request.started.duration(to: now), interfaces: interfaces,
-                                   changed: request.interfaces != interfaces) : .noReply
+                                   changed: request.interfaces != interfaces || request.pathRevision != pathRevision) : .noReply
     }
 }
 
 struct RemoteConnectionTestView: View {
     @ObservedObject var remote: RemoteCoordinatorView
-    let interfaces: () -> String
+    @ObservedObject var session: MobileRemoteSession
     @Environment(\.dismiss) private var dismiss
     @State private var check = RemoteConnectionCheck()
 
@@ -75,6 +81,7 @@ struct RemoteConnectionTestView: View {
                 Section("Mac") {
                     if liveSession != nil, let name = remote.snapshot?.hostName {
                         Label("Connected to " + name, systemImage: "link")
+                        LabeledContent("Current connection", value: session.networkPath.label)
                     } else {
                         Label("Waiting for the Mac…", systemImage: "arrow.triangle.2.circlepath")
                     }
@@ -83,7 +90,10 @@ struct RemoteConnectionTestView: View {
                     }
                 }
                 Section {
-                    Button("Check connection") { check.begin(interfaces: interfaces()) }
+                    Button("Check connection") {
+                        let path = session.networkPath
+                        check.begin(interfaces: path.interfaces, pathRevision: path.revision)
+                    }
                         .disabled(liveSession == nil || check.attempt != nil)
                     if check.attempt != nil { ProgressView("Waiting for a reply…") }
                     if check.session == liveSession {
@@ -91,11 +101,13 @@ struct RemoteConnectionTestView: View {
                         case .idle: EmptyView()
                         case .noReply:
                             Text("No successful reply. Check the Mac and try again.")
+                        case .pathChanged:
+                            Text("The connection changed. Check again to test the current network.")
                         case .replied(let elapsed, let path, let changed):
                             LabeledContent("Mac replied in", value: elapsed.formatted(.units(allowed: [.milliseconds])))
                                 .accessibilityElement(children: .combine)
                                 .accessibilityIdentifier("remoteCheckReply")
-                            LabeledContent("Interfaces at reply", value: displayNames(path))
+                            LabeledContent("Connection at reply", value: MobileRemotePath(interfaces: path).label)
                             if changed { Text("The connection changed during this check. Run it again.") }
                         }
                     }
@@ -106,7 +118,7 @@ struct RemoteConnectionTestView: View {
                     DisclosureGroup("How do I check a USB cable?") {
                         Text("Before a job, connect a data cable and approve any trust prompts. Keep this screen open.")
                         Text("With no other network in use, turn off Wi-Fi on both devices. Wait for the Mac to reconnect, then check again. Restore Wi-Fi when you finish.")
-                        Text("The cable can charge your device even if it provides no network. An Ethernet label alone cannot confirm USB.")
+                        Text("The cable can charge your device even if it provides no network. A wired network could also be an Ethernet adapter.")
                     }
                 }
             }
@@ -115,21 +127,14 @@ struct RemoteConnectionTestView: View {
             .toolbar { Button("Done") { dismiss() } }
         }
         .onChange(of: liveSession, initial: true) { _, session in check.observe(session) }
+        .onChange(of: session.networkPath.revision) { _, _ in check.pathChanged() }
         .task(id: check.attempt?.id) {
             guard let request = check.attempt, request.session == liveSession else { return }
             let reply = await remote.history(after: nil)
             guard !Task.isCancelled, request.session == liveSession else { return }
-            check.finish(request, success: RemoteConnectionCheck.receivedHistory(reply), interfaces: interfaces())
+            let path = session.networkPath
+            check.finish(request, success: RemoteConnectionCheck.receivedHistory(reply),
+                         interfaces: path.interfaces, pathRevision: path.revision)
         }
-    }
-
-    private func displayNames(_ paths: String) -> String {
-        paths.split(separator: ",").map { type in
-            switch type {
-            case "wifi": "Wi-Fi"
-            case "ethernet": "Ethernet"
-            default: type.capitalized
-            }
-        }.joined(separator: ", ")
     }
 }
