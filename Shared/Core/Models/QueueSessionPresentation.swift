@@ -913,14 +913,15 @@ enum QueueDockBadgePolicy {
     }
 
     private static func unresolvedIDs(rows: [QueueSessionRow], reviewedIDs: Set<UUID>) -> Set<UUID> {
-        Set(rows.enumerated().compactMap { index, row in
-            guard !row.isNeutralResult else { return nil }
-            let laterSafeRetry = rows.dropFirst(index + 1).contains {
-                $0.cardName == row.cardName && $0.safetyState == .safeToErase
+        // Queue construction already folds superseded attempts by source identity.
+        // A visible warning stays unresolved until reviewed, even if another
+        // verified transfer has the same card name.
+        Set(rows.compactMap { row in
+            guard !row.isNeutralResult, !reviewedIDs.contains(row.id) else { return nil }
+            switch row.safetyState {
+            case .needsAttention, .failed, .interrupted: return row.id
+            default: return nil
             }
-            let unresolved = (row.safetyState == .needsAttention || row.safetyState == .failed
-                || row.safetyState == .interrupted) && !reviewedIDs.contains(row.id) && !laterSafeRetry
-            return unresolved ? row.id : nil
         })
     }
 

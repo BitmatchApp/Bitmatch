@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-14
+
+- The Mac Dock keeps a warning for an unresolved transfer when a later card has the same name. Reviewing the warning or resolving the original attempt clears it.
 - The Mac disk image opens to a drag-to-install window with a shortcut to Applications.
 - Set up another card while the current transfer runs. Tap the bottom progress bar on iPhone or iPad to open the queue. The iPhone title opens the task menu, and iPad offers a full-screen cart display in Remote.
 - History keeps the original checksum warning if an automatic re-copy stops. The Mac Dock follows the live card verdict on every tab. Ejecting a verified card keeps the result on record without claiming the card is still safe to erase.

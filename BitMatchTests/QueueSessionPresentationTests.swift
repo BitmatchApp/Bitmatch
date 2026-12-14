@@ -1090,6 +1090,41 @@ struct QueueSessionPresentationTests {
         #expect(!row.evidence!.contains("Zero KB"))
     }
 
+    @Test func laterVerifiedCardWithSameNameCannotHideAnotherCardsFailure() throws {
+        let first = try QueuePresentationFixture()
+        defer { first.cleanup() }
+        let other = try QueuePresentationFixture()
+        defer { other.cleanup() }
+        let failed = try first.record(name: "A001", state: .failed, at: 1)
+        let verified = try other.record(name: "A001", state: .completed, outcome: .verified, at: 2)
+        let queue = QueueSessionPresentation.make(
+            records: [verified, failed], sessionIDs: [failed.id, verified.id],
+            sessionRecordIDsInOrder: [failed.id, verified.id], progress: nil, mountedSourceIDs: [verified.id]
+        )
+        #expect(queue.rows.map(\.id) == [failed.id, verified.id])
+        #expect(queue.tally.safeToErase == 1)
+        #expect(QueueDockBadgePolicy.unresolvedCount(rows: queue.rows, reviewedIDs: []) == 1)
+        #expect(QueueDockBadgePolicy.unresolvedCount(rows: queue.rows, reviewedIDs: [verified.id]) == 1)
+        #expect(QueueDockBadgePolicy.unresolvedCount(rows: queue.rows, reviewedIDs: [failed.id]) == 0)
+    }
+
+    @Test func dockKeepsAnUnconfirmedReceiptVisibleAfterAnotherVerifiedRun() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let old = try fixture.record(name: "Card", state: .completed, outcome: .verified, at: 1)
+        let fresh = try fixture.record(name: "Card", state: .completed, outcome: .verified, at: 2)
+        let queue = QueueSessionPresentation.make(
+            records: [fresh, old], sessionIDs: [old.id, fresh.id],
+            sessionRecordIDsInOrder: [old.id, fresh.id], progress: nil,
+            mountedSourceIDs: [old.id, fresh.id], unconfirmedIDs: [old.id]
+        )
+        #expect(queue.tally.needsAttention == 1)
+        #expect(queue.tally.safeToErase == 1)
+        #expect(QueueDockBadgePolicy.totalUnresolvedCount(
+            rows: queue.rows, reviewedIDs: [], standaloneAttentionIDs: []
+        ) == 1)
+    }
+
     @Test func pauseCommandAndDockResolutionPoliciesAreFailSafe() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }
