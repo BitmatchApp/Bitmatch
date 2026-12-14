@@ -74,6 +74,17 @@ struct ComparePresentationTests {
         #expect(verdict.tone == .verified)
     }
 
+    @Test func incompleteReportCannotProduceAnIntactVerdict() {
+        let record = SavedChecksumCheck.Record(url: Self.card, date: Date(), kind: .bitMatchReport,
+                                               incompleteReport: true)
+        let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["matched.mov"],
+            changedPaths: [], missingPaths: [], newPaths: [], records: [record])
+        let verdict = CompareVerdictPresentation.makeSaved(result)
+        #expect(verdict.tone == .notVerified)
+        #expect(verdict.title.contains("Incomplete report"))
+        #expect(verdict.detail.contains("Keep the source"))
+    }
+
     /// Plant: let classic results use the copy-age title, or omit their
     /// content-only scope. A manifest timestamp is not a recorded copy time.
     @Test(arguments: [0, 1, 2])

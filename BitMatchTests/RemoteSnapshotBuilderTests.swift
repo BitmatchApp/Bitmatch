@@ -406,6 +406,17 @@ import BitMatchEngine
         #expect(journal.busySourceIDs.contains(verified.id) == (name == "A001"))
     }
 
+    @Test func newestFinishedProjectCanSupersedeQueueHistoryWithoutJoiningTheQueue() throws {
+        let folder = FileManager.default.temporaryDirectory
+        let queue = try savedRecord(from: folder, volumeID: "Q", endedAt: now.addingTimeInterval(-60))
+        let project = try savedRecord(from: folder, volumeID: "P", endedAt: now)
+        let unrelated = try savedRecord(from: folder, volumeID: "U", endedAt: now.addingTimeInterval(60))
+        let records = [queue, unrelated, project]
+        #expect(RemoteSnapshotBuilder.lastFinished(in: records, session: [queue.id], stationRecordID: project.id)?.id == project.id)
+        #expect(RemoteSnapshotBuilder.lastFinished(in: records, session: [queue.id], stationRecordID: nil)?.id == queue.id)
+        #expect(RemoteSnapshotBuilder.lastFinished(in: records, session: [unrelated.id], stationRecordID: project.id)?.id == unrelated.id)
+    }
+
     @Test func aClaimRequiresAQueueSessionRecord() throws {
         let (directory, journal) = try journal { folder in
             [try savedRecord(from: folder, volumeID: media.volumeIdentity, endedAt: now)]

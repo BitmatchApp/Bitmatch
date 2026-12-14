@@ -306,6 +306,24 @@ struct SavedChecksumCheckTests {
         }
     }
 
+    @Test(arguments: [ResultOutcome.failed, .checksumMismatch, .copiedUnverified, .skippedFinderMetadata, .excludedAppleDouble])
+    func matchingSubsetCannotHideAnIncompleteReport(outcome: ResultOutcome) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try writeFile("clip.mov", text: "original", under: root)
+        let report = try writeReport(root: root, target: file, checksum: sha256("original"), date: date(2026, 2, 1))
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any])
+        var rows = try #require(object["results"] as? [[String: Any]])
+        rows.append(["status": outcome.statusText, "target": root.appendingPathComponent("other.mov").path])
+        object["results"] = rows
+        try JSONSerialization.data(withJSONObject: object).write(to: report)
+        let result = try await run(root)
+        #expect(result.matchingPaths == ["clip.mov"])
+        let intentional = outcome == .skippedFinderMetadata || outcome == .excludedAppleDouble
+        #expect(result.hasIncompleteReport == !intentional)
+        #expect(result.isIntact == intentional)
+    }
+
     @Test func headerOnlyManifestForFailedReportIsNotDamaged() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

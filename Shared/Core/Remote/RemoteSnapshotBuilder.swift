@@ -264,17 +264,29 @@ struct RemoteSnapshotBuilder {
         return row
     }
 
-    /// The queue session's most recently ended record, as its saved summary.
+    /// Projects run outside the queue. Their historical result belongs here,
+    /// without granting a live claim or admitting them to queue actions.
+    static func lastFinished(in records: [LocalTransferRecord], session: Set<UUID>,
+                             stationRecordID: UUID?) -> LocalTransferRecord? {
+        records.filter { ($0.id == stationRecordID || session.contains($0.id)) && $0.endedAt != nil }
+            .max { lhs, rhs in
+                if lhs.endedAt == rhs.endedAt { return lhs.id != stationRecordID && rhs.id == stationRecordID }
+                return lhs.endedAt! < rhs.endedAt!
+            }
+    }
+
     private func outcome() -> RemoteOutcome? {
-        let ended = surface.transferJournal.records.filter {
-            surface.queueSessionRecordIDs.contains($0.id) && $0.endedAt != nil
-        }
-        guard let record = ended.max(by: { $0.endedAt! < $1.endedAt! }) else { return nil }
+        let station = surface.projectStation?.outcomeRecord
+        guard let record = Self.lastFinished(in: surface.transferJournal.records, session: surface.queueSessionRecordIDs,
+            stationRecordID: station?.projectID == nil ? nil : station?.id) else { return nil }
         let verified = TransferLibraryPresentation.safetyState(for: record, in: surface.transferJournal.records) == .safeToErase
         var message = Self.historicalSummary(record, verified: verified, history: surface.transferJournal.records)
         #if os(macOS)
         if let notice = surface.projectStation?.paraShootNotices[record.id] { message += "\n" + notice }
         #endif
+        if let end = record.endedAt {
+            message += " · " + end.formatted(date: .abbreviated, time: .shortened)
+        }
         return RemoteOutcome(recordID: record.id, title: record.title, message: message,
                              isSuccess: verified)
     }

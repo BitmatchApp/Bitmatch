@@ -380,7 +380,7 @@ private func settle() async {
         }
         let rows = try JSONDecoder().decode([RemoteQueueRow].self, from: data)
         #expect(rows.first?.recordID == outcome.recordID)
-        #expect(rows.first?.summary == outcome.message)
+        #expect(rows.first.map { outcome.message.hasPrefix($0.summary + " · ") } == true)
     }
 
     @Test func attachingSendsASnapshotAndTheViewMirrorsTheSurface() async throws {

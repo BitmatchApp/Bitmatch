@@ -323,6 +323,16 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         if !result.recordedAlgorithms.isEmpty {
             scope += " Recorded checksums include " + result.recordedAlgorithms.map(\.rawValue).joined(separator: ", ") + "."
         }
+        if result.hasIncompleteReport {
+            let warning = "The original report contains failed or unverified files. Keep the source."
+            if result.changedPaths.isEmpty && result.missingPaths.isEmpty {
+                let extras = result.newPaths.isEmpty ? "" : " \(result.newPaths.count) new files outside the record."
+                return Self(title: "Incomplete report · \(fileCount) \(fileWord) matched",
+                            detail: warning + extras + scope,
+                            symbol: "exclamationmark.triangle.fill", tone: .notVerified)
+            }
+            scope = " " + warning + scope
+        }
         if result.isIntact {
             let newFiles = result.newPaths.isEmpty
                 ? ""

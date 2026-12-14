@@ -36,7 +36,13 @@ public struct SavedChecksumCheck: Sendable {
         public let kind: RecordKind
         public let generation: Int?
 
-        public init(url: URL, date: Date, kind: RecordKind, generation: Int? = nil) {
+        /// Unverified or failed rows have no trustworthy digest to compare.
+        /// Retain their presence even when every usable digest matches.
+        public let incompleteReport: Bool
+
+        public init(url: URL, date: Date, kind: RecordKind, generation: Int? = nil,
+                    incompleteReport: Bool = false) {
+            self.incompleteReport = incompleteReport
             self.url = url
             self.date = date
             self.kind = kind
@@ -156,7 +162,8 @@ public struct SavedChecksumCheck: Sendable {
             self.recordedAlgorithms = recordedAlgorithms
         }
 
-        public var isIntact: Bool { changedPaths.isEmpty && missingPaths.isEmpty }
+        public var hasIncompleteReport: Bool { records.contains(where: \.incompleteReport) }
+        public var isIntact: Bool { !hasIncompleteReport && changedPaths.isEmpty && missingPaths.isEmpty }
         public var recordedFileCount: Int { matchingPaths.count + changedPaths.count + missingPaths.count }
         public var newestRecordDate: Date { records.map(\.date).max() ?? .distantPast }
     }
@@ -499,11 +506,16 @@ public struct SavedChecksumCheck: Sendable {
         }
         guard payload.mode == nil || payload.mode == "copy-and-verify" else { return [] }
         let algorithm = reportAlgorithm(payload.verification?.algorithm)
-        let record = Record(url: url, date: payload.timestamp, kind: .bitMatchReport)
+        var incomplete = false
         for item in payload.results {
             try Task.checkCancellation()
             try item.validateRetry()
+            switch ResultOutcome(statusText: item.status) {
+            case .verified, .excludedAppleDouble, .skippedFinderMetadata: break
+            default: incomplete = true
+            }
         }
+        let record = Record(url: url, date: payload.timestamp, kind: .bitMatchReport, incompleteReport: incomplete)
         let hasVerifiedFile = payload.results.contains { ResultRow.isVerifiedStatus($0.status) }
         let manifest = try readAdjacentManifest(for: url, root: root, hasVerifiedFile: hasVerifiedFile, evidence: &evidence)
         var paths = Set<String>()
