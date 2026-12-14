@@ -295,7 +295,8 @@ struct SetupLocationsView: View {
         .disabled(!presentation.canEdit)
         .accessibilityLabel(presentation.source == nil ? "Choose card" : "Change card")
         .accessibilityValue(presentation.source?.title ?? "")
-        .accessibilityHint("Lists connected cards and drives or opens a folder picker")
+        .accessibilityHint(connectedSources.isEmpty
+            ? "Choose the card or a source folder" : "Lists connected cards and drives")
         .setupSourceControlBounds(.choose)
         .popover(isPresented: $isSourcePickerPresented, arrowEdge: .bottom) {
             SetupLocationPickerPopover(
@@ -443,16 +444,6 @@ struct SetupLocationsView: View {
                 if index > 0 { Divider() }
                 destinationRow(backup, index: index)
             }
-#if os(iOS)
-            if presentation.backups.isEmpty {
-                Text(drops == nil
-                    ? "Choose a folder on each drive in Files."
-                    : "Choose a folder on each drive or drop it here.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-#endif
             addDestinationButton
         }
         .fileDrop(isTargeted: $isAddTargeted, enabled: presentation.canEditBackups, perform: drops?.addBackups)
@@ -543,16 +534,30 @@ struct SetupLocationsView: View {
         .help(help)
     }
 
+    private var backupPickerHint: String {
+#if os(macOS)
+        drops == nil ? "Choose a folder on a backup drive" : "Or drop a backup folder here"
+#else
+        drops == nil ? "Choose a folder on each drive in Files." : "Choose a folder on each drive or drop it here."
+#endif
+    }
+
     @ViewBuilder
     private var addDestinationLabel: some View {
-#if os(macOS)
         if presentation.backups.isEmpty {
             HStack(spacing: 9) {
-                MediaGlyph(symbol: "externaldrive.badge.plus", size: 34)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    MediaGlyph(symbol: "externaldrive.badge.plus", size: 34)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Add a backup…").font(.headline)
-                    Text(drops == nil ? "Choose a folder on a backup drive" : "Or drop a backup folder here")
-                        .font(.callout).foregroundStyle(Color.secondary)
+                    Text(backupPickerHint)
+#if os(macOS)
+                        .font(.callout)
+#else
+                        .font(.caption)
+#endif
+                        .foregroundStyle(Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
@@ -563,9 +568,6 @@ struct SetupLocationsView: View {
         } else {
             addAnotherBackupLabel
         }
-#else
-        addAnotherBackupLabel
-#endif
     }
 
     private var addAnotherBackupLabel: some View {
@@ -590,7 +592,8 @@ struct SetupLocationsView: View {
         .disabled(!presentation.canEditBackups)
         .foregroundStyle(accent)
         .accessibilityLabel("Add a backup")
-        .accessibilityHint("Lists connected backup drives or opens a folder picker")
+        .accessibilityHint(connectedDestinations.contains(where: { $0.kind != .card })
+            ? "Lists connected drives and lets you choose a folder" : "Choose a folder on a backup drive")
         .popover(isPresented: $isDestinationPickerPresented, arrowEdge: .bottom) {
             SetupLocationPickerPopover(
                 purpose: .destinations,

@@ -2,59 +2,75 @@
 import AppKit
 import SwiftUI
 
-/// The welcome panel's content: icon, a short personal note, and two buttons.
 struct WelcomeView: View {
     let starOnGitHub: () -> Void
     let getIOSAlpha: () -> Void
     let close: () -> Void
 
-    static let size = CGSize(width: 440, height: 640)
+    static let size = CGSize(width: 472, height: 484)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 14) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
-                    .frame(width: 96, height: 96)
-                Text("Welcome to BitMatch 👋")
-                    .font(.title2.bold())
+                    .frame(width: 76, height: 76)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Welcome to BitMatch")
+                        .font(.title.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    Text("I built BitMatch so anyone on a shoot could make verified backups for free.  — Mike")
+                        .foregroundStyle(.secondary)
+                }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 8)
 
-            Text("BitMatch is a passion project. I'm a working film professional and I wanted reliable, verified card backups to be free for everyone.")
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Remote and ParaShoot")
-                    .font(.headline)
-                Text("Pair an iPhone or iPad in Settings → Remote. To review verified cards in ParaShoot, choose BitMatch → Set Up ParaShoot on this Mac.")
-                    .foregroundStyle(.secondary)
-                Button("Get the iPhone and iPad beta", action: getIOSAlpha)
+            VStack(alignment: .leading, spacing: 14) {
+                step("sdcard", "Choose a card or folder", "Try a few nonessential files on your first run.")
+                step("externaldrive", "Pick your backups", "Choose a folder on each backup drive.")
+                step("checkmark.shield", "Copy and verify", "Standard mode reads each copy back. Keep the card until you’ve confirmed every backup.")
             }
-            .padding(12)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+            .background(WorkflowPanel())
 
-            Group {
-                Text("It's a one-person project, and I can't test every camera, card, reader and drive out there. Before trusting it with real footage, please try it on non-essential files first, and keep your cards until you've confirmed your backups.")
-                Text("Found a bug or have an idea? Open an issue on GitHub. Want to contribute? Please do. And if BitMatch is useful to you, a star helps other filmmakers find it.")
-                Text("Thanks for giving it a shot! 👋 Mike")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Pair your iPhone or iPad in Settings → Remote. For ParaShoot, choose BitMatch → Set Up ParaShoot.")
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 18) {
+                    Button("Get the iPhone and iPad beta", action: getIOSAlpha)
+                        .accessibilityHint("Opens TestFlight in your browser")
+                    Button("Star on GitHub", action: starOnGitHub)
+                        .accessibilityHint("Opens the BitMatch project in your browser")
+                }
+                .buttonStyle(.link)
             }
-            .foregroundStyle(.secondary)
+            .font(.callout)
 
-            Spacer(minLength: 0)
+            Button("Get Started", action: close)
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .accessibilityHint("Closes this welcome window")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 28)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(RadialGradient(colors: [WorkflowColor.accent(.dark).opacity(0.10), .clear],
+                                   center: .topLeading, startRadius: 0, endRadius: 320))
+        .onExitCommand(perform: close)
+        .preferredColorScheme(.dark)
+    }
 
-            HStack {
-                Spacer()
-                Button("Star on GitHub", action: starOnGitHub)
-                Button("Close", action: close)
-                    .keyboardShortcut(.defaultAction)
+    private func step(_ symbol: String, _ title: String, _ description: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            MediaGlyph(symbol: symbol, size: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(description).font(.callout).foregroundStyle(.secondary)
             }
         }
-        .font(.body)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(28)
-        .frame(width: Self.size.width, height: Self.size.height, alignment: .top)
-        .preferredColorScheme(.dark)
+        .accessibilityElement(children: .combine)
     }
 }

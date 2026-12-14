@@ -432,7 +432,8 @@ final class WorkflowSnapshotTests: XCTestCase {
         try requireCaptureConfiguration()
         try capture(WelcomeView(starOnGitHub: {}, getIOSAlpha: {}, close: {}),
                     size: WelcomeView.size, name: "mac-welcome",
-                    expectedText: ["Welcome to BitMatch", "iPhone and iPad", "Close"])
+                    expectedText: ["Welcome to BitMatch", "Choose a card", "Pick your backups", "Copy and verify",
+                                   "iPhone and iPad", "ParaShoot", "Get Started"])
     }
 
     func testCaptureHistorySearchStates() throws {
