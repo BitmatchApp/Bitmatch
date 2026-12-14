@@ -719,9 +719,19 @@ private struct OptionalSearchable: ViewModifier {
     @Binding var text: String
     let focus: FocusState<Bool>.Binding
 
+    private var prompt: Text {
+        #if os(macOS)
+        // The Mac toolbar already identifies the field with a magnifying glass.
+        Text("Cards, clips, or backups")
+            .accessibilityLabel("Search cards, clips, or backups")
+        #else
+        Text("Search cards, clips, or backups")
+        #endif
+    }
+
     func body(content: Content) -> some View {
         if isActive {
-            content.searchable(text: $text, prompt: "Search cards, clips, or backups")
+            content.searchable(text: $text, prompt: prompt)
                 .searchFocused(focus)
                 #if os(macOS)
                 .focusedSceneValue(\.canFindTransferHistory, true)

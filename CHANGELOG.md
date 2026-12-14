@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- The Mac History search hint fits narrow windows and keeps the full search description for VoiceOver.
+
 ## [0.3.2] - 2026-12-14
 
 - The Mac Dock keeps a warning for an unresolved transfer when a later card has the same name. Reviewing the warning or resolving the original attempt clears it.
