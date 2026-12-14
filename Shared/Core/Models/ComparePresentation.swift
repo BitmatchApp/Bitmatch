@@ -465,8 +465,27 @@ struct ComparePresentation: Equatable, Sendable {
     /// all locked while anything runs.
     var allowsEditing: Bool { !isRunning }
 
-    var leftName: String { left.name ?? Self.folderToCheckLabel }
-    var rightName: String { right.name ?? Self.anotherFolderLabel }
+    var leftName: String { folderNames.left }
+    var rightName: String { folderNames.right }
+
+    /// Two backups often end in the same roll/DCIM suffix. Name the first
+    /// distinguishing parent without querying a volume or exposing a home path.
+    private var folderNames: (left: String, right: String) {
+        let a = left.name ?? Self.folderToCheckLabel
+        let b = right.name ?? Self.anotherFolderLabel
+        guard choice == .anotherFolder, a.localizedCaseInsensitiveCompare(b) == .orderedSame,
+              let first = left.url, let second = right.url else { return (a, b) }
+        let parents = zip(first.pathComponents.reversed().dropFirst(), second.pathComponents.reversed().dropFirst())
+        for (depth, pair) in parents.enumerated() {
+            let (x, y) = pair
+            guard x != "/", y != "/" else { break }
+            if x.localizedCaseInsensitiveCompare(y) != .orderedSame {
+                let joiner = depth == 0 ? "/" : "/…/"
+                return (x + joiner + a, y + joiner + b)
+            }
+        }
+        return ("\(a) (to check)", "\(b) (reference)")
+    }
 
     var verdict: CompareVerdictPresentation? {
         switch phase {

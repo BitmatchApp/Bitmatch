@@ -44,26 +44,29 @@ struct CompareScreen: View {
         presentation.choice == .anotherFolder && presentation.savedAvailability != .checking
     }
 
+    @State private var editingCheck = false
+
     var body: some View {
-        Group {
-            if layout == .sidebar, case .finished = presentation.phase {
-                HStack(alignment: .top, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 24) {
-                        header
-                        folders
-                        controls
+        VStack(alignment: .leading, spacing: Spacing.container) {
+            if presentation.isRunning {
+                context
+                phaseContent
+            } else if presentation.isFinished {
+                if layout == .sidebar {
+                    HStack(alignment: .top, spacing: Spacing.gutter) {
+                        results
+                        setup
+                            .frame(width: 360)
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    phaseContent
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                } else {
+                    results
+                    DisclosureGroup("Folders and check settings", isExpanded: $editingCheck) {
+                        setup.padding(.top, Spacing.row)
+                    }
+                    .font(.headline)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 24) {
-                    header
-                    folders
-                    controls
-                    phaseContent
-                }
+                setup
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -78,6 +81,9 @@ struct CompareScreen: View {
             catch { listError = error.localizedDescription }
         }
         .onChange(of: presentation.left.url) { listError = nil }
+        .onChange(of: presentation.isRunning) { _, running in
+            if running { editingCheck = false }
+        }
         .onChange(of: presentation.verdict) { _, verdict in
             // Audit C3: a finished, failed or cancelled compare is announced.
             if let verdict {
@@ -86,21 +92,43 @@ struct CompareScreen: View {
         }
     }
 
-    // MARK: Header
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: Spacing.container) {
+            folders
+            controls
             Text(ComparePresentation.nonDestructiveMessage)
-                .font(.subheadline)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .font(.body)
+    }
+
+    private var results: some View {
+        VStack(alignment: .leading, spacing: Spacing.row) {
+            context
+            phaseContent
+            if showsInlineAction { inlineAction }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    /// The route stays visible even when the inputs have folded away.
+    private var context: some View {
+        let target = presentation.choice == .anotherFolder
+            ? presentation.rightName : (actions.listName ?? "Saved checksums")
+        return Label("\(presentation.leftName)  ·  \(target)",
+                     systemImage: presentation.choice == .anotherFolder ? "arrow.left.arrow.right" : "doc.text")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("\(presentation.leftName) compared with \(target)")
     }
 
     // MARK: Folders
 
     private var folders: some View {
-        let stack = layout == .compact
+        let stack = layout == .compact || (presentation.isFinished && layout == .sidebar)
             ? AnyLayout(VStackLayout(spacing: 12))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         return stack {
@@ -116,7 +144,7 @@ struct CompareScreen: View {
                 clear: actions.clearLeft,
                 drop: actions.dropLeft
             )
-            if showsAnotherFolder && layout != .compact {
+            if showsAnotherFolder && layout != .compact && !presentation.isFinished {
                 Image(systemName: "arrow.left.arrow.right")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -173,22 +201,26 @@ struct CompareScreen: View {
                     )
                 }
 
-                if showsInlineAction {
-                    VStack(alignment: .center, spacing: 8) {
-                        compareButton
-                        if let message = presentation.blockMessage {
-                            Label(message, systemImage: "exclamationmark.triangle.fill")
-                                .font(.footnote)
-                                .foregroundStyle(ResultStatusTone.warning.color)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: 380)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                if showsInlineAction && !presentation.isFinished && presentation.nextStep == nil {
+                    inlineAction
                 }
             }
         }
+    }
+
+    private var inlineAction: some View {
+        VStack(alignment: .center, spacing: 8) {
+            compareButton
+            if let message = presentation.blockMessage {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(ResultStatusTone.warning.color)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: 380)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     @ViewBuilder
@@ -245,17 +277,22 @@ struct CompareScreen: View {
         }
     }
 
+    @ViewBuilder
     private var compareButton: some View {
-        Button(action: actions.compare) {
+        let button = Button(action: actions.compare) {
             Label(
                 presentation.actionTitle,
                 systemImage: presentation.nextStep != nil ? "arrow.up" : "arrow.left.arrow.right"
             )
             .frame(maxWidth: .infinity, minHeight: 32)
         }
-        .buttonStyle(.borderedProminent)
         .controlSize(.regular)
         .disabled(!presentation.readiness.canStart)
+        if presentation.isFinished {
+            button.buttonStyle(.bordered)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
     }
 
     // MARK: Phase
@@ -548,9 +585,14 @@ struct CompareVerdictHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(verdict.title, systemImage: verdict.symbol)
-                .font(.headline)
-                .foregroundStyle(verdict.tone.color)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+                Image(systemName: verdict.symbol)
+                    .foregroundStyle(verdict.tone.color)
+                    .accessibilityHidden(true)
+                Text(verdict.title)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.title2.weight(.semibold))
             if !verdict.detail.isEmpty {
                 Text(verdict.detail)
                     .font(.callout)

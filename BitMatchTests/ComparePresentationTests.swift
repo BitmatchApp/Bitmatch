@@ -27,6 +27,16 @@ struct ComparePresentationTests {
         onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 3, mismatchedCount: 0
     )
 
+    @Test func differencesNameBothDrivesEvenWhenTheRollAndFolderNamesMatch() {
+        let check = ComparePresentation.make(
+            left: Self.loaded(Self.card.appendingPathComponent("Roll A/DCIM", isDirectory: true)),
+            right: Self.loaded(Self.backup.appendingPathComponent("Roll A/DCIM", isDirectory: true)),
+            mode: .standard, isRunning: false, progress: nil, stats: nil, end: nil
+        )
+        #expect(check.leftName == "card/…/DCIM")
+        #expect(check.rightName == "backup/…/DCIM")
+    }
+
     @Test func savedChecksumsAreTheDefaultOnlyWhenFound() {
         #expect(CheckAgainstChoice.defaultChoice(for: .found(fileCount: 4)) == .savedChecksums)
         #expect(CheckAgainstChoice.defaultChoice(for: .checking) == .anotherFolder)

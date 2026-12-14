@@ -41,29 +41,31 @@ struct CompareResultsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if !stats.isClean {
-                pathSection(
-                    title: "Missing from \(rightName)",
-                    systemImage: "minus.circle",
-                    paths: stats.onlyInLeftPaths
-                )
-                pathSection(
-                    title: "Extra in \(rightName)",
-                    systemImage: "plus.circle",
-                    paths: stats.onlyInRightPaths
-                )
+                Divider()
                 pathSection(
                     title: verifiesContents ? "Content differs" : "Size differs",
                     systemImage: "exclamationmark.triangle",
                     paths: stats.mismatchedPaths
                 )
                 pathSection(
+                    title: "Only in \(leftName)",
+                    systemImage: "folder",
+                    paths: stats.onlyInLeftPaths
+                )
+                pathSection(
+                    title: "Only in \(rightName)",
+                    systemImage: "folder",
+                    paths: stats.onlyInRightPaths
+                )
+                pathSection(
                     title: "Not compared (links or special files)",
                     systemImage: "questionmark.circle",
                     paths: stats.notComparedPaths
                 )
-                Text("Expand a list to see the files. Extra files do not mean the matching copies are damaged. Missing files or mismatches need attention before clearing the source. Export differences includes file paths; diagnostics does not.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Divider()
+                Text("Keep the originals until you’ve checked the differences.")
+                    .font(.callout.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
@@ -71,19 +73,20 @@ struct CompareResultsView: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
-                Menu("Export differences") {
+            if !stats.isClean {
+                Menu("Export differences", systemImage: "square.and.arrow.up") {
                     Button("JSON report") { export(asCSV: false) }
                     Button("CSV paths") { export(asCSV: true) }
                 }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                .disabled(stats.isClean)
-                Spacer()
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                Text("Exports include file paths. Diagnostics omit them.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+        .background(WorkflowPanel())
         .fileExporter(
             isPresented: $showExport,
             document: exportDocument,
@@ -94,29 +97,42 @@ struct CompareResultsView: View {
         }
     }
 
+    @ViewBuilder
     private func pathSection(title: String, systemImage: String, paths: [String]) -> some View {
-        Group {
-            if !paths.isEmpty {
-                DisclosureGroup {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(paths.prefix(Self.maxListedPaths), id: \.self) { path in
-                            Text(path)
-                                .font(.system(.callout, design: .monospaced))
-                                .textSelection(.enabled)
+        if let first = paths.first {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+                Image(systemName: systemImage)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(title) (\(paths.count))").font(.headline)
+                    pathLabel(first)
+                    if paths.count > 1 {
+                        let remaining = paths.prefix(Self.maxListedPaths).dropFirst()
+                        DisclosureGroup("Other paths (\(remaining.count))") {
+                            LazyVStack(alignment: .leading, spacing: 6) {
+                                ForEach(remaining, id: \.self) { path in pathLabel(path) }
+                            }
                         }
+                        .frame(minHeight: 44)
                         if paths.count > Self.maxListedPaths {
-                            Text("…and \(paths.count - Self.maxListedPaths) more. Export includes every path.")
+                            Text("Showing the first \(Self.maxListedPaths) paths. Export includes every path.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.top, 6)
-                } label: {
-                    Label("\(title) (\(paths.count))", systemImage: systemImage)
-                        .font(.subheadline)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func pathLabel(_ path: String) -> some View {
+        Text(path)
+            .font(.system(.callout, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 
     private func export(asCSV: Bool) {
