@@ -41,16 +41,18 @@ final class HistoryAppHostScaleTests: XCTestCase {
         let runID = UUID().uuidString
         let fixtureRoot = evidenceRoot.appendingPathComponent("fixture-\(runID)", isDirectory: true)
         let journalURL = fixtureRoot.appendingPathComponent("history.json")
-        let sourceURL = fixtureRoot.appendingPathComponent("SyntheticCard", isDirectory: true)
+        // Exercise eight queue rows. Reusing one source for the entire
+        // fixture folds a recovered interruption into a later attempt.
+        let sourceURLs = (0..<8).map { fixtureRoot.appendingPathComponent("SyntheticCard\($0)", isDirectory: true) }
         let backupAURL = fixtureRoot.appendingPathComponent("SyntheticBackupA", isDirectory: true)
         let backupBURL = fixtureRoot.appendingPathComponent("SyntheticBackupB", isDirectory: true)
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: fixtureRoot, withIntermediateDirectories: true)
         try Data("owned synthetic History fixture".utf8).write(to: fixtureRoot.appendingPathComponent(".bitmatch-owned"), options: .withoutOverwriting)
-        for url in [sourceURL, backupAURL, backupBURL] {
+        for url in sourceURLs + [backupAURL, backupBURL] {
             try fileManager.createDirectory(at: url, withIntermediateDirectories: false)
         }
-        let source = try LocalTransferResource(url: sourceURL)
+        let sources = try sourceURLs.map { try LocalTransferResource(url: $0) }
         let backupA = try LocalTransferResource(url: backupAURL)
         let backupB = try LocalTransferResource(url: backupBURL)
 
@@ -65,7 +67,7 @@ final class HistoryAppHostScaleTests: XCTestCase {
             var record = LocalTransferRecord(
                 id: recordID,
                 createdAt: Date(timeIntervalSince1970: 1_750_000_000 + Double(attempt * 60)),
-                source: source,
+                source: sources[attempt % sources.count],
                 destinations: [backupA, backupB],
                 verificationMode: .standard,
                 cameraSettings: CameraLabelSettings(),
@@ -260,7 +262,8 @@ final class HistoryAppHostScaleTests: XCTestCase {
         metrics.mark("historyQueuePresentationFirstStarted")
         let queuePresentation = coordinator.queuePresentation
         metrics.mark("historyQueuePresentationFirstFinished")
-        XCTAssertEqual(queuePresentation.rows.count, sessionIDs.count)
+        XCTAssertEqual(sessionIDs.count, 8)
+        XCTAssertEqual(queuePresentation.rows.map(\.id), sessionIDs)
         XCTAssertEqual(reloadedJournal.completedQueueRowBuildCount, sessionIDs.count)
         metrics.setQueueRows(reloadedJournal.completedQueueRowBuildCount)
         metrics.mark("historyQueuePresentationCachedStarted")

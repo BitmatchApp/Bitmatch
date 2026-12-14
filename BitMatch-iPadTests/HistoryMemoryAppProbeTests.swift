@@ -108,14 +108,16 @@ final class HistoryMemoryAppProbeTests: XCTestCase {
             .appendingPathComponent("bitmatch-ios-history-\(runID)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: fixtureRoot) }
         let journalURL = fixtureRoot.appendingPathComponent("history.json")
-        let sourceURL = fixtureRoot.appendingPathComponent("SyntheticCard", isDirectory: true)
+        // Exercise eight queue rows. Reusing one source for the entire
+        // fixture folds a recovered interruption into a later attempt.
+        let sourceURLs = (0..<8).map { fixtureRoot.appendingPathComponent("SyntheticCard\($0)", isDirectory: true) }
         let backupAURL = fixtureRoot.appendingPathComponent("SyntheticBackupA", isDirectory: true)
         let backupBURL = fixtureRoot.appendingPathComponent("SyntheticBackupB", isDirectory: true)
         try FileManager.default.createDirectory(at: fixtureRoot, withIntermediateDirectories: true)
-        for url in [sourceURL, backupAURL, backupBURL] {
+        for url in sourceURLs + [backupAURL, backupBURL] {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         }
-        let source = try LocalTransferResource(url: sourceURL)
+        let sources = try sourceURLs.map { try LocalTransferResource(url: $0) }
         let backupA = try LocalTransferResource(url: backupAURL)
         let backupB = try LocalTransferResource(url: backupBURL)
 
@@ -130,7 +132,7 @@ final class HistoryMemoryAppProbeTests: XCTestCase {
             var record = LocalTransferRecord(
                 id: recordID,
                 createdAt: Date(timeIntervalSince1970: 1_750_000_000 + Double(attempt * 60)),
-                source: source,
+                source: sources[attempt % sources.count],
                 destinations: [backupA, backupB],
                 verificationMode: .standard,
                 cameraSettings: CameraLabelSettings(),
@@ -288,7 +290,8 @@ final class HistoryMemoryAppProbeTests: XCTestCase {
         )
         let queuePresentation = coordinator.queuePresentation
         metrics.mark("historyQueuePresentationFinished")
-        XCTAssertEqual(queuePresentation.rows.count, sessionIDs.count)
+        XCTAssertEqual(sessionIDs.count, 8)
+        XCTAssertEqual(queuePresentation.rows.map(\.id), sessionIDs)
         metrics.setQueueRows(reloadedJournal.completedQueueRowBuildCount)
 
         let scene = try await foregroundScene()
