@@ -55,6 +55,44 @@ struct MainScreenQueueTests {
         #expect(access.sourceURL.resolvingSymlinksInPath() == fixture.folders.source.resolvingSymlinksInPath())
     }
 
+    @Test(arguments: [false, true])
+    func laterAttemptKeepsItsRunPositionAndClearsWithItsEarlierAttempts(clearAll: Bool) async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let app = fixture.coordinator
+        let first = fixture.folders.source
+        let other = fixture.folders.root.appendingPathComponent("second-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("B".utf8).write(to: other.appendingPathComponent("B.RAW"))
+        let journal = app.transferJournal
+        func enqueue(_ source: URL) throws -> UUID {
+            try app.enqueue(source: source, destinations: [fixture.folders.primary])
+        }
+        func stop(_ id: UUID) throws {
+            try journal.markRunning(id: id)
+            try journal.finish(id: id, results: [], summary: "Interrupted", hadIssues: true)
+        }
+        let failed = try enqueue(first)
+        try stop(failed)
+        let next = try enqueue(other)
+        let later = try enqueue(first)
+        let queue = app.queuePresentation
+        #expect(queue.rows.filter(\.isEditable).map(\.id) == [next, later])
+        #expect(queue.rows.first(where: { $0.id == later })?.earlierAttemptIDs == [failed])
+        try stop(later)
+        if clearAll {
+            app.clearFinishedQueueRows()
+        } else {
+            try app.removeFinishedQueueRow(later)
+        }
+        #expect(app.queuePresentation.rows.map(\.id) == [next])
+        #expect(app.queueSessionRecordOrder == [next])
+        let saved = try #require(journal.loadQueueSession()?.restored(against: journal.records))
+        #expect(saved.recordIDs == [next])
+        #expect(saved.pausedRecordID == nil)
+        #expect(Set(journal.records.map(\.id)) == Set([failed, next, later]))
+    }
+
     @Test func clearFinishedRemovesOnlySessionRowsAndKeepsHistory() async throws {
         let fixture = try await SharedProjectFixture.make(prepareCard: false)
         defer { fixture.folders.cleanup() }

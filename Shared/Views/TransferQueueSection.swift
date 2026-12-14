@@ -12,10 +12,8 @@ struct TransferQueueSection: View {
     @ObservedObject private var stateService: OperationStateService
     @ObservedObject private var background: IOSBackgroundTaskService
     @State private var expandedIDs: Set<UUID> = []
-    #if os(macOS)
     @State private var showsAllWaiting = false
     @State private var showsOlderReceipts = false
-    #endif
     @State private var selectedWaitingID: UUID?
     @State private var heroID: UUID?
     @State private var editTask: Task<Void, Never>?
@@ -271,42 +269,61 @@ struct TransferQueueSection: View {
 
     @ViewBuilder
     private func rows(_ rows: [QueueSessionRow]) -> some View {
-        #if os(macOS)
         let editing = [coordinator.editingSetupTransferID, focusedWaitingID].compactMap { $0 }
-        let display = MacQueueDisplay(rows: rows, pausedID: coordinator.queuePausedRecordID,
-                                      expanded: showsAllWaiting, showsOlder: showsOlderReceipts,
-                                      keepVisible: expandedIDs.union(editing))
-        VStack(spacing: 8) {
-            ForEach(display.visible) { row in
-                if display.middleCount > 0 && row.id == display.waiting.last?.id {
-                    Button {
-                        showsAllWaiting.toggle()
-                    } label: {
-                        Label(showsAllWaiting ? "Show fewer queued cards" : "\(display.middleCount) more queued before this card",
-                              systemImage: showsAllWaiting ? "chevron.up" : "ellipsis")
-                    }
-                    .controlSize(.small)
-                    .frame(maxWidth: .infinity)
-                }
-                transferItem(row, rows: display.waiting)
-            }
-            if display.olderCount > 0 {
-                Button {
-                    showsOlderReceipts.toggle()
-                } label: {
-                    Label(showsOlderReceipts ? "Hide earlier results" : "Earlier results (\(display.olderCount))",
-                          systemImage: showsOlderReceipts ? "chevron.up" : "chevron.down")
-                }
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .animation(reduceMotion ? nil : Motion.settle, value: display.visible.map(\.id))
+        let display = TransferQueueDisplay(rows: rows, pausedID: coordinator.queuePausedRecordID,
+            expanded: showsAllWaiting, showsOlder: showsOlderReceipts,
+            keepVisible: expandedIDs.union(editing))
+        #if os(macOS)
+        VStack(spacing: 8) { queueItems(display) }
+            .animation(reduceMotion ? nil : Motion.settle, value: display.visible.map(\.id))
         #else
-        LazyVStack(spacing: 8) {
-            ForEach(rows) { row in transferItem(row, rows: rows) }
-        }
+        // A large queue still scrolls lazily when the operator opens all cards.
+        LazyVStack(spacing: 8) { queueItems(display) }
+            .animation(reduceMotion ? nil : Motion.quick, value: display.visible.map(\.id))
         #endif
+    }
+
+    @ViewBuilder
+    private func queueItems(_ display: TransferQueueDisplay) -> some View {
+        ForEach(display.visible) { row in
+            if display.middleCount > 0 && row.id == display.waiting.last?.id {
+                queueDisclosure(
+                    showsAllWaiting ? "Show fewer queued cards" : "\(display.middleCount) more queued before this card",
+                    symbol: showsAllWaiting ? "chevron.up" : "ellipsis",
+                    expanded: $showsAllWaiting
+                )
+            }
+            transferItem(row, rows: display.waiting)
+        }
+        if display.olderCount > 0 {
+            queueDisclosure(
+                showsOlderReceipts ? "Hide earlier results" : "Earlier results (\(display.olderCount))",
+                symbol: showsOlderReceipts ? "chevron.up" : "chevron.down",
+                expanded: $showsOlderReceipts
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func queueDisclosure(_ title: String, symbol: String, expanded: Binding<Bool>) -> some View {
+        Button {
+            expanded.wrappedValue.toggle()
+        } label: {
+            Label(title, systemImage: symbol)
+                #if os(iOS)
+                .font(.subheadline.weight(.medium))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+                #endif
+        }
+        #if os(macOS)
+        .controlSize(.small)
+        #else
+        .buttonStyle(.borderless)
+        #endif
+        .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
     }
 
     private func transferItem(_ row: QueueSessionRow, rows: [QueueSessionRow]) -> some View {
@@ -327,11 +344,7 @@ struct TransferQueueSection: View {
     }
 
     private func reorderableWaitingRow(_ row: QueueSessionRow, rows: [QueueSessionRow]) -> some View {
-        #if os(macOS)
         let position = rows.firstIndex(where: { $0.id == row.id }).map { $0 + 1 }
-        #else
-        let position: Int? = nil
-        #endif
         return transferRow(row, waitingPosition: position)
             .focusable()
             .focused($focusedWaitingID, equals: row.id)
@@ -1172,9 +1185,7 @@ struct TransferQueueSection: View {
         guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
         let destination = index + offset
         guard waiting.indices.contains(destination) else { return }
-        #if os(macOS)
         showsAllWaiting = true
-        #endif
         perform { try coordinator.moveQueuedTransfer(id: id, to: destination) }
         selectedWaitingID = id
         focusedWaitingID = id
@@ -1187,9 +1198,7 @@ struct TransferQueueSection: View {
               waiting.contains(where: { $0.id == id }) else { return false }
         do {
             try coordinator.moveQueuedTransfer(id: id, to: destination)
-            #if os(macOS)
             showsAllWaiting = true
-            #endif
             errorMessage = nil
             selectedWaitingID = id
             focusedWaitingID = id

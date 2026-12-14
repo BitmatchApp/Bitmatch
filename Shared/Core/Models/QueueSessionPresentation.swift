@@ -394,24 +394,25 @@ struct QueueSessionPresentation: Equatable, Sendable {
             session = records.reversed().filter { sessionIDs.contains($0.id) }
         }
         let runningID = session.first(where: { $0.state == .running })?.id
-        // One row per card: a later attempt replaces an earlier one that ended
-        // without a clean finish, in the earlier attempt's place. Queued and
-        // running records are never collapsed. Journal records are untouched.
-        var attempts: [(record: LocalTransferRecord, earlier: [UUID])] = []
+        // A repeated attempt keeps its actual position in the run order.
+        // Carry earlier unresolved attempts with it for review and removal.
+        // Never absorb a waiting, running or queue-blocking record.
+        var attempts: [(record: LocalTransferRecord, earlier: [UUID])?] = []
         var lastAttempt: [String: Int] = [:]
         for record in session {
             let key = attemptKey(for: record)
-            // A later attempt for this same card must not hide the row that
-            // holds the queue. Its review and skip controls are still needed.
-            if let index = lastAttempt[key], attempts[index].record.id != pausedRecordID,
-               collapsesIntoLaterAttempt(attempts[index].record, in: records) {
-                attempts[index] = (record, attempts[index].earlier + [attempts[index].record.id])
-            } else {
-                attempts.append((record, []))
-                lastAttempt[key] = attempts.count - 1
+            var earlier: [UUID] = []
+            if let index = lastAttempt[key], let prior = attempts[index],
+               prior.record.id != pausedRecordID,
+               collapsesIntoLaterAttempt(prior.record, in: records) {
+                earlier = prior.earlier + [prior.record.id]
+                attempts[index] = nil
             }
+            lastAttempt[key] = attempts.count
+            attempts.append((record, earlier))
         }
-        let results = attempts.map { attempt -> QueueSessionRow in
+        let results = attempts.compactMap { attempt -> QueueSessionRow? in
+            guard let attempt else { return nil }
             let record = attempt.record
             if record.state != .queued, record.state != .running,
                let completed = completedRows[record.id] {
@@ -943,5 +944,58 @@ private final class TimeFormatterCache: @unchecked Sendable {
         }
         // Newer ICU puts a narrow no-break space before AM/PM; a plain space wraps and reads the same.
         return formatter.string(from: date).replacingOccurrences(of: "\u{202F}", with: " ")
+    }
+}
+
+/// A projection of one session, separate from journal and execution order.
+/// Keep the active row and the next waiting card near the setup area, and
+/// leave a real landing place for the last card even in a long queue.
+struct TransferQueueDisplay {
+    let visible: [QueueSessionRow]
+    let waiting: [QueueSessionRow]
+    let middleCount: Int
+    let olderCount: Int
+
+    init(rows: [QueueSessionRow], pausedID: UUID?, expanded: Bool = false,
+         showsOlder: Bool = false, keepVisible: Set<UUID> = []) {
+        var active: [QueueSessionRow] = []
+        var pending: [QueueSessionRow] = []
+        var review: [QueueSessionRow] = []
+        var receipts: [QueueSessionRow] = []
+        for row in rows {
+            if row.isRunning || row.id == pausedID {
+                active.append(row)
+            } else if row.isEditable {
+                pending.append(row)
+            } else if row.action == .review {
+                review.append(row)
+            } else {
+                receipts.append(row)
+            }
+        }
+        // Legacy receipts without dates retain reverse session order.
+        let recent = receipts.reversed().sorted { ($0.endedAt ?? .distantPast) > ($1.endedAt ?? .distantPast) }
+        let earlier = recent.dropFirst().filter { !keepVisible.contains($0.id) && $0.action != .ejecting }
+        olderCount = earlier.count
+        waiting = pending
+        // A newly appended card can turn the focused tail into a middle row.
+        // Never remove the user's editing or keyboard target from the layout.
+        let protectedMiddle = pending.dropFirst().dropLast().contains { keepVisible.contains($0.id) }
+        middleCount = pending.count > 3 && !protectedMiddle ? pending.count - 2 : 0
+        var result = active
+        if !expanded, middleCount > 0 {
+            result.append(pending[0])
+            result.append(pending[pending.count - 1])
+        } else {
+            result += pending
+        }
+        result += review.reversed()
+        if showsOlder || olderCount == 0 {
+            result += recent
+        } else {
+            result += recent.prefix(1)
+            result += recent.dropFirst().filter { keepVisible.contains($0.id) || $0.action == .ejecting }
+        }
+        visible = result
     }
 }

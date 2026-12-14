@@ -2029,7 +2029,10 @@ class SharedAppCoordinator: ObservableObject {
     /// Removes terminal cards from the visible session only. Their journal
     /// records—and therefore History and reports—remain untouched.
     func clearFinishedQueueRows() {
-        let finishedIDs = Set(queuePresentation.rows.filter(\.isFinished).map(\.id))
+        // Clearing the displayed result also clears its grouped attempts
+        // from the session. Otherwise the previous failure reappears and
+        // can block the next queued card on relaunch.
+        let finishedIDs = Set(queuePresentation.rows.filter(\.isFinished).flatMap { [$0.id] + $0.earlierAttemptIDs })
         guard !finishedIDs.isEmpty else { return }
         removeQueueSessionRows(finishedIDs)
     }
@@ -2062,10 +2065,10 @@ class SharedAppCoordinator: ObservableObject {
     /// journal record, report, copied files, and History entry untouched.
     func removeFinishedQueueRow(_ id: UUID) throws {
         guard queueSessionRecordIDs.contains(id),
-              queuePresentation.rows.first(where: { $0.id == id })?.isFinished == true else {
+              let row = queuePresentation.rows.first(where: { $0.id == id && $0.isFinished }) else {
             throw FileOperationError.unsafeOperation("Only finished transfers can be removed from this list.")
         }
-        removeQueueSessionRows([id])
+        removeQueueSessionRows(Set([id] + row.earlierAttemptIDs))
     }
 
     private func removeQueueSessionRows(_ ids: Set<UUID>) {

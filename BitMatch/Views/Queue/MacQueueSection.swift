@@ -35,59 +35,6 @@ extension QueueSessionRow {
     }
 }
 
-/// A projection of one session, separate from journal and execution order.
-/// Keep the active row and the next waiting card near the setup area, and
-/// leave a real landing place for the last card even in a long queue.
-struct MacQueueDisplay {
-    let visible: [QueueSessionRow]
-    let waiting: [QueueSessionRow]
-    let middleCount: Int
-    let olderCount: Int
-
-    init(rows: [QueueSessionRow], pausedID: UUID?, expanded: Bool = false,
-         showsOlder: Bool = false, keepVisible: Set<UUID> = []) {
-        var active: [QueueSessionRow] = []
-        var pending: [QueueSessionRow] = []
-        var review: [QueueSessionRow] = []
-        var receipts: [QueueSessionRow] = []
-        for row in rows {
-            if row.isRunning || row.id == pausedID {
-                active.append(row)
-            } else if row.isEditable {
-                pending.append(row)
-            } else if row.action == .review {
-                review.append(row)
-            } else {
-                receipts.append(row)
-            }
-        }
-        // Legacy receipts without dates retain reverse session order.
-        let recent = receipts.reversed().sorted { ($0.endedAt ?? .distantPast) > ($1.endedAt ?? .distantPast) }
-        let earlier = recent.dropFirst().filter { !keepVisible.contains($0.id) && $0.action != .ejecting }
-        olderCount = earlier.count
-        waiting = pending
-        // A newly appended card can turn the focused tail into a middle row.
-        // Never remove the user's editing or keyboard target from the layout.
-        let protectedMiddle = pending.dropFirst().dropLast().contains { keepVisible.contains($0.id) }
-        middleCount = pending.count > 3 && !protectedMiddle ? pending.count - 2 : 0
-        var result = active
-        if !expanded, middleCount > 0 {
-            result.append(pending[0])
-            result.append(pending[pending.count - 1])
-        } else {
-            result += pending
-        }
-        result += review.reversed()
-        if showsOlder || olderCount == 0 {
-            result += recent
-        } else {
-            result += recent.prefix(1)
-            result += recent.dropFirst().filter { keepVisible.contains($0.id) || $0.action == .ejecting }
-        }
-        visible = result
-    }
-}
-
 /// Frozen values from the accepted transfer. The actual setup fields stay
 /// where they are and can immediately accept another card.
 struct MacQueueFlight: Equatable {
