@@ -147,7 +147,7 @@ Scripts/release_mac.sh 0.2.11
 
 The script builds, signs, notarizes, staples and checksums `dist/BitMatch-<version>.dmg` with a matching `.sha256`. `SKIP_NOTARIZE=1 Scripts/release_mac.sh <version>` checks signing and DMG creation without submitting to Apple.
 
-The Mac release script requires an explicit version. It checks that the archived version matches before submitting for notarization. A local review with `SKIP_NOTARIZE=1` can still use a separate artifact label.
+For a public Mac build, fetch and push first. The script checks that the working tree is clean and HEAD matches the local origin/main reference before archiving, after archiving and before installing the release products. It checks the Release scheme settings, archived version and build number, and signed entitlements before submitting for notarization. The archive contains BitMatch-source-revision.txt. Local review builds with SKIP_NOTARIZE=1 can use an unfinished branch and a separate artifact label.
 
 The script builds in a private `dist/BitMatch-<version>.run.<suffix>` folder and checks the disk image against its checksum before replacing the named artifacts. A successful rebuild moves the previous archive, ZIP, DMG and checksum into that run’s `previous` folder. Preserve the matching symbols for each distributed build.
 

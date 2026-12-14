@@ -48,17 +48,21 @@ if [ "$3" = status ]; then
     if [ -f archived ] && [ -n "$CHANGE_DURING_ARCHIVE" ]; then echo changed; fi
     exit "${STATUS_EXIT:-0}"
 fi
+if [ "$5" = refs/remotes/origin/main ] && [ -n "$UNPUSHED" ]; then echo previous; exit 0; fi
 if [ -f archived ] && [ -n "$MOVE_DURING_ARCHIVE" ]; then echo new-commit; exit 0; fi
 echo 1234abcd
 exit "${REVISION_EXIT:-0}"
 """)
         self.stub("xcodebuild", """
-if [ "$1" = archive ]; then
+if [ "$1" = -showBuildSettings ]; then
+    echo '[{"target":"BitMatch","buildSettings":{"CONFIGURATION":"Release","MARKETING_VERSION":"1.2.3","CURRENT_PROJECT_VERSION":"44"}}]'
+elif [ "$1" = archive ]; then
     if [ "$3" = BitMatch.xcodeproj ]; then
         while [ "$1" != -archivePath ]; do shift; done
         out="$2/Products/Applications/BitMatch.app/Contents"
         mkdir -p "$out"
         cp mac.plist "$out/Info.plist"
+        touch archived
     else
         if [ -n "$FAIL_ARCHIVE" ]; then exit 81; fi
         while [ "$1" != -archivePath ]; do shift; done
@@ -345,9 +349,19 @@ fi
             path.write_bytes(contents)
         (dist / "dmg-root").mkdir()
         (dist / "dmg-root" / "other").write_bytes(b"other job")
-        (self.root / "mac.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.3")))
+        (self.root / "mac.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.3", CFBundleVersion="44")))
         for name in ("codesign", "xcrun", "spctl"):
             self.stub(name, 'if [ "$FAIL" = "' + name + '" ]; then exit 80; fi')
+        self.stub("codesign", """
+if [ "$FAIL" = codesign ]; then exit 80; fi
+if [ "$2" = --entitlements ]; then
+    if [ -n "$DEBUG_ENTITLEMENT" ]; then
+        echo '<plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>'
+    else
+        echo '<plist version="1.0"><dict/></plist>'
+    fi
+fi
+""")
         self.stub("ditto", """
 if [ "$1" = "-c" ]; then
     printf 'new zip' > "$5"
@@ -361,6 +375,23 @@ for path do :; done
 printf 'new image' > "$path"
 """)
         return dist
+
+    def test_mac_release_requires_clean_pushed_release_source_and_signed_build(self):
+        self.prepare_mac_release()
+        for override in ({"STATUS_EXIT": "1"}, {"REVISION_EXIT": "1"}, {"DIRTY": "1"},
+                         {"UNPUSHED": "1"}, {"CONFIGURATION": "Debug"}, {"SCHEME": "Other"},
+                         {"CHANGE_DURING_ARCHIVE": "1"}, {"MOVE_DURING_ARCHIVE": "1"},
+                         {"DEBUG_ENTITLEMENT": "1"}):
+            with self.subTest(override=override):
+                (self.root / "archived").unlink(missing_ok=True)
+                result = self.run_script(MAC, "1.2.3", **override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("xcrun", self.calls.read_text())
+                self.assertTrue(all(p.read_bytes() == data for p, data in self.old_mac.items()))
+        (self.root / "mac.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.3", CFBundleVersion="45")))
+        result = self.run_script(MAC, "1.2.3")
+        self.assertIn("Archive build 45", result.stderr)
+        self.assertNotIn("xcrun", self.calls.read_text())
 
     def test_mac_failures_preserve_the_previous_release(self):
         dist = self.prepare_mac_release()
@@ -382,6 +413,8 @@ printf 'new image' > "$path"
         self.assertEqual((dist / (image.name + ".sha256")).read_text(), f"{digest}  {image.name}\n")
         self.assertEqual((dist / "BitMatch-1.2.3.app.zip").read_bytes(), b"new zip")
         self.assertTrue((dist / "BitMatch-1.2.3.xcarchive/Products/Applications/BitMatch.app").is_dir())
+        revision = dist / "BitMatch-1.2.3.xcarchive/BitMatch-source-revision.txt"
+        self.assertEqual(revision.read_text().strip(), "1234abcd")
         backups = list(dist.glob("*/previous"))
         self.assertEqual(len(backups), 1)
         for path, data in self.old_mac.items():
@@ -435,7 +468,7 @@ printf 'new image' > "$path"
         self.assertEqual(self.calls.read_text(), "")
 
     def test_mac_release_and_scratch_review_both_reach_the_fake_verifier(self):
-        (self.root / "mac.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.3")))
+        (self.root / "mac.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.3", CFBundleVersion="44")))
         for label, skip in (("1.2.3", "0"), ("pr19-validation", "1")):
             with self.subTest(label=label):
                 result = self.run_script(MAC, label, SKIP_NOTARIZE=skip)

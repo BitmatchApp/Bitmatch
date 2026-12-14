@@ -23,6 +23,42 @@ fi
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DIST_DIR="$ROOT_DIR/dist"
 cd "$ROOT_DIR"
+
+# Keep local signing checks available on an in-progress branch. Only a
+# release build of the checked-in Mac scheme may use the public filenames.
+release_revision() {
+  local status revision
+  status=$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all) || return 1
+  revision=$(git -C "$ROOT_DIR" rev-parse --verify HEAD) || return 1
+  if [[ -z "$revision" || -n "$status" ]]; then
+    echo "Commit all changes before making a Mac release." >&2
+    return 1
+  fi
+  local upstream
+  upstream=$(git -C "$ROOT_DIR" rev-parse --verify refs/remotes/origin/main) || return 1
+  if [[ "$revision" != "$upstream" ]]; then
+    echo "Mac releases require a checkout matching origin/main. Check your fetch and push status." >&2
+    return 1
+  fi
+  printf '%s\n' "$revision"
+}
+
+check_release_source() {
+  local current
+  current=$(release_revision) || exit 65
+  if [[ "$current" != "$SOURCE_REVISION" ]]; then
+    echo "Source revision changed during the build." >&2
+    exit 65
+  fi
+}
+
+if [[ "$SKIP_NOTARIZE" == 0 ]]; then
+  if [[ "$CONFIGURATION" != Release || "$PROJECT" != BitMatch.xcodeproj || "$SCHEME" != BitMatch ]]; then
+    echo "Use the BitMatch Release configuration for distribution." >&2
+    exit 65
+  fi
+  SOURCE_REVISION=$(release_revision) || exit 65
+fi
 mkdir -p "$DIST_DIR"
 RUN_DIR=$(mktemp -d "$DIST_DIR/BitMatch-$VERSION.run.XXXXXXXX")
 echo "Working folder: $RUN_DIR"
@@ -36,6 +72,25 @@ if [[ "$SKIP_NOTARIZE" == 1 ]]; then
 fi
 CHECKSUM_PATH="$DMG_PATH.sha256"
 APP_PATH="$ARCHIVE_PATH/Products/Applications/BitMatch.app"
+
+if [[ "$SKIP_NOTARIZE" == 0 ]]; then
+  xcodebuild -showBuildSettings -json -project "$PROJECT" -scheme "$SCHEME" \
+    -configuration "$CONFIGURATION" -destination "generic/platform=macOS" \
+    -derivedDataPath "$DERIVED_DATA_PATH" > "$RUN_DIR/settings.json"
+  EXPECTED_BUILD=$(/usr/bin/python3 -B - "$RUN_DIR/settings.json" "$VERSION" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    settings, = [item["buildSettings"] for item in json.load(stream) if item["target"] == "BitMatch"]
+build = settings["CURRENT_PROJECT_VERSION"]
+if settings["CONFIGURATION"] != "Release" or settings["MARKETING_VERSION"] != sys.argv[2]:
+    sys.exit("The Mac Release version must match the requested version.")
+if not build.isdecimal() or int(build) < 1:
+    sys.exit("Invalid Mac build number.")
+print(build)
+PY
+  )
+  rm "$RUN_DIR/settings.json"
+fi
 
 echo "Building signed archive for BitMatch $VERSION"
 xcodebuild archive \
@@ -55,6 +110,13 @@ if [[ "$SKIP_NOTARIZE" == 0 ]]; then
     echo "Archive version $ARCHIVED_VERSION does not match requested version $VERSION." >&2
     exit 65
   fi
+  ARCHIVED_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Contents/Info.plist")
+  if [[ "$ARCHIVED_BUILD" != "$EXPECTED_BUILD" ]]; then
+    echo "Archive build $ARCHIVED_BUILD does not match Release build $EXPECTED_BUILD." >&2
+    exit 65
+  fi
+  check_release_source
+  printf '%s\n' "$SOURCE_REVISION" > "$ARCHIVE_PATH/BitMatch-source-revision.txt"
 fi
 
 SPARKLE_FRAMEWORK="$APP_PATH/Contents/Frameworks/Sparkle.framework"
@@ -78,6 +140,15 @@ fi
 echo "Verifying code signature"
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 codesign --display --verbose=4 "$APP_PATH"
+
+if [[ "$SKIP_NOTARIZE" == 0 ]]; then
+  codesign --display --entitlements - --xml "$APP_PATH" | /usr/bin/python3 -B -c '
+import plistlib, sys
+entitlements = plistlib.loads(sys.stdin.buffer.read())
+if any(entitlements.get(key) for key in ("com.apple.security.get-task-allow", "get-task-allow")):
+    sys.exit("Debug entitlements are forbidden in a Mac release.")
+'
+fi
 
 echo "Creating notarization zip"
 ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
@@ -123,6 +194,7 @@ if [[ "$SKIP_NOTARIZE" == 1 ]]; then
   exit 0
 fi
 
+check_release_source
 /usr/bin/python3 -B "$ROOT_DIR/Scripts/mac_release_products.py" "$RUN_DIR" "$VERSION"
 if [[ ! -d "$RUN_DIR/previous" ]]; then rmdir "$RUN_DIR" || true; fi
 echo
