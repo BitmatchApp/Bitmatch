@@ -197,12 +197,12 @@ struct TransferQueueSection: View {
         }
     }
 
-    /// "2 safe to erase · 1 keep the card", with the two states that matter in colour.
+    /// "2 safe to erase · 1 to review", with the two states that matter in colour.
     private func tallyText(_ text: String) -> Text {
         var result = Text("")
         for (index, part) in text.components(separatedBy: " \u{00B7} ").enumerated() {
             let color: Color = part.hasSuffix("safe to erase") ? CardSafetyTint.green.color
-                : part.hasSuffix("keep the card") ? CardSafetyTint.amber.color : .secondary
+                : part.hasSuffix("to review") ? CardSafetyTint.amber.color : .secondary
             result = result + Text(index == 0 ? part : " \u{00B7} " + part).foregroundColor(color)
         }
         return result

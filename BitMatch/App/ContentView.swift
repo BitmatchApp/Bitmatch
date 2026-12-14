@@ -264,9 +264,10 @@ struct MacMainView: View {
             VStack(spacing: 24) {
                 mainContentSwitch
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 24)
-            .padding(.bottom, 20)
+            .padding(.horizontal, Spacing.gutter)
+            .padding(.vertical, Spacing.section)
+            .frame(maxWidth: MacWorkflowActionBar.contentWidth)
+            .frame(maxWidth: .infinity)
             .background {
                 GeometryReader { proxy in
                     Color.clear.preference(key: MacScrollableContentHeightKey.self, value: proxy.size.height)
@@ -295,7 +296,11 @@ struct MacMainView: View {
         // coordinate space and frame preferences are unchanged.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !showingTransfers, let bar = actionBar {
-                MacWorkflowActionBar(presentation: bar.presentation, action: bar.action, isEditingText: isEditingText)
+                MacWorkflowActionBar(
+                    presentation: bar.presentation, action: bar.action, isEditingText: isEditingText,
+                    activeTransfer: coordinator.currentMode == .copyAndVerify && coordinator.isOperationInProgress
+                        ? coordinator : nil
+                )
             }
         }
         .onPreferenceChange(MasterReportBarKey.self) { masterReportBar = $0 }
@@ -306,7 +311,7 @@ struct MacMainView: View {
     private var actionBar: (presentation: WorkflowActionBarPresentation, action: () -> Void)? {
         switch coordinator.currentMode {
         case .copyAndVerify:
-            let start = SetupPresentation.make(coordinator: coordinator).start
+            let setup = SetupPresentation.make(coordinator: coordinator)
             let actions = CoordinatorSetupActions.make(
                 coordinator: coordinator,
                 enqueueSelection: { runSetupAdmission(startBatch: false) },
@@ -315,7 +320,7 @@ struct MacMainView: View {
                     performQueueTransition(reduceMotion: reduceMotion, operation: operation)
                 }
             )
-            return (.make(start: start), actions.start)
+            return (.make(setup: setup), actions.start)
         case .compareFolders:
             return (.make(compare: ComparePresentation.make(coordinator: coordinator)),
                     { ComparePresentation.startIfReady(coordinator) })

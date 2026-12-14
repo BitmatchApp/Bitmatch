@@ -206,37 +206,23 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
 
     // MARK: Workflow
 
-    /// The mode chooser is a labelled row under the prompt: a segmented
-    /// One-time / Project control and the selected mode's one line. The
-    /// last-used mode is remembered by the workflow state behind
-    /// `presentation.workflow`.
     private var workflowPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
 #if os(macOS)
-                Text("Mode")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-#endif
-                Picker(Self.workflowPickerLabel, selection: Binding(
-                    get: { presentation.workflow },
-                    set: { actions.chooseWorkflow($0) }
-                )) {
-                    ForEach(TransferWorkflowPresentation.allCases, id: \.self) { workflow in
-                        Text(workflow.shortTitle).tag(workflow)
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.row) {
+                    workflowSegments.fixedSize()
+                    workflowDescription.fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(presentation.isWorkflowLocked)
-                .accessibilityLabel(Self.workflowPickerLabel)
-                .accessibilityValue(presentation.workflow.title)
+                VStack(alignment: .leading, spacing: 6) {
+                    workflowSegments
+                    workflowDescription
+                }
             }
-            Text(presentation.modeDescription)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+#else
+            workflowSegments
+            workflowDescription
+#endif
             if let hint = presentation.workflowLockHint {
                 Text(hint)
                     .font(.caption)
@@ -245,6 +231,33 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.workflowPickerLabel)
+    }
+
+    private var workflowSegments: some View {
+        Picker(Self.workflowPickerLabel, selection: Binding(
+            get: { presentation.workflow },
+            set: { actions.chooseWorkflow($0) }
+        )) {
+            ForEach(TransferWorkflowPresentation.allCases, id: \.self) { workflow in
+                Text(workflow.shortTitle).tag(workflow)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(presentation.isWorkflowLocked)
+        .accessibilityLabel(Self.workflowPickerLabel)
+        .accessibilityValue(presentation.workflow.title)
+    }
+
+    private var workflowDescription: some View {
+        Text(presentation.modeDescription)
+#if os(macOS)
+            .font(.callout)
+#else
+            .font(.footnote)
+#endif
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     /// iOS already has a task menu above Setup, and two controls called
@@ -280,9 +293,19 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
 
     /// Only analysis, warnings and real blockers. A choice not made yet is
     /// the glow and the button title, never a banner.
+    private var showsPreflightBanner: Bool {
+        guard presentation.plan.showsStatusBanner, presentation.start.blocker == nil else { return false }
+#if os(macOS)
+        if !showsInlineStart, WorkflowActionBarPresentation.StartWarning.make(
+            start: presentation.start, status: presentation.plan.status
+        )?.includesFullDetail == true { return false }
+#endif
+        return true
+    }
+
     @ViewBuilder
     private var preflight: some View {
-        if presentation.plan.showsStatusBanner && presentation.start.blocker == nil {
+        if showsPreflightBanner {
             let display = TransferPlanStatusDisplay.make(presentation.plan.status)
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: display.symbol)

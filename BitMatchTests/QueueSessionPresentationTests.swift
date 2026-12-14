@@ -238,7 +238,7 @@ struct QueueSessionPresentationTests {
         #expect(queue.rows[1].failureStage == .verify && queue.rows[2].failureStage == .copy)
         #expect(queue.rows[0].failureStage == nil)
         #expect(queue.rows.map(\.queueSymbol) == ["exclamationmark.triangle.fill", "xmark.octagon.fill", "xmark.octagon.fill", "exclamationmark.triangle.fill"])
-        #expect(queue.tally.queueHeaderText == "2 keep the card · 2 didn't verify")
+        #expect(queue.tally.queueHeaderText == "2 to review · 2 didn't verify")
     }
 
     @Test(arguments: ["/Volumes/A001",
@@ -436,7 +436,7 @@ struct QueueSessionPresentationTests {
             progress: nil, mountedSourceIDs: [])
         #expect(queue.tally.selectedFilesVerified == 1)
         #expect(queue.tally.needsAttention == 1)
-        #expect(queue.summaryTitle == "1 selected transfer verified · 1 keep the card")
+        #expect(queue.summaryTitle == "1 selected transfer verified · 1 to review")
         let accessory = QueueAccessoryPresentation.make(queue: queue)
         #expect(accessory.attentionRecordID == failed.id)
         #expect(accessory.tone == .warning)
@@ -695,7 +695,7 @@ struct QueueSessionPresentationTests {
             mountedSourceIDs: Set([safe.id, quick.id, attention.id, failed.id, interrupted.id, waiting.id])
         )
 
-        #expect(presentation.tally.text == "1 safe to erase · 1 copied, not verified · 1 keep the card · 1 didn't verify · 1 interrupted · 1 queued")
+        #expect(presentation.tally.text == "1 safe to erase · 1 copied, not verified · 1 to review · 1 didn't verify · 1 interrupted · 1 queued")
         #expect(presentation.summaryTitle == presentation.tally.text)
         #expect(presentation.ejectableCardIDs == [safe.id])
         #expect(presentation.rows.map(\.action) == [.eject, .review, .review, .review, .review, nil])
@@ -718,7 +718,7 @@ struct QueueSessionPresentationTests {
             mountedSourceIDs: Set([first.id, issue.id]), now: finishedAt
         )
 
-        #expect(presentation.summaryTitle == "2 safe to erase · 1 keep the card")
+        #expect(presentation.summaryTitle == "2 safe to erase · 1 to review")
         #expect(!presentation.showsEjectAllButton)
         #expect(presentation.ejectableCardIDs == [first.id])
         let lines = presentation.copySummary.split(separator: "\n")

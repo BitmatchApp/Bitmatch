@@ -76,6 +76,22 @@ struct WorkflowActionBarPresentationTests {
         #expect(silentBar.buttonTitle == "Start" && !silentBar.isEnabled)
     }
 
+    @Test func pinnedWarningStaysWithAnEnabledActionAndKeepsLongDetailsInReach() throws {
+        typealias Warning = WorkflowActionBarPresentation.StartWarning
+        let ready = Self.start(title: "Start", canStart: true, blocker: nil, readyLine: "Ready.")
+        let blocked = Self.start(title: "Start", canStart: false, blocker: "Not enough space.", readyLine: nil)
+        let notice = "Two folders count as one backup."
+        let pinned = try #require(Warning.make(start: ready, status: .warning([notice])))
+        #expect(pinned.includesFullDetail && pinned.text == notice)
+        #expect(Warning.make(start: blocked, status: .warning([notice])) == nil)
+        #expect(Warning.make(start: ready, status: .ready) == nil)
+        #expect(Warning.make(start: ready, status: .blocked([notice])) == nil)
+        for warnings in [[notice, notice], ["Line one\nLine two"], [String(repeating: "A", count: 200)]] {
+            let reminder = try #require(Warning.make(start: ready, status: .warning(warnings)))
+            #expect(!reminder.includesFullDetail && !reminder.text.isEmpty)
+        }
+    }
+
     @Test func startNextStepBecomesTheSentence() {
         let source = Self.start(title: "Start", canStart: false, blocker: nil, readyLine: nil, nextStep: .chooseSource)
         #expect(WorkflowActionBarPresentation.make(start: source).sentence == "Choose a card to start.")

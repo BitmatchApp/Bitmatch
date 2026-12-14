@@ -11,6 +11,29 @@ struct WorkflowActionBarPresentation: Equatable, Sendable {
     let isEnabled: Bool
     /// The accessibility hint of the underlying Start button, when it has one.
     var hint: String?
+    var warning: String?
+
+    /// A short warning travels with Start even in a shallow window. Keep
+    /// long or multiple explanations in the scrollable preflight section.
+    struct StartWarning: Equatable {
+        let text: String
+        let includesFullDetail: Bool
+
+        static func make(start: StartButtonPresentation, status: TransferPlanPresentation.Status) -> Self? {
+            guard start.canStart, case .warning(let messages) = status else { return nil }
+            if messages.count == 1, let message = messages.first, !message.isEmpty,
+               message.count <= 110, !message.contains(where: \.isNewline) {
+                return Self(text: message, includesFullDetail: true)
+            }
+            return Self(text: "Review the transfer warnings before continuing.", includesFullDetail: false)
+        }
+    }
+
+    static func make(setup: SetupPresentation) -> Self {
+        var bar = make(start: setup.start)
+        bar.warning = StartWarning.make(start: setup.start, status: setup.plan.status)?.text
+        return bar
+    }
 
     static func make(start: StartButtonPresentation) -> Self {
         // A step that is not done yet carries its instruction in the title

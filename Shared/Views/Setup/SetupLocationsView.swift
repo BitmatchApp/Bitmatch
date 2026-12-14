@@ -140,7 +140,11 @@ struct SetupLocationsView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(title)
+#if os(macOS)
+                .font(.title3.weight(.semibold))
+#else
                 .font(.headline)
+#endif
                 .foregroundStyle(.primary)
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 9) { content() }
@@ -255,7 +259,12 @@ struct SetupLocationsView: View {
                     Text("Choose a card…").font(.headline).foregroundStyle(accent)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(drops == nil ? "Select a card or folder in Files" : "Or drop a card or folder here")
-                        .font(.caption).foregroundStyle(.secondary)
+#if os(macOS)
+                        .font(.callout)
+#else
+                        .font(.caption)
+#endif
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -349,6 +358,10 @@ struct SetupLocationsView: View {
                     connectorLine
 #if os(macOS)
                     verificationMenu.fixedSize()
+                        .overlay(alignment: .top) {
+                            Text("Verification").font(.caption).foregroundStyle(.secondary)
+                                .fixedSize().offset(y: -20).accessibilityHidden(true)
+                        }
                     connectorLine
 #endif
                     Image(systemName: "chevron.right")
@@ -430,6 +443,7 @@ struct SetupLocationsView: View {
                 if index > 0 { Divider() }
                 destinationRow(backup, index: index)
             }
+#if os(iOS)
             if presentation.backups.isEmpty {
                 Text(drops == nil
                     ? "Choose a folder on each drive in Files."
@@ -438,6 +452,7 @@ struct SetupLocationsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+#endif
             addDestinationButton
         }
         .fileDrop(isTargeted: $isAddTargeted, enabled: presentation.canEditBackups, perform: drops?.addBackups)
@@ -528,6 +543,37 @@ struct SetupLocationsView: View {
         .help(help)
     }
 
+    @ViewBuilder
+    private var addDestinationLabel: some View {
+#if os(macOS)
+        if presentation.backups.isEmpty {
+            HStack(spacing: 9) {
+                MediaGlyph(symbol: "externaldrive.badge.plus", size: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Add a backup…").font(.headline)
+                    Text(drops == nil ? "Choose a folder on a backup drive" : "Or drop a backup folder here")
+                        .font(.callout).foregroundStyle(Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down").font(.caption).foregroundStyle(Color.secondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+        } else {
+            addAnotherBackupLabel
+        }
+#else
+        addAnotherBackupLabel
+#endif
+    }
+
+    private var addAnotherBackupLabel: some View {
+        Label("Add a backup…", systemImage: "plus.circle.fill")
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+    }
+
     private var addDestinationButton: some View {
         Button {
             if connectedDestinations.contains(where: { $0.kind != .card }) {
@@ -536,9 +582,7 @@ struct SetupLocationsView: View {
                 actions.pickBackups()
             }
         } label: {
-            Label("Add a backup…", systemImage: "plus.circle.fill")
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            addDestinationLabel
                 .setupLocationTouchTarget()
                 .contentShape(Rectangle())
         }

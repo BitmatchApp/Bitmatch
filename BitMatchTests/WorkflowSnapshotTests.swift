@@ -166,6 +166,36 @@ final class WorkflowSnapshotTests: XCTestCase {
             expectedText: ["Camera A004", "Shuttle SSD", "Edit RAID", "Field backup", "Current file", "96 MB/s"])
     }
 
+    func testCaptureMacWorkbenchSizes() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        let sizes = [
+            CGSize(width: WindowPresentationPolicy.minimumWidth, height: 480),
+            CGSize(width: WindowPresentationPolicy.initialWidth, height: WindowPresentationPolicy.initialHeight),
+            CGSize(width: WindowPresentationPolicy.maximumWidth, height: 800)
+        ]
+        // Check what is actually readable without scrolling. At the smallest
+        // size both the warning and the running row previously fell below Start.
+        func render(_ state: String, expected: [String], occurrences: [String: Int] = [:]) throws {
+            for size in sizes {
+                try capture(ContentView(environment: fixture.environment), size: size,
+                            name: "mac-workbench-\(state)-\(Int(size.width))",
+                            expectedText: expected, textOccurrences: occurrences)
+            }
+        }
+        fixture.sharedCoordinator.currentMode = .copyAndVerify
+        await settle()
+        try render("empty", expected: ["Choose a card", "Add a backup", "Verification"])
+        fixture.seedSetup()
+        await settle()
+        try render("ready", expected: ["Start", "2 folders"], occurrences: ["same drive": 1])
+        try fixture.seedActiveQueue(rowCount: 3)
+        defer { fixture.endRunning() }
+        await settle()
+        try render("active", expected: ["Copying", "42%", "Add to queue"])
+    }
+
     func testCaptureMacWorkflowSnapshots() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()

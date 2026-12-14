@@ -287,7 +287,7 @@ struct QueueTally: Equatable, Sendable {
         var parts: [String] = []
         append(safeToErase, singular: "safe to erase", plural: "safe to erase", to: &parts)
         appendSelectedTransfers(to: &parts)
-        append(needsAttention + interrupted, singular: "keep the card", plural: "keep the card", to: &parts)
+        append(needsAttention + interrupted, singular: "to review", plural: "to review", to: &parts)
         append(failed, singular: "didn't verify", plural: "didn't verify", to: &parts)
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
         append(notStarted, singular: "queued", plural: "queued", to: &parts)
@@ -299,7 +299,7 @@ struct QueueTally: Equatable, Sendable {
         append(safeToErase, singular: "safe to erase", plural: "safe to erase", to: &parts)
         appendSelectedTransfers(to: &parts)
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
-        append(needsAttention, singular: "keep the card", plural: "keep the card", to: &parts)
+        append(needsAttention, singular: "to review", plural: "to review", to: &parts)
         append(failed, singular: "didn't verify", plural: "didn't verify", to: &parts)
         append(interrupted, singular: "interrupted", plural: "interrupted", to: &parts)
         append(notStarted, singular: "queued", plural: "queued", to: &parts)

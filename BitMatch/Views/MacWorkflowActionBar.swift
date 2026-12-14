@@ -9,39 +9,30 @@ struct MacActionBarHeightKey: PreferenceKey {
     }
 }
 
-/// One sentence on what is missing (or the ready line) and the tab's primary
-/// button. Return presses the button while it is enabled and no text field is
-/// being edited; while disabled it does nothing, and the system draws the disabled look.
+/// Keep the decision and its consequences in view when the setup scrolls.
+/// Return belongs to the enabled action unless a text field is being edited.
 struct MacWorkflowActionBar: View {
+    // Match the working edges of the window even on a large external display.
+    static let contentWidth: CGFloat = 1160
     let presentation: WorkflowActionBarPresentation
     let action: () -> Void
     /// A text field is being edited: Return belongs to the field.
     var isEditingText = false
+    var activeTransfer: SharedAppCoordinator?
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: Spacing.container) {
-            if let sentence = presentation.sentence {
-                Text(sentence)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Spacer(minLength: 0)
+        VStack(spacing: Spacing.row) {
+            if let activeTransfer {
+                MacTransferStatus(coordinator: activeTransfer)
+                Divider()
             }
-            Button(action: action) {
-                Label(presentation.buttonTitle, systemImage: presentation.symbol)
-                    .font(.body)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .keyboardShortcut(presentation.isEnabled && !isEditingText ? KeyboardShortcut.defaultAction : nil)
-            .disabled(!presentation.isEnabled)
-            .accessibilityHint(presentation.hint ?? "")
+            actions
         }
         .padding(.horizontal, Spacing.gutter)
-        .padding(.vertical, 8)
-        .frame(minHeight: Spacing.bar)
+        .padding(.vertical, Spacing.row)
+        .frame(maxWidth: Self.contentWidth, minHeight: Spacing.bar)
+        .frame(maxWidth: .infinity)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
         .background {
@@ -49,5 +40,81 @@ struct MacWorkflowActionBar: View {
                 Color.clear.preference(key: MacActionBarHeightKey.self, value: proxy.size.height)
             }
         }
+    }
+
+    private var actions: some View {
+        HStack(spacing: Spacing.container) {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if let warning = presentation.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false))
+                }
+                if let sentence = presentation.sentence {
+                    Text(sentence)
+                        .font(.callout)
+                        .foregroundStyle(presentation.warning == nil ? .primary : .secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: action) {
+                Label(presentation.buttonTitle, systemImage: presentation.symbol)
+                    .font(.body)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .fixedSize()
+            .keyboardShortcut(presentation.isEnabled && !isEditingText ? KeyboardShortcut.defaultAction : nil)
+            .disabled(!presentation.isEnabled)
+            .accessibilityHint(presentation.hint ?? "")
+        }
+    }
+}
+
+/// The running card can sit below the fold while the operator sets up
+/// another. Keep live observations local to this strip during a copy.
+private struct MacTransferStatus: View {
+    let coordinator: SharedAppCoordinator
+    @ObservedObject private var progress: LiveProgressFeed
+    @ObservedObject private var state: OperationStateService
+    @Environment(\.colorScheme) private var scheme
+
+    init(coordinator: SharedAppCoordinator) {
+        self.coordinator = coordinator
+        _progress = ObservedObject(wrappedValue: coordinator.liveProgress)
+        _state = ObservedObject(wrappedValue: coordinator.stateService)
+    }
+
+    var body: some View {
+        let live = TransferProgressPresentation.make(coordinator: coordinator)
+        let ink = live.tone == .active ? WorkflowColor.accent(scheme)
+            : CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false)
+        HStack(spacing: Spacing.row) {
+            Text(live.displayHeading)
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(live.fullHeading)
+            if let fraction = live.fraction, let percent = live.percentText {
+                Capsule().fill(ink.opacity(0.16))
+                    .overlay(alignment: .leading) {
+                        GeometryReader { track in
+                            Capsule().fill(ink).frame(width: track.size.width * fraction)
+                        }
+                    }
+                    .frame(minWidth: 72, maxWidth: .infinity)
+                    .frame(height: 7)
+                    .accessibilityHidden(true)
+                Text(percent).font(.headline).foregroundStyle(ink).fixedSize()
+            } else {
+                Spacer(minLength: 0)
+            }
+            if let remaining = live.phaseDetail ?? live.timeRemaining {
+                Text(remaining).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
     }
 }
