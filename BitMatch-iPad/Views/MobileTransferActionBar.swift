@@ -3,6 +3,7 @@ import SwiftUI
 /// The visible workflow owns its bottom controls; transfer rows remain
 /// informational. The coordinator still owns readiness and operation state.
 struct MobileTransferActionBar: View {
+    @Environment(\.mobileQueueAdmission) private var mobileQueueAdmission
     @ObservedObject var coordinator: SharedAppCoordinator
     @ObservedObject private var liveProgress: LiveProgressFeed
     @ObservedObject private var stateService: OperationStateService
@@ -158,11 +159,14 @@ struct MobileTransferActionBar: View {
         setupAdmissionTask = Task { @MainActor in
             defer { setupAdmissionTask = nil }
             do {
+                let wasEditing = coordinator.editingSetupTransferID != nil
+                let accepted: UUID?
                 if startBatch {
-                    _ = try await coordinator.startSetupTransfersPrepared()
+                    accepted = try await coordinator.startSetupTransfersPrepared()
                 } else {
-                    _ = try await coordinator.enqueueSelectionPrepared()
+                    accepted = try await coordinator.enqueueSelectionPrepared()
                 }
+                if let accepted, !wasEditing { mobileQueueAdmission?(accepted) }
             } catch is CancellationError {
                 // The presentation disappeared before admission committed.
             } catch {

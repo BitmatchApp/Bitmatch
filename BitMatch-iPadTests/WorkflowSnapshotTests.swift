@@ -137,6 +137,67 @@ final class WorkflowSnapshotTests: XCTestCase {
         try await finished.assertCompletionRoute()
     }
 
+    func testCaptureLongTransferQueue() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedRunning()
+        defer { fixture.endRunning() }
+        let app = fixture.coordinator
+        app.sourceURL = nil
+        for index in 2...13 {
+            let card = fixture.root.appendingPathComponent(String(format: "Roll %02d", index))
+            try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+            try Data("sample".utf8).write(to: card.appendingPathComponent("clip.mov"))
+            _ = try app.enqueue(source: card, destinations: [fixture.backup, fixture.secondBackup])
+        }
+        await settle()
+        for width: CGFloat in [375, 820] {
+            try await capture(ScrollView {
+                TransferQueueSection(coordinator: app, offersAddCard: true, hasPinnedTransferControls: true)
+                    .padding()
+            }, size: CGSize(width: width, height: 900), name: "mobile-queue-dozen-\(Int(width))",
+                expectedText: ["CameraCard", "Roll 02", "Up next", "10 more queued", "Roll 13"],
+                textOccurrences: ["Roll 06": 0], appearance: width == 375 ? .dark : .light)
+        }
+        for width: CGFloat in UIDevice.current.userInterfaceIdiom == .pad ? [375, 1_180] : [375] {
+            try await capture(ContentView(coordinator: app), size: CGSize(width: width, height: 852),
+                name: "mobile-queue-active-\(Int(width))", expectedText: ["CameraCard", "12 queued", "Pause", "Cancel"],
+                textOccurrences: ["Cancel": 1, "Roll 13": 0])
+        }
+    }
+
+    func testCaptureQueueAdmission() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedRunning()
+        defer { fixture.endRunning() }
+        let app = fixture.coordinator
+        let card = fixture.root.appendingPathComponent("Roll 02")
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        try Data("sample".utf8).write(to: card.appendingPathComponent("clip.mov"))
+        _ = try app.enqueue(source: card, destinations: [fixture.backup, fixture.secondBackup])
+        app.sourceURL = nil
+        await settle()
+        let id = try XCTUnwrap(app.queuePresentation.rows.first(where: \.isEditable)?.id)
+        var reference: [WorkflowActionRole: CGRect]?
+        for added in [false, true] {
+            let state = CompactQueuePresentationState()
+            let bounds = WorkflowActionCaptureBounds()
+            try await capture(MobileQueuePresentation(coordinator: app, state: state, showsTransferActions: true) {
+                PhoneContentView(coordinator: app, showingTransfers: .constant(false), openRemote: {})
+            }.onAppear {
+                if added { state.didAdmit(id, rows: app.queuePresentation.rows) }
+            }, size: CGSize(width: 375, height: 852),
+                name: added ? "mobile-queue-admitted" : "mobile-queue-before",
+                expectedText: ["CameraCard", added ? "Roll 02 queued" : "1 queued", "Pause", "Cancel"],
+                actionBounds: bounds, expectedActions: [.primary, .cancel])
+            if let reference { XCTAssertEqual(bounds.frames, reference) }
+            reference = bounds.frames
+        }
+    }
+
     func testCapturePhoneAndIPadWorkflowSnapshots() async throws {
         try requireCaptureConfiguration()
         let setup = try SnapshotFixture()
@@ -820,9 +881,9 @@ final class WorkflowSnapshotTests: XCTestCase {
                     expectedActions: [.primary, .cancel], appearance: .light)
                 let sheet = WorkflowActionCaptureBounds()
                 try await capture(ContentView(coordinator: fixture.coordinator, initiallyShowingQueue: true), size: size,
-                    name: "mobile-whole-queue-sheet", expectedText: ["Transfers", "Pause", "Cancel"],
+                    name: "mobile-whole-queue-sheet", expectedText: ["Pause", "Cancel"],
                     textOccurrences: ["Cancel": 1], actionBounds: sheet, expectedActions: [.primary, .cancel],
-                    actionsInSheet: true)
+                    actionsInSheet: true, sheetTitle: "Transfers")
             }
             if size.width > 1_000 {
                 let inspector = WorkflowActionCaptureBounds()
@@ -834,9 +895,9 @@ final class WorkflowSnapshotTests: XCTestCase {
                 // branch. Its controls remain the only visible action surface.
                 try await capture(ContentView(coordinator: fixture.coordinator,
                     initiallyShowingQueue: true, initiallyShowingInspector: true), size: size,
-                    name: "mobile-whole-regular-with-queue-sheet", expectedText: ["Transfers", "Pause", "Cancel"],
+                    name: "mobile-whole-regular-with-queue-sheet", expectedText: ["Pause", "Cancel"],
                     textOccurrences: ["Cancel": 1], actionBounds: modal, expectedActions: [.primary, .cancel],
-                    actionsInSheet: true)
+                    actionsInSheet: true, sheetTitle: "Transfers")
             }
 
             fixture.coordinator.operationState = .paused(PauseInfo(pausedAt: Date(), currentFile: "DCIM/clip.txt",
@@ -991,7 +1052,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         try await capture(ContentView(coordinator: fixture.coordinator)
             .environment(\.dynamicTypeSize, .accessibility2),
             size: CGSize(width: 375, height: 1_000), name: "mobile-whole-large-type",
-            expectedText: ["Pause", "Cancel"], actionBounds: bounds, expectedActions: [.primary, .cancel])
+            expectedText: ["CameraCard", "Pause", "Cancel"], actionBounds: bounds, expectedActions: [.primary, .cancel])
         fixture.coordinator.operationState = .paused(PauseInfo(pausedAt: Date(), currentFile: "DCIM/clip.txt",
             filesProcessed: 0, totalFiles: 2, bytesProcessed: 9, reason: .userRequested))
         let largePaused = WorkflowActionCaptureBounds()
@@ -1184,7 +1245,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                                  scrollableComposer: Bool = false,
                                  actionBounds: WorkflowActionCaptureBounds? = nil,
                                  expectedActions: Set<WorkflowActionRole> = [], bottomOcclusion: CGFloat = 0,
-                                 actionsInSheet: Bool = false,
+                                 actionsInSheet: Bool = false, sheetTitle: String? = nil,
                                  appearance: UIUserInterfaceStyle = .dark) async throws {
         // NavigationStack and native sheets need a foreground scene and actor
         // yields. An unattached UIWindow can produce a black image while SwiftUI
@@ -1305,6 +1366,19 @@ final class WorkflowSnapshotTests: XCTestCase {
                 XCTAssertTrue(sheet.window === window, "Sheet is in another window in \(name)")
                 viewport = viewport.intersection(sheet.convert(sheet.bounds, to: window))
                 XCTAssertFalse(viewport.isEmpty, "Sheet outside window in \(name)")
+                if let sheetTitle {
+                    // Vision can read the small native title as "transters".
+                    // Inspect the title on the visible bar of this sheet only.
+                    func hasTitle(_ view: UIView) -> Bool {
+                        guard !view.isHidden, view.alpha > 0.01, view.window === window else { return false }
+                        if let bar = view as? UINavigationBar, bar.topItem?.title == sheetTitle {
+                            let frame = bar.convert(bar.bounds, to: window)
+                            return !frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
+                        }
+                        return view.subviews.contains { hasTitle($0) }
+                    }
+                    XCTAssertTrue(hasTitle(sheet), "No visible navigation bar titled \(sheetTitle) in \(name)")
+                }
             }
             let usableBottom = viewport.maxY - bottomOcclusion
             for role in expectedActions {

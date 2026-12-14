@@ -25,7 +25,7 @@ struct QueueAccessoryPresentationTests {
         #expect(QueueAccessoryPresentation.make(queue: queue([])) == .hidden)
     }
 
-    @Test func runningQueueShowsCardPositionOverallPercentAndTimeLeft() {
+    @Test func runningQueueShowsCurrentCardProgressAndWaitingCount() {
         let rows = [
             row("A001", state: .safeToErase),
             row("B002", state: .copying(progress: 50), progress: 0.5),
@@ -37,7 +37,9 @@ struct QueueAccessoryPresentationTests {
         )
 
         #expect(result.title == "B002")
-        #expect(result.detail == "2 of 3 · 50% · 12 min left")
+        #expect(result.detail == "Copying · 1 queued · 12 min left")
+        #expect(result.activePercent == "50%")
+        #expect(result.accessibilityLabel.contains("50%"))
         #expect(result.tone == .progress)
     }
 
@@ -45,17 +47,20 @@ struct QueueAccessoryPresentationTests {
         let active = row("B002", state: .copying(progress: 42), progress: 0.42)
         let waiting = QueueAccessoryPresentation.make(queue: queue([active]), timeRemaining: "12 min",
                                                       waitingForProgress: true)
-        #expect(waiting.detail == "1 of 1 · 42% · Waiting for progress")
+        #expect(waiting.detail == "Copying · Waiting for progress")
+        #expect(waiting.activePercent == "42%")
         #expect(waiting.attentionRecordID == nil)
         let paused = QueueAccessoryPresentation.make(queue: queue([active]), timeRemaining: "12 min",
                                                      isPaused: true)
-        #expect(paused.title == "Paused · B002")
+        #expect(paused.title == "B002")
         #expect(paused.tone == .paused)
         #expect(paused.symbol == "pause.circle")
-        #expect(paused.detail == "1 of 1 · 42%")
+        #expect(paused.detail == "Paused")
+        #expect(paused.activePercent == "42%")
         let preparing = QueueAccessoryPresentation.make(queue: queue([active]),
             timeRemaining: TransferProgressPresentation.estimatingTimeLeft)
-        #expect(preparing.detail == "1 of 1 · 42% · Estimating…")
+        #expect(preparing.detail == "Copying")
+        #expect(preparing.activePercent == "42%")
         let issue = QueueAccessoryPresentation.make(
             queue: queue([row("A001", state: .failed, cause: "Backup disconnected"), active]), isPaused: true)
         #expect(issue.tone == .failure)
@@ -76,15 +81,36 @@ struct QueueAccessoryPresentationTests {
         #expect(state.successFeedbackCount == 2)
     }
 
-    @Test func safeToEraseFlashTemporarilyReplacesRunningProgress() {
+    @MainActor @Test func sameNamedUnverifiedCardPreventsAnAmbiguousEraseAnnouncement() {
+        let state = CompactQueuePresentationState()
+        let first = row("UNTITLED", state: .safeToErase)
+        let other = row("Untitled", state: .waiting)
+        state.update(previousRows: [], currentRows: [first, other])
+        #expect(state.flashedSafeRecordID == nil)
+        #expect(state.successFeedbackCount == 0)
+        state.update(previousRows: [first, other], currentRows: [first])
+        #expect(state.successFeedbackCount == 0)
+        let another = row("A002", state: .safeToErase)
+        state.update(previousRows: [first], currentRows: [first, another])
+        #expect(state.flashedSafeRecordID == another.id)
+        state.update(previousRows: [first, another], currentRows: [first, another, row("A002", state: .waiting)])
+        #expect(state.flashedSafeRecordID == nil)
+    }
+
+    @Test func previousCardNeverReplacesTheRunningCardAbovePauseAndCancel() {
         let safe = row("A001", state: .safeToErase)
         let result = QueueAccessoryPresentation.make(
             queue: queue([safe, row("B002", state: .copying(progress: 20), progress: 0.2)]),
             flashedSafeRecordID: safe.id
         )
 
-        #expect(result.title == "A001 · safe to erase")
-        #expect(result.tone == .safeToErase)
+        #expect(result.title == "B002")
+        #expect(result.tone == .progress)
+        #expect(result.activePercent == "20%")
+        #expect(!result.accessibilityLabel.contains("safe to erase"))
+        let finished = QueueAccessoryPresentation.make(queue: queue([safe]), flashedSafeRecordID: safe.id)
+        #expect(finished.tone == .safeToErase)
+        #expect(finished.title == "A001 · safe to erase")
     }
 
     @Test func failureAndReasonPersistAheadOfSafeFlash() {
@@ -146,13 +172,16 @@ struct QueueAccessoryPresentationTests {
         #expect(duringRun.tone == .progress)
         #expect(betweenCards.tone == .neutral)
         #expect(afterRun.tone == .warning)
+        let finalizing = QueueAccessoryPresentation.make(queue: queue([quick]), isQueueRunning: true)
+        #expect(finalizing.attentionRecordID == quick.id)
+        #expect(finalizing.tone == .warning)
     }
 
     @Test func runningProgressAboveOneCannotClaimACompleteQueue() {
         let result = QueueAccessoryPresentation.make(queue: queue([
             row("A001", state: .copying(progress: 140), progress: 1.4)
         ]))
-        #expect(result.detail == "1 of 1 · 99%")
+        #expect(result.activePercent == "99%")
         #expect(result.progressFraction == 0.99)
         #expect(result.tone == .progress)
     }
@@ -197,6 +226,40 @@ struct QueueAccessoryPresentationTests {
         )
         #expect(result.tone == .warning)
         #expect(result.detail == "Card disconnected")
+    }
+
+    @MainActor @Test func admissionCueBelongsToTheAcceptedCardAndStopsWhenItStarts() {
+        let current = row("A001", state: .verifying(progress: 64), progress: 0.64)
+        let waiting = row("B002", state: .waiting)
+        let added = row("C003", state: .waiting)
+        let state = CompactQueuePresentationState()
+        let rows = [current, waiting, added]
+        state.update(previousRows: [], currentRows: rows)
+        #expect(state.addedCardID == nil)
+        state.didAdmit(added.id, rows: rows)
+        let accessory = QueueAccessoryPresentation.make(queue: queue(rows), addedCardID: state.addedCardID)
+        #expect(accessory.title == "A001")
+        #expect(accessory.detail == "Verifying · 2 queued")
+        #expect(accessory.addedCardName == "C003")
+        #expect(accessory.activePercent == "64%")
+        #expect(QueueAccessoryPresentation.make(queue: queue(rows), isPaused: true, addedCardID: added.id).addedCardName == nil)
+        #expect(QueueAccessoryPresentation.make(queue: queue(rows), waitingForProgress: true, addedCardID: added.id).addedCardName == nil)
+        #expect(QueueAccessoryPresentation.make(queue: queue([current])).progressFraction == accessory.progressFraction)
+        let running = row("C003", id: added.id, state: .copying(progress: 0), progress: 0)
+        state.update(previousRows: rows, currentRows: [running])
+        #expect(state.addedCardID == nil)
+        #expect(QueueAccessoryPresentation.make(queue: queue([running]), addedCardID: added.id).addedCardName == nil)
+    }
+
+    @Test func longQueueShowsCurrentNextAndNewestWithEveryWaitingCardReachable() {
+        let active = row("A001", state: .copying(progress: 42), progress: 0.42)
+        let waiting = (2...13).map { row("Roll \($0)", state: .waiting) }
+        let rows = [active] + waiting
+        let display = TransferQueueDisplay(rows: rows, pausedID: nil)
+        #expect(display.visible.map(\.id) == [active.id, waiting[0].id, waiting[11].id])
+        #expect(display.middleCount == 10)
+        #expect(TransferQueueDisplay(rows: rows, pausedID: nil, expanded: true).visible == rows)
+        #expect(TransferQueueDisplay(rows: rows, pausedID: nil, keepVisible: [waiting[4].id]).visible == rows)
     }
 
     private func queue(_ rows: [QueueSessionRow]) -> QueueSessionPresentation {

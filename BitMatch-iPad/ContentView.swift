@@ -98,7 +98,7 @@ struct ContentView: View {
                                         onBack: { showingTransfers = false })
                 }
             } else if !usesInspector {
-                CompactQueuePresentation(coordinator: coordinator, state: compactQueueState,
+                MobileQueuePresentation(coordinator: coordinator, state: compactQueueState,
                     showsTransferActions: !showingTransfers && coordinator.currentMode == .copyAndVerify) {
                     PhoneContentView(coordinator: coordinator, showingTransfers: $showingTransfers, openRemote: openRemote)
                 }
@@ -113,6 +113,7 @@ struct ContentView: View {
             } else {
                 RegularQueuePresentation(
                     coordinator: coordinator,
+                    state: compactQueueState,
                     isInspectorPresented: $showingQueueInspector,
                     showsTransferActions: !showingTransfers && !compactQueueState.showingQueue
                         && coordinator.currentMode == .copyAndVerify,
@@ -126,10 +127,8 @@ struct ContentView: View {
                         openRemote: openRemote
                     )
                 }
-                // Screenshot helper: -BitMatchDemoOpenQueue shows the
-                // inspector automatically after seeding (the empty-to-nonempty
-                // transition below usually beats it there; this is the
-                // explicit trigger).
+                // The inspector is an explicit choice. Starting or clearing
+                // a queue must not move setup into a different width class.
                 .onChange(of: coordinator.demoQueueAutoOpen) { _, autoOpen in
                     if autoOpen { showingQueueInspector = true }
                 }
@@ -172,8 +171,6 @@ struct ContentView: View {
         }
         .onChange(of: coordinator.queuePresentation.rows) { oldRows, newRows in
             compactQueueState.update(previousRows: oldRows, currentRows: newRows)
-            if oldRows.isEmpty && !newRows.isEmpty { showingQueueInspector = true }
-            if newRows.isEmpty { showingQueueInspector = false }
         }
         .onAppear {
 #if DEBUG

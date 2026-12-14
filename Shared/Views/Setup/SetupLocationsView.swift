@@ -55,6 +55,9 @@ struct SetupLocationsView: View {
     @State private var isSourcePickerPresented = false
     @State private var isDestinationPickerPresented = false
     @State private var composerWidth: CGFloat = 0
+    #if os(iOS)
+    @Environment(\.mobileQueueAdmission) private var mobileQueueAdmission
+    #endif
     @State private var selectedQueueID: UUID?
     @State private var transitioningQueueID: UUID?
     @State private var transitionClearTask: Task<Void, Never>?
@@ -847,6 +850,9 @@ struct SetupLocationsView: View {
                 id = actions.addAnotherCard()
             }
             guard let id else { return }
+            #if os(iOS)
+            if wasEditingID == nil { mobileQueueAdmission?(id) }
+            #endif
             performCompletedTransition(to: id, previousEditingID: wasEditingID)
         }
     }

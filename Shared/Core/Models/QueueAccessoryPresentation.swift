@@ -20,16 +20,30 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
     let tone: Tone
     let progressFraction: Double?
     let attentionRecordID: UUID?
+    var addedCardName: String? = nil
+
+    var activePercent: String? {
+        guard tone == .progress || tone == .paused else { return nil }
+        return progressFraction.map(Self.percent)
+    }
 
     var isVisible: Bool { !title.isEmpty }
     var accessibilityLabel: String {
-        [title, detail, backgroundMessage].compactMap { $0 }.joined(separator: ". ")
+        [title, detail, activePercent, addedCardName.map { "\($0) queued" }, backgroundMessage]
+            .compactMap { $0 }.joined(separator: ". ")
     }
 
     static let hidden = Self(
         title: "", detail: nil, backgroundMessage: nil, symbol: "tray",
         tone: .neutral, progressFraction: nil, attentionRecordID: nil
     )
+
+    static func canAnnounceSafe(_ row: QueueSessionRow, among rows: [QueueSessionRow]) -> Bool {
+        row.safetyState == .safeToErase && !rows.contains {
+            $0.id != row.id && $0.safetyState != .safeToErase
+                && $0.cardName.localizedCaseInsensitiveCompare(row.cardName) == .orderedSame
+        }
+    }
 
     static func make(
         queue: QueueSessionPresentation,
@@ -38,16 +52,19 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
         waitingForProgress: Bool = false,
         backgroundMessage: String? = nil,
         flashedSafeRecordID: UUID? = nil,
+        addedCardID: UUID? = nil,
+        liveTitle: String? = nil,
         acknowledgedAttention: Set<QueueAttentionToken> = [],
         isQueueRunning: Bool = false
     ) -> Self {
         guard !queue.rows.isEmpty else { return .hidden }
 
         let running = queue.rows.first(where: \QueueSessionRow.isRunning)
+        let waiting = queue.rows.filter(\.isEditable)
         let problems = queue.rows.filter { row in
             if row.selectedFilesVerified { return false }
             return switch row.safetyState {
-            case .copiedNotVerified: running == nil && !isQueueRunning
+            case .copiedNotVerified: running == nil && (!isQueueRunning || waiting.isEmpty)
             case .needsAttention, .failed, .interrupted: true
             default: false
             }
@@ -57,14 +74,17 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
             return !acknowledgedAttention.contains(token)
         }
 
-        // A completion flash may replace progress, but never an unopened issue.
-        if let problem = unacknowledgedProblem ?? (running == nil ? problems.first : nil) {
+        // The blocker owns the next decision even if a different card also failed.
+        let blocker = problems.first { $0.id == queue.pausedCardID }
+        if let problem = blocker ?? unacknowledgedProblem ?? (running == nil ? problems.first : nil) {
             return problemPresentation(problem)
         }
 
-        if let flashedSafeRecordID,
+        let added = waiting.first(where: { $0.id == addedCardID })?.cardName
+        // Never put an earlier card's erase claim above another card's controls.
+        if running == nil, waiting.isEmpty, let flashedSafeRecordID,
            let row = queue.rows.first(where: {
-               $0.id == flashedSafeRecordID && $0.safetyState == .safeToErase
+               $0.id == flashedSafeRecordID && canAnnounceSafe($0, among: queue.rows)
            }) {
             return Self(
                 title: "\(row.cardName) · safe to erase",
@@ -77,24 +97,29 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
             )
         }
 
-        if let running, let index = queue.rows.firstIndex(where: { $0.id == running.id }) {
-            let overall = weightedProgress(rows: queue.rows)
-            var details = ["\(index + 1) of \(queue.rows.count)"]
-            if let overall { details.append(percent(overall)) }
+        if let running {
+            // The bar names this card and gives its ETA. Queuing another
+            // card, even with unknown size, cannot reset this percentage.
+            let fraction = running.progressFraction.flatMap {
+                $0.isFinite ? min(0.99, max(0, $0)) : nil
+            }
+            var details = [isPaused ? "Paused" : (liveTitle ?? running.queueLabel)]
+            if !waiting.isEmpty { details.append("\(waiting.count) queued") }
             if !isPaused, waitingForProgress {
                 details.append("Waiting for progress")
-            } else if !isPaused, let timeRemaining {
-                details.append(timeRemaining == TransferProgressPresentation.estimatingTimeLeft
-                    ? "Estimating…" : "\(timeRemaining) left")
+            } else if !isPaused, let timeRemaining,
+                      timeRemaining != TransferProgressPresentation.estimatingTimeLeft {
+                details.append("\(timeRemaining) left")
             }
             return Self(
-                title: isPaused ? "Paused · \(running.cardName)" : running.cardName,
+                title: running.cardName,
                 detail: details.joined(separator: " · "),
                 backgroundMessage: backgroundMessage,
                 symbol: isPaused ? "pause.circle" : "arrow.triangle.2.circlepath",
                 tone: isPaused ? .paused : .progress,
-                progressFraction: overall,
-                attentionRecordID: nil
+                progressFraction: fraction,
+                attentionRecordID: nil,
+                addedCardName: isPaused || waitingForProgress ? nil : added
             )
         }
 
@@ -116,15 +141,15 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
                 progressFraction: nil, attentionRecordID: nil)
         }
 
-        let waiting = queue.rows.filter(\.isEditable).count
         return Self(
-            title: waiting == 1 ? "1 card in queue" : "\(waiting) cards in queue",
-            detail: queue.summaryTitle ?? "Ready to start",
+            title: waiting.count == 1 ? "1 card in queue" : "\(waiting.count) cards in queue",
+            detail: waiting.first.map { "Up next · \($0.cardName)" } ?? queue.summaryTitle,
             backgroundMessage: nil,
             symbol: "tray.full",
             tone: .neutral,
             progressFraction: nil,
-            attentionRecordID: nil
+            attentionRecordID: nil,
+            addedCardName: waiting.count > 1 ? added : nil
         )
     }
 
