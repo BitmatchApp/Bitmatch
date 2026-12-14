@@ -218,6 +218,17 @@ struct StartButtonPresentation: Equatable, Sendable {
             title = startTitle(cardCount: cardCount, fallback: plan.actionTitle)
         }
 
+        // A temporary preflight is not a warning. The card's file count
+        // may already be visible while the last readiness check is pending.
+        if case .analyzing = plan.status, blocker == nil {
+            return Self(
+                title: "Preparing transfer…", symbol: "hourglass",
+                canStart: false, action: .start, startsProject: isProject,
+                nextStep: nil, blocker: nil, readyLine: nil,
+                accessibilityHint: "Wait for the card and destinations to finish loading"
+            )
+        }
+
         return Self(
             title: title,
             symbol: canStart ? "play.fill" : "exclamationmark.triangle.fill",

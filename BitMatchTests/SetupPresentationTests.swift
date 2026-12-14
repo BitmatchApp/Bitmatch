@@ -383,7 +383,7 @@ struct SetupPresentationTests {
         #expect(presentation.showsStartArea)
     }
 
-    @Test func sourceAnalysisAppearsOnlyInTheSourceCard() {
+    @Test func sourceAnalysisDoesNotShowAWarningOrImplyStartIsReady() {
         let analyzing = TransferPlanPresentation.make(
             sourceURL: source,
             sourceInfo: nil,
@@ -400,6 +400,11 @@ struct SetupPresentationTests {
         #expect(analyzing.sourceDetail == "Analyzing…")
         #expect(!analyzing.showsStatusBanner)
         #expect(presentation.blocker == nil)
+        #expect(!presentation.canStart)
+        #expect(presentation.title == "Preparing transfer…")
+        #expect(presentation.symbol == "hourglass")
+        let bar = WorkflowActionBarPresentation.make(start: presentation)
+        #expect(!bar.isEnabled && bar.sentence == "Preparing transfer…")
     }
 
     @Test func severalReadyCardsUseOneBatchStartLabel() {
