@@ -10,14 +10,17 @@ import UIKit
 
 @MainActor
 enum TransferSummaryPasteboard {
-    static func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
+    #if os(macOS)
+    static func copy(_ text: String, to pasteboard: NSPasteboard = .general) -> Bool {
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
     }
+    #else
+    static func copy(_ text: String) -> Bool {
+        UIPasteboard.general.string = text
+        return true
+    }
+    #endif
 }
 
 @MainActor

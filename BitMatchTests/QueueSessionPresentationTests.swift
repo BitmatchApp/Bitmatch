@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import BitMatch
@@ -12,6 +13,31 @@ struct QueueSessionPresentationTests {
         #expect(two.queueHeaderText == "2 selected transfers verified")
         #expect(one.queueHeaderText == one.text)
         #expect(two.queueHeaderText == two.text)
+    }
+
+    @MainActor @Test func summaryUsesCurrentVerdictEvenIfTheMenuOpenedWhileSafe() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let card = try fixture.record(name: "A014", state: .completed, outcome: .verified)
+        let other = try fixture.record(name: "A015", state: .queued)
+        let before = QueueSessionPresentation.make(records: [card], sessionIDs: [card.id],
+            progress: nil, mountedSourceIDs: [card.id])
+        let saved = try #require(before.finishedSummary(for: card.id))
+        #expect(saved.contains("safe to erase"))
+
+        let after = QueueSessionPresentation.make(records: [card, other], sessionIDs: [card.id, other.id],
+            progress: nil, mountedSourceIDs: [card.id], unconfirmedIDs: [card.id])
+        let current = try #require(after.finishedSummary(for: card.id))
+        #expect(current.contains("Keep the card"))
+        #expect(!current.contains("safe to erase"))
+        #expect(after.finishedSummary(for: other.id) == nil)
+        #expect(after.finishedSummary(for: UUID()) == nil)
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        #expect(TransferSummaryPasteboard.copy(saved, to: board))
+        #expect(TransferSummaryPasteboard.copy(current, to: board))
+        #expect(board.string(forType: .string) == current)
     }
 
     private func metaRow(_ fixture: QueuePresentationFixture, state: LocalTransferState = .completed,
@@ -113,6 +139,7 @@ struct QueueSessionPresentationTests {
         defer { fixture.cleanup() }
         let row = try metaRow(fixture)
         #expect(row.metaLine(calendar: newYork) == "Verified 4:41 PM · Shuttle A, Shuttle B · 48.1 GB")
+        #expect(row.metaLine(calendar: newYork, destinationsShownBelow: true) == "4:41 PM · 48.1 GB")
     }
 
     @Test func metaLineWithoutEndDateOmitsTime() throws {

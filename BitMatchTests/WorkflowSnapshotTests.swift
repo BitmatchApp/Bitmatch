@@ -491,12 +491,16 @@ final class WorkflowSnapshotTests: XCTestCase {
         try fixture.journal.markRunning(id: id)
         try fixture.journal.recordPlan(id: id, fileCounts: [1, 1], selectedSourceBytes: 11)
         try fixture.journal.interrupt(id: id, summary: "Interrupted while verifying. Reconnect the original folders and retry.", results: [])
+        try capture(ScrollView {
+            TransferQueueSection(coordinator: coordinator, initiallyExpandedIDs: [id]).padding()
+        }, size: CGSize(width: 580, height: 800), name: "mac-unreviewed",
+           expectedText: ["Keep the card", "Mark reviewed", "Retry"], textOccurrences: ["Safe to erase": 0])
         coordinator.reviewQueuedTransfer(id)
         XCTAssertEqual(coordinator.queuePresentation.rows.first?.safetyState, .interrupted)
         try capture(ScrollView {
             TransferQueueSection(coordinator: coordinator, initiallyExpandedIDs: [id]).padding()
         }, size: CGSize(width: 760, height: 900), name: "mac-interrupted",
-           expectedText: ["Keep the card", "Retry"], textOccurrences: ["Safe to erase": 0])
+           expectedText: ["Keep the card", "Retry"], textOccurrences: ["Safe to erase": 0, "Mark reviewed": 0, "Review": 1])
         try capture(TransferLibraryView(coordinator: coordinator, journal: fixture.journal, initialRecordID: id),
                     size: CGSize(width: 760, height: 640), name: "mac-interrupted-history",
                     expectedText: ["Interrupted", "Do not erase", "Verification", "No results", "Reconnect"],
@@ -517,7 +521,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                 .padding()
         }
         try capture(content, size: CGSize(width: width, height: 850),
-            name: "receipt-\(Int(width))", expectedText: ["Safe to erase", "BackupDrive", "SecondBackup", "Copy Summary"])
+            name: "receipt-\(Int(width))", expectedText: ["Safe to erase", "BackupDrive", "SecondBackup", "Copy Summary", "Export Report", "Clear finished"])
         try capture(content.environment(\.dynamicTypeSize, .accessibility2),
             size: CGSize(width: width, height: 1450), name: "receipt-large-\(Int(width))")
     }

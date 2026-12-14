@@ -70,7 +70,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
 
     /// `<state word> <time> · <reason or backups> · <size>`; empty segments are dropped.
     /// Running states keep the one-line status until the running row is reworked.
-    func metaLine(now: Date = Date(), calendar: Calendar = .current) -> String {
+    func metaLine(now: Date = Date(), calendar: Calendar = .current, destinationsShownBelow: Bool = false) -> String {
         if isRunning { return oneLineStatus(timeRemaining: nil) }
         let word: String
         var needsReason = false
@@ -84,11 +84,12 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         }
         var lead = word
         if safetyState != .waiting, let endedAt {
-            lead += " " + Self.timeText(endedAt, calendar: calendar)
+            let time = Self.timeText(endedAt, calendar: calendar)
+            lead = destinationsShownBelow && showsSafeHero ? time : word + " " + time
         }
         let middle = needsReason
             ? cause.map(QueueSessionPresentation.plainCause) ?? ""
-            : destinationNames.joined(separator: ", ")
+            : (destinationsShownBelow ? "" : destinationNames.joined(separator: ", "))
         let size = evidence.flatMap { text -> String? in
             guard let range = text.range(of: " · ") else { return nil }
             return String(text[range.upperBound...])
@@ -353,6 +354,11 @@ struct QueueSessionPresentation: Equatable, Sendable {
     var showsQueueSummary: Bool { summaryTitle != nil }
     var showsEjectAllButton: Bool { ejectableCardIDs.count >= 2 }
     var showsClearFinished: Bool { rows.contains(where: \.isFinished) }
+
+    /// A menu may stay open while a live verdict changes or the row is cleared.
+    func finishedSummary(for id: UUID) -> String? {
+        rows.first { $0.id == id && $0.isFinished }?.copySummary
+    }
 
     static func make(
         records: [LocalTransferRecord],

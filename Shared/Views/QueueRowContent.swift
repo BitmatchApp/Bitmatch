@@ -7,6 +7,7 @@ import SwiftUI
 struct QueueRowContent<Headline: View, Controls: View>: View {
     let row: QueueSessionRow
     let metaLine: String
+    let showsReceipt: Bool
     let detail: RunningRowDetail?
     let headline: Headline
     let controls: Controls
@@ -25,12 +26,14 @@ struct QueueRowContent<Headline: View, Controls: View>: View {
     init(
         row: QueueSessionRow,
         metaLine: String,
+        showsReceipt: Bool,
         detail: RunningRowDetail?,
         headline: Headline,
         @ViewBuilder controls: () -> Controls
     ) {
         self.row = row
         self.metaLine = metaLine
+        self.showsReceipt = showsReceipt
         self.detail = detail
         self.headline = headline
         self.controls = controls()
@@ -42,28 +45,50 @@ struct QueueRowContent<Headline: View, Controls: View>: View {
                 textBlock
                 controls
             }
-            VStack(alignment: .leading, spacing: 6) {
-                textBlock
-                HStack { Spacer(minLength: 0); controls }
+            if showsReceipt && !textSize.isAccessibilitySize {
+                // On a phone the time and size can share a line with the
+                // controls. The individual drives are already in the receipt.
+                VStack(alignment: .leading, spacing: 3) {
+                    heading
+                    HStack {
+                        Text(metaLine).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        controls.fixedSize()
+                    }
+                }
+            } else {
+                stackedRow
             }
         }
         .onChange(of: detail, initial: true) { _, new in throttle(new) }
         .onDisappear { deferredUpdate?.cancel(); deferredUpdate = nil }
     }
 
+    private var stackedRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            textBlock
+            HStack { Spacer(minLength: 0); controls }
+        }
+    }
+
+    private var heading: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                headline
+                Spacer(minLength: 4)
+                QueueStateLabel(row: row, detail: detail)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                headline
+                QueueStateLabel(row: row, detail: detail)
+            }
+        }
+    }
+
     private var textBlock: some View {
         VStack(alignment: .leading, spacing: 3) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    headline
-                    Spacer(minLength: 4)
-                    QueueStateLabel(row: row, detail: detail)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    headline
-                    QueueStateLabel(row: row, detail: detail)
-                }
-            }
+            heading
             if !(detail?.metaLine ?? metaLine).isEmpty {
                 Text(detail?.metaLine ?? metaLine)
                     .font(.callout).monospacedDigit()

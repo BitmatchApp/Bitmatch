@@ -106,7 +106,6 @@ struct MacMainView: View {
     @State private var flightEndTask: Task<Void, Never>?
     @State private var composerFrame: CGRect?
     @State private var queueRowFrames: [UUID: CGRect] = [:]
-    @State private var knownQueueRowIDs: Set<UUID> = []
     @State private var clearedComposer: (text: String, at: Date)?
     @State private var pendingFlightRow: (id: UUID, at: Date)?
     @State private var transferOptionsExpanded = false
@@ -291,8 +290,16 @@ struct MacMainView: View {
                     }
                 }
             }
-            .onPreferenceChange(QueueRowFramesKey.self) { frames in
-                queueRowFramesChanged(frames)
+            .backgroundPreferenceValue(QueueRowFramesKey.self) { frames in
+                // A resize can lay out several candidate row positions in one
+                // pass. Follow only the surviving layout, after measurement.
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .task(id: frames) { @MainActor in
+                        guard !Task.isCancelled, queueRowFrames != frames else { return }
+                        queueRowFramesChanged(frames)
+                    }
             }
             .onChange(of: coordinator.sourceURL) { old, new in
                 composerSourceChanged(from: old, to: new)
@@ -405,6 +412,7 @@ struct MacMainView: View {
     }
 
     private func queueRowFramesChanged(_ frames: [UUID: CGRect]) {
+        let appeared = Set(frames.keys).subtracting(queueRowFrames.keys)
         queueRowFrames = frames
         // The new row is still sliding into place while the card flies; keep
         // aiming at where it actually is.
@@ -412,8 +420,6 @@ struct MacMainView: View {
             flightTarget = target
             withAnimation(Motion.settle) { queueFlight?.frame = target }
         }
-        let appeared = Set(frames.keys).subtracting(knownQueueRowIDs)
-        knownQueueRowIDs = Set(frames.keys)
         guard queueFlight == nil,
               let newest = appeared.max(by: { (frames[$0]?.minY ?? 0) < (frames[$1]?.minY ?? 0) })
         else { return }

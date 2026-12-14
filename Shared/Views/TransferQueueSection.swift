@@ -1,4 +1,5 @@
 import SwiftUI
+import Accessibility
 import UniformTypeIdentifiers
 import BitMatchEngine
 
@@ -23,6 +24,14 @@ struct TransferQueueSection: View {
     @State private var exportDocument: TransferHistoryDocument?
     @State private var exportType = UTType.json
     @State private var showingExporter = false
+    @State private var copiedSummary: CopiedSummary?
+
+    private struct CopiedSummary {
+        let token = UUID()
+        let rowID: UUID
+        let text: String
+    }
+
     @State private var choosingSource = false
     @FocusState private var focusedWaitingID: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -117,7 +126,14 @@ struct TransferQueueSection: View {
         .onChange(of: reduceMotion) { _, reduced in
             if reduced { cancelCommitEffects() }
         }
+        .task(id: copiedSummary?.token) {
+            guard let token = copiedSummary?.token else { return }
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, copiedSummary?.token == token else { return }
+            copiedSummary = nil
+        }
         .onDisappear {
+            copiedSummary = nil
             addCardTask?.cancel()
             retryTask?.cancel()
             cancelCommitEffects()
@@ -216,17 +232,21 @@ struct TransferQueueSection: View {
     @ViewBuilder
     private func headerActions(_ presentation: QueueSessionPresentation) -> some View {
         if presentation.showsClearFinished {
-            #if os(macOS)
-            Button("Clear finished") { coordinator.clearFinishedQueueRows() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Remove finished rows from this list. They remain in History.")
-            #else
-            Button("Clear finished") { coordinator.clearFinishedQueueRows() }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .help("Remove finished rows from this list. They remain in History.")
-            #endif
+            Button { coordinator.clearFinishedQueueRows() } label: {
+                #if os(macOS)
+                Label("Clear finished", systemImage: "xmark.circle")
+                    .labelStyle(.titleAndIcon)
+                    .font(.callout)
+                #else
+                Text("Clear finished")
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                #endif
+            }
+            .buttonStyle(.borderless)
+            .help("Remove finished rows from this list. They remain in History.")
+            .accessibilityHint("Removes finished transfers from this list and keeps them in History.")
         }
         if !coordinator.queueIsRunning,
            QueueCommandPolicy.showsResume(
@@ -384,13 +404,16 @@ struct TransferQueueSection: View {
         let detail = row.isRunning
             ? row.runningDetail(progress: progress.progress, live: liveProgressPresentation)
             : nil
-        let meta = detail?.metaLine ?? row.metaLine()
+        let showsReceipt = expandedIDs.contains(row.id) && row.showsSafeHero
+            && row.outcome?.destinations.count == row.destinationNames.count
+        let meta = detail?.metaLine ?? row.metaLine(destinationsShownBelow: showsReceipt)
         let showMeta = !row.isFinished || !expandedIDs.contains(row.id) || row.cause == nil
         return VStack(alignment: .leading, spacing: 5) {
             if coordinator.editingSetupTransferID == row.id {
                 Spacer(minLength: 0).frame(maxWidth: .infinity, minHeight: 30)
             } else {
-                QueueRowContent(row: row, metaLine: showMeta ? meta : "", detail: detail, headline: headline(row)) {
+                QueueRowContent(row: row, metaLine: showMeta ? meta : "", showsReceipt: showsReceipt,
+                                detail: detail, headline: headline(row)) {
                     rowControls(row)
                 }
             }
@@ -446,7 +469,7 @@ struct TransferQueueSection: View {
         #endif
     }
 
-    private enum RowPrimary { case pause, resume, eject, review }
+    private enum RowPrimary { case pause, resume, eject, review, markReviewed }
 
     /// A paused card is settled for the user even while its journal record is
     /// still `.running`: it can be reviewed, skipped or removed.
@@ -479,7 +502,11 @@ struct TransferQueueSection: View {
             guard QueueEjectPolicy.canOfferEject(row: row, platformSupportsEject: ejectSource != nil),
                   !expandedIDs.contains(row.id) else { return nil }
             return .eject
-        case .some(.review): return .review
+        case .some(.review):
+            guard expandedIDs.contains(row.id) else { return .review }
+            // Disclosure alone never acknowledges an issue. After an explicit
+            // review, leave the warning visible and give Retry the emphasis.
+            return coordinator.reviewedQueueAttentionIDs.contains(row.id) ? nil : .markReviewed
         default: return nil
         }
     }
@@ -489,6 +516,7 @@ struct TransferQueueSection: View {
         case .pause: Task { await coordinator.pauseOperation() }
         case .resume: Task { await coordinator.resumeOperation() }
         case .eject: eject(row.id)
+        case .markReviewed: coordinator.markQueueTransferReviewed(row.id)
         case .review:
             coordinator.markQueueTransferReviewed(row.id)
             expand(row.id)
@@ -501,6 +529,7 @@ struct TransferQueueSection: View {
         case .resume: "Resume"
         case .eject: "Eject"
         case .review: "Review"
+        case .markReviewed: "Mark reviewed"
         }
     }
 
@@ -516,7 +545,7 @@ struct TransferQueueSection: View {
                     Button(primaryName(kind)) { runPrimary(kind, for: row) }
                         .buttonStyle(.bordered)
                         .accessibilityLabel("Eject \(row.cardName)")
-                case .pause, .resume:
+                case .markReviewed, .pause, .resume:
                     Button(primaryName(kind)) { runPrimary(kind, for: row) }
                         .buttonStyle(.bordered)
                 }
@@ -527,10 +556,16 @@ struct TransferQueueSection: View {
                 Menu {
                     rowMenuItems(row)
                 } label: {
-                    Text("\u{22EF}").font(.title3.weight(.semibold))
-                        .frame(minWidth: menuHitSize, minHeight: menuHitSize)
-                        .contentShape(Rectangle())
-                        .accessibilityLabel("More actions for \(row.cardName)")
+                    Group {
+                        if justCopied(row) && !expandedIDs.contains(row.id) {
+                            Image(systemName: "doc.on.clipboard")
+                        } else {
+                            Text("\u{22EF}").font(.title3.weight(.semibold))
+                        }
+                    }
+                    .frame(minWidth: menuHitSize, minHeight: menuHitSize)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("More actions for \(row.cardName)")
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -553,14 +588,15 @@ struct TransferQueueSection: View {
                 .disabled(editTask != nil)
             Button("Move to top") { moveToTop(row.id) }
         }
+        if row.isFinished {
+            Button("Copy Summary", systemImage: "doc.on.doc") { copySummary(row.id) }
+            if row.outcome?.canExport == true {
+                Menu("Export Report", systemImage: "square.and.arrow.up") { reportFormats(row.id) }
+            }
+            Divider()
+        }
         if !isLive(row) {
             Button("Remove from queue", role: .destructive) { requestRemove(row) }
-        }
-        if row.isFinished, let outcome = row.outcome, outcome.canExport {
-            Menu("Export") {
-                Button("JSON report") { export(row.id, asCSV: false) }
-                Button("CSV results") { export(row.id, asCSV: true) }
-            }
         }
     }
 
@@ -573,6 +609,9 @@ struct TransferQueueSection: View {
         }
         if isPaused(row) {
             Button("Skip and continue") { coordinator.skipPausedCardAndContinue(row.id) }
+        }
+        if row.isFinished {
+            Button("Copy Summary") { copySummary(row.id) }
         }
         if !isLive(row) && !row.isEditable {
             Button("Remove from queue") { requestRemove(row) }
@@ -769,18 +808,30 @@ struct TransferQueueSection: View {
 
     @ViewBuilder
     private func finishedActions(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Spacing.small) { finishedActionButtons(row, outcome: outcome) }
-                .fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading, spacing: Spacing.small) { finishedActionButtons(row, outcome: outcome) }
-        }
         #if os(iOS)
-        .controlSize(.large)
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            finishedPrimaryAction(row, outcome: outcome)
+            reportActions(row, outcome: outcome)
+        }
+        .frame(maxWidth: 360, alignment: .leading)
+        #else
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.small) {
+                finishedPrimaryAction(row, outcome: outcome)
+                reportButtons(row, outcome: outcome)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                finishedPrimaryAction(row, outcome: outcome)
+                reportActions(row, outcome: outcome)
+            }
+        }
         #endif
     }
 
     @ViewBuilder
-    private func finishedActionButtons(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
+    private func finishedPrimaryAction(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
+        #if os(macOS)
         if QueueEjectPolicy.canOfferEject(
             row: row,
             platformSupportsEject: ejectSource != nil
@@ -791,36 +842,60 @@ struct TransferQueueSection: View {
         } else if ejectSource != nil {
             EjectProgressLabel(action: row.action)
         }
-        // On a safe card Retry is a rare repair, so it lives in the overflow
-        // menu rather than competing with Eject.
+        #endif
         if outcome.canRetry, outcome.safetyState != .safeToErase {
-            Button("Retry") { retry(row.id) }
-                .buttonStyle(.borderedProminent)
-                .disabled(retryTask != nil)
+            Button { retry(row.id) } label: {
+                Text("Retry")
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity)
+                    #endif
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(retryTask != nil)
+            #if os(iOS)
+            .controlSize(.large)
+            #endif
         }
+    }
+
+    private func reportActions(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.small) { reportButtons(row, outcome: outcome) }
+            VStack(alignment: .leading, spacing: Spacing.small) { reportButtons(row, outcome: outcome) }
+        }
+    }
+
+    @ViewBuilder
+    private func reportButtons(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
         if outcome.canExport {
-            Menu("Export Report") {
-                Button("JSON report") { export(row.id, asCSV: false) }
-                Button("CSV results") { export(row.id, asCSV: true) }
+            Menu {
+                reportFormats(row.id)
+            } label: {
+                receiptLabel("Export Report", symbol: "square.and.arrow.up")
             }
             #if os(macOS)
             .menuStyle(.button)
             #else
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderless)
             #endif
+            .accessibilityHint("Choose JSON or CSV")
         }
-        Button("Copy Summary") { TransferSummaryPasteboard.copy(row.copySummary) }
-        if outcome.canRetry, outcome.safetyState == .safeToErase {
-            Menu("More") {
-                Button("Retry") { retry(row.id) }
-                    .disabled(retryTask != nil)
+        Button { copySummary(row.id) } label: {
+            ZStack {
+                // Keep the control and its neighbours still during confirmation.
+                receiptLabel("Copy Summary", symbol: "doc.on.doc").opacity(justCopied(row) ? 0 : 1)
+                if justCopied(row) {
+                    receiptLabel("Copied", symbol: "checkmark")
+                }
             }
-            #if os(macOS)
-            .menuStyle(.button)
-            #else
-            .buttonStyle(.bordered)
-            #endif
         }
+        .accessibilityLabel("Copy Summary")
+        .help("Copy the transfer summary to the clipboard")
+        #if os(macOS)
+        .buttonStyle(.bordered)
+        #else
+        .buttonStyle(.borderless)
+        #endif
     }
 
     @ViewBuilder
@@ -1094,6 +1169,49 @@ struct TransferQueueSection: View {
               QueueEjectPolicy.canOfferEject(row: row, platformSupportsEject: true)
         else { return }
         Task { if let error = await ejectSource(id) { errorMessage = error } }
+    }
+
+    @ViewBuilder
+    private func receiptLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+        #if os(macOS)
+        Label(title, systemImage: symbol).labelStyle(.titleAndIcon)
+        #else
+        HStack(spacing: 4) {
+            Image(systemName: symbol).imageScale(.small).accessibilityHidden(true)
+            Text(title).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(WorkflowColor.accent(scheme))
+        .padding(.horizontal, 4)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: Radius.container))
+        .contentShape(Rectangle())
+        #endif
+    }
+
+    @ViewBuilder
+    private func reportFormats(_ id: UUID) -> some View {
+        Button("JSON report") { export(id, asCSV: false) }
+        Button("CSV results") { export(id, asCSV: true) }
+    }
+
+    private func justCopied(_ row: QueueSessionRow) -> Bool {
+        copiedSummary?.rowID == row.id && copiedSummary?.text == row.copySummary
+    }
+
+    private func copySummary(_ id: UUID) {
+        guard let text = coordinator.queuePresentation.finishedSummary(for: id) else {
+            alertError = "This transfer is no longer in the finished list."
+            return
+        }
+        guard TransferSummaryPasteboard.copy(text) else {
+            copiedSummary = nil
+            alertError = "Couldn’t copy the summary. Try again."
+            return
+        }
+        copiedSummary = CopiedSummary(rowID: id, text: text)
+        AccessibilityNotification.Announcement("Summary copied").post()
     }
 
     private func export(_ id: UUID, asCSV: Bool) {

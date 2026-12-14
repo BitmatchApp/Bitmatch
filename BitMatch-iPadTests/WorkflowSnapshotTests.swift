@@ -335,6 +335,25 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
+    func testCaptureInterruptedReceipt() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        fixture.seedSetup()
+        let coordinator = fixture.coordinator
+        let id = try coordinator.enqueue(source: fixture.source,
+            destinations: [fixture.backup, fixture.secondBackup], verificationMode: .standard)
+        try fixture.journal.markRunning(id: id)
+        try fixture.journal.recordPlan(id: id, fileCounts: [1, 1], selectedSourceBytes: 11)
+        try fixture.journal.interrupt(id: id, summary: "Interrupted while verifying. Reconnect and retry.", results: [])
+        coordinator.reviewQueuedTransfer(id)
+        let width = UIDevice.current.userInterfaceIdiom == .phone ? 375.0 : 820.0
+        try await capture(ScrollView {
+            TransferQueueSection(coordinator: coordinator, initiallyExpandedIDs: [id]).padding()
+        }, size: CGSize(width: width, height: 1150), name: "interrupted-\(Int(width))",
+           expectedText: ["Keep the card", "Retry", "Copy Summary"], textOccurrences: ["Safe to erase": 0, "Mark reviewed": 0])
+    }
+
     func testCaptureExpandedReceipt() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()
@@ -349,7 +368,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                 .padding()
         }
         try await capture(content, size: CGSize(width: width, height: 850),
-            name: "receipt-\(Int(width))", expectedText: ["Safe to erase", "BackupDrive", "SecondBackup", "Copy Summary"])
+            name: "receipt-\(Int(width))", expectedText: ["Safe to erase", "BackupDrive", "SecondBackup", "Copy Summary", "Export Report", "Clear finished"])
         try await capture(content.environment(\.dynamicTypeSize, .accessibility2),
             size: CGSize(width: width, height: 1450), name: "receipt-large-\(Int(width))", appearance: .light)
     }
