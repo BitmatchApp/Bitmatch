@@ -145,6 +145,7 @@ APP_VIEW_TESTS = (
     "WorkflowSnapshotTests/testCaptureVerifiedSelectedFilesWithoutMetadataWarnings",
     "WorkflowSnapshotTests/testForegroundWithdrawsTheVerdictWhenOneBackupChanges",
     "WorkflowSnapshotTests/testCaptureReconnectRetry",
+    "WorkflowSnapshotTests/testCaptureMobileNavigation",
     "WorkflowSnapshotTests/testCaptureViewportTransferActions",
     "WorkflowSnapshotTests/testCaptureAccessibleSourceNames",
     "WorkflowSnapshotTests/testCaptureLargeTextAndKeyboardSafeArea",

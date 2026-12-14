@@ -841,6 +841,69 @@ final class WorkflowSnapshotTests: XCTestCase {
         }
     }
 
+    func testCaptureMobileNavigation() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        fixture.seedSetup()
+        let app = fixture.coordinator
+        // Vision reads a small "fy" as "ty" on some displays.
+        // Check the actual title verbatim, then locate its unique prefix in pixels.
+        XCTAssertEqual(AppMode.copyAndVerify.shortTitle, "Copy & Verify")
+        let copyTitle = "Copy & Veri"
+        let tasks = [copyTitle, "Check", "Master Report", "Remote"]
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            for width: CGFloat in [600, 760, 1_180] {
+                try await capture(ContentView(coordinator: app).environment(\.horizontalSizeClass, .regular),
+                    size: CGSize(width: width, height: width > 1_000 ? 820 : 1_000),
+                    name: "mobile-navigation-\(Int(width))", expectedText: tasks,
+                    textOccurrences: ["Remote": 1, "Master Report": 1],
+                    appearance: width == 760 ? .light : .dark)
+            }
+            try await capture(ContentView(coordinator: app).environment(\.horizontalSizeClass, .regular)
+                .dynamicTypeSize(.accessibility2), size: CGSize(width: 760, height: 1_000),
+                name: "mobile-navigation-type", expectedText: [copyTitle], textOccurrences: ["Remote": 0])
+            try await capture(ContentView(coordinator: app).environment(\.horizontalSizeClass, .compact),
+                size: CGSize(width: 390, height: 844), name: "mobile-navigation-split",
+                expectedText: [copyTitle], textOccurrences: ["Remote": 0])
+        } else {
+            try await capture(ContentView(coordinator: app), size: CGSize(width: 375, height: 852),
+                name: "mobile-navigation-phone", expectedText: [copyTitle, "CameraCard"],
+                textOccurrences: [copyTitle: 1, "Remote": 0], appearance: .light)
+            for large in [false, true] {
+                try await capture(ContentView(coordinator: app, initiallyShowingTasks: true)
+                    .dynamicTypeSize(large ? .accessibility2 : .large),
+                    size: CGSize(width: 375, height: 852),
+                    name: large ? "mobile-navigation-drawer-type" : "mobile-navigation-drawer",
+                    expectedText: large ? ["Copy", "Verify", "Check", "Master Report", "Remote"] : tasks,
+                    textOccurrences: ["Remote": 1], appearance: large ? .dark : .light)
+            }
+        }
+
+        // Exercise the real coordinator and views even when the physical
+        // UI runner is unavailable. The XCUITest separately verifies taps.
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let size = isPad ? CGSize(width: 760, height: 1_000) : CGSize(width: 375, height: 852)
+        app.switchMode(to: .compareFolders)
+        try await capture(ContentView(coordinator: app), size: size,
+            name: "mobile-navigation-check", expectedText: ["Check does not change your files"])
+        app.switchMode(to: .masterReport)
+        try await capture(ContentView(coordinator: app), size: size,
+            name: "mobile-navigation-report", expectedText: ["Daily transfer report"])
+        app.switchMode(to: .copyAndVerify)
+        XCTAssertEqual(app.sourceURL, fixture.source)
+        XCTAssertEqual(app.destinationURLs, [fixture.backup, fixture.secondBackup])
+
+        try fixture.seedRunning()
+        defer { fixture.endRunning() }
+        XCTAssertTrue(app.isModeSwitchLocked)
+        app.switchMode(to: .masterReport)
+        XCTAssertEqual(app.currentMode, .copyAndVerify)
+        try await capture(ContentView(coordinator: app, initiallyShowingTasks: true), size: size,
+            name: "mobile-navigation-locked", expectedText: ["Pause", "Cancel"],
+            textOccurrences: ["Remote": isPad ? 1 : 0, "Cancel": 1])
+    }
+
     /// Whole production shell, including navigation, scrolling, queue chrome,
     /// safe-area inset and actual button geometry. No transfer engine runs.
     /// Plant: move mobile controls back into the scrolling setup/progress view;
@@ -906,11 +969,6 @@ final class WorkflowSnapshotTests: XCTestCase {
                     actionsInSheet: true, sheetTitle: "Transfers")
             }
             if size.width > 1_000 {
-                let hidden = WorkflowActionCaptureBounds()
-                try await capture(ContentView(coordinator: fixture.coordinator, sidebarHidden: .constant(true)),
-                    size: size, name: "mobile-wide-hidden-sidebar",
-                    expectedText: ["History", "Copy & Verify", "Remote", "CameraCard", "Pause", "Cancel"],
-                    textOccurrences: ["Cancel": 1, "Remote": 1], actionBounds: hidden, expectedActions: [.primary, .cancel])
                 let modal = WorkflowActionCaptureBounds()
                 try await capture(ContentView(coordinator: fixture.coordinator, initiallyShowingQueue: true), size: size,
                     name: "mobile-whole-regular-with-queue-sheet", expectedText: ["Pause", "Cancel"],

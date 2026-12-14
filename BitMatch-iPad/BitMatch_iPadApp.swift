@@ -16,17 +16,7 @@ struct BitMatch_iPadApp: App {
     
     var body: some Scene {
         WindowGroup {
-            BitMatchWindow()
+            ContentView()
         }
-    }
-}
-
-/// Keep this preference with its SwiftUI window. A narrow window can
-/// temporarily lose its sidebar without changing the user's choice.
-private struct BitMatchWindow: View {
-    @SceneStorage("BitMatch.sidebarHidden") private var sidebarHidden = false
-
-    var body: some View {
-        ContentView(sidebarHidden: $sidebarHidden)
     }
 }

@@ -38,6 +38,46 @@ final class BitMatch_iPadUITests: XCTestCase {
     }
 
     @MainActor
+    func testTaskNavigationReturnsToCopyWithoutDuplicateControls() {
+        let app = XCUIApplication()
+        app.launch()
+        let menu = app.buttons["taskMenu"]
+        let remote = app.buttons["Remote"]
+        let entry = app.buttons.matching(NSPredicate(format: "identifier == 'taskMenu' OR label == 'Remote'"))
+        XCTAssertTrue(entry.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(entry.count, 1)
+
+        for (task, marker) in [("Check", "Check does not change your files."),
+                               ("Master Report", "Daily transfer report"),
+                               ("Copy & Verify", "One-time")] {
+            let compact = menu.exists
+            if compact {
+                XCTAssertFalse(remote.exists)
+                menu.tap()
+                XCTAssertTrue(remote.waitForExistence(timeout: 5))
+                let close = app.buttons["Close tasks"]
+                if task == "Check" && close.exists {
+                    // The drawer leaves a usable strip of the page on the trailing edge.
+                    XCTAssertGreaterThanOrEqual(app.frame.maxX - remote.frame.maxX, 44)
+                    close.tap()
+                    XCTAssertTrue(remote.waitForNonExistence(timeout: 5))
+                    menu.tap()
+                    XCTAssertTrue(remote.waitForExistence(timeout: 5))
+                }
+            }
+            let destination = app.buttons[task]
+            XCTAssertTrue(destination.isHittable)
+            destination.tap()
+            if compact {
+                XCTAssertTrue(remote.waitForNonExistence(timeout: 5))
+            }
+            let content = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", marker))
+            XCTAssertTrue(content.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(entry.count, 1)
+        }
+    }
+
+    @MainActor
     func testRemoteOpensAndReturnsToLocalSetup() throws {
         let app = XCUIApplication()
         app.launch()

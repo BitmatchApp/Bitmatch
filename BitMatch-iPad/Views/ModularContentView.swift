@@ -4,15 +4,13 @@ import UIKit
 import BitMatchEngine
 
 enum MobileNavigationLayout {
-    static func usesSidebar(width: CGFloat, isPad: Bool, regularWidth: Bool) -> Bool {
-        isPad && regularWidth && AdaptiveNavigationPolicy.presentation(for: width) == .sidebar
+    static func usesTabletHeader(width: CGFloat, isPad: Bool, regularWidth: Bool) -> Bool {
+        isPad && regularWidth && width >= AdaptiveNavigationPolicy.toolbarThreshold
     }
 }
 
 struct ModularContentView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
-    @Binding var sidebarHidden: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingSettings = false
     @Binding var showingTransfers: Bool
     let openRemote: () -> Void
@@ -107,7 +105,6 @@ extension ModularContentView {
                 coordinator: coordinator,
                 showingSettings: $showingSettings,
                 showingTransfers: $showingTransfers,
-                sidebarHidden: $sidebarHidden,
                 openRemote: openRemote
             )
             let attentionCount = TransferLibraryPresentation.needsAttentionCount(
@@ -124,14 +121,7 @@ extension ModularContentView {
                     .padding(.top, 8)
             }
             
-            // Keep the scroll view at the same structural position when
-            // the sidebar closes, even with a setup picker or edit in flight.
-            IdleStateView(
-                coordinator: coordinator,
-                showsSidebar: !sidebarHidden && !typeSize.isAccessibilitySize,
-                showingTransfers: $showingTransfers,
-                openRemote: openRemote
-            )
+            IdleStateView(coordinator: coordinator, showingTransfers: $showingTransfers)
         }
         .frame(maxWidth: .infinity)
     }
@@ -143,40 +133,28 @@ struct HeaderSectionView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @Binding var showingSettings: Bool
     @Binding var showingTransfers: Bool
-    @Binding var sidebarHidden: Bool
     let openRemote: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack {
-            if !typeSize.isAccessibilitySize {
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
-                        sidebarHidden.toggle()
+        HStack(spacing: 8) {
+            Button { showingTransfers = true } label: {
+                ViewThatFits(in: .horizontal) {
+                    if !typeSize.isAccessibilitySize {
+                        Label("History", systemImage: "clock.arrow.circlepath")
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    Image(systemName: "clock.arrow.circlepath")
                 }
-                .keyboardShortcut("s", modifiers: [.command, .control])
-                .accessibilityIdentifier("navigation.toggleSidebar")
-                .accessibilityLabel(sidebarHidden ? "Show sidebar" : "Hide sidebar")
-                .help(sidebarHidden ? "Show sidebar" : "Hide sidebar")
-            }
-
-            Button("History", systemImage: "clock.arrow.circlepath") {
-                showingTransfers = true
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .keyboardShortcut("y", modifiers: .command)
-            .frame(minHeight: 44)
-            Spacer()
+            .accessibilityLabel("History")
+            .frame(minWidth: 44, maxWidth: .infinity, alignment: .leading)
 
-            if sidebarHidden && !typeSize.isAccessibilitySize {
-                AdaptiveModeNavigation(coordinator: coordinator, presentation: .toolbar, openRemote: openRemote)
-                Spacer()
-            }
+            TabletTaskStrip(coordinator: coordinator, openRemote: openRemote)
+                .layoutPriority(1)
 
             Button {
                 showingSettings = true
@@ -190,9 +168,10 @@ struct HeaderSectionView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Settings")
+            .frame(minWidth: 44, maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 16)
+        .padding(.vertical, 12)
     }
 }
 
@@ -200,32 +179,10 @@ struct HeaderSectionView: View {
 
 struct IdleStateView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
-    let showsSidebar: Bool
     @Binding var showingTransfers: Bool
-    let openRemote: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    
-    var body: some View {
-        VStack(spacing: 0) {
-            if typeSize.isAccessibilitySize {
-                AdaptiveModeNavigation(coordinator: coordinator, presentation: .compact, openRemote: openRemote)
-            }
-            HStack(alignment: .top, spacing: 0) {
-                if showsSidebar {
-                    ScrollView {
-                        AdaptiveModeNavigation(coordinator: coordinator, presentation: .sidebar, openRemote: openRemote)
-                    }
-                    .frame(width: 240)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-                    Divider().overlay(Color.primary.opacity(0.09))
-                }
-                modeContent
-            }
-        }
-    }
 
-    private var modeContent: some View {
+    var body: some View {
         ScrollView {
             VStack(spacing: 24) {
                 switch coordinator.currentMode {

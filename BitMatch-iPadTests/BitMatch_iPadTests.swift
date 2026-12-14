@@ -68,12 +68,13 @@ struct BitMatch_iPadTests {
         #expect(AdaptiveNavigationPolicy.presentation(for: 1_024) == .sidebar)
     }
 
-    @Test func sidebarRequiresARegularWideIPadWindow() {
-        #expect(!MobileNavigationLayout.usesSidebar(width: 834, isPad: true, regularWidth: true))
-        #expect(!MobileNavigationLayout.usesSidebar(width: 1_180, isPad: true, regularWidth: false))
-        #expect(!MobileNavigationLayout.usesSidebar(width: 1_180, isPad: false, regularWidth: true))
-        #expect(MobileNavigationLayout.usesSidebar(width: 960, isPad: true, regularWidth: true))
-        #expect(MobileNavigationLayout.usesSidebar(width: 1_180, isPad: true, regularWidth: true))
+    @Test func iPadKeepsItsTaskStripAcrossPortraitAndLandscapeWidths() {
+        for width: CGFloat in [600, 744, 834, 960, 1_180, 1_366] {
+            #expect(MobileNavigationLayout.usesTabletHeader(width: width, isPad: true, regularWidth: true))
+            #expect(!MobileNavigationLayout.usesTabletHeader(width: width, isPad: false, regularWidth: true))
+            #expect(!MobileNavigationLayout.usesTabletHeader(width: width, isPad: true, regularWidth: false))
+        }
+        #expect(!MobileNavigationLayout.usesTabletHeader(width: 599, isPad: true, regularWidth: true))
     }
 
     @Test func iOSKeepsWaitingCardsOutOfTheSetupComposer() {

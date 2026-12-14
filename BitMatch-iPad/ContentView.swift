@@ -54,13 +54,14 @@ struct ContentView: View {
     @AppStorage("BitMatch.lastUsedRemote") private var lastUsedRemote = false
     @State private var checkedLaunch = false
     private let restoresRemote: Bool
-    @Binding private var sidebarHidden: Bool
+    @State private var showingTasks = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingTransfers = false
     private let initiallyExpandedQueueRows: Set<UUID>
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     init(coordinator: SharedAppCoordinator? = nil,
-         sidebarHidden: Binding<Bool> = .constant(false),
+         initiallyShowingTasks: Bool = false,
          initiallyShowingTransfers: Bool = false,
          initiallyShowingQueue: Bool = false,
          initiallyExpandedQueueRows: Set<UUID> = []) {
@@ -71,7 +72,7 @@ struct ContentView: View {
         if initiallyShowingQueue, let coordinator {
             queue.openQueue(rows: coordinator.queuePresentation.rows, expanded: !initiallyExpandedQueueRows.isEmpty)
         }
-        _sidebarHidden = sidebarHidden
+        _showingTasks = State(initialValue: initiallyShowingTasks && coordinator != nil)
         _queueState = StateObject(wrappedValue: queue)
         _showingTransfers = State(initialValue: initiallyShowingTransfers)
         self.initiallyExpandedQueueRows = initiallyExpandedQueueRows
@@ -87,17 +88,39 @@ struct ContentView: View {
                                         onBack: { showingTransfers = false })
                 }
             } else {
+                let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+                let drawerVisible = isPhone && showingTasks && !coordinator.isModeSwitchLocked
                 MobileQueuePresentation(coordinator: coordinator, state: queueState,
                     showsTransferActions: coordinator.currentMode == .copyAndVerify) {
-                    if MobileNavigationLayout.usesSidebar(width: proxy.size.width,
+                    if MobileNavigationLayout.usesTabletHeader(width: proxy.size.width,
                         isPad: UIDevice.current.userInterfaceIdiom == .pad,
                         regularWidth: horizontalSizeClass == .regular) {
-                        ModularContentView(coordinator: coordinator, sidebarHidden: $sidebarHidden,
+                        ModularContentView(coordinator: coordinator,
                             showingTransfers: $showingTransfers, openRemote: openRemote)
                     } else {
                         PhoneContentView(coordinator: coordinator, showingTransfers: $showingTransfers,
-                            openRemote: openRemote)
+                            openRemote: openRemote, openTasks: isPhone ? { showingTasks = true } : nil)
                     }
+                }
+                // Keep shortcuts such as Command-Y from opening History behind the drawer.
+                .disabled(drawerVisible)
+                .allowsHitTesting(!drawerVisible)
+                .accessibilityHidden(drawerVisible)
+                .overlay {
+                    ZStack(alignment: .leading) {
+                        if drawerVisible {
+                            Color.black.opacity(0.35)
+                                .ignoresSafeArea()
+                                .onTapGesture { showingTasks = false }
+                                .accessibilityHidden(true)
+                                .transition(.opacity)
+                            PhoneTaskDrawer(coordinator: coordinator, openRemote: openRemote,
+                                            close: { showingTasks = false })
+                                .frame(width: max(0, min(340, proxy.size.width - 64)))
+                                .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: drawerVisible)
                 }
                 .onChange(of: coordinator.demoQueueAutoOpen) { _, autoOpen in
                     if autoOpen { queueState.openQueue(rows: coordinator.queuePresentation.rows) }
@@ -114,7 +137,10 @@ struct ContentView: View {
             lastUsedRemote = visible && remoteSession.saved != nil
         }
         .onChange(of: coordinator.isModeSwitchLocked) { _, locked in
-            if locked { showingRemote = false }
+            if locked {
+                showingTasks = false
+                showingRemote = false
+            }
         }
         .sheet(isPresented: $queueState.showingQueue) {
             NavigationStack {
