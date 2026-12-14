@@ -322,15 +322,6 @@ struct SettingsSheetView: View {
 
                 TransferSettingsSection(coordinator: coordinator)
 
-                Section("Diagnostics") {
-                    LocalCrashEvidenceSettingView(settings: generalSettings)
-                }
-
-                Section("Privacy and support") {
-                    Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/PRIVACY.md")!) { Label("Privacy policy", systemImage: "hand.raised") }
-                    Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!) { Label("BitMatch guide", systemImage: "book") }
-                }
-
                 Section(GeneralSettingsPresentation.notificationsSection) {
                     Toggle(GeneralSettingsPresentation.notifyAttention, isOn: $generalSettings.notifyWhenCardNeedsAttention)
                     Toggle(GeneralSettingsPresentation.notifyFinish, isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
@@ -360,6 +351,17 @@ struct SettingsSheetView: View {
                     }
                 }
 
+                Section("Display during transfers") {
+                    Toggle("Keep screen awake", isOn: Binding(
+                        get: { (UserDefaults.standard.object(forKey: "PreventAutoLockDuringTransfer") as? Bool) ?? true },
+                        set: { UserDefaults.standard.set($0, forKey: "PreventAutoLockDuringTransfer") }
+                    ))
+                    Toggle("Dim screen while awake", isOn: Binding(
+                        get: { (UserDefaults.standard.object(forKey: "DimScreenWhileAwake") as? Bool) ?? false },
+                        set: { UserDefaults.standard.set($0, forKey: "DimScreenWhileAwake") }
+                    ))
+                }
+
                 Section("Verification") {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(coordinator.verificationMode == .standard ? "Verified copy · SHA-256" : coordinator.verificationMode.rawValue)
@@ -386,19 +388,14 @@ struct SettingsSheetView: View {
                     Text(TransferOptionsPresentation.ascMHLFootnote(for: coordinator.verificationMode)).font(.footnote)
                 }
 
-                Section {
-                    Text("Transfer reports are saved in Reports on your first destination.")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                } header: {
-                    Text("Reports")
-                }
-
-                Section {
+                Section("Reports") {
                     Toggle(TransferOptionsPresentation.reportToggleTitle(), isOn: $coordinator.reportSettings.makeReport)
                     Toggle("Include clip thumbnails in PDFs", isOn: $coordinator.reportSettings.includeThumbnails)
                         .disabled(!coordinator.reportSettings.makeReport)
                     Text("Small frames from supported verified backup clips. Previews are private report content, not verification evidence.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Transfer reports are saved in Reports on your first destination.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Button(role: .destructive) {
                         clearReportInfo()
                     } label: {
@@ -428,18 +425,14 @@ struct SettingsSheetView: View {
                     Toggle("Group files by camera type in subfolders", isOn: $coordinator.cameraLabelSettings.groupByCamera)
                 }
 
-                #if os(iOS)
-                Section("Background Behavior") {
-                    Toggle("Prevent Auto-Lock During Transfer", isOn: Binding(
-                        get: { (UserDefaults.standard.object(forKey: "PreventAutoLockDuringTransfer") as? Bool) ?? true },
-                        set: { UserDefaults.standard.set($0, forKey: "PreventAutoLockDuringTransfer") }
-                    ))
-                    Toggle("Dim Screen While Awake", isOn: Binding(
-                        get: { (UserDefaults.standard.object(forKey: "DimScreenWhileAwake") as? Bool) ?? false },
-                        set: { UserDefaults.standard.set($0, forKey: "DimScreenWhileAwake") }
-                    ))
+                Section("Diagnostics") {
+                    LocalCrashEvidenceSettingView(settings: generalSettings)
                 }
-                #endif
+
+                Section("Privacy and support") {
+                    Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/PRIVACY.md")!) { Label("Privacy policy", systemImage: "hand.raised") }
+                    Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!) { Label("BitMatch guide", systemImage: "book") }
+                }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)

@@ -28,14 +28,15 @@ struct MobileRemoteView: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("On the Mac, open BitMatch Settings → Remote.")
                                         .font(.headline)
-                                    Text(DataScannerViewController.isSupported
-                                        ? "Choose Pair a device, then scan or enter the invitation here."
-                                        : "Choose Pair a device, then enter the invitation here.")
+                                    Text("Turn on “Allow paired devices to control this Mac” and choose “Pair a device”.")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .padding(.vertical, Spacing.xs)
+                        }
+                        Section {
                             LabeledContent("Device name") {
                                 TextField("Device name", text: $name).multilineTextAlignment(.trailing)
                             }
@@ -59,6 +60,10 @@ struct MobileRemoteView: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
                             .disabled(code.isEmpty)
+                        } header: {
+                            Text(DataScannerViewController.isSupported ? "Scan or enter the invitation" : "Enter the invitation")
+                        } footer: {
+                            Text("Approve this device on the Mac to finish pairing.")
                         }
                         .disabled(session.pairing)
                         if !session.message.isEmpty { Text(session.message) }
@@ -106,7 +111,7 @@ struct MobileRemoteView: View {
     }
 }
 
-private struct RemoteTransferControls: View {
+struct RemoteTransferControls: View {
     @ObservedObject var remote: RemoteCoordinatorView
     let networkPath: MobileRemotePath
     let message: String
@@ -145,21 +150,23 @@ private struct RemoteTransferControls: View {
                         }
                     }
                     .padding(.vertical, Spacing.xs)
-                    Text(snapshot.readinessWording)
+                    if snapshot.operationID == nil {
+                        Text(snapshot.readinessWording)
+                    }
                     if let message = snapshot.controls?.message { Text(message) }
-                    Button("Cart display", systemImage: "arrow.up.left.and.arrow.down.right") { showCart = true }
-                        .font(.headline)
-                        .accessibilityIdentifier("remoteCartDisplay")
-                        .accessibilityHint("Show transfer progress full screen.")
-                    Button("Mac transfer history", systemImage: "clock.arrow.circlepath") { showHistory = true }
                     if snapshot.operationID != nil {
-                        TimelineView(.periodic(from: .now, by: 1)) { tick in
-                            if let display = remote.cartDisplay(at: tick.date) {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            if let display = remote.cartDisplay(at: Date()) {
                                 liveProgress(display, existingMessage: snapshot.controls?.message)
                             } else {
                                 Label("Waiting for the Mac", systemImage: "clock")
                                     .foregroundStyle(.secondary)
                             }
+                        }
+                        if snapshot.controls?.paused == true {
+                            Button("Resume", systemImage: "play.fill") { run { await remote.resumeOperation(from: snapshot) } }
+                        } else {
+                            Button("Pause", systemImage: "pause.fill") { run { await remote.pauseOperation(from: snapshot) } }
                         }
                     }
                     if let claim = remote.currentSafetyClaim(at: Date()) {
@@ -168,13 +175,18 @@ private struct RemoteTransferControls: View {
                             Button("Eject card") { run { await remote.ejectQueueSource(claim.recordID, cardID: card, from: snapshot) } }
                         }
                     }
+                    Button("Cart display", systemImage: "arrow.up.left.and.arrow.down.right") { showCart = true }
+                        .font(.headline)
+                        .accessibilityIdentifier("remoteCartDisplay")
+                        .accessibilityHint("Show transfer progress full screen.")
+                    Button("Mac transfer history", systemImage: "clock.arrow.circlepath") { showHistory = true }
                 }
                 // Keep a finished result and any handoff instructions in
                 // sight on reconnect. Live work takes priority on a phone.
                 if snapshot.operationID == nil, let outcome = snapshot.outcome {
                     finishedTransfer(outcome)
                 }
-                Section("Source on the Mac") {
+                Section(snapshot.operationID == nil ? "Source on the Mac" : "Next source on the Mac") {
                     if let selected = snapshot.controls?.selectedSourceName,
                        selected != snapshot.cards.first(where: { $0.id == snapshot.selectedCardID })?.name {
                         LabeledContent("Selected folder", value: selected)
@@ -216,12 +228,10 @@ private struct RemoteTransferControls: View {
                         }
                     }
                 }
-                Section("Transfer") {
+                Section(snapshot.operationID == nil ? "Transfer" : "Next transfer") {
                     startConfirmation
                     if snapshot.operationID != nil {
-                        if snapshot.controls?.paused == true {
-                            Button("Resume") { run { await remote.resumeOperation(from: snapshot) } }
-                        } else { Button("Pause") { run { await remote.pauseOperation(from: snapshot) } } }
+                        Text(snapshot.readinessWording)
                     } else {
                         Picker("Verification", selection: Binding(get: { snapshot.verificationMode }, set: { mode in
                             run { await remote.saveVerificationMode(mode, from: snapshot) }
@@ -251,7 +261,9 @@ private struct RemoteTransferControls: View {
                         Button("Mark card reviewed") { run { await remote.reviewPaused(id, skip: false, from: snapshot) } }
                         Button("Skip card and continue") { run { await remote.reviewPaused(id, skip: true, from: snapshot) } }
                     }
-                    if snapshot.cancellationTargetID != nil {
+                }
+                if snapshot.cancellationTargetID != nil {
+                    Section {
                         Button("Cancel transfer", role: .destructive) {
                             cancellationSnapshot = snapshot
                             confirmCancel = true
@@ -333,13 +345,24 @@ private struct RemoteTransferControls: View {
                     }
                 }
             }
-            if !feedback.isEmpty { Text(feedback) }
             Section { Button("Forget this Mac", role: .destructive, action: forget) }
         }
         .onChange(of: remote.connection == .live ? remote.snapshot?.hostName : nil, initial: true) { _, name in
             if let name { lastConnectedName = name }
         }
         .disabled(waiting)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !feedback.isEmpty {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(feedback).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Dismiss") { feedback = "" }
+                        .frame(minHeight: 44)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(.regularMaterial)
+            }
+        }
         .alert(changedStart ? "Review before starting" : "The Mac’s setup changed", isPresented: $showChangeNotice) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -416,11 +439,28 @@ private struct RemoteTransferControls: View {
     // The form and full-screen cart share freshness, pause and timing rules.
     private func liveProgress(_ display: RemoteCartDisplay, existingMessage: String?) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            if display.paused {
+            Text(display.source)
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            let phase = Text(display.title).font(.headline)
+            if let fraction = display.fraction {
+                let percent = Text("\(Int((fraction * 100).rounded(.down)))%")
+                    .font(.title3.weight(.semibold)).monospacedDigit()
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline) {
+                        phase.fixedSize()
+                        Spacer(minLength: 8)
+                        percent.fixedSize()
+                    }
+                    VStack(alignment: .leading) { phase; percent }
+                }
+                ProgressView(value: fraction)
+                    .tint(display.paused ? .orange : .accentColor)
+                    .accessibilityHidden(true)
+            } else if display.paused {
                 Label(display.title, systemImage: "pause.circle.fill").font(.headline)
-                if let fraction = display.fraction { ProgressView(value: fraction).tint(.orange) }
             } else {
-                ProgressView(value: display.fraction) { Text(display.title) }
+                ProgressView { phase }
             }
             if let detail = display.detail { Text(detail).monospacedDigit() }
             if let remaining = display.timeRemaining { Text(remaining).fontWeight(.medium) }
@@ -484,7 +524,6 @@ private struct RemoteTransferControls: View {
                 switch cause {
                 case .hostRefused(let text), .unsupported(let text), .notSafeToErase(let text): feedback = text
                 case .staleRevision, .mediaChanged:
-                    // The general feedback row can be off screen on a phone.
                     changedStart = starting
                     showChangeNotice = true
                 case .unauthorized, .contentMismatch: feedback = "The Mac refused this command."

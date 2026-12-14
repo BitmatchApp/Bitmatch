@@ -149,12 +149,14 @@ final class WorkflowSnapshotTests: XCTestCase {
         for (name, width) in [("iphone", 375.0), ("ipad", 760.0)] {
             try await capture(ScrollView { MasterReportView(coordinator: setup.coordinator).padding() },
                 size: CGSize(width: width, height: 700), name: "\(name)-master-report",
-                expectedText: ["Choose a backup drive", "Lists reports"], appearance: .light)
+                expectedText: ["Daily transfer report", "Choose a backup drive", "PDF", "JSON"], appearance: .light)
         }
         setup.seedComparisonDifferences()
         await settle()
-        try await capture(ContentView(coordinator: setup.coordinator), size: CGSize(width: 820, height: 1_100), name: "ipad-comparison-differences")
-        try await capture(ContentView(coordinator: setup.coordinator), size: CGSize(width: 393, height: 852), name: "iphone-comparison-differences")
+        try await capture(ContentView(coordinator: setup.coordinator), size: CGSize(width: 820, height: 1_100), name: "ipad-comparison-differences",
+                    expectedText: ["Folders differ", "Content differs"], expectedFilenames: ["clip.txt"])
+        try await capture(ContentView(coordinator: setup.coordinator), size: CGSize(width: 393, height: 852), name: "iphone-comparison-differences",
+                    expectedText: ["Folders differ", "Content differs"], expectedFilenames: ["clip.txt"])
 
         // The current shell keeps Setup visible and shows the transfer in its
         // queue accessory/inspector. Capture that workbench separately from
@@ -201,7 +203,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         try recovery.seedInterruptedTransfer()
         await settle()
         try await capture(TransferLibraryView(coordinator: recovery.coordinator, journal: recovery.journal),
-                    size: CGSize(width: 393, height: 852), name: "iphone-queue-recovery", expectedText: ["CameraCard", "Interrupted"])
+                    size: CGSize(width: 393, height: 852), name: "iphone-queue-recovery", expectedText: ["CameraCard", "Interrupted", "BackupDrive"])
         try await capture(TransferLibraryView(coordinator: recovery.coordinator, journal: recovery.journal),
                     size: CGSize(width: 820, height: 1_100), name: "ipad-queue-recovery", expectedText: ["CameraCard", "Interrupted"])
     }
@@ -587,6 +589,11 @@ final class WorkflowSnapshotTests: XCTestCase {
                 choice: .savedChecksums, savedAvailability: .found(fileCount: 3),
                 mode: .standard, isRunning: false, progress: nil, stats: nil,
                 savedResult: result, end: .completed)
+            // Check exact copy in the model. In the image, verify the same
+            // counts, affected filenames and scope without relying on Vision
+            // to distinguish a small lowercase f from t in "file".
+            let detail = try XCTUnwrap(presentation.verdict?.detail)
+            XCTAssertEqual(detail.components(separatedBy: "1 file changed").count - 1, differences ? 1 : 0)
             // Plant: omit the classic-MHL scope from makeSaved; OCR must fail.
             for width in [375.0, 760.0] {
                 try await capture(CompareScreen(presentation: presentation, checkAgainst: .constant(.savedChecksums),
@@ -596,8 +603,9 @@ final class WorkflowSnapshotTests: XCTestCase {
                     name: "mobile-classic-mhl-\(differences ? "differences" : "intact")-\(Int(width))",
                     expectedText: [differences ? "found differences" : "matches recorded checksums",
                         "classic MHL", "authenticity were not verified", "Records used", "Check again"],
+                    expectedFilenames: differences ? ["added.txt", "sidecar.xml", "clip-2.mov"] : ["added.txt"],
                     textOccurrences: ["classic-md5-sha1.mhl": 0, "hash mismatch": 0,
-                        "1 file changed": differences ? 1 : 0, "1 new file": 1])
+                        "changed, 1 missing": differences ? 1 : 0, "1 new file": 1])
             }
         }
     }
@@ -652,6 +660,22 @@ final class WorkflowSnapshotTests: XCTestCase {
             overallProgress: 0.64, currentFile: nil, filesProcessed: 128, totalFiles: 200, currentStage: .copying, speed: nil))
         sample.display = RemoteProgressDisplay(title: "Copying", fraction: 0.64, speed: "283 MB/s", timeRemaining: "6 min",
             issue: nil, destinations: ["DIT SSD · Copying · 72 of 100", "Shuttle · Copying · 56 of 100"])
+        // An empty pair store keeps this first-run check off the network.
+        let unpaired = MobileRemoteSession(loadPairs: { [] })
+        try await capture(MobileRemoteView(session: unpaired),
+            size: CGSize(width: 390, height: 844), name: "remote-pairing",
+            expectedText: ["Allow paired devices", "Pair a device", "Approve this device", "Device name"])
+        // A live operator should be able to identify and pause the current
+        // card without scrolling through setup for the next one. No sender.
+        let remote = RemoteCoordinatorView()
+        remote.receive(.snapshot(snapshot), at: .now)
+        remote.receive(.progress(sample), at: .now)
+        try await capture(NavigationStack {
+            RemoteTransferControls(remote: remote, networkPath: MobileRemotePath(interfaces: "wifi"),
+                                   message: "", forget: {})
+                .navigationTitle("BitMatch Remote").navigationBarTitleDisplayMode(.inline)
+        }, size: size, name: "\(prefix)-remote-live",
+            expectedText: ["Cart Mac", "Camera A", "Copying", "64%", "6 min", "Pause", "Shuttle"])
         let panel = RemoteCartPanel(display: .init(snapshot: snapshot, sample: sample))
         try await capture(NavigationStack { panel.navigationTitle("Cart display").navigationBarTitleDisplayMode(.inline) },
                           size: size, name: "\(prefix)-cart", expectedText: ["Copying", "Shuttle", "Camera A"])
@@ -910,7 +934,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             try write("bottom")
             let bar = try XCTUnwrap(actions.frames[.primary], "No pinned action in \(name)")
             // Text fields are the only UIKit-backed controls on Setup: Operator
-            // and Notes in Transfer details above the boxes, and the custom
+            // and Notes in Transfer details below the boxes, and the custom
             // label in Advanced.
             let fields = Self.issue98Descendants(of: host.view).filter { $0 is UITextField || $0 is UITextView }
                 .map { $0.convert($0.bounds, to: nil) }
@@ -935,8 +959,13 @@ final class WorkflowSnapshotTests: XCTestCase {
             await settle()
             for (suffix, appearance) in [("dark", UIUserInterfaceStyle.dark), ("light", .light)] {
                 try await capture(ContentView(coordinator: fixture.coordinator), size: size,
-                    name: "setup-\(name)-\(suffix)", appearance: appearance)
+                    name: "setup-\(name)-\(suffix)",
+                    expectedText: ["CameraCard", "Standard", "BackupDrive", "SecondBackup"], appearance: appearance)
             }
+            fixture.coordinator.verificationMode = .quick
+            await settle()
+            try await capture(ContentView(coordinator: fixture.coordinator), size: size,
+                name: "setup-\(name)-quick", expectedText: ["Quick", "Sizes only", "verified"], appearance: .light)
         }
     }
 
@@ -1149,7 +1178,7 @@ final class WorkflowSnapshotTests: XCTestCase {
     }
 
     private func capture<V: View>(_ view: V, size: CGSize, name: String,
-                                 expectedText: [String] = [], textOccurrences: [String: Int] = [:],
+                                 expectedText: [String] = [], expectedFilenames: [String] = [], textOccurrences: [String: Int] = [:],
                                  centeredLabels: [String] = [],
                                  expectedComposerText: [String] = [], composerBounds: ComposerCaptureBounds? = nil,
                                  scrollableComposer: Bool = false,
@@ -1296,7 +1325,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                 XCTAssertFalse(primary.intersects(cancel), "Action targets collide in \(name)")
             }
         }
-        if !expectedText.isEmpty || !textOccurrences.isEmpty || !centeredLabels.isEmpty {
+        if !expectedText.isEmpty || !expectedFilenames.isEmpty || !textOccurrences.isEmpty || !centeredLabels.isEmpty {
             let cgImage = try XCTUnwrap(image.cgImage)
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
@@ -1310,6 +1339,12 @@ final class WorkflowSnapshotTests: XCTestCase {
                 }, "\(name) did not render \(title). Recognized: \(text)")
                 XCTAssertEqual(try titleCenter(match, in: cgImage) * size.width, size.width / 2, accuracy: 3,
                                "\(title) is off center in \(name)")
+            }
+            // Vision can split a monospaced extension ("sidecar. xml").
+            // Keep the complete filename assertion and normalize only that gap.
+            for file in expectedFilenames {
+                let filenames = text.replacingOccurrences(of: ". ", with: ".")
+                XCTAssertTrue(filenames.contains(file.lowercased()), "\(name) missing \(file). Recognized: \(text)")
             }
             for expected in expectedText {
                 XCTAssertTrue(text.contains(expected.lowercased()), "\(name) did not render \(expected). Recognized: \(text)")
