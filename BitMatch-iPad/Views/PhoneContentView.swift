@@ -6,7 +6,6 @@ struct PhoneContentView: View {
     @State private var showSettings = false
     @Binding var showingTransfers: Bool
     let openRemote: () -> Void
-    var openTasks: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.compactBottomBarHeight) private var bottomBarHeight
 
@@ -59,29 +58,20 @@ struct PhoneContentView: View {
             // does not pass that inset on: without this the page could not
             // scroll its last controls (Advanced) out from under the bar.
             .safeAreaPadding(.bottom, bottomBarHeight)
-            .navigationTitle(showingTransfers ? "History" : coordinator.currentMode.shortTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if let openTasks {
-                        Button(action: openTasks) {
-                            Label("Tasks", systemImage: "sidebar.left")
-                        }
-                        .accessibilityIdentifier("taskMenu")
-                        .accessibilityValue(coordinator.currentMode.shortTitle)
-                        .disabled(coordinator.isModeSwitchLocked)
-                    } else {
-                        // A narrow iPad window keeps navigation in the top bar.
-                        MobileTaskMenu(coordinator: coordinator, openRemote: openRemote, iconOnly: true)
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !showingTransfers {
+                if !showingTransfers {
+                    ToolbarItem(placement: .topBarLeading) {
                         Button { showingTransfers = true } label: {
                             Label("History", systemImage: "clock.arrow.circlepath")
                         }
                         .keyboardShortcut("y", modifiers: .command)
                     }
+                    ToolbarItem(placement: .principal) {
+                        MobileTaskMenu(coordinator: coordinator, openRemote: openRemote)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: {
                         Image(systemName: "gear")
                     }

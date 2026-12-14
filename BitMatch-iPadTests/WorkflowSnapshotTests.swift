@@ -870,14 +870,12 @@ final class WorkflowSnapshotTests: XCTestCase {
             try await capture(ContentView(coordinator: app), size: CGSize(width: 375, height: 852),
                 name: "mobile-navigation-phone", expectedText: [copyTitle, "CameraCard"],
                 textOccurrences: [copyTitle: 1, "Remote": 0], appearance: .light)
-            for large in [false, true] {
-                try await capture(ContentView(coordinator: app, initiallyShowingTasks: true)
-                    .dynamicTypeSize(large ? .accessibility2 : .large),
-                    size: CGSize(width: 375, height: 852),
-                    name: large ? "mobile-navigation-drawer-type" : "mobile-navigation-drawer",
-                    expectedText: large ? ["Copy", "Verify", "Check", "Master Report", "Remote"] : tasks,
-                    textOccurrences: ["Remote": 1], appearance: large ? .dark : .light)
-            }
+            try await capture(ContentView(coordinator: app).dynamicTypeSize(.accessibility2),
+                size: CGSize(width: 375, height: 852), name: "mobile-navigation-phone-type",
+                expectedText: [copyTitle], textOccurrences: [copyTitle: 1, "Remote": 0])
+            try await capture(ContentView(coordinator: app), size: CGSize(width: 320, height: 640),
+                name: "mobile-navigation-narrow", expectedText: [copyTitle],
+                textOccurrences: [copyTitle: 1, "Remote": 0])
         }
 
         // Exercise the real coordinator and views even when the physical
@@ -889,7 +887,8 @@ final class WorkflowSnapshotTests: XCTestCase {
             name: "mobile-navigation-check", expectedText: ["Check does not change your files"])
         app.switchMode(to: .masterReport)
         try await capture(ContentView(coordinator: app), size: size,
-            name: "mobile-navigation-report", expectedText: ["Daily transfer report"])
+            name: "mobile-navigation-report", expectedText: ["Master Report", "Daily transfer report"],
+            textOccurrences: ["Master Report": 1])
         app.switchMode(to: .copyAndVerify)
         XCTAssertEqual(app.sourceURL, fixture.source)
         XCTAssertEqual(app.destinationURLs, [fixture.backup, fixture.secondBackup])
@@ -899,8 +898,8 @@ final class WorkflowSnapshotTests: XCTestCase {
         XCTAssertTrue(app.isModeSwitchLocked)
         app.switchMode(to: .masterReport)
         XCTAssertEqual(app.currentMode, .copyAndVerify)
-        try await capture(ContentView(coordinator: app, initiallyShowingTasks: true), size: size,
-            name: "mobile-navigation-locked", expectedText: ["Pause", "Cancel"],
+        try await capture(ContentView(coordinator: app), size: size,
+            name: "mobile-navigation-locked", expectedText: [copyTitle, "Pause", "Cancel"],
             textOccurrences: ["Remote": isPad ? 1 : 0, "Cancel": 1])
     }
 

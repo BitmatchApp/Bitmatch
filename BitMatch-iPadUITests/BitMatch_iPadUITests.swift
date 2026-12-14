@@ -55,14 +55,18 @@ final class BitMatch_iPadUITests: XCTestCase {
                 XCTAssertFalse(remote.exists)
                 menu.tap()
                 XCTAssertTrue(remote.waitForExistence(timeout: 5))
-                let close = app.buttons["Close tasks"]
-                if task == "Check" && close.exists {
-                    // The drawer leaves a usable strip of the page on the trailing edge.
-                    XCTAssertGreaterThanOrEqual(app.frame.maxX - remote.frame.maxX, 44)
-                    close.tap()
-                    XCTAssertTrue(remote.waitForNonExistence(timeout: 5))
-                    menu.tap()
-                    XCTAssertTrue(remote.waitForExistence(timeout: 5))
+                if task == "Check" {
+                    for name in ["Copy & Verify", "Check", "Master Report", "Remote"] {
+                        // The title and the selected menu item have the same label.
+                        let option = app.buttons.matching(NSPredicate(
+                            format: "label == %@ AND identifier != 'taskMenu'", name))
+                        XCTAssertEqual(option.count, 1)
+                        XCTAssertTrue(option.firstMatch.isHittable, "Missing task in the open menu: \(name)")
+                    }
+                    let shot = XCTAttachment(screenshot: app.screenshot())
+                    shot.name = "mobile-navigation-menu"
+                    shot.lifetime = .keepAlways
+                    add(shot)
                 }
             }
             let destination = app.buttons[task]
@@ -70,6 +74,7 @@ final class BitMatch_iPadUITests: XCTestCase {
             destination.tap()
             if compact {
                 XCTAssertTrue(remote.waitForNonExistence(timeout: 5))
+                XCTAssertEqual(menu.label, task)
             }
             let content = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", marker))
             XCTAssertTrue(content.firstMatch.waitForExistence(timeout: 5))

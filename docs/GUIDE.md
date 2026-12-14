@@ -51,7 +51,7 @@ A receipt travels with the files. Its digest can catch accidental damage, but an
 Connect the card and backup drives to the Mac. Keep the Mac awake with BitMatch running. Start with both devices on the same local network and allow Local Network access when prompted.
 
 1. On the Mac, open **BitMatch → Settings → Remote**. Give the station a name you’ll recognize on the cart, turn on **Allow paired devices to control this Mac** and choose **Pair a device**.
-2. On iPad, tap **Remote** in the top bar. If you see only the current task with a down arrow, tap it first. On iPhone or in a narrow iPad window, open **Tasks** in the upper left and choose **Remote**. Name the device. Choose **Scan invitation** or enter the code and tap **Pair**. The invitation lasts two minutes.
+2. On iPhone, tap the current task title (usually **Copy & Verify**) at the top and choose **Remote**. On iPad, tap **Remote** in the top bar, or use the same title menu in a narrow window or with large text. Name the device. Choose **Scan invitation** or enter the code and tap **Pair**. The invitation lasts two minutes.
 3. Check the device name on the Mac before choosing **Allow device**. Approve access to the card and backup folders on the Mac. Confirm the station name, source and backups in Remote before starting.
 4. Close the Mac window to work in another app. The copy runs on the Mac even if you put the controller to sleep. Use **Open BitMatch** in the Mac menu bar to bring the window back.
 
