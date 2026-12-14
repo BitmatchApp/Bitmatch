@@ -212,25 +212,54 @@ final class MountedWorkflowEvidenceMatrixTests: XCTestCase {
             XCTAssertEqual(originalAttempt.endedAt, cancelled.endedAt)
             let history = try hashes(output.appendingPathComponent("ascmhl"))
             XCTAssertFalse(history.isEmpty, filesystem)
-            // Requesting MHL again must refuse an existing history, preserve its
-            // bytes and keep the overall verdict amber despite verified media.
-            let repeatedID = try live.enqueue(source: source, destinations: [destination], verificationMode: .standard,
-                cameraSettings: CameraLabelSettings(), generateASCMHL: true, reportSettings: ReportPrefs())
-            live.startQueue()
+            // Only a retry is directed back into the same reserved folder.
+            // An existing MHL chain there must remain byte-for-byte intact.
+            live.retryTransfer(id)
+            let repeatedID = try XCTUnwrap(journal.records.first { $0.retryOf == id && $0.id != retry }?.id)
             let repeatedSettled = await waitUntil(timeout: .seconds(40)) { !live.queueIsRunning && !live.isOperationInProgress }
             XCTAssertTrue(repeatedSettled, filesystem)
             let repeated = try XCTUnwrap(journal.records.first { $0.id == repeatedID })
             XCTAssertEqual(repeated.state, .issues, repeated.summary)
+            XCTAssertEqual(repeated.results.count, original.count, filesystem)
             XCTAssertTrue(repeated.results.allSatisfy { $0.isVerifiedStatus && $0.wasReused }, filesystem)
-            XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: repeated, in: [repeated]), .safeToErase, filesystem)
+            XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: repeated, in: journal.records), .safeToErase, filesystem)
             XCTAssertTrue(repeated.summary.contains("ASC MHL"), repeated.summary)
+            XCTAssertEqual(try hashes(output.appendingPathComponent("ascmhl")), history, filesystem)
+
+            // A new ingest of the same card must choose a new root. Verify
+            // both the new payload and the untouched original history.
+            let freshID = try live.enqueue(source: source, destinations: [destination], verificationMode: .standard,
+                cameraSettings: CameraLabelSettings(), generateASCMHL: true, reportSettings: ReportPrefs())
+            // The MHL issue pauses the queue until the operator reviews it.
+            XCTAssertEqual(live.queuePausedRecordID, repeatedID, filesystem)
+            XCTAssertTrue(live.hasUnresolvedQueueRecords, filesystem)
+            live.startQueue()
+            XCTAssertFalse(live.queueIsRunning, filesystem)
+            XCTAssertEqual(journal.records.first { $0.id == freshID }?.state, .queued, filesystem)
+            live.markQueueTransferReviewed(repeatedID)
+            XCTAssertFalse(live.hasUnresolvedQueueRecords, filesystem)
+            live.startQueue()
+            let freshSettled = await waitUntil(timeout: .seconds(40)) { !live.queueIsRunning && !live.isOperationInProgress }
+            XCTAssertTrue(freshSettled, filesystem)
+            let fresh = try XCTUnwrap(journal.records.first { $0.id == freshID })
+            XCTAssertEqual(fresh.state, .completed, fresh.summary)
+            XCTAssertNil(fresh.retryOf)
+            let name = output.lastPathComponent + "-02"
+            XCTAssertEqual(fresh.outputReservation?.components, [name], filesystem)
+            XCTAssertEqual(fresh.results.count, original.count, filesystem)
+            XCTAssertTrue(fresh.results.allSatisfy { $0.isVerifiedStatus && !$0.wasReused }, filesystem)
+            let freshRoot = destination.appendingPathComponent(name)
+            for (path, digest) in original {
+                XCTAssertEqual(try digestFile(freshRoot.appendingPathComponent(path)), digest, path)
+            }
+            XCTAssertFalse(try hashes(freshRoot.appendingPathComponent("ascmhl")).isEmpty, filesystem)
             XCTAssertEqual(try hashes(output.appendingPathComponent("ascmhl")), history, filesystem)
             XCTAssertEqual(try hashes(source), original, filesystem)
             completed += 1
-            print("MOUNTED_CANCEL_RETRY_CASE \(filesystem) original=cancelled retry=verified reused=\(finished.results.count) existingMHLRequest=issues historyPreserved=true")
+            print("MOUNTED_CANCEL_RETRY_CASE \(filesystem) original=cancelled retry=verified reused=\(finished.results.count) existingMHLRequest=issues newRoot=verified historyPreserved=true")
         }
         XCTAssertEqual(completed, 5)
-        print("MOUNTED_CANCEL_RETRY_SUMMARY filesystems=\(completed) transfers=15")
+        print("MOUNTED_CANCEL_RETRY_SUMMARY filesystems=\(completed) transfers=20")
     }
 
     func testMountedOverlapConfigurationRejectedWithoutWrites() async throws {
