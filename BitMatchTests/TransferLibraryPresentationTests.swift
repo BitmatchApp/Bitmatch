@@ -838,6 +838,18 @@ struct TransferLibraryPresentationTests {
         #expect(TransferLibraryPresentation.rowPresentation(for: record, in: [record]).detailLine == "1 destination · 1 file")
     }
 
+    @Test func historyNamesRecordedTargetsWithoutCountingThemAsIndependentCopies() {
+        #expect(TransferLibraryPresentation.destinationNames(["A", "A", "B"]) == "A + B")
+        #expect(TransferLibraryPresentation.destinationNames(["A", "B", "C", "D"]) == "A + B + C + …")
+        #expect(TransferLibraryPresentation.destinationNames([" "]) == nil)
+        var record = PresentationTestSupport.record(state: .interrupted)
+        record.destinations.append(record.destinations[0])
+        let row = TransferLibraryPresentation.rowPresentation(for: record, in: [record])
+        #expect(row.destinationNames == (record.destinations[0].displayName ?? record.destinations[0].url.lastPathComponent))
+        #expect(row.detailLine.hasPrefix("2 destinations"))
+        #expect(row.stateLabel.historyTitle == "Interrupted")
+    }
+
     @Test func detailLineSingularizesOneBackupAndOneFile() {
         #expect(TransferLibraryPresentation.detailLine(destinationCount: 1, fileCount: 1) == "1 destination · 1 file")
         #expect(TransferLibraryPresentation.detailLine(destinationCount: 2, fileCount: 128) == "2 destinations · 128 files")

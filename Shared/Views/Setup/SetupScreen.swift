@@ -95,9 +95,6 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.container) {
             if !(layout == .sidebar && hasTrailingColumn) { workflowPicker }
-#if os(iOS)
-            transferSettings
-#endif
             VStack(alignment: .leading, spacing: 0) {
                 locationsCard
                 // The problems slot adds its own top spacing when it shows
@@ -136,72 +133,27 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
 
     // MARK: Header and locations
 
-#if os(iOS)
-    /// How the copy is checked, and who is making it: the two things an
-    /// operator sets before choosing a card, so they sit above the boxes
-    /// and not in Advanced or between the boxes.
-    private var transferSettings: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                // The whole row opens the menu, and its value ends on the
-                // same edge as the chevron of the row below.
-                Menu {
-                    Picker("Verification", selection: options.verificationMode) {
-                        ForEach(VerificationMode.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                } label: {
-                    let title = Text("Verification")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    let selection = HStack(spacing: 8) {
-                        Text(options.verificationMode.wrappedValue.rawValue)
-                            .font(.subheadline)
-                            .foregroundStyle(.tint)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            title.fixedSize()
-                            Spacer(minLength: 8)
-                            selection.fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            title
-                            selection
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Verification")
-                .accessibilityValue(options.verificationMode.wrappedValue.rawValue)
-                .accessibilityHint(options.verificationMode.wrappedValue.shortDescription)
-                Text(options.verificationMode.wrappedValue.shortDescription)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-            }
-            .padding(.bottom, 10)
-            Divider()
-            TransferDetailsSection(prefs: options.reportPrefs)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .background(SetupLocationsPanelBackground())
-    }
-#endif
-
     private var locationsCard: some View {
         locations(
             SetupLocationsContext(layout: layout, nextStep: presentation.plan.nextStep),
-            AnyView(advanced)
+            AnyView(transferOptions)
         )
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var transferOptions: some View {
+#if os(iOS)
+        VStack(alignment: .leading, spacing: Spacing.row) {
+            TransferDetailsSection(prefs: options.reportPrefs)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(SetupLocationsPanelBackground())
+            advanced
+        }
+#else
+        advanced
+#endif
     }
 
     // MARK: Workflow
@@ -221,7 +173,9 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
             }
 #else
             workflowSegments
-            workflowDescription
+            if presentation.workflow == .project || presentation.plan.nextStep == .chooseSource {
+                workflowDescription
+            }
 #endif
             if let hint = presentation.workflowLockHint {
                 Text(hint)

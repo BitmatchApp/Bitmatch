@@ -265,9 +265,24 @@ struct TransferQueueSection: View {
         }
     }
 
+    #if os(macOS)
+    private func rowsWithCurrentFirst(_ rows: [QueueSessionRow], current: UUID?) -> [QueueSessionRow] {
+        guard let current, let index = rows.firstIndex(where: { $0.id == current && !$0.isEditable }),
+              index != rows.startIndex else { return rows }
+        var ordered = rows
+        let first = ordered.remove(at: index)
+        ordered.insert(first, at: 0)
+        return ordered
+    }
+    #endif
+
     @ViewBuilder
     private func rows(_ rows: [QueueSessionRow]) -> some View {
         #if os(macOS)
+        // Keep the active card in front as it becomes a receipt. Never
+        // reorder waiting cards, even when a queued card is being edited.
+        let current = rows.first(where: \.isRunning)?.id ?? coordinator.queuePausedRecordID ?? coordinator.outcomeRecord?.id
+        let rows = rowsWithCurrentFirst(rows, current: current)
         if rows.count > 8 {
             ScrollView {
                 LazyVStack(spacing: 8) { transferRows(rows) }.padding(.trailing, 3)

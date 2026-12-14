@@ -95,7 +95,7 @@ struct MasterReportScreen: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .preference(
             key: MasterReportBarKey.self,
-            value: showsInlineAction ? nil : MasterReportBarRequest(
+            value: showsInlineAction || !showsReportControls ? nil : MasterReportBarRequest(
                 presentation: .make(master: presentation),
                 action: generate
             )
@@ -135,24 +135,21 @@ struct MasterReportScreen: View {
         model.isToday ? "today" : model.day.formatted(date: .abbreviated, time: .omitted)
     }
 
-    // MARK: Header
-
     // MARK: Where and when
 
     private var locationAndDay: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Backup drive or folder")
-                .font(.headline)
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
-            Group {
-                if let location = model.location {
-                    chosenLocation(location)
-                } else {
-                    emptyLocation
+        VStack(alignment: .leading, spacing: Spacing.container) {
+            if model.location == nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Daily transfer report")
+                        .font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Choose which transfers to include in a single report. You’ll get a PDF and a JSON copy.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Divider()
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Spacing.row) {
                     dayPicker.fixedSize()
@@ -164,16 +161,19 @@ struct MasterReportScreen: View {
                 }
             }
             .reportTouchTarget()
-            Text("Lists reports written on this day.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Divider()
+            if let location = model.location {
+                chosenLocation(location)
+            } else {
+                emptyLocation
+            }
         }
         .padding(Spacing.container)
-        .background(WorkflowPanel(emphasized: presentation.nextStep == .chooseLocation))
+        .background(WorkflowPanel())
     }
 
     private var dayPicker: some View {
-        DatePicker("Day", selection: $model.day, in: ...Date(), displayedComponents: .date)
+        DatePicker("Report date", selection: $model.day, in: ...Date(), displayedComponents: .date)
             .datePickerStyle(.compact)
             .disabled(model.isScanning || model.isGenerating)
     }
@@ -190,7 +190,7 @@ struct MasterReportScreen: View {
         SetupLocationPicker(
             symbol: "externaldrive.badge.plus",
             title: platform.chooseLocationTitle,
-            detail: MasterReportPresentation.locationDetail,
+            detail: "Find BitMatch reports written \(model.isToday ? "today" : "on " + dayText) on a drive or in a folder.",
             isEnabled: true,
             action: chooseLocation
         )
@@ -416,12 +416,9 @@ struct MasterReportScreen: View {
     private var actionArea: some View {
         VStack(alignment: .leading, spacing: 8) {
             generationStatus
-            if showsInlineAction {
+            if showsInlineAction && showsReportControls {
                 Button(action: generate) {
-                    Label(
-                        presentation.actionTitle,
-                        systemImage: presentation.nextStep == .chooseLocation ? "arrow.up" : "doc.richtext"
-                    )
+                    Label(presentation.actionTitle, systemImage: "doc.richtext")
                     .frame(minWidth: 220, minHeight: 32)
                 }
                 .buttonStyle(.borderedProminent)

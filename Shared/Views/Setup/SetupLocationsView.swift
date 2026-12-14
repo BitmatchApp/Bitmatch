@@ -110,7 +110,7 @@ struct SetupLocationsView: View {
     private var composerLayout: some View {
         if presentation.usesSideBySideComposer(
             availableWidth: composerWidth,
-            stacksVertically: stacksVertically
+            stacksVertically: stacksVertically || dynamicTypeSize.isAccessibilitySize
         ) {
             HStack(alignment: .top, spacing: 0) {
                 sourceBox.frame(minWidth: 180, maxWidth: .infinity)
@@ -344,27 +344,28 @@ struct SetupLocationsView: View {
     private func verificationConnector(vertical: Bool) -> some View {
         VStack(spacing: 6) {
             if vertical {
-                HStack(spacing: 9) {
-                    Image(systemName: "arrow.down")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(accent)
-                        .accessibilityHidden(true)
-#if os(macOS)
-                    Text("Verification").font(.subheadline).foregroundStyle(.secondary)
-                    verificationMenu
-#endif
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 9) {
+                        downArrow
+                        Text("Verification").font(.subheadline).foregroundStyle(.secondary)
+                        verificationMenu
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    VStack(spacing: 4) {
+                        downArrow
+                        Text("Verification").font(.subheadline).foregroundStyle(.secondary)
+                        verificationMenu
+                    }
                 }
             } else {
                 HStack(spacing: 0) {
                     connectorLine
-#if os(macOS)
                     verificationMenu.fixedSize()
                         .overlay(alignment: .top) {
                             Text("Verification").font(.caption).foregroundStyle(.secondary)
                                 .fixedSize().offset(y: -20).accessibilityHidden(true)
                         }
                     connectorLine
-#endif
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.tertiary)
@@ -372,20 +373,24 @@ struct SetupLocationsView: View {
                         .accessibilityHidden(true)
                 }
             }
+            if verificationMode == .quick {
+                Label("Sizes only. Contents aren’t verified.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(ResultStatusTone.warning.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-#if os(macOS)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Verification: \(verificationMode.rawValue). \(shortVerificationDetail)")
-#endif
     }
 
-#if os(macOS)
+    private var downArrow: some View {
+        Image(systemName: "arrow.down")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(accent)
+            .accessibilityHidden(true)
+    }
+
     private static let connectorMinWidth: CGFloat = 150
     private static let connectorMaxWidth: CGFloat = 190
-#else
-    private static let connectorMinWidth: CGFloat = 32
-    private static let connectorMaxWidth: CGFloat = 56
-#endif
 
     private var connectorLine: some View {
         Rectangle()
@@ -395,12 +400,9 @@ struct SetupLocationsView: View {
             .accessibilityHidden(true)
     }
 
-#if os(macOS)
     private var verificationMenu: some View {
         Menu {
-            // The mode's explanation lives in the menu now, not as a caption
-            // under the connector.
-            Text(shortVerificationDetail)
+            Text(verificationMode.shortDescription)
             Divider()
             ForEach(VerificationMode.allCases) { mode in
                 Button { verificationMode = mode } label: {
@@ -417,18 +419,18 @@ struct SetupLocationsView: View {
             .padding(.vertical, 6)
             .foregroundStyle(accent)
             .background(Capsule().fill(accent.opacity(0.10)))
-            .contentShape(Capsule())
+#if os(iOS)
+            .frame(minHeight: 44)
+#endif
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .accessibilityLabel("Verification mode")
-        .help("How each copy is checked")
+        .accessibilityValue(verificationMode.rawValue)
+        .accessibilityHint(verificationMode.shortDescription)
+        .help(verificationMode.shortDescription)
     }
-
-    private var shortVerificationDetail: String {
-        verificationMode.shortDescription
-    }
-#endif
 
     private var destinationsAccessibilityLabel: String {
         let values = presentation.backups.map { [$0.title, $0.capacity].compactMap { $0 }.joined(separator: ", ") }
@@ -622,13 +624,17 @@ struct SetupLocationsView: View {
                         Spacer(minLength: 8)
                         composerActions
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        transitioningComposerSummary(summary)
-                        HStack {
-                            Spacer(minLength: 0)
-                            composerActions
-                        }
-                    }
+                    // The full route is already visible above. At phone
+                    // widths a second, truncated route obscures Add to queue.
+                    composerActions
+                        .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel(summary.sentence)
+                        .transferTransition(
+                            id: AnyHashable("composer-transfer"),
+                            namespace: transitionNamespace,
+                            enabled: !reduceMotion
+                        )
                 }
             } else {
                 transitioningComposerSummary(summary)

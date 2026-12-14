@@ -383,6 +383,7 @@ enum TransferLibraryPresentation {
     struct RowPresentation: Equatable, Sendable {
         let stateLabel: StateLabel
         let detailLine: String
+        let destinationNames: String?
     }
 
     static func rowPresentation(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> RowPresentation {
@@ -392,8 +393,22 @@ enum TransferLibraryPresentation {
             detailLine: detailLine(
                 destinationCount: record.destinations.count,
                 fileCount: fileCount(for: record)
-            )
+            ),
+            destinationNames: destinationNames(record.destinations.map {
+                $0.displayName ?? DestinationIdentityPresentation.title(for: $0.url)
+            })
         )
+    }
+
+    /// These are recorded targets, never a claim about what was written or
+    /// which volumes are currently mounted. Keep the destination count too.
+    static func destinationNames(_ names: [String]) -> String? {
+        let labels = names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !labels.isEmpty, !labels.contains("") else { return nil }
+        var seen = Set<String>()
+        let distinct = labels.filter { seen.insert($0).inserted }
+        let shown = distinct.prefix(3).joined(separator: " + ")
+        return distinct.count > 3 ? "\(shown) + …" : shown
     }
 
     private static func stateLabel(_ safetyState: CardSafetyState) -> StateLabel {

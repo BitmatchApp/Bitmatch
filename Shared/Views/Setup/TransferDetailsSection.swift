@@ -2,7 +2,7 @@ import SwiftUI
 import BitMatchEngine
 
 /// Optional handoff context, shared by Mac, iPad and iPhone. The Mac keeps it
-/// inside Advanced; iOS shows it as a collapsed row above the Card box.
+/// inside Advanced; iOS shows it as a collapsed row below the route.
 struct TransferDetailsSection: View {
     @Binding var prefs: ReportPrefs
     @State var isExpanded = false

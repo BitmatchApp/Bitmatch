@@ -6,10 +6,8 @@ import SwiftUI
 /// every tick. `Equatable` lets SwiftUI skip rows whose fraction has not
 /// changed.
 ///
-/// Copying draws a translucent accent fill growing from the leading edge
-/// with a solid 1.5 pt edge and a 2 pt track along the bottom. While
-/// verifying, one continuous lighter layer rises over the copy fill and
-/// the track restarts in a paler blue. No per-backup sweeps, no glow.
+/// Keep the precise edge on the bottom track, clear of filenames. The
+/// translucent field is lighter during verification.
 struct RowProgressFill: View, Equatable {
     /// 0...1; rows are created at zero before the first tick lands.
     let fraction: Double
@@ -45,12 +43,6 @@ struct RowProgressFill: View, Equatable {
                 Rectangle()
                     .fill(fillColor)
                     .frame(width: geometry.size.width * clamped)
-                    .overlay(alignment: .trailing) {
-                        Rectangle()
-                            .fill(Color.accentColor)
-                            .frame(width: 1.5)
-                    }
-                    .drawingGroup()
                 #if !os(macOS)
                 if colorScheme == .light {
                     Rectangle()

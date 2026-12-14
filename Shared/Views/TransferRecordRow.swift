@@ -41,10 +41,27 @@ struct TransferRecordRow<Trailing: View>: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 if !row.detailLine.isEmpty {
-                    Text(row.detailLine)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Spacing.small) {
+                            if let names = row.destinationNames {
+                                Text(names)
+                                Text("·").accessibilityHidden(true)
+                            }
+                            Text(row.detailLine)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let names = row.destinationNames {
+                                Text(names)
+                                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                                    .truncationMode(.middle)
+                            }
+                            Text(row.detailLine)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
                 }
                 if let clipMatchLine {
                     Label(clipMatchLine, systemImage: "magnifyingglass")
