@@ -734,16 +734,19 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
                     destinationURLs: [destination], verificationMode: mode, generateASCMHL: true, makeReport: true,
                     realFileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared),
                     estimatedFiles: 2, estimatedBytes: 39)
+                // The portable manifest rejects ambiguous source names before
+                // the first write, including when the target is case-sensitive.
+                let before = try FileManager.default.contentsOfDirectory(atPath: destination.path)
                 do {
-                    let operation = try await harness.execute()
-                    // The manifest deliberately rejects case-colliding source paths
-                    // on every filesystem, so a later backup cannot silently lose one.
-                    XCTAssertFalse(harness.terminalInfo?.success == true, "Colliding files must never be safe")
-                    XCTAssertTrue(operation?.results.contains { !$0.success } == true)
-                } catch {
-                    XCTAssertTrue(String(describing: error).contains("collide"), "Unexpected refusal: \(error)")
-                    XCTAssertFalse(harness.terminalInfo?.success == true)
+                    _ = try await harness.execute()
+                    XCTFail("Expected to refuse the two case variants before copying to \(name)")
+                } catch FileOperationError.unsafeOperation(let message) {
+                    XCTAssertTrue(message.contains("Clip.bin") && message.contains("clip.bin"),
+                                  "The refusal must identify both names: \(message)")
                 }
+                XCTAssertFalse(harness.terminalInfo?.success == true)
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path).sorted(),
+                               before.sorted(), "A rejected manifest left output on \(name)")
                 XCTAssertEqual(try matrixHashes(source), original, "Source altered")
                 try FileManager.default.removeItem(at: destination)
                 cases += 1
