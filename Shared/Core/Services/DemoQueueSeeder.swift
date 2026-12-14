@@ -12,7 +12,7 @@
 // -BitMatchDemoSlow throttles the demo copies to ~16 MB/s through
 // DestinationWriter.FanOutHooks so the running card stays mid-copy for
 // ~90 s. -BitMatchDemoOpenQueue opens the queue automatically after
-// seeding (sheet on compact, inspector on regular). Every demo launch
+// seeding on iPhone and iPad. Every demo launch
 // first drops the previous session's queue rows so counts start fresh
 // ("1 of 3", never "6 of 6").
 #if DEBUG
@@ -156,7 +156,7 @@ enum DemoQueueSeeder {
     /// running card stays mid-copy for ~90 s. Demo path only.
     static let slowLaunchArgument = "-BitMatchDemoSlow"
     /// Screenshot helper: implies the demo and opens the queue automatically
-    /// after seeding (sheet on compact, inspector on regular).
+    /// after seeding on iPhone and iPad.
     static let openQueueLaunchArgument = "-BitMatchDemoOpenQueue"
 
     /// One seeding per process; root-view onAppear can fire more than once.

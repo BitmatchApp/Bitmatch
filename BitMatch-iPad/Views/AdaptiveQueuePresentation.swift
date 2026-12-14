@@ -3,7 +3,7 @@ import SwiftUI
 /// Pass stable references through the setup tree. Updating the transfer
 /// percentage should not invalidate the pickers via a new closure.
 struct MobileQueueAdmission: Equatable {
-    let state: CompactQueuePresentationState
+    let state: MobileQueueState
     let coordinator: SharedAppCoordinator
 
     @MainActor func callAsFunction(_ id: UUID) {
@@ -20,8 +20,9 @@ extension EnvironmentValues {
 }
 
 @MainActor
-final class CompactQueuePresentationState: ObservableObject {
+final class MobileQueueState: ObservableObject {
     @Published var showingQueue = false
+    @Published var detent: PresentationDetent = .medium
     @Published private(set) var flashedSafeRecordID: UUID?
     @Published private(set) var addedCardID: UUID?
     private var admissionTask: Task<Void, Never>?
@@ -44,7 +45,11 @@ final class CompactQueuePresentationState: ObservableObject {
     private var flashTask: Task<Void, Never>?
     private var announcedSafeIDs: Set<UUID> = []
 
-    func openQueue(rows: [QueueSessionRow]) {
+    func openQueue(rows: [QueueSessionRow], expanded: Bool = false) {
+        guard !showingQueue, !rows.isEmpty else { return }
+        // Choose once per opening. A finishing card must not yank a sheet
+        // down when the operator is scrolling or reviewing a receipt.
+        detent = expanded || rows.count > 1 ? .large : .medium
         acknowledgedAttention.formUnion(QueueAccessoryPresentation.attentionTokens(in: rows))
         showingQueue = true
     }
@@ -112,25 +117,23 @@ extension EnvironmentValues {
 
 struct MobileQueuePresentation<Content: View>: View {
     @ObservedObject var coordinator: SharedAppCoordinator
-    @ObservedObject var state: CompactQueuePresentationState
+    @ObservedObject var state: MobileQueueState
     @ObservedObject private var progress: LiveProgressFeed
     @ObservedObject private var background: IOSBackgroundTaskService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var bottomBarHeight: CGFloat = 0
     private let content: Content
     private let showsTransferActions: Bool
-    private let inspector: Binding<Bool>?
 
     init(
         coordinator: SharedAppCoordinator,
-        state: CompactQueuePresentationState,
-        inspector: Binding<Bool>? = nil,
+        state: MobileQueueState,
         showsTransferActions: Bool = false,
         @ViewBuilder content: () -> Content
     ) {
         self.coordinator = coordinator
         self.state = state
-        self.inspector = inspector
         self.showsTransferActions = showsTransferActions
         _progress = ObservedObject(wrappedValue: coordinator.liveProgress)
         _background = ObservedObject(wrappedValue: IOSBackgroundTaskService.shared)
@@ -139,7 +142,7 @@ struct MobileQueuePresentation<Content: View>: View {
 
     var body: some View {
         let status = accessory
-        let showsStatus = status.isVisible && inspector?.wrappedValue != true
+        let showsStatus = status.isVisible
         return content
             .environment(\.compactBottomBarHeight, bottomBarHeight)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -160,10 +163,18 @@ struct MobileQueuePresentation<Content: View>: View {
                             ? .opacity
                             : .move(edge: .bottom).combined(with: .opacity))
                     }
-                    if showsTransferActions && !state.showingQueue {
+                    if showsTransferActions {
                         MobileTransferActionBar(coordinator: coordinator,
                             showsRunningContext: !showsStatus || status.attentionRecordID != nil)
                     }
+                }
+                // Reserve the same inset under the sheet. Removing these
+                // controls would shift the scrolled setup page on dismissal.
+                .opacity(state.showingQueue ? 0 : 1)
+                .allowsHitTesting(!state.showingQueue)
+                .accessibilityHidden(state.showingQueue)
+                .transformEnvironment(\.workflowActionBoundsObserver) { observer in
+                    if state.showingQueue { observer = nil }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.height
@@ -202,11 +213,7 @@ struct MobileQueuePresentation<Content: View>: View {
     }
 
     private func openQueue() {
-        if let inspector {
-            inspector.wrappedValue = true
-        } else {
-            state.openQueue(rows: coordinator.queuePresentation.rows)
-        }
+        state.openQueue(rows: coordinator.queuePresentation.rows, expanded: typeSize.isAccessibilitySize)
     }
 }
 
@@ -285,7 +292,8 @@ private struct QueueAccessoryButton: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(presentation.accessibilityLabel)
-        .accessibilityHint("Shows the queue")
+        .accessibilityHint("Opens the transfer queue")
+        .accessibilityIdentifier("queue.open")
     }
 
     // Keep the live detail in layout so the acknowledgement cannot move
@@ -338,62 +346,6 @@ private struct QueueAccessoryButton: View {
         case .failure: .red
         case .neutral: .secondary
         case .progress: .accentColor
-        }
-    }
-}
-
-struct RegularQueuePresentation<Content: View>: View {
-    @ObservedObject var coordinator: SharedAppCoordinator
-    @ObservedObject var state: CompactQueuePresentationState
-    @Binding var isInspectorPresented: Bool
-    let showsTransferActions: Bool
-    let initiallyExpandedQueueRows: Set<UUID>
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        MobileQueuePresentation(coordinator: coordinator, state: state, inspector: $isInspectorPresented,
-            showsTransferActions: showsTransferActions, content: content)
-            .inspector(isPresented: $isInspectorPresented) {
-                Group {
-                    if coordinator.queuePresentation.rows.isEmpty {
-                        ContentUnavailableView("No transfers", systemImage: "tray",
-                            description: Text("Add a card to see it here."))
-                    } else {
-                        ScrollView {
-                            TransferQueueSection(coordinator: coordinator, offersAddCard: true,
-                                hasPinnedTransferControls: showsTransferActions,
-                                initiallyExpandedIDs: initiallyExpandedQueueRows)
-                                .padding()
-                        }
-                    }
-                }
-                .inspectorColumnWidth(
-                    min: AdaptiveQueueLayoutPolicy.minimumInspectorWidth,
-                    ideal: AdaptiveQueueLayoutPolicy.inspectorWidth,
-                    max: AdaptiveQueueLayoutPolicy.maximumInspectorWidth
-                )
-            }
-    }
-}
-
-struct QueueInspectorToolbarButton: View {
-    @ObservedObject var coordinator: SharedAppCoordinator
-    let isInspectorPresented: Bool
-    let action: () -> Void
-
-    var body: some View {
-        // Live card status lives with Pause and Cancel. This is a stable
-        // navigation target, including when an open queue becomes empty.
-        if isInspectorPresented || !coordinator.queuePresentation.rows.isEmpty {
-            Button(action: action) {
-                if isInspectorPresented {
-                    Image(systemName: "sidebar.right")
-                } else {
-                    Label("Transfers", systemImage: "tray.full")
-                }
-            }
-            .frame(minWidth: 44, minHeight: 44)
-            .accessibilityLabel(isInspectorPresented ? "Hide transfers" : "Show transfers")
         }
     }
 }

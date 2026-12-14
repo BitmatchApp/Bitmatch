@@ -329,8 +329,7 @@ class SharedAppCoordinator: ObservableObject {
     /// seeder ever inserts.
     var demoSlowRecordIDs = Set<UUID>()
     /// Screenshot seam (`-BitMatchDemoOpenQueue`): the DEBUG seeder sets this
-    /// after seeding so the queue opens itself (sheet on compact, inspector
-    /// on regular). Always false in Release.
+    /// after seeding to open the mobile queue sheet. Always false in Release.
     @Published var demoQueueAutoOpen = false
     private var isClearingSnapshottedComposerSource = false
     private struct SetupComposerSnapshot {

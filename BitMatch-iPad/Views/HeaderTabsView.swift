@@ -39,8 +39,6 @@ struct AdaptiveModeNavigation: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
                 .disabled(coordinator.isModeSwitchLocked)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 10)
                 taskMenu
             }
         case .sidebar where !typeSize.isAccessibilitySize:
@@ -116,11 +114,12 @@ struct AdaptiveModeNavigation: View {
             remoteButton
                 .buttonStyle(ModeRowStyle(expand: true))
                 .font(.subheadline.weight(.semibold))
-            Spacer()
         }
         .disabled(coordinator.isModeSwitchLocked)
-        .frame(width: 208, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation.sidebar")
     }
 }
 

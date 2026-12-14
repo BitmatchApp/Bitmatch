@@ -6,8 +6,7 @@ struct QueueAttentionToken: Hashable, Sendable {
     let reason: String?
 }
 
-/// The platform-neutral summary used by the iOS queue bar and the collapsed
-/// iPad inspector control. Green is reserved for `.safeToErase` verdicts.
+/// The iPhone and iPad queue bar. Green is reserved for `.safeToErase` verdicts.
 struct QueueAccessoryPresentation: Equatable, Sendable {
     enum Tone: Equatable, Sendable {
         case neutral, progress, paused, safeToErase, warning, failure

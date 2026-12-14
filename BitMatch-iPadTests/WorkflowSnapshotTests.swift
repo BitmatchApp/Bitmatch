@@ -164,6 +164,13 @@ final class WorkflowSnapshotTests: XCTestCase {
             try await capture(ContentView(coordinator: app), size: CGSize(width: width, height: 852),
                 name: "mobile-queue-active-\(Int(width))", expectedText: ["CameraCard", "12 queued", "Pause", "Cancel"],
                 textOccurrences: ["Cancel": 1, "Roll 13": 0])
+            let bounds = WorkflowActionCaptureBounds()
+            try await capture(ContentView(coordinator: app, initiallyShowingQueue: true),
+                size: CGSize(width: width, height: 852), name: "mobile-queue-open-\(Int(width))",
+                expectedText: ["Roll 02", "Up next", "Pause", "Cancel"],
+                textOccurrences: ["Cancel": 1, "Roll 06": 0],
+                actionBounds: bounds, expectedActions: [.primary, .cancel],
+                actionsInSheet: true, sheetTitle: "Transfers")
         }
 
         // Exercise the actual durable order behind the collapsed middle.
@@ -196,7 +203,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let id = try XCTUnwrap(app.queuePresentation.rows.first(where: \.isEditable)?.id)
         var reference: [WorkflowActionRole: CGRect]?
         for added in [false, true] {
-            let state = CompactQueuePresentationState()
+            let state = MobileQueueState()
             let bounds = WorkflowActionCaptureBounds()
             try await capture(MobileQueuePresentation(coordinator: app, state: state, showsTransferActions: true) {
                 PhoneContentView(coordinator: app, showingTransfers: .constant(false), openRemote: {})
@@ -233,7 +240,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                     expectedText: ["Folders differ", "Content differs"], expectedFilenames: ["clip.txt"])
 
         // The current shell keeps Setup visible and shows the transfer in its
-        // queue accessory/inspector. Capture that workbench separately from
+        // queue bar. Capture that workbench separately from
         // the production expanded progress content; do not label Setup as a
         // full-screen progress view.
         let running = try SnapshotFixture()
@@ -899,15 +906,13 @@ final class WorkflowSnapshotTests: XCTestCase {
                     actionsInSheet: true, sheetTitle: "Transfers")
             }
             if size.width > 1_000 {
-                let inspector = WorkflowActionCaptureBounds()
-                try await capture(ContentView(coordinator: fixture.coordinator, initiallyShowingInspector: true), size: size,
-                    name: "mobile-whole-queue-inspector", expectedText: ["Pause", "Cancel"],
-                    textOccurrences: ["Cancel": 1], actionBounds: inspector, expectedActions: [.primary, .cancel])
+                let hidden = WorkflowActionCaptureBounds()
+                try await capture(ContentView(coordinator: fixture.coordinator, sidebarHidden: .constant(true)),
+                    size: size, name: "mobile-wide-hidden-sidebar",
+                    expectedText: ["History", "Copy & Verify", "Remote", "CameraCard", "Pause", "Cancel"],
+                    textOccurrences: ["Cancel": 1, "Remote": 1], actionBounds: hidden, expectedActions: [.primary, .cancel])
                 let modal = WorkflowActionCaptureBounds()
-                // A compact-owned sheet survives widening into the regular
-                // branch. Its controls remain the only visible action surface.
-                try await capture(ContentView(coordinator: fixture.coordinator,
-                    initiallyShowingQueue: true, initiallyShowingInspector: true), size: size,
+                try await capture(ContentView(coordinator: fixture.coordinator, initiallyShowingQueue: true), size: size,
                     name: "mobile-whole-regular-with-queue-sheet", expectedText: ["Pause", "Cancel"],
                     textOccurrences: ["Cancel": 1], actionBounds: modal, expectedActions: [.primary, .cancel],
                     actionsInSheet: true, sheetTitle: "Transfers")

@@ -46,7 +46,7 @@ struct RemoteLaunchPolicy {
 // MARK: - Main ContentView using Modular Architecture
 struct ContentView: View {
     @StateObject private var coordinator: SharedAppCoordinator
-    @StateObject private var compactQueueState: CompactQueuePresentationState
+    @StateObject private var queueState: MobileQueueState
     // One session per window, even when an iPad resizes across the
     // compact breakpoint with an unacknowledged Start on the Mac.
     @StateObject private var remoteSession = MobileRemoteSession()
@@ -54,42 +54,31 @@ struct ContentView: View {
     @AppStorage("BitMatch.lastUsedRemote") private var lastUsedRemote = false
     @State private var checkedLaunch = false
     private let restoresRemote: Bool
-    @State private var showingQueueInspector = false
+    @Binding private var sidebarHidden: Bool
     @State private var showingTransfers = false
-    @State private var queueDetent: PresentationDetent = .medium
     private let initiallyExpandedQueueRows: Set<UUID>
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     init(coordinator: SharedAppCoordinator? = nil,
+         sidebarHidden: Binding<Bool> = .constant(false),
          initiallyShowingTransfers: Bool = false,
          initiallyShowingQueue: Bool = false,
-         initiallyShowingInspector: Bool = false,
          initiallyExpandedQueueRows: Set<UUID> = []) {
         restoresRemote = coordinator == nil && !initiallyShowingTransfers
-            && !initiallyShowingQueue && !initiallyShowingInspector
+            && !initiallyShowingQueue
         _coordinator = StateObject(wrappedValue: coordinator ?? SharedAppCoordinator())
-        let queueState = CompactQueuePresentationState()
-        queueState.showingQueue = initiallyShowingQueue
-        _compactQueueState = StateObject(wrappedValue: queueState)
+        let queue = MobileQueueState()
+        if initiallyShowingQueue, let coordinator {
+            queue.openQueue(rows: coordinator.queuePresentation.rows, expanded: !initiallyExpandedQueueRows.isEmpty)
+        }
+        _sidebarHidden = sidebarHidden
+        _queueState = StateObject(wrappedValue: queue)
         _showingTransfers = State(initialValue: initiallyShowingTransfers)
-        _showingQueueInspector = State(initialValue: initiallyShowingInspector)
         self.initiallyExpandedQueueRows = initiallyExpandedQueueRows
-        // Capture/navigation seeds can show an already-expanded queue row.
-        // Plain launches retain the existing medium sheet and collapsed rows.
-        _queueDetent = State(initialValue: initiallyExpandedQueueRows.isEmpty ? .medium : .large)
     }
     
     var body: some View {
         GeometryReader { proxy in
-            let usesInspector = AdaptiveQueueLayoutPolicy.usesInspector(
-                availableWidth: proxy.size.width,
-                isPad: UIDevice.current.userInterfaceIdiom == .pad,
-                isRegularWidth: horizontalSizeClass == .regular
-            )
-            let inspectorWidth = AdaptiveQueueLayoutPolicy.maximumInspectorWidth
-            let setupWidth = proxy.size.width
-                - (usesInspector && showingQueueInspector ? inspectorWidth : 0)
-            let navigation = AdaptiveNavigationPolicy.presentation(for: setupWidth)
             // History owns the backup check. Moving between compact and
             // regular widths must not destroy its sheet or cancel that job.
             if showingTransfers {
@@ -97,40 +86,21 @@ struct ContentView: View {
                     TransferLibraryView(coordinator: coordinator, journal: coordinator.transferJournal,
                                         onBack: { showingTransfers = false })
                 }
-            } else if !usesInspector {
-                MobileQueuePresentation(coordinator: coordinator, state: compactQueueState,
-                    showsTransferActions: !showingTransfers && coordinator.currentMode == .copyAndVerify) {
-                    PhoneContentView(coordinator: coordinator, showingTransfers: $showingTransfers, openRemote: openRemote)
-                }
-                // Screenshot helper: -BitMatchDemoOpenQueue opens the queue
-                // sheet automatically after seeding. The flag is DEBUG-only
-                // in practice (always false in Release), so this stays inert
-                // in plain and Release launches.
-                .onChange(of: coordinator.demoQueueAutoOpen) { _, autoOpen in
-                    guard autoOpen else { return }
-                    compactQueueState.openQueue(rows: coordinator.queuePresentation.rows)
-                }
             } else {
-                RegularQueuePresentation(
-                    coordinator: coordinator,
-                    state: compactQueueState,
-                    isInspectorPresented: $showingQueueInspector,
-                    showsTransferActions: !showingTransfers && !compactQueueState.showingQueue
-                        && coordinator.currentMode == .copyAndVerify,
-                    initiallyExpandedQueueRows: initiallyExpandedQueueRows
-                ) {
-                    ModularContentView(
-                        coordinator: coordinator,
-                        navigationPresentation: navigation,
-                        showingQueueInspector: $showingQueueInspector,
-                        showingTransfers: $showingTransfers,
-                        openRemote: openRemote
-                    )
+                MobileQueuePresentation(coordinator: coordinator, state: queueState,
+                    showsTransferActions: coordinator.currentMode == .copyAndVerify) {
+                    if MobileNavigationLayout.usesSidebar(width: proxy.size.width,
+                        isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                        regularWidth: horizontalSizeClass == .regular) {
+                        ModularContentView(coordinator: coordinator, sidebarHidden: $sidebarHidden,
+                            showingTransfers: $showingTransfers, openRemote: openRemote)
+                    } else {
+                        PhoneContentView(coordinator: coordinator, showingTransfers: $showingTransfers,
+                            openRemote: openRemote)
+                    }
                 }
-                // The inspector is an explicit choice. Starting or clearing
-                // a queue must not move setup into a different width class.
                 .onChange(of: coordinator.demoQueueAutoOpen) { _, autoOpen in
-                    if autoOpen { showingQueueInspector = true }
+                    if autoOpen { queueState.openQueue(rows: coordinator.queuePresentation.rows) }
                 }
             }
         }
@@ -146,7 +116,7 @@ struct ContentView: View {
         .onChange(of: coordinator.isModeSwitchLocked) { _, locked in
             if locked { showingRemote = false }
         }
-        .sheet(isPresented: $compactQueueState.showingQueue) {
+        .sheet(isPresented: $queueState.showingQueue) {
             NavigationStack {
                 ScrollView {
                     TransferQueueSection(
@@ -164,13 +134,20 @@ struct ContentView: View {
                 }
                 .navigationTitle("Transfers")
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { queueState.showingQueue = false }
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityIdentifier("queue.done")
+                    }
+                }
             }
-            .presentationDetents([.medium, .large], selection: $queueDetent)
+            .presentationDetents([.medium, .large], selection: $queueState.detent)
             .presentationBackground(Color(uiColor: .systemBackground))
             .presentationDragIndicator(.visible)
         }
         .onChange(of: coordinator.queuePresentation.rows) { oldRows, newRows in
-            compactQueueState.update(previousRows: oldRows, currentRows: newRows)
+            queueState.update(previousRows: oldRows, currentRows: newRows)
         }
         .onAppear {
 #if DEBUG
@@ -193,7 +170,7 @@ struct ContentView: View {
     }
 
     private func openRemote() {
-        guard !coordinator.isModeSwitchLocked, !compactQueueState.showingQueue else { return }
+        guard !coordinator.isModeSwitchLocked, !queueState.showingQueue else { return }
         showingRemote = true
     }
 }

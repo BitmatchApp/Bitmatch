@@ -21,6 +21,35 @@ struct QueueAccessoryPresentationTests {
         }
     }
 
+    @MainActor @Test func presentingTransfersDoesNotReopenAnEmptyQueue() {
+        let state = MobileQueueState()
+        let active = row("Roll 01", state: .copying(progress: 30), progress: 0.3)
+        state.openQueue(rows: [active])
+        #expect(state.showingQueue)
+        state.update(previousRows: [active], currentRows: [])
+        #expect(!state.showingQueue)
+        state.openQueue(rows: [])
+        #expect(!state.showingQueue)
+        state.update(previousRows: [], currentRows: [active])
+        #expect(!state.showingQueue)
+    }
+
+    @MainActor @Test func queueOpensTallForSeveralCardsAndPreservesTheChosenHeightUntilDismissed() {
+        let state = MobileQueueState()
+        let active = row("Roll 01", state: .copying(progress: 30), progress: 0.3)
+        let next = row("Roll 02", state: .waiting)
+        state.openQueue(rows: [active, next])
+        #expect(state.detent == .large)
+        state.update(previousRows: [active, next], currentRows: [active])
+        #expect(state.detent == .large)
+        state.showingQueue = false
+        state.openQueue(rows: [active])
+        #expect(state.detent == .medium)
+        state.showingQueue = false
+        state.openQueue(rows: [active], expanded: true)
+        #expect(state.detent == .large)
+    }
+
     @Test func emptyQueueIsHidden() {
         #expect(QueueAccessoryPresentation.make(queue: queue([])) == .hidden)
     }
@@ -67,7 +96,7 @@ struct QueueAccessoryPresentationTests {
     }
 
     @MainActor @Test func recheckingACardDoesNotRepeatTheSuccessAnnouncement() {
-        let state = CompactQueuePresentationState()
+        let state = MobileQueueState()
         let first = row("A001", state: .safeToErase)
         let checking = row("A001", id: first.id, state: .needsAttention)
         state.update(previousRows: [], currentRows: [first])
@@ -82,7 +111,7 @@ struct QueueAccessoryPresentationTests {
     }
 
     @MainActor @Test func sameNamedUnverifiedCardPreventsAnAmbiguousEraseAnnouncement() {
-        let state = CompactQueuePresentationState()
+        let state = MobileQueueState()
         let first = row("UNTITLED", state: .safeToErase)
         let other = row("Untitled", state: .waiting)
         state.update(previousRows: [], currentRows: [first, other])
@@ -232,7 +261,7 @@ struct QueueAccessoryPresentationTests {
         let current = row("A001", state: .verifying(progress: 64), progress: 0.64)
         let waiting = row("B002", state: .waiting)
         let added = row("C003", state: .waiting)
-        let state = CompactQueuePresentationState()
+        let state = MobileQueueState()
         let rows = [current, waiting, added]
         state.update(previousRows: [], currentRows: rows)
         #expect(state.addedCardID == nil)

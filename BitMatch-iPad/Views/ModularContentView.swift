@@ -3,10 +3,16 @@ import SwiftUI
 import UIKit
 import BitMatchEngine
 
+enum MobileNavigationLayout {
+    static func usesSidebar(width: CGFloat, isPad: Bool, regularWidth: Bool) -> Bool {
+        isPad && regularWidth && AdaptiveNavigationPolicy.presentation(for: width) == .sidebar
+    }
+}
+
 struct ModularContentView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
-    let navigationPresentation: AdaptiveNavigationPresentation
-    @Binding var showingQueueInspector: Bool
+    @Binding var sidebarHidden: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showingSettings = false
     @Binding var showingTransfers: Bool
     let openRemote: () -> Void
@@ -101,7 +107,8 @@ extension ModularContentView {
                 coordinator: coordinator,
                 showingSettings: $showingSettings,
                 showingTransfers: $showingTransfers,
-                showingQueueInspector: $showingQueueInspector
+                sidebarHidden: $sidebarHidden,
+                openRemote: openRemote
             )
             let attentionCount = TransferLibraryPresentation.needsAttentionCount(
                 coordinator.transferJournal.records,
@@ -117,12 +124,11 @@ extension ModularContentView {
                     .padding(.top, 8)
             }
             
-            // Setup remains the workbench while transfers run and finish.
-            // The transfer queue is presented by the adaptive bar or inspector;
-            // Compare and Master Report keep their own inline state.
+            // Keep the scroll view at the same structural position when
+            // the sidebar closes, even with a setup picker or edit in flight.
             IdleStateView(
                 coordinator: coordinator,
-                navigationPresentation: navigationPresentation,
+                showsSidebar: !sidebarHidden && !typeSize.isAccessibilitySize,
                 showingTransfers: $showingTransfers,
                 openRemote: openRemote
             )
@@ -137,10 +143,29 @@ struct HeaderSectionView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @Binding var showingSettings: Bool
     @Binding var showingTransfers: Bool
-    @Binding var showingQueueInspector: Bool
-    
+    @Binding var sidebarHidden: Bool
+    let openRemote: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         HStack {
+            if !typeSize.isAccessibilitySize {
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
+                        sidebarHidden.toggle()
+                    }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+                .accessibilityIdentifier("navigation.toggleSidebar")
+                .accessibilityLabel(sidebarHidden ? "Show sidebar" : "Hide sidebar")
+                .help(sidebarHidden ? "Show sidebar" : "Hide sidebar")
+            }
+
             Button("History", systemImage: "clock.arrow.circlepath") {
                 showingTransfers = true
             }
@@ -148,12 +173,11 @@ struct HeaderSectionView: View {
             .frame(minHeight: 44)
             Spacer()
 
-            QueueInspectorToolbarButton(
-                coordinator: coordinator,
-                isInspectorPresented: showingQueueInspector,
-                action: { showingQueueInspector.toggle() }
-            )
-            
+            if sidebarHidden && !typeSize.isAccessibilitySize {
+                AdaptiveModeNavigation(coordinator: coordinator, presentation: .toolbar, openRemote: openRemote)
+                Spacer()
+            }
+
             Button {
                 showingSettings = true
             } label: {
@@ -176,25 +200,27 @@ struct HeaderSectionView: View {
 
 struct IdleStateView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
-    let navigationPresentation: AdaptiveNavigationPresentation
+    let showsSidebar: Bool
     @Binding var showingTransfers: Bool
     let openRemote: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     
     var body: some View {
-        Group {
-            if navigationPresentation == .sidebar && !typeSize.isAccessibilitySize {
-                HStack(alignment: .top, spacing: 0) {
-                    AdaptiveModeNavigation(coordinator: coordinator, presentation: .sidebar, openRemote: openRemote)
+        VStack(spacing: 0) {
+            if typeSize.isAccessibilitySize {
+                AdaptiveModeNavigation(coordinator: coordinator, presentation: .compact, openRemote: openRemote)
+            }
+            HStack(alignment: .top, spacing: 0) {
+                if showsSidebar {
+                    ScrollView {
+                        AdaptiveModeNavigation(coordinator: coordinator, presentation: .sidebar, openRemote: openRemote)
+                    }
+                    .frame(width: 240)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
                     Divider().overlay(Color.primary.opacity(0.09))
-                    modeContent
                 }
-            } else {
-                VStack(spacing: 0) {
-                    AdaptiveModeNavigation(coordinator: coordinator, presentation: .toolbar, openRemote: openRemote)
-                    modeContent
-                }
+                modeContent
             }
         }
     }

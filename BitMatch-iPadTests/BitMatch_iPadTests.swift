@@ -68,22 +68,12 @@ struct BitMatch_iPadTests {
         #expect(AdaptiveNavigationPolicy.presentation(for: 1_024) == .sidebar)
     }
 
-    @Test func portraitPadUsesQueueBarToProtectSetupWidth() {
-        let usesInspector = AdaptiveQueueLayoutPolicy.usesInspector(
-            availableWidth: 834,
-            isPad: true,
-            isRegularWidth: true
-        )
-        #expect(!usesInspector)
-    }
-
-    @Test func widePadCanUseQueueInspector() {
-        let usesInspector = AdaptiveQueueLayoutPolicy.usesInspector(
-            availableWidth: 1_024,
-            isPad: true,
-            isRegularWidth: true
-        )
-        #expect(usesInspector)
+    @Test func sidebarRequiresARegularWideIPadWindow() {
+        #expect(!MobileNavigationLayout.usesSidebar(width: 834, isPad: true, regularWidth: true))
+        #expect(!MobileNavigationLayout.usesSidebar(width: 1_180, isPad: true, regularWidth: false))
+        #expect(!MobileNavigationLayout.usesSidebar(width: 1_180, isPad: false, regularWidth: true))
+        #expect(MobileNavigationLayout.usesSidebar(width: 960, isPad: true, regularWidth: true))
+        #expect(MobileNavigationLayout.usesSidebar(width: 1_180, isPad: true, regularWidth: true))
     }
 
     @Test func iOSKeepsWaitingCardsOutOfTheSetupComposer() {
