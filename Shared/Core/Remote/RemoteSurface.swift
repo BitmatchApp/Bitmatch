@@ -21,7 +21,7 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     var queueMessage: String? { get }
     func hasLiveCardCheck(_ id: UUID) -> Bool
     var queueSessionRecordIDs: Set<UUID> { get }
-    /// The queue session's run order; `moveQueuedTransfer` indexes its waiting cards.
+    /// The queue session's run order, including nonwaiting cards.
     var queueSessionRecordOrder: [UUID] { get }
     var queuePausedRecordID: UUID? { get }
     var reportSettings: ReportPrefs { get set }
@@ -68,7 +68,7 @@ protocol RemoteSurface: AnyObject, ObservableObject {
         using ejector: @Sendable (URL) async -> String?
     ) async -> String?
     #endif
-    func moveQueuedTransfer(id: UUID, to destinationIndex: Int) throws
+    func reorderWaitingTransfers(_ order: [UUID]) throws
     func moveQueuedTransferToTop(_ id: UUID) throws
     func clearFinishedQueueRows()
     func removeFinishedQueueRow(_ id: UUID) throws

@@ -135,11 +135,32 @@ struct RemoteCommandExecutorTests {
         // The journal reopens a running record as interrupted; either way it is not waiting.
         let (finished, wasRunning, firstWaiting, secondWaiting) = (records[0].id, records[1].id, records[2].id, records[3].id)
 
+        surface.queueSessionRecordIDs = Set(records.map(\.id))
+        surface.queueSessionRecordOrder = records.map(\.id)
+        for invalid in [[secondWaiting], [secondWaiting, secondWaiting], [secondWaiting, firstWaiting, UUID()]] {
+            let request = command(.reorderQueue(recordIDs: invalid, queueRevision: 2))
+            #expect(await executor.execute(request) == .rejected(.staleRevision(current: host.revisions)))
+        }
+        #expect(surface.calls.isEmpty)
         let reorder = command(.reorderQueue(recordIDs: [finished, wasRunning, secondWaiting, firstWaiting], queueRevision: 2))
         let outcome = await executor.execute(reorder)
 
         #expect(outcome == done(reorder, host))
-        #expect(surface.calls == [.move(secondWaiting, 0), .move(firstWaiting, 1)])
+        #expect(surface.calls == [.reorder([secondWaiting, firstWaiting])])
+
+        let compact = command(.reorderQueue(recordIDs: [firstWaiting, secondWaiting], queueRevision: 2))
+        #expect(await executor.execute(compact) == done(compact, host))
+        #expect(surface.calls == [.reorder([secondWaiting, firstWaiting]), .reorder([firstWaiting, secondWaiting])])
+
+        surface.queueSessionRecordIDs.remove(firstWaiting)
+        let foreign = command(.removeQueued(recordID: firstWaiting, queueRevision: 2))
+        #expect(await executor.execute(foreign) == .rejected(.staleRevision(current: host.revisions)))
+        let terminal = command(.removeQueued(recordID: finished, queueRevision: 2))
+        #expect(await executor.execute(terminal) == .rejected(.staleRevision(current: host.revisions)))
+        #expect(surface.calls.count == 2)
+        let remove = command(.removeQueued(recordID: secondWaiting, queueRevision: 2))
+        #expect(await executor.execute(remove) == done(remove, host))
+        #expect(surface.calls.last == .removeQueued(secondWaiting))
     }
 
     @Test func setDestinationsKeepsABackupWithNoRegisteredID() async throws {

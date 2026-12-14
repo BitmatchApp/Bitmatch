@@ -67,7 +67,8 @@ All 18 read members and 19 intents exist on the coordinator under the brief's na
 | resumeOperation | ActionBar, Queue | intent | yes |
 | queuePausedRecordID | ModularContent, PhoneContent, Queue | read | yes |
 | pauseOperation | ActionBar, Queue | intent | yes (`pauseOperation(reason:)`) |
-| moveQueuedTransfer | Setup, Queue | intent | yes (`moveQueuedTransfer(id:to:)`) |
+| moveQueuedTransfer | Setup, Queue | intent | no (local drag converted to the full waiting order) |
+| reorderWaitingTransfers | Queue | intent | yes (one validated order for all waiting cards) |
 | isModeSwitchLocked | HeaderTabs | read | no (local UI) |
 | generateASCMHL | Setup, ModularContent, Queue | read | yes |
 | enqueueSelectionPrepared | Setup, ActionBar | intent | yes |

@@ -311,6 +311,9 @@ class SharedAppCoordinator: ObservableObject {
     private var isProcessingQueue = false
     // Retained through access.release(), not just until the engine starts.
     private var queueInvocationID: UUID?
+    // Access resolution and scanning begin before the journal changes from
+    // queued to running. Keep that exact card reserved across every await.
+    private var reservedQueueRecordID: UUID?
     private var cancelledQueueInvocationID: UUID?
     private var queuedSourceScanTask: Task<[FileEntry], Error>?
     private var activeJournalRecordID: UUID? {
@@ -831,6 +834,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func editSetupTransferPrepared(id: UUID) async throws {
+        try requireUnreservedCard(id)
         guard editingSetupTransferID == nil,
               let record = stagedSetupTransfers.first(where: { $0.id == id }) else {
             throw FileOperationError.unsafeOperation("Only a waiting setup transfer can be edited.")
@@ -839,7 +843,7 @@ class SharedAppCoordinator: ObservableObject {
         let access = try await transferJournal.prepareToRun(id: id, using: driveAccessWorker,
                                                           jobKey: driveJobNamespace + ".edit")
         guard !Task.isCancelled, selectionGeneration == generation, editingSetupTransferID == nil,
-              stagedSetupTransfers.contains(where: { $0.id == id && $0.createdAt == record.createdAt }) else {
+              id != reservedQueueRecordID, stagedSetupTransfers.contains(where: { $0.id == id && $0.createdAt == record.createdAt }) else {
             access.release()
             throw CancellationError()
         }
@@ -1735,6 +1739,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func editSetupTransfer(_ id: UUID) throws {
+        try requireUnreservedCard(id)
         guard editingSetupTransferID == nil,
               let record = stagedSetupTransfers.first(where: { $0.id == id }) else {
             throw FileOperationError.unsafeOperation("Only a waiting setup transfer can be edited.")
@@ -2018,7 +2023,14 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
+    private func requireUnreservedCard(_ id: UUID) throws {
+        guard id != reservedQueueRecordID else {
+            throw FileOperationError.unsafeOperation("BitMatch is already preparing this card. You can still change the cards after it.")
+        }
+    }
+
     func removeQueuedTransfer(_ id: UUID) throws {
+        try requireUnreservedCard(id)
         if editingSetupTransferID == id { cancelSetupTransferEdit() }
         try transferJournal.removeQueued(id: id)
         queueSessionRecordIDs.remove(id)
@@ -2109,24 +2121,14 @@ class SharedAppCoordinator: ObservableObject {
               transferJournal.records.contains(where: { $0.id == expectedID }) else {
             throw FileOperationError.unsafeOperation("Only the card pausing this queue can be removed.")
         }
-        queueSessionRecordIDs.remove(expectedID)
-        queueSessionRecordOrder.removeAll { $0 == expectedID }
-        skippedQueueAttentionIDs.remove(expectedID)
-        reviewedQueueAttentionIDs.remove(expectedID)
-        queuePausedRecordID = nil
-        reviewedQueueRecordID = nil
-        queueMessage = nil
+        let earlier = queuePresentation.rows.first { $0.id == expectedID }?.earlierAttemptIDs ?? []
         queueIsRunning = false
-        queueSessionEnded = false
+        reviewedQueueRecordID = nil
         if activeJournalRecordID == expectedID {
             resetForNewOperation()
             sourceURL = nil
         }
-        if queueSessionRecordIDs.isEmpty {
-            clearQueueSessionState()
-        } else {
-            persistQueueSession()
-        }
+        removeQueueSessionRows(Set([expectedID] + earlier))
     }
 
     func moveQueuedTransferToTop(_ id: UUID) throws {
@@ -2142,8 +2144,7 @@ class SharedAppCoordinator: ObservableObject {
     /// Moves one waiting card to a final index among the waiting rows. Active
     /// and finished records never enter `waitingIDs`, so they cannot move.
     func moveQueuedTransfer(id: UUID, to destinationIndex: Int) throws {
-        let recordsByID = Dictionary(uniqueKeysWithValues: transferJournal.records.map { ($0.id, $0) })
-        var waitingIDs = queueSessionRecordOrder.filter { recordsByID[$0]?.state == .queued }
+        var waitingIDs = waitingTransferOrder
         guard let sourceIndex = waitingIDs.firstIndex(of: id),
               waitingIDs.indices.contains(destinationIndex) else {
             throw FileOperationError.unsafeOperation("Only waiting cards can be reordered.")
@@ -2151,13 +2152,50 @@ class SharedAppCoordinator: ObservableObject {
         guard sourceIndex != destinationIndex else { return }
         waitingIDs.remove(at: sourceIndex)
         waitingIDs.insert(id, at: destinationIndex)
-        try transferJournal.reorderQueued(idsInRunOrder: waitingIDs)
-        var reorderedWaitingIDs = waitingIDs.makeIterator()
-        queueSessionRecordOrder = queueSessionRecordOrder.map { recordID in
-            recordsByID[recordID]?.state == .queued
-                ? (reorderedWaitingIDs.next() ?? recordID) : recordID
+        try reorderWaitingTransfers(waitingIDs)
+    }
+
+    private var waitingTransferOrder: [UUID] {
+        let queued = Set(transferJournal.records.lazy.filter { $0.state == .queued }.map(\.id))
+        return queueSessionRecordOrder.filter(queued.contains)
+    }
+
+    /// A Remote drag supplies a whole permutation. Never save a succession of
+    /// individual moves that could leave the queue in an intermediate order.
+    func reorderWaitingTransfers(_ order: [UUID]) throws {
+        let previous = waitingTransferOrder
+        let waiting = Set(previous)
+        guard order.count == previous.count, Set(order) == waiting else {
+            throw FileOperationError.unsafeOperation("The waiting cards changed. Review the queue and try again.")
         }
-        persistQueueSession()
+        guard order != previous else { return }
+        if let reservedQueueRecordID, waiting.contains(reservedQueueRecordID),
+           order.first != reservedQueueRecordID {
+            throw FileOperationError.unsafeOperation("The first card is already being prepared. Move cards after it instead.")
+        }
+        try transferJournal.reorderQueued(idsInRunOrder: order)
+        let originalSession = queueSessionRecordOrder
+        var replacements = order.makeIterator()
+        queueSessionRecordOrder = originalSession.map { id in
+            waiting.contains(id) ? (replacements.next() ?? id) : id
+        }
+        do {
+            try writeQueueSession()
+        } catch {
+            // The saved session is authoritative on relaunch. Keep this run
+            // consistent with it even if the second file cannot be written.
+            queueSessionRecordOrder = originalSession
+            do {
+                try transferJournal.reorderQueued(idsInRunOrder: previous)
+            } catch {
+                let message = "The queue kept its previous order, but History could not be restored. Check available space and review the queue."
+                queueMessage = message
+                throw FileOperationError.unsafeOperation(message)
+            }
+            let message = "Could not save the new order. The queue kept its previous order. \(error.localizedDescription)"
+            queueMessage = message
+            throw FileOperationError.unsafeOperation(message)
+        }
     }
 
     func reviewQueuedTransfer(_ id: UUID) {
@@ -2372,6 +2410,11 @@ class SharedAppCoordinator: ObservableObject {
             endQueueSession()
             return
         }
+        guard record.id != editingSetupTransferID else {
+            queueIsRunning = false
+            queueMessage = "Finish editing the next card, then resume the queue."
+            return
+        }
         guard !photographerJobViewModel.hasPreparedIngestAwaitingStart else {
             queueIsRunning = false
             queueMessage = "Finish or clear the prepared project card before running the queue."
@@ -2379,12 +2422,14 @@ class SharedAppCoordinator: ObservableObject {
         }
         let invocationID = UUID()
         queueInvocationID = invocationID
+        reservedQueueRecordID = record.id
         isProcessingQueue = true
         defer {
             // The inner access lease is released before this outer defer.
             if queueInvocationID == invocationID {
                 queuedSourceScanTask = nil
                 queueInvocationID = nil
+                reservedQueueRecordID = nil
                 if cancelledQueueInvocationID == invocationID { cancelledQueueInvocationID = nil }
             }
             isProcessingQueue = false
@@ -3351,6 +3396,11 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     private func persistQueueSession() {
+        do { try writeQueueSession() }
+        catch { queueMessage = "Could not save queue session: \(error.localizedDescription)" }
+    }
+
+    private func writeQueueSession() throws {
         guard !queueSessionRecordIDs.isEmpty else { return }
         let knownIDs = queueSessionRecordIDs
         let orderedIDs = queueSessionRecordOrder.filter(knownIDs.contains)
@@ -3360,18 +3410,14 @@ class SharedAppCoordinator: ObservableObject {
         let settledReviews = reviewed.isEmpty ? reviewed : reviewed.intersection(
             transferJournal.records.lazy.filter { !$0.state.showsInQueue }.map(\.id)
         )
-        do {
-            try transferJournal.saveQueueSession(PersistedQueueSession(
-                recordIDs: orderedIDs,
-                skippedRecordIDs: skippedQueueAttentionIDs,
-                pausedRecordID: queuePausedRecordID,
-                ended: queueSessionEnded,
-                started: queueSessionStarted,
-                reviewedRecordIDs: settledReviews
-            ))
-        } catch {
-            queueMessage = "Could not save queue session: \(error.localizedDescription)"
-        }
+        try transferJournal.saveQueueSession(PersistedQueueSession(
+            recordIDs: orderedIDs,
+            skippedRecordIDs: skippedQueueAttentionIDs,
+            pausedRecordID: queuePausedRecordID,
+            ended: queueSessionEnded,
+            started: queueSessionStarted,
+            reviewedRecordIDs: settledReviews
+        ))
     }
 
     private func clearQueueSessionState() {

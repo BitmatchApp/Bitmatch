@@ -2172,6 +2172,55 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         }
     }
 
+    func testPreparingCardCannotBeRemovedEditedOrOvertakenBeforeEngineStart() async throws {
+        try await withGatedQueuePreparation { f, journal, id, _, _, coordinator in
+            let next = f.root.appendingPathComponent("B002", isDirectory: true)
+            try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+            try Data("sample".utf8).write(to: next.appendingPathComponent("clip.mov"))
+            let nextID = try coordinator.enqueue(source: next, destinations: [f.destination])
+
+            XCTAssertThrowsError(try coordinator.moveQueuedTransfer(id: nextID, to: 0))
+            do {
+                try await coordinator.editSetupTransferPrepared(id: id)
+                XCTFail("The prepared editor opened for the card already being scanned")
+            } catch is FileOperationError {}
+            XCTAssertThrowsError(try coordinator.editSetupTransfer(id))
+            XCTAssertThrowsError(try coordinator.removeQueuedTransfer(id))
+            XCTAssertNil(coordinator.editingSetupTransferID)
+            XCTAssertEqual(coordinator.queueSessionRecordOrder, [id, nextID])
+            XCTAssertEqual(journal.loadQueueSession()?.recordIDs, [id, nextID])
+            XCTAssertEqual(journal.records.first(where: { $0.id == id })?.state, .queued)
+
+            let last = f.root.appendingPathComponent("C003", isDirectory: true)
+            try FileManager.default.createDirectory(at: last, withIntermediateDirectories: true)
+            try Data("sample".utf8).write(to: last.appendingPathComponent("clip.mov"))
+            let lastID = try coordinator.enqueue(source: last, destinations: [f.destination])
+            try coordinator.moveQueuedTransfer(id: lastID, to: 1)
+            XCTAssertEqual(journal.loadQueueSession()?.recordIDs, [id, lastID, nextID])
+            try coordinator.removeQueuedTransfer(lastID)
+            XCTAssertEqual(coordinator.queueSessionRecordOrder, [id, nextID])
+        }
+    }
+
+    func testQueueDoesNotStartWhileTheNextCardHasUncommittedEdits() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let service = QueueRecordingOperations()
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let app = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: service),
+                                       transferJournal: journal, defaults: f.defaults)
+        let id = try app.enqueue(source: f.source, destinations: [f.destination])
+        try app.editSetupTransfer(id)
+        app.startQueue()
+        let stopped = await waitUntil { @MainActor in !app.queueIsRunning }
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(app.editingSetupTransferID, id)
+        XCTAssertEqual(journal.records.first(where: { $0.id == id })?.state, .queued)
+        let starts = await service.starts
+        XCTAssertTrue(starts.isEmpty)
+        app.cancelSetupTransferEdit()
+    }
+
     /// Stop after current includes a card already being prepared. It is not
     /// exit cancellation, and must not acquire the new invalidation semantics.
     func testStopAfterCurrentStillRunsTheAlreadyPreparingCard() async throws {
@@ -3213,6 +3262,43 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             summary: "Verified", hadIssues: false
         )
         XCTAssertThrowsError(try coordinator.moveQueuedTransfer(id: firstID, to: 0))
+    }
+
+    func testBatchReorderRejectsMissingCardsAndRestoresRunOrderWhenSessionWriteFails() throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let app = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
+            transferJournal: journal, defaults: f.defaults
+        )
+        let ids = try ["A", "B", "C"].map { name in
+            let source = f.root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: source.appendingPathComponent("clip.mov"))
+            return try app.enqueue(source: source, destinations: [f.destination])
+        }
+        XCTAssertThrowsError(try app.reorderWaitingTransfers(Array(ids.dropLast())))
+        XCTAssertThrowsError(try app.reorderWaitingTransfers([ids[1], ids[1], ids[0]]))
+        XCTAssertEqual(app.queueSessionRecordOrder, ids)
+
+        let wanted = [ids[2], ids[1], ids[0]]
+        try app.reorderWaitingTransfers(wanted)
+        XCTAssertEqual(app.queueSessionRecordOrder, wanted)
+        XCTAssertEqual(journal.loadQueueSession()?.recordIDs, wanted)
+        XCTAssertEqual(journal.records.reversed().map(\.id), wanted)
+
+        // Only the disposable session path is unwritable. The journal can
+        // still commit the requested reorder and must be rolled back.
+        let manager = FileManager.default
+        let session = journal.queueSessionFileURL
+        let saved = f.root.appendingPathComponent("saved-session.json")
+        try manager.moveItem(at: session, to: saved)
+        try manager.createDirectory(at: session, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try app.reorderWaitingTransfers(ids))
+        XCTAssertEqual(app.queueSessionRecordOrder, wanted)
+        XCTAssertEqual(journal.records.reversed().map(\.id), wanted)
+        XCTAssertNotNil(app.queueMessage)
     }
 
     /// Plant: remove the ejectability guard from queuePresentation.

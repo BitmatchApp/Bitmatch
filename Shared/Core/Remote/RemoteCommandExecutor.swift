@@ -196,7 +196,9 @@ final class RemoteCommandExecutor {
             return done(request)
 
         case .removeQueued(let recordID, let revision):
-            guard revision == revisions.queue else { return stale() }
+            guard revision == revisions.queue, surface.queueSessionRecordIDs.contains(recordID),
+                  surface.transferJournal.records.contains(where: { $0.id == recordID && $0.state == .queued })
+            else { return stale() }
             do {
                 try surface.removeQueuedTransfer(recordID)
             } catch {
@@ -206,19 +208,19 @@ final class RemoteCommandExecutor {
 
         case .reorderQueue(let recordIDs, let revision):
             guard revision == revisions.queue else { return stale() }
-            // The coordinator moves only waiting cards, by their index among
-            // waiting cards, so positions count waiting records only.
-            let waiting = recordIDs.filter { id in
-                surface.transferJournal.records.contains { $0.id == id && $0.state == .queued }
-            }
-            for (index, id) in waiting.enumerated() {
-                do {
-                    try surface.moveQueuedTransfer(id: id, to: index)
-                } catch {
-                    // Earlier moves already took effect; the order is now neither.
-                    return index == 0 ? refused(error.localizedDescription)
-                                      : .unknown(reason: "queue partly reordered: \(error.localizedDescription)")
-                }
+            // Current clients send just the waiting IDs. Older clients can
+            // include the whole session, including active and finished rows.
+            let members = surface.queueSessionRecordIDs
+            let waiting = Set(surface.transferJournal.records.lazy.filter {
+                members.contains($0.id) && $0.state == .queued
+            }.map(\.id))
+            let supplied = Set(recordIDs)
+            guard !waiting.isEmpty, supplied.count == recordIDs.count,
+                  supplied == waiting || supplied == members else { return stale() }
+            do {
+                try surface.reorderWaitingTransfers(recordIDs.filter(waiting.contains))
+            } catch {
+                return refused(error.localizedDescription)
             }
             return done(request)
 

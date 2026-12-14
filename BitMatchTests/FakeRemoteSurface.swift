@@ -19,7 +19,7 @@ final class FakeRemoteSurface: RemoteSurface, ObservableObject {
         case cancel(UUID, TransferCancelOrigin)
         case retry(UUID)
         case removeQueued(UUID)
-        case move(UUID, Int)
+        case reorder([UUID])
         case eject(UUID)
         case removeDestination(URL)
         case saveVerificationMode
@@ -128,7 +128,7 @@ final class FakeRemoteSurface: RemoteSurface, ObservableObject {
     }
     #endif
 
-    func moveQueuedTransfer(id: UUID, to destinationIndex: Int) throws { calls.append(.move(id, destinationIndex)) }
+    func reorderWaitingTransfers(_ order: [UUID]) throws { calls.append(.reorder(order)) }
     func moveQueuedTransferToTop(_ id: UUID) throws {}
     func clearFinishedQueueRows() {}
     func removeFinishedQueueRow(_ id: UUID) throws {}

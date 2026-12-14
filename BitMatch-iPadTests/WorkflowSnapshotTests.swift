@@ -165,6 +165,19 @@ final class WorkflowSnapshotTests: XCTestCase {
                 name: "mobile-queue-active-\(Int(width))", expectedText: ["CameraCard", "12 queued", "Pause", "Cancel"],
                 textOccurrences: ["Cancel": 1, "Roll 13": 0])
         }
+
+        // Exercise the actual durable order behind the collapsed middle.
+        // The active card must keep both its position and its live progress.
+        let active = try XCTUnwrap(app.queuePresentation.rows.first(where: \.isRunning))
+        let waiting = app.queuePresentation.rows.filter(\.isEditable).map(\.id)
+        let last = try XCTUnwrap(waiting.last)
+        try app.moveQueuedTransfer(id: last, to: 0)
+        let expected = [active.id, last] + Array(waiting.dropLast())
+        XCTAssertEqual(app.queuePresentation.rows.map(\.id), expected)
+        XCTAssertEqual(fixture.journal.loadQueueSession()?.recordIDs, expected)
+        XCTAssertThrowsError(try app.reorderWaitingTransfers([last]))
+        XCTAssertEqual(app.queueSessionRecordOrder, expected)
+        XCTAssertEqual(app.queuePresentation.rows.first?.progressFraction, active.progressFraction)
     }
 
     func testCaptureQueueAdmission() async throws {

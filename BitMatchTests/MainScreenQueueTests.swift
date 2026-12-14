@@ -55,8 +55,10 @@ struct MainScreenQueueTests {
         #expect(access.sourceURL.resolvingSymlinksInPath() == fixture.folders.source.resolvingSymlinksInPath())
     }
 
-    @Test(arguments: [false, true])
-    func laterAttemptKeepsItsRunPositionAndClearsWithItsEarlierAttempts(clearAll: Bool) async throws {
+    enum Dismissal: CaseIterable, Sendable { case clearAll, removeOne, removePaused }
+
+    @Test(arguments: Dismissal.allCases)
+    func laterAttemptKeepsItsRunPositionAndClearsWithItsEarlierAttempts(_ dismissal: Dismissal) async throws {
         let fixture = try await SharedProjectFixture.make(prepareCard: false)
         defer { fixture.folders.cleanup() }
         let app = fixture.coordinator
@@ -80,10 +82,14 @@ struct MainScreenQueueTests {
         #expect(queue.rows.filter(\.isEditable).map(\.id) == [next, later])
         #expect(queue.rows.first(where: { $0.id == later })?.earlierAttemptIDs == [failed])
         try stop(later)
-        if clearAll {
-            app.clearFinishedQueueRows()
-        } else {
-            try app.removeFinishedQueueRow(later)
+        switch dismissal {
+        case .clearAll: app.clearFinishedQueueRows()
+        case .removeOne: try app.removeFinishedQueueRow(later)
+        case .removePaused:
+            app.pauseQueueAttempt(recordID: later, message: "Interrupted")
+            try app.removePausedCardFromQueue(later)
+            #expect(!app.queueIsRunning)
+            #expect(app.queuePausedRecordID == nil)
         }
         #expect(app.queuePresentation.rows.map(\.id) == [next])
         #expect(app.queueSessionRecordOrder == [next])
