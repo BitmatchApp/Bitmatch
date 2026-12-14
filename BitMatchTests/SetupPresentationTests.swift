@@ -157,6 +157,7 @@ struct SetupPresentationTests {
         #expect(presentation.blocker == nil)
         #expect(presentation.readyLine?.contains("to 2 folders") == true)
         #expect(presentation.readyLine?.hasSuffix(note) == true)
+        #expect(presentation.storageNote == note)
 
         let preparedProject = StartButtonPresentation.make(
             plan: ready,
@@ -473,6 +474,7 @@ struct SetupPresentationTests {
 
         #expect(presentation.canStart)
         #expect(presentation.readyLine?.hasSuffix(BackupIndependenceAssessment.unconfirmedStorageNote) == true)
+        #expect(presentation.storageNote == BackupIndependenceAssessment.unconfirmedStorageNote)
     }
 
     @Test func unusedComposerUncertaintyDoesNotDescribeASingleDestinationStagedCard() {

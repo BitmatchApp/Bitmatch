@@ -150,11 +150,10 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
                         ForEach(VerificationMode.allCases) { Text($0.rawValue).tag($0) }
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        Text("Verification")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 8)
+                    let title = Text("Verification")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    let selection = HStack(spacing: 8) {
                         Text(options.verificationMode.wrappedValue.rawValue)
                             .font(.subheadline)
                             .foregroundStyle(.tint)
@@ -162,6 +161,17 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            title.fixedSize()
+                            Spacer(minLength: 8)
+                            selection.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            title
+                            selection
+                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
@@ -400,8 +410,21 @@ struct SetupStartControl: View {
         }
     }
 
+    private func caption(_ note: String) -> some View {
+        Text(note)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
         VStack(alignment: .center, spacing: 8) {
+            // Keep the button anchored above the home indicator even when
+            // the qualification wraps to several lines at large text sizes.
+            if usesBottomBar, let note = start.blocker ?? start.storageNote {
+                caption(note)
+            }
             Group {
                 if usesBottomBar && !start.canStart {
                     button.buttonStyle(SetupInstructionStyle())
@@ -419,18 +442,8 @@ struct SetupStartControl: View {
             .accessibilityLabel(start.title)
             .accessibilityHint(start.accessibilityHint)
             .workflowActionBounds(.primary, enabled: usesBottomBar)
-            if let blocker = start.blocker {
-                Text(blocker)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if !usesBottomBar, let ready = start.readyLine {
-                Text(ready)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !usesBottomBar, let note = start.blocker ?? start.readyLine {
+                caption(note)
             }
         }
         .frame(maxWidth: usesBottomBar ? 640 : 380)

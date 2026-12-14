@@ -56,6 +56,9 @@ struct StartButtonPresentation: Equatable, Sendable {
     /// "Start · 2 backups" label. Zero when no plan is ready.
     var backupCount: Int = 0
     var countsFolders = false
+    /// Mobile omits the full readiness sentence, but the drive qualification
+    /// must remain visible beside Start, including for a staged-only batch.
+    var storageNote: String? = nil
 
     static func make(
         plan: TransferPlanPresentation,
@@ -108,7 +111,8 @@ struct StartButtonPresentation: Equatable, Sendable {
                     : nil,
                 accessibilityHint: canAdd
                     ? "Adds this card after the transfer already running"
-                    : "Choose a ready card and backups first"
+                    : "Choose a ready card and backups first",
+                storageNote: canAdd ? physicalSeparationNote : nil
             )
         }
 
@@ -164,7 +168,8 @@ struct StartButtonPresentation: Equatable, Sendable {
                     ), separationNote),
                     accessibilityHint: "Starts each staged card in queue order and leaves every card unchanged",
                     backupCount: destinationRoutes.first?.count ?? destinationCount,
-                    countsFolders: (destinationRoutes.first?.count ?? destinationCount) > 1
+                    countsFolders: (destinationRoutes.first?.count ?? destinationCount) > 1,
+                    storageNote: separationNote
                 )
             }
             return Self(
@@ -255,7 +260,8 @@ struct StartButtonPresentation: Equatable, Sendable {
                     : "Copies files to each backup and leaves the card unchanged")
                 : (blocker ?? "Not ready to start"),
             backupCount: destinationCount,
-            countsFolders: countsFolders
+            countsFolders: countsFolders,
+            storageNote: canStart ? separationNote : nil
         )
     }
 

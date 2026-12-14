@@ -310,9 +310,11 @@ final class WorkflowSnapshotTests: XCTestCase {
         fixture.coordinator.sourceURL = nil
         await settle()
         try await capture(ContentView(coordinator: fixture.coordinator),
-                    size: CGSize(width: 393, height: 1_300), name: "iphone-staged-setup-full")
+                    size: CGSize(width: 393, height: 1_300), name: "iphone-staged-setup-full",
+                    expectedText: ["Separate storage", "Start verified copy"])
         try await capture(ContentView(coordinator: fixture.coordinator),
-                    size: CGSize(width: 820, height: 1_100), name: "ipad-staged-setup")
+                    size: CGSize(width: 820, height: 1_100), name: "ipad-staged-setup",
+                    expectedText: ["Separate storage", "Start verified copy"])
     }
 
     func testCaptureVerifiedSelectedFilesWithoutMetadataWarnings() async throws {
