@@ -55,3 +55,19 @@ Record **pass, fail or untested** for each item. Attach [hardware notes](../HARD
 Hold the combined release for a wrong or duplicate request, stale verdict, unauthorized control, changed source, overwritten file, hash mismatch or missing end-to-end handoff. Carry unresolved results into the [release checklist](../TODO.md#bitmatch-remote-and-ios-distribution).
 
 Remote ______ · ParaShoot ______ · Combined workflow ______ · Follow-up ______ · Release decision ______
+
+## Mac handoff check on December 14, 2026
+
+Tested the signed BitMatch 0.3.2 (38) archive at `25867322` on macOS 27.0.1 with installed ParaShoot 2.3.16. The source was a removable exFAT USB stick with one generated clip in `DCIM/100CANON`. The APFS backup images shared one physical disk. BitMatch warned that they count as one backup. ParaShoot kept its three-destination minimum, required all destinations and had Prep Mode off.
+
+| Action | Observed result |
+| --- | --- |
+| Standard to two folders with ParaShoot closed | Both copies verified. BitMatch requested manual review. The source stayed mounted. Launching ParaShoot produced no delayed prompt. |
+| Fresh Standard transfer to all three folders | BitMatch reported sending the request. ParaShoot showed one confirmation naming the correct source and all three destinations. Cancel dismissed it. |
+| Quick to three folders | Size check only. No prompt. |
+| Standard from the clip subfolder | “Selected files verified. Keep the card.” No prompt. |
+| Open History, then quit and reopen BitMatch with handoff enabled | No repeat prompt. |
+
+Independent SHA-256 checks matched the original clip on the source and all 11 copies across the four runs. No erase was confirmed. On the second whole-card run the older row asked for review beside the newly verified result. The new row alone showed current clearance.
+
+This checks the Mac confirmation path. A camera card in an external reader, independent physical backups and live Remote-initiated handoffs still need a cart run.
