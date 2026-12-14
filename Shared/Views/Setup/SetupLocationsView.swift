@@ -785,12 +785,18 @@ struct SetupLocationsView: View {
     }
 
     private var composerSummary: SetupLocationsPresentation.StagedSource? {
-        guard let source = presentation.source,
-              !presentation.backups.isEmpty else { return nil }
+        guard !presentation.backups.isEmpty else { return nil }
+        // The Mac keeps the route line in place when admission clears only
+        // the source. The retained destinations describe the next setup.
+        #if os(macOS)
+        guard presentation.source != nil || transferTransitionContext != nil else { return nil }
+        #else
+        guard presentation.source != nil else { return nil }
+        #endif
         return .init(
             id: editingID ?? UUID(),
-            title: source.title,
-            path: source.path,
+            title: presentation.source?.title ?? "New card",
+            path: presentation.source?.path ?? "",
             detail: "",
             destinationNames: presentation.backups.map { backupName($0) },
             verificationMode: verificationMode,

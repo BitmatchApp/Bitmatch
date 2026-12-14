@@ -18,14 +18,46 @@ struct MacWorkflowActionBar: View {
     let action: () -> Void
     /// A text field is being edited: Return belongs to the field.
     var isEditingText = false
-    var activeTransfer: SharedAppCoordinator?
+    var transferSession: SharedAppCoordinator?
+    enum JumpTarget { case setup, transfers }
+    var jumpTarget: JumpTarget?
+    var jump: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(spacing: Spacing.row) {
-            if let activeTransfer {
-                MacTransferStatus(coordinator: activeTransfer)
-                Divider()
+            if let session = transferSession, session.isOperationInProgress || !session.queueSessionRecordIDs.isEmpty {
+                let queue = session.queuePresentation
+                if session.isOperationInProgress || !queue.rows.isEmpty {
+                    HStack(spacing: Spacing.container) {
+                        if session.isOperationInProgress {
+                            MacTransferStatus(coordinator: session, runningCard: queue.rows.first(where: \.isRunning)?.cardName)
+                            if let problem = queue.rows.first(where: { $0.action == .review }) {
+                                Label("Keep \(problem.cardName)", systemImage: "exclamationmark.triangle.fill")
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .foregroundStyle(CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false))
+                                    .help(problem.cardName)
+                                    .accessibilityLabel("Keep the card, \(problem.cardName)")
+                            }
+                        } else {
+                            sessionSummary(queue)
+                        }
+                        if let jumpTarget {
+                            let count = queue.tally.notStarted
+                            let isSetup = jumpTarget == .setup
+                            let title = isSetup ? "Setup" : (count > 0 ? "\(count) queued" : "Transfers")
+                            Button(title, action: jump)
+                                .accessibilityIdentifier(isSetup ? "jumpToSetup" : "jumpToTransfers")
+                                .accessibilityHint(isSetup ? "Return to transfer setup" : "Show the transfer queue")
+                                .keyboardShortcut(KeyboardShortcut("j", modifiers: .command))
+                                .fixedSize()
+                                .help(isSetup ? "Return to transfer setup (⌘J)" : "Show the transfer queue (⌘J)")
+                        }
+                    }
+                    .controlSize(.regular)
+                    Divider()
+                }
             }
             actions
         }
@@ -40,6 +72,23 @@ struct MacWorkflowActionBar: View {
                 Color.clear.preference(key: MacActionBarHeightKey.self, value: proxy.size.height)
             }
         }
+    }
+
+    @ViewBuilder
+    private func sessionSummary(_ queue: QueueSessionPresentation) -> some View {
+        let latest = queue.rows.filter(\.isFinished).max { ($0.endedAt ?? .distantPast) < ($1.endedAt ?? .distantPast) }
+        if let row = queue.rows.first(where: { $0.id == queue.pausedCardID })
+            ?? queue.rows.first(where: { $0.action == .review })
+            ?? queue.rows.first(where: \.isEditable) ?? latest {
+            Text(row.cardName).font(.headline).lineLimit(1).truncationMode(.middle)
+            Label(row.pinnedStatus, systemImage: row.queueSymbol)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(row.action == .review
+                    ? CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false)
+                    : Color.primary)
+                .fixedSize()
+        }
+        Spacer(minLength: 0)
     }
 
     private var actions: some View {
@@ -76,12 +125,14 @@ struct MacWorkflowActionBar: View {
 /// another. Keep live observations local to this strip during a copy.
 private struct MacTransferStatus: View {
     let coordinator: SharedAppCoordinator
+    let runningCard: String?
     @ObservedObject private var progress: LiveProgressFeed
     @ObservedObject private var state: OperationStateService
     @Environment(\.colorScheme) private var scheme
 
-    init(coordinator: SharedAppCoordinator) {
+    init(coordinator: SharedAppCoordinator, runningCard: String?) {
         self.coordinator = coordinator
+        self.runningCard = runningCard
         _progress = ObservedObject(wrappedValue: coordinator.liveProgress)
         _state = ObservedObject(wrappedValue: coordinator.stateService)
     }
@@ -91,23 +142,35 @@ private struct MacTransferStatus: View {
         let ink = live.tone == .active ? WorkflowColor.accent(scheme)
             : CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false)
         HStack(spacing: Spacing.row) {
-            Text(live.displayHeading)
+            let name = runningCard ?? live.sourceName
+            Text(live.heading(for: TransferProgressPresentation.compactSourceName(name)))
                 .font(.headline)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .help(live.fullHeading)
+                .layoutPriority(1)
+                .help(live.heading(for: name))
             if let fraction = live.fraction, let percent = live.percentText {
                 MacTransferProgressTrack(fraction: fraction, ink: ink)
                 Text(percent).font(.headline).foregroundStyle(ink).fixedSize()
             } else {
                 Spacer(minLength: 0)
             }
-            if let remaining = live.phaseDetail ?? live.timeRemaining {
+            if let remaining = live.phaseDetail ?? live.timeRemaining,
+               remaining != TransferProgressPresentation.estimatingTimeLeft {
                 Text(remaining).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .monospacedDigit()
         .accessibilityElement(children: .combine)
+        if let primary = live.controls.primary {
+            Button(primary == .pause ? "Pause" : "Resume") {
+                Task {
+                    if primary == .pause { await coordinator.pauseOperation() }
+                    else { await coordinator.resumeOperation() }
+                }
+            }
+            .fixedSize()
+        }
     }
 }
 

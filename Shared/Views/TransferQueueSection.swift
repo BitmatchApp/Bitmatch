@@ -12,6 +12,10 @@ struct TransferQueueSection: View {
     @ObservedObject private var stateService: OperationStateService
     @ObservedObject private var background: IOSBackgroundTaskService
     @State private var expandedIDs: Set<UUID> = []
+    #if os(macOS)
+    @State private var showsAllWaiting = false
+    @State private var showsOlderReceipts = false
+    #endif
     @State private var selectedWaitingID: UUID?
     @State private var heroID: UUID?
     @State private var editTask: Task<Void, Never>?
@@ -265,58 +269,70 @@ struct TransferQueueSection: View {
         }
     }
 
-    #if os(macOS)
-    private func rowsWithCurrentFirst(_ rows: [QueueSessionRow], current: UUID?) -> [QueueSessionRow] {
-        guard let current, let index = rows.firstIndex(where: { $0.id == current && !$0.isEditable }),
-              index != rows.startIndex else { return rows }
-        var ordered = rows
-        let first = ordered.remove(at: index)
-        ordered.insert(first, at: 0)
-        return ordered
-    }
-    #endif
-
     @ViewBuilder
     private func rows(_ rows: [QueueSessionRow]) -> some View {
         #if os(macOS)
-        // Keep the active card in front as it becomes a receipt. Never
-        // reorder waiting cards, even when a queued card is being edited.
-        let current = rows.first(where: \.isRunning)?.id ?? coordinator.queuePausedRecordID ?? coordinator.outcomeRecord?.id
-        let rows = rowsWithCurrentFirst(rows, current: current)
-        if rows.count > 8 {
-            ScrollView {
-                LazyVStack(spacing: 8) { transferRows(rows) }.padding(.trailing, 3)
+        let editing = [coordinator.editingSetupTransferID, focusedWaitingID].compactMap { $0 }
+        let display = MacQueueDisplay(rows: rows, pausedID: coordinator.queuePausedRecordID,
+                                      expanded: showsAllWaiting, showsOlder: showsOlderReceipts,
+                                      keepVisible: expandedIDs.union(editing))
+        VStack(spacing: 8) {
+            ForEach(display.visible) { row in
+                if display.middleCount > 0 && row.id == display.waiting.last?.id {
+                    Button {
+                        showsAllWaiting.toggle()
+                    } label: {
+                        Label(showsAllWaiting ? "Show fewer queued cards" : "\(display.middleCount) more queued before this card",
+                              systemImage: showsAllWaiting ? "chevron.up" : "ellipsis")
+                    }
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                }
+                transferItem(row, rows: display.waiting)
             }
-            .frame(maxHeight: 520)
-        } else {
-            VStack(spacing: 8) { transferRows(rows) }
+            if display.olderCount > 0 {
+                Button {
+                    showsOlderReceipts.toggle()
+                } label: {
+                    Label(showsOlderReceipts ? "Hide earlier results" : "Earlier results (\(display.olderCount))",
+                          systemImage: showsOlderReceipts ? "chevron.up" : "chevron.down")
+                }
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .animation(reduceMotion ? nil : Motion.settle, value: display.visible.map(\.id))
         #else
-        LazyVStack(spacing: 8) { transferRows(rows) }
+        LazyVStack(spacing: 8) {
+            ForEach(rows) { row in transferItem(row, rows: rows) }
+        }
         #endif
     }
 
-    @ViewBuilder
-    private func transferRows(_ rows: [QueueSessionRow]) -> some View {
-        ForEach(rows) { row in
-            Group {
-                if row.isEditable { reorderableWaitingRow(row, rows: rows) }
-                else { transferRow(row) }
-            }
-            .opacity(hiddenQueueRowID == row.id ? 0 : 1)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: QueueRowFramesKey.self,
-                        value: [row.id: proxy.frame(in: .named(QueueFlightSpace.name))]
-                    )
-                }
+    private func transferItem(_ row: QueueSessionRow, rows: [QueueSessionRow]) -> some View {
+        Group {
+            if row.isEditable { reorderableWaitingRow(row, rows: rows) }
+            else { transferRow(row) }
+        }
+        .opacity(hiddenQueueRowID == row.id ? 0 : 1)
+        .allowsHitTesting(hiddenQueueRowID != row.id)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: QueueRowFramesKey.self,
+                    value: [row.id: proxy.frame(in: .named(QueueFlightSpace.name))]
+                )
             }
         }
     }
 
     private func reorderableWaitingRow(_ row: QueueSessionRow, rows: [QueueSessionRow]) -> some View {
-        transferRow(row)
+        #if os(macOS)
+        let position = rows.firstIndex(where: { $0.id == row.id }).map { $0 + 1 }
+        #else
+        let position: Int? = nil
+        #endif
+        return transferRow(row, waitingPosition: position)
             .focusable()
             .focused($focusedWaitingID, equals: row.id)
             .draggable(row.id.uuidString)
@@ -344,9 +360,9 @@ struct TransferQueueSection: View {
             .accessibilityAction(named: "Remove from queue") { remove(row.id) }
     }
 
-    private func transferRow(_ row: QueueSessionRow) -> some View {
+    private func transferRow(_ row: QueueSessionRow, waitingPosition: Int? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            collapsedRow(row)
+            collapsedRow(row, waitingPosition: waitingPosition)
             #if os(macOS)
             if let notice = coordinator.paraShootNotices[row.id] {
                 Text(notice)
@@ -415,13 +431,13 @@ struct TransferQueueSection: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func collapsedRow(_ row: QueueSessionRow) -> some View {
+    private func collapsedRow(_ row: QueueSessionRow, waitingPosition: Int?) -> some View {
         let detail = row.isRunning
             ? row.runningDetail(progress: progress.progress, live: liveProgressPresentation)
             : nil
         let showsReceipt = expandedIDs.contains(row.id) && row.showsSafeHero
             && row.outcome?.destinations.count == row.destinationNames.count
-        let meta = detail?.metaLine ?? row.metaLine(destinationsShownBelow: showsReceipt)
+        let meta = detail?.metaLine ?? row.metaLine(destinationsShownBelow: showsReceipt, waitingPosition: waitingPosition)
         let showMeta = !row.isFinished || !expandedIDs.contains(row.id) || row.cause == nil
         return VStack(alignment: .leading, spacing: 5) {
             if coordinator.editingSetupTransferID == row.id {
@@ -498,13 +514,13 @@ struct TransferQueueSection: View {
         coordinator.queuePausedRecordID == row.id
     }
 
-    private func primary(for row: QueueSessionRow) -> RowPrimary? {
+    private func primary(for row: QueueSessionRow, accessibility: Bool = false) -> RowPrimary? {
         if isLive(row) {
-            // The sheet and inspector already have a persistent action bar.
-            // The Mac puts the same controls inside its expanded progress view.
-            guard !hasPinnedTransferControls else { return nil }
+            // The control is already pinned on screen. Keep the VoiceOver
+            // action on the row too, so it doesn't require moving focus.
+            guard accessibility || !hasPinnedTransferControls else { return nil }
             #if os(macOS)
-            if expandedIDs.contains(row.id) { return nil }
+            if !accessibility && expandedIDs.contains(row.id) { return nil }
             #endif
             switch liveProgressPresentation.controls.primary {
             case .some(.pause): return .pause
@@ -619,7 +635,7 @@ struct TransferQueueSection: View {
     /// Waiting rows get Edit and Remove from their reorderable wrapper.
     @ViewBuilder
     private func rowAccessibilityActions(_ row: QueueSessionRow) -> some View {
-        if let kind = primary(for: row) {
+        if let kind = primary(for: row, accessibility: true) {
             Button(primaryName(kind)) { runPrimary(kind, for: row) }
         }
         if isPaused(row) {
@@ -1156,6 +1172,9 @@ struct TransferQueueSection: View {
         guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
         let destination = index + offset
         guard waiting.indices.contains(destination) else { return }
+        #if os(macOS)
+        showsAllWaiting = true
+        #endif
         perform { try coordinator.moveQueuedTransfer(id: id, to: destination) }
         selectedWaitingID = id
         focusedWaitingID = id
@@ -1168,6 +1187,9 @@ struct TransferQueueSection: View {
               waiting.contains(where: { $0.id == id }) else { return false }
         do {
             try coordinator.moveQueuedTransfer(id: id, to: destination)
+            #if os(macOS)
+            showsAllWaiting = true
+            #endif
             errorMessage = nil
             selectedWaitingID = id
             focusedWaitingID = id

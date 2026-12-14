@@ -5,6 +5,49 @@ import Testing
 import BitMatchEngine
 
 struct QueueSessionPresentationTests {
+    @MainActor @Test func macQueueKeepsCurrentNextAndLastWithoutChangingExecutionOrder() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let running = try fixture.record(name: "A001", state: .running)
+        let waiting = try (2...13).map { try fixture.record(name: "A\($0)", state: .queued) }
+        let prior = try fixture.record(name: "Old", state: .completed, outcome: .verified)
+        let recent = try fixture.record(name: "Recent", state: .completed, outcome: .verified)
+        let problem = try fixture.record(name: "Problem", state: .interrupted)
+        let records = [prior, problem, recent, running] + waiting
+        let order = records.map(\.id)
+        let session = QueueSessionPresentation.make(records: records, sessionIDs: Set(order),
+            sessionRecordIDsInOrder: order, progress: nil, mountedSourceIDs: [])
+        let display = MacQueueDisplay(rows: session.rows, pausedID: nil)
+        #expect(display.waiting.map(\.id) == waiting.map(\.id))
+        #expect(display.middleCount == 10)
+        #expect(display.olderCount == 1)
+        #expect(display.visible.map(\.id) == [running.id, waiting[0].id, waiting[11].id, problem.id, recent.id])
+        let all = MacQueueDisplay(rows: session.rows, pausedID: nil, expanded: true, showsOlder: true)
+        #expect(all.visible.filter(\.isEditable).map(\.id) == waiting.map(\.id))
+        #expect(Set(all.visible.map(\.id)) == Set(order))
+        #expect(session.rows.map(\.id) == order)
+        let pinned = MacQueueDisplay(rows: session.rows, pausedID: nil, keepVisible: [prior.id])
+        #expect(pinned.visible.contains(where: { $0.id == prior.id }))
+        let editing = MacQueueDisplay(rows: session.rows, pausedID: nil, keepVisible: [waiting[10].id])
+        #expect(editing.visible.filter(\.isEditable).map(\.id) == waiting.map(\.id))
+    }
+
+    @MainActor @Test func macQueueNeverFoldsTheCardHoldingUpTheQueueOrAnUnverifiedCopy() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let queued = try fixture.record(name: "A005", state: .queued)
+        let stopped = try fixture.record(name: "A004", state: .interrupted)
+        let quick = try fixture.record(name: "A003", state: .completed, mode: .quick,
+                                       outcome: .copiedUnverified, quickOnlyUnverified: true)
+        let records = [queued, quick, stopped]
+        let order = records.map(\.id)
+        let session = QueueSessionPresentation.make(records: records, sessionIDs: Set(order),
+            sessionRecordIDsInOrder: order, progress: nil, mountedSourceIDs: [], pausedRecordID: stopped.id)
+        let display = MacQueueDisplay(rows: session.rows, pausedID: stopped.id)
+        #expect(display.visible.map(\.id) == [stopped.id, queued.id, quick.id])
+        #expect(display.olderCount == 0)
+    }
+
     // Plant: naming the counted unit "files" misreports a multi-file folder.
     @Test func selectedHeaderCountsTransfersInsteadOfFiles() {
         let one = QueueTally(selectedFilesVerified: 1)

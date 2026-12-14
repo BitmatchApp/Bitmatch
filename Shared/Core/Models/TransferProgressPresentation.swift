@@ -205,7 +205,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
     var displayHeading: String { heading(for: displaySourceName) }
     var fullHeading: String { heading(for: sourceName) }
 
-    private func heading(for source: String) -> String {
+    func heading(for source: String) -> String {
         let separator = isASCMHL && phase == .writingReports ? " for " : " "
         return title + separator + source
     }

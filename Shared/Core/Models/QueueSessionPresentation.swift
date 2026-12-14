@@ -70,7 +70,8 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
 
     /// `<state word> <time> · <reason or backups> · <size>`; empty segments are dropped.
     /// Running states keep the one-line status until the running row is reworked.
-    func metaLine(now: Date = Date(), calendar: Calendar = .current, destinationsShownBelow: Bool = false) -> String {
+    func metaLine(now: Date = Date(), calendar: Calendar = .current, destinationsShownBelow: Bool = false,
+                  waitingPosition: Int? = nil) -> String {
         if isRunning { return oneLineStatus(timeRemaining: nil) }
         let word: String
         var needsReason = false
@@ -80,7 +81,12 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         case .needsAttention: word = "Paused"; needsReason = true
         case .interrupted: word = "Interrupted"; needsReason = true
         case .failed: word = "Stopped"; needsReason = true
-        default: word = "Queued"
+        default:
+            if let waitingPosition {
+                word = waitingPosition == 1 ? "Up next" : "No. \(waitingPosition) in queue"
+            } else {
+                word = "Queued"
+            }
         }
         var lead = word
         if safetyState != .waiting, let endedAt {

@@ -23,26 +23,17 @@ struct MacSetupView: View {
             showsInlineStart: false,
             transferTransitionContext: transferTransitionContext
         ) { context, advanced in
-            let live = coordinator.isOperationInProgress || coordinator.queueIsRunning || coordinator.queuePausedRecordID != nil
-            // Keep the receipt in the same place after the last progress
-            // tick, until that card is cleared or a queued card is edited.
-            let hasReceipt = coordinator.outcomeRecord.map { coordinator.queueSessionRecordIDs.contains($0.id) } ?? false
-            let queueFirst = (live || hasReceipt) && coordinator.editingSetupTransferID == nil
-            WorkbenchLayout(queueFirst: queueFirst) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if queueFirst {
-                        Text("Transfer setup").font(.headline).accessibilityAddTraits(.isHeader)
-                    }
-                    MacSetupLocations(
-                        coordinator: coordinator,
-                        context: context,
-                        advanced: advanced,
-                        transferTransitionContext: transferTransitionContext
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+            // The same two siblings stay in the same order for the whole
+            // session. A background completion must never move the pickers.
+            VStack(alignment: .leading, spacing: 12) {
+                MacSetupLocations(
+                    coordinator: coordinator,
+                    context: context,
+                    advanced: advanced,
+                    transferTransitionContext: transferTransitionContext
+                )
                 MacQueueSection(coordinator: coordinator, transferTransitionContext: transferTransitionContext)
-                    .accessibilitySortPriority(queueFirst ? 1 : 0)
+                    .id(QueueFlightSpace.transfers)
             }
         } problems: {
             // A card macOS cannot read is a real, actionable problem.
@@ -69,37 +60,6 @@ struct MacSetupView: View {
                 )
             }
         }
-    }
-}
-
-/// Change the reading order without rebuilding either child. In particular,
-/// a transfer finishing must not dismiss the folder picker for the next one.
-private struct WorkbenchLayout: Layout {
-    let queueFirst: Bool
-
-    private func stack(for width: CGFloat?) -> AnyLayout {
-        if queueFirst, let width, width >= 1_060 {
-            return AnyLayout(HStackLayout(alignment: .top, spacing: 24))
-        }
-        return AnyLayout(VStackLayout(alignment: .leading, spacing: queueFirst ? 20 : 12))
-    }
-
-    private func ordered(_ children: Subviews) -> Subviews {
-        queueFirst ? children[children.indices.reversed()] : children
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let layout = stack(for: proposal.width)
-        let parts = ordered(subviews)
-        var state = layout.makeCache(subviews: parts)
-        return layout.sizeThatFits(proposal: proposal, subviews: parts, cache: &state)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = stack(for: proposal.width)
-        let parts = ordered(subviews)
-        var state = layout.makeCache(subviews: parts)
-        layout.placeSubviews(in: bounds, proposal: proposal, subviews: parts, cache: &state)
     }
 }
 

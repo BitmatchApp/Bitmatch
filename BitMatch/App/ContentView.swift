@@ -23,13 +23,6 @@ private struct WindowFitTracker {
     var headroom: CGFloat = WindowPresentationPolicy.launchHeadroom
 }
 
-private struct MacScrollableContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 private struct MacNoticeHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -101,20 +94,19 @@ struct MacMainView: View {
     @State private var windowResizeTask: Task<Void, Never>?
     @State private var windowFrameAnimation: Task<Void, Never>?
     @State private var windowFit = WindowFitTracker()
-    @State private var queueFlight: QueueFlight?
+    @State private var queueFlight: MacQueueFlight?
     @State private var flightTarget: CGRect?
     @State private var flightEndTask: Task<Void, Never>?
     @State private var composerFrame: CGRect?
-    @State private var queueRowFrames: [UUID: CGRect] = [:]
-    @State private var clearedComposer: (text: String, at: Date)?
-    @State private var pendingFlightRow: (id: UUID, at: Date)?
+    @State private var pendingFlight: (rowID: UUID, returning: Bool)?
+    @State private var scrollTarget: String?
+    @State private var hasScrolledSetup = false
+    @State private var canScrollWorkspace = false
     @State private var transferOptionsExpanded = false
     @State private var verificationModeExpanded = false
     @State private var showCancelNotice = false
     @State private var showDropRejection = false
     @State private var dropRejectionMessage = ""
-    @State private var transitioningQueueID: UUID?
-    @State private var queueTransitionClearTask: Task<Void, Never>?
     @Namespace private var queueTransition
     /// Cancel asks once (thesis decision), from the button or ⌘.
     @State private var confirmingTransferCancel = false
@@ -147,16 +139,10 @@ struct MacMainView: View {
                 DemoQueueSeeder.seedIfRequested(coordinator: coordinator)
 #endif
             }
-            .onDisappear {
-                queueTransitionClearTask?.cancel()
-                queueTransitionClearTask = nil
-                transitioningQueueID = nil
-            }
+            .onDisappear { cancelQueueFlight() }
             .onChange(of: coordinator.currentMode) { _, mode in
                 guard mode != .copyAndVerify else { return }
-                queueTransitionClearTask?.cancel()
-                queueTransitionClearTask = nil
-                transitioningQueueID = nil
+                cancelQueueFlight()
             }
             .alert("Error", isPresented: $errorHandler.showErrorAlert) {
                 if errorHandler.currentError?.canRetry == true {
@@ -265,18 +251,32 @@ struct MacMainView: View {
     
     @ViewBuilder
     private var mainScrollView: some View {
+        ScrollViewReader { proxy in
+            workspace
+                .onChange(of: scrollTarget) { _, target in
+                    guard let target else { return }
+                    withAnimation(reduceMotion ? nil : Motion.quick) {
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                    scrollTarget = nil
+                }
+        }
+    }
+
+    private var workspace: some View {
         ScrollView {
             VStack(spacing: 24) {
                 mainContentSwitch
             }
             .padding(.horizontal, Spacing.gutter)
             .padding(.vertical, Spacing.section)
+            .id(QueueFlightSpace.setup)
             .frame(maxWidth: MacWorkflowActionBar.contentWidth)
             .frame(maxWidth: .infinity)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: MacScrollableContentHeightKey.self, value: proxy.size.height)
-                }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                guard !showingTransfers else { return }
+                measuredScrollableContentHeight = height
+                resizeWindowToMeasuredContent()
             }
             .coordinateSpace(name: QueueFlightSpace.name)
             .environment(\.hiddenQueueRowID, queueFlight?.rowID)
@@ -291,19 +291,34 @@ struct MacMainView: View {
                 }
             }
             .backgroundPreferenceValue(QueueRowFramesKey.self) { frames in
-                // A resize can lay out several candidate row positions in one
-                // pass. Follow only the surviving layout, after measurement.
-                Color.clear
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .task(id: frames) { @MainActor in
-                        guard !Task.isCancelled, queueRowFrames != frames else { return }
-                        queueRowFramesChanged(frames)
-                    }
+                // The queue can relayout many times per second. Observe
+                // only the one row taking part in a local handoff.
+                if let id = pendingFlight?.rowID ?? queueFlight?.rowID {
+                    let frame = frames[id]
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .task(id: frame) { @MainActor in
+                            guard !Task.isCancelled else { return }
+                            queueRowFrameChanged(id, frame: frame)
+                        }
+                        .id(id)
+                }
             }
-            .onChange(of: coordinator.sourceURL) { old, new in
-                composerSourceChanged(from: old, to: new)
+            .onChange(of: reduceMotion) { _, reduced in
+                if reduced { cancelQueueFlight() }
             }
+        }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top > 8
+        } action: { _, moved in
+            hasScrolledSetup = moved
+        }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            // The container already excludes the toolbar and action bar.
+            geometry.contentSize.height > geometry.containerSize.height + 8
+        } action: { _, scrollable in
+            canScrollWorkspace = scrollable
         }
         // The bar sits outside the scroll content, so the flight's
         // coordinate space and frame preferences are unchanged.
@@ -311,8 +326,9 @@ struct MacMainView: View {
             if !showingTransfers, let bar = actionBar {
                 MacWorkflowActionBar(
                     presentation: bar.presentation, action: bar.action, isEditingText: isEditingText,
-                    activeTransfer: coordinator.currentMode == .copyAndVerify && coordinator.isOperationInProgress
-                        ? coordinator : nil
+                    transferSession: coordinator.currentMode == .copyAndVerify ? coordinator : nil,
+                    jumpTarget: canScrollWorkspace ? (hasScrolledSetup ? .setup : .transfers) : nil,
+                    jump: { scrollTarget = hasScrolledSetup ? QueueFlightSpace.setup : QueueFlightSpace.transfers }
                 )
                 .focusedSceneValue(\.canStartOperation, canStartFromMenu(bar.presentation))
             }
@@ -361,93 +377,75 @@ struct MacMainView: View {
 
     // MARK: - Composer to queue flight
 
-    /// A card that carries the composer's contents down into the queue row it
-    /// just became, so Start and Add to queue read as one object moving.
-    private struct QueueFlight: Equatable {
-        let rowID: UUID
-        let text: String
-        var frame: CGRect
-        var returnsToComposer = false
-    }
-
     @ViewBuilder
     private var queueFlightCard: some View {
         if let flight = queueFlight {
-            Text(flight.text)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, 14)
-                .frame(width: flight.frame.width, height: flight.frame.height, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(nsColor: .windowBackgroundColor))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.16))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.accentColor.opacity(0.45))
-                        )
-                )
-                .offset(x: flight.frame.minX, y: flight.frame.minY)
+            MacQueueFlightCard(flight: flight)
+                .id(flight.rowID)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
 
-    private func composerSummary(for source: URL) -> String {
-        let destinations = coordinator.destinationURLs.map(\.lastPathComponent).joined(separator: " + ")
-        return "\(VolumeRoute.cardName(for: source)) → \(destinations) · \(coordinator.verificationMode.rawValue)"
-    }
-
-    private func composerSourceChanged(from old: URL?, to new: URL?) {
-        guard let old, new == nil else { return }
-        clearedComposer = (composerSummary(for: old), Date())
-        if let pending = pendingFlightRow, Date().timeIntervalSince(pending.at) < 1.5 {
-            pendingFlightRow = nil
-            launchQueueFlight(to: pending.id)
-        }
-    }
-
-    private func queueRowFramesChanged(_ frames: [UUID: CGRect]) {
-        let appeared = Set(frames.keys).subtracting(queueRowFrames.keys)
-        queueRowFrames = frames
-        // The new row is still sliding into place while the card flies; keep
-        // aiming at where it actually is.
-        if let flight = queueFlight, !flight.returnsToComposer, let target = frames[flight.rowID], target != flightTarget {
-            flightTarget = target
-            withAnimation(Motion.settle) { queueFlight?.frame = target }
-        }
-        guard queueFlight == nil,
-              let newest = appeared.max(by: { (frames[$0]?.minY ?? 0) < (frames[$1]?.minY ?? 0) })
-        else { return }
-        if coordinator.sourceURL == nil, let cleared = clearedComposer,
-           Date().timeIntervalSince(cleared.at) < 1.5 {
-            launchQueueFlight(to: newest)
-        } else {
-            pendingFlightRow = (newest, Date())
-        }
-    }
-
-    private func launchQueueFlight(to rowID: UUID) {
-        guard !reduceMotion, let from = composerFrame, let cleared = clearedComposer,
-              let to = queueRowFrames[rowID] else { return }
-        clearedComposer = nil
-        flightTarget = to
-        queueFlight = QueueFlight(rowID: rowID, text: cleared.text, frame: from)
-        withAnimation(Motion.settle) {
-            queueFlight?.frame = to
-        }
+    private func cancelQueueFlight() {
         flightEndTask?.cancel()
+        flightEndTask = nil
+        pendingFlight = nil
+        flightTarget = nil
+        queueFlight = nil
+    }
+
+    private func queueRowFrameChanged(_ id: UUID, frame: CGRect?) {
+        if let request = pendingFlight, request.rowID == id, let frame, let composerFrame {
+            launchQueueFlight(id, from: request.returning ? frame : composerFrame,
+                              to: request.returning ? composerFrame : frame, returning: request.returning)
+        } else if let flight = queueFlight, flight.rowID == id, !flight.returnsToComposer {
+            guard let frame else { cancelQueueFlight(); return }
+            if frame != flightTarget {
+                flightTarget = frame
+                withAnimation(Motion.settle) { queueFlight?.frame = frame }
+            }
+        }
+    }
+
+    /// Only explicit admission or editing starts a handoff. A restored row,
+    /// another device's enqueue, a resize or a manual clear never does.
+    private func beginQueueFlight(_ id: UUID, returning: Bool) {
+        cancelQueueFlight()
+        guard !reduceMotion, !showingTransfers, coordinator.currentMode == .copyAndVerify,
+              composerFrame != nil else { return }
+        pendingFlight = (id, returning)
         flightEndTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            pendingFlight = nil
+        }
+    }
+
+    private func launchQueueFlight(_ id: UUID, from: CGRect, to: CGRect, returning: Bool) {
+        cancelQueueFlight()
+        guard !reduceMotion, !from.isEmpty, !to.isEmpty,
+              let record = coordinator.transferJournal.records.first(where: { $0.id == id }),
+              returning || coordinator.sourceURL == nil else { return }
+        flightTarget = to
+        let targets = record.destinations.map {
+            $0.displayName ?? DestinationIdentityPresentation.title(for: $0.url)
+        }
+        queueFlight = MacQueueFlight(rowID: id, name: record.title, targets: targets.joined(separator: " + "),
+                                     mode: record.verificationMode.rawValue, frame: from, returnsToComposer: returning)
+        // Give SwiftUI one frame to install the overlay at its real starting
+        // size. Two writes in the admission transaction can skip that frame.
+        flightEndTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !Task.isCancelled, let target = flightTarget else { return }
+            withAnimation(Motion.settle) { queueFlight?.frame = target }
+            try? await Task.sleep(for: .seconds(Motion.settleDuration))
             guard !Task.isCancelled else { return }
             withAnimation(Motion.quick) { queueFlight = nil }
+            flightTarget = nil
         }
     }
-    
+
     @ViewBuilder
     private var mainContentSwitch: some View {
         modeSpecificView
@@ -632,7 +630,9 @@ struct MacMainView: View {
     private var queueTransferTransitionContext: QueueTransferTransitionContext {
         QueueTransferTransitionContext(
             namespace: queueTransition,
-            activeID: $transitioningQueueID,
+            // Only the flight card moves on Mac. A second matched-geometry
+            // animation would drag the new setup's summary across live rows.
+            activeID: .constant(nil),
             perform: performQueueTransition,
             performCompleted: performCompletedQueueTransition
         )
@@ -642,22 +642,12 @@ struct MacMainView: View {
         reduceMotion: Bool,
         operation: @escaping () -> UUID?
     ) {
-        queueTransitionClearTask?.cancel()
-        var committedID: UUID?
         let previousEditingID = coordinator.editingSetupTransferID
-        let animation: Animation = reduceMotion ? Motion.quick : Motion.settle
-        // The composer-to-row flight card animates the move on the Mac, so the
-        // shared matched-text transition stays off here.
-        withAnimation(animation) {
-            committedID = operation()
-            if let committedID { transitioningQueueID = committedID }
+        let id = withAnimation(reduceMotion ? nil : Motion.settle) { operation() }
+        if let id {
+            performCompletedQueueTransition(reduceMotion: reduceMotion, previousEditingID: previousEditingID,
+                                            committedID: id)
         }
-        guard let committedID else { return }
-        finishQueueTransition(
-            committedID,
-            reduceMotion: reduceMotion,
-            previousEditingID: previousEditingID
-        )
     }
 
     private func performCompletedQueueTransition(
@@ -665,43 +655,9 @@ struct MacMainView: View {
         previousEditingID: UUID?,
         committedID: UUID
     ) {
-        queueTransitionClearTask?.cancel()
-        let animation: Animation = reduceMotion ? Motion.quick : Motion.settle
-        // The async preparation is complete before the matched transition begins.
-        withAnimation(animation) { transitioningQueueID = committedID }
-        finishQueueTransition(
-            committedID,
-            reduceMotion: reduceMotion,
-            previousEditingID: previousEditingID
-        )
-    }
-
-    private func finishQueueTransition(
-        _ committedID: UUID,
-        reduceMotion: Bool,
-        previousEditingID: UUID?
-    ) {
-        if !reduceMotion, previousEditingID == nil,
-           let id = coordinator.editingSetupTransferID,
-           let from = queueRowFrames[id], let to = composerFrame,
-           let source = coordinator.sourceURL {
-            clearedComposer = nil
-            pendingFlightRow = nil
-            flightEndTask?.cancel()
-            flightTarget = to
-            queueFlight = QueueFlight(rowID: id, text: composerSummary(for: source), frame: from, returnsToComposer: true)
-            withAnimation(Motion.settle) { queueFlight?.frame = to }
-            flightEndTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(700))
-                guard !Task.isCancelled else { return }
-                withAnimation(Motion.quick) { queueFlight = nil }
-            }
-        }
-        queueTransitionClearTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { transitioningQueueID = nil }
-        }
+        guard !reduceMotion else { return }
+        let returning = previousEditingID == nil && coordinator.editingSetupTransferID == committedID
+        beginQueueFlight(committedID, returning: returning)
     }
 
     /// One identity for every full-window content replacement. The root uses
@@ -930,10 +886,6 @@ struct MacMainView: View {
     @ViewBuilder
     private var windowObserversView: some View {
         styledMainContentView
-            .onPreferenceChange(MacScrollableContentHeightKey.self) { height in
-                measuredScrollableContentHeight = height
-                resizeWindowToMeasuredContent()
-            }
             .onPreferenceChange(MacNoticeHeightKey.self) { height in
                 measuredNoticeHeight = height
                 resizeWindowToMeasuredContent()
@@ -948,7 +900,11 @@ struct MacMainView: View {
                 resizeWindowToMeasuredContent()
                 updateWindowTitle()
             }
-            .onChange(of: showingTransfers) { _, _ in
+            .onChange(of: showingTransfers) { _, visible in
+                if visible {
+                    cancelQueueFlight()
+                    measuredScrollableContentHeight = 0
+                }
                 updateWindowTitle()
                 resetWindowFitForNewScreen()
             }

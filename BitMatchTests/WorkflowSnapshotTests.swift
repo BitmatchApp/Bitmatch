@@ -177,11 +177,21 @@ final class WorkflowSnapshotTests: XCTestCase {
         ]
         // Check what is actually readable without scrolling. At the smallest
         // size both the warning and the running row previously fell below Start.
+        var setupOrigins: [CGFloat: CGPoint] = [:]
         func render(_ state: String, expected: [String], occurrences: [String: Int] = [:]) throws {
             for size in sizes {
-                try capture(ContentView(environment: fixture.environment), size: size,
+                let bounds = ComposerCaptureBounds()
+                try capture(ContentView(environment: fixture.environment)
+                            .onPreferenceChange(ComposerFrameKey.self, perform: bounds.update), size: size,
                             name: "mac-workbench-\(state)-\(Int(size.width))",
                             expectedText: expected, textOccurrences: occurrences)
+                let origin = try XCTUnwrap(bounds.current()).origin
+                if let original = setupOrigins[size.width] {
+                    XCTAssertEqual(origin.x, original.x, accuracy: 1, state)
+                    XCTAssertEqual(origin.y, original.y, accuracy: 1, state)
+                } else {
+                    setupOrigins[size.width] = origin
+                }
             }
         }
         fixture.sharedCoordinator.currentMode = .copyAndVerify
@@ -197,7 +207,129 @@ final class WorkflowSnapshotTests: XCTestCase {
         try fixture.seedActiveQueue(rowCount: 3)
         defer { fixture.endRunning() }
         await settle()
-        try render("active", expected: ["Copying", "42%", "Add to queue", "Pause", "Keep the card"])
+        try render("active", expected: ["Copying", "42%", "Add to queue", "Pause", "Keep Roll 2", "Backups", "1 queued"])
+    }
+
+    func testReturnQueuesNextCardWithoutMovingRunningRow() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        let previousWindowFrame = UserDefaults.standard.object(forKey: "BitMatch.windowFrame")
+        defer { UserDefaults.standard.set(previousWindowFrame, forKey: "BitMatch.windowFrame") }
+        try fixture.seedRunning()
+        defer { fixture.endRunning() }
+        let coordinator = fixture.sharedCoordinator
+        let card = fixture.root.appendingPathComponent("Roll 02")
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: false)
+        try Data("clip".utf8).write(to: card.appendingPathComponent("clip.mov"))
+        coordinator.destinationURLs = [fixture.backup]
+        coordinator.sourceURL = card
+        let size = CGSize(width: 940, height: 718)
+        let current = try XCTUnwrap(coordinator.queuePresentation.rows.first(where: \.isRunning)?.id)
+        let runningBounds = ComposerCaptureBounds()
+        let setupBounds = ComposerCaptureBounds()
+        let host = NSHostingView(rootView: ContentView(environment: fixture.environment)
+            .onPreferenceChange(QueueRowFramesKey.self) { runningBounds.update($0[current]) }
+            .onPreferenceChange(ComposerFrameKey.self, perform: setupBounds.update)
+            .frame(width: size.width, height: size.height)
+            .background(Color(nsColor: .windowBackgroundColor)).preferredColorScheme(.dark))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+            styleMask: .borderless, backing: .buffered, defer: true)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.frame = CGRect(origin: .zero, size: size)
+        defer { window.orderOut(nil); window.close() }
+        window.orderFront(nil)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !SetupPresentation.make(coordinator: coordinator).start.canStart && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        let priorRunning = try XCTUnwrap(runningBounds.current())
+        let priorSetup = try XCTUnwrap(setupBounds.current())
+        // Deliver Return only to this host. A real engine run must never
+        // start, even if an unrelated presentation change alters the action.
+        let setup = SetupPresentation.make(coordinator: coordinator)
+        guard setup.start.action == .addToQueue, setup.start.canStart else {
+            return XCTFail("Expected the next card to be ready to queue")
+        }
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        XCTAssertTrue(host.performKeyEquivalent(with: enter))
+        let admissionDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while coordinator.sourceURL != nil && ContinuousClock.now < admissionDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await Task.sleep(for: .seconds(Motion.settleDuration + 0.3))
+        let rows = coordinator.queuePresentation.rows
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first(where: \.isRunning)?.id, current)
+        XCTAssertEqual(rows.first(where: \.isEditable)?.cardName, "Roll 02")
+        XCTAssertNil(coordinator.sourceURL)
+        XCTAssertEqual(coordinator.destinationURLs, [fixture.backup])
+        let afterRunning = try XCTUnwrap(runningBounds.current())
+        let afterSetup = try XCTUnwrap(setupBounds.current())
+        XCTAssertEqual(priorRunning.minY, afterRunning.minY, accuracy: 1)
+        XCTAssertEqual(priorRunning.minX, afterRunning.minX, accuracy: 1)
+        XCTAssertEqual(priorSetup.minY, afterSetup.minY, accuracy: 1)
+        XCTAssertEqual(priorSetup.minX, afterSetup.minX, accuracy: 1)
+    }
+
+    func testMacQueueJump() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        let previousWindowFrame = UserDefaults.standard.object(forKey: "BitMatch.windowFrame")
+        defer { UserDefaults.standard.set(previousWindowFrame, forKey: "BitMatch.windowFrame") }
+        try fixture.seedActiveQueue(rowCount: 3)
+        defer { fixture.endRunning() }
+        let size = CGSize(width: 760, height: 480)
+        let host = NSHostingView(rootView: ContentView(environment: fixture.environment)
+            .frame(width: size.width, height: size.height))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+            styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.orderOut(nil); window.close() }
+        window.orderFront(nil)
+        try await Task.sleep(for: .milliseconds(600))
+        let scrolls = Self.descendants(of: host).compactMap { $0 as? NSScrollView }
+        let scroll = try XCTUnwrap(scrolls.max { $0.frame.height < $1.frame.height })
+        let origin = scroll.contentView.bounds.minY
+        func jump() async throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))
+            XCTAssertTrue(host.performKeyEquivalent(with: event))
+            try await Task.sleep(for: .milliseconds(600))
+        }
+        try await jump()
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY, origin + 100)
+        try await jump()
+        XCTAssertEqual(scroll.contentView.bounds.minY, origin, accuracy: 1)
+    }
+
+    func testCaptureMacQueueHandoff() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedRunning()
+        defer { fixture.endRunning() }
+        let coordinator = fixture.sharedCoordinator
+        coordinator.sourceURL = nil
+        for index in 2...13 {
+            let card = fixture.root.appendingPathComponent(String(format: "Roll %02d", index))
+            try FileManager.default.createDirectory(at: card, withIntermediateDirectories: false)
+            try Data("clip".utf8).write(to: card.appendingPathComponent("clip.mov"))
+            _ = try coordinator.enqueue(source: card, destinations: [fixture.backup, fixture.secondBackup],
+                                        verificationMode: .standard)
+        }
+        await settle()
+        try capture(ContentView(environment: fixture.environment), size: CGSize(width: 980, height: 900),
+                    name: "mac-queue-dozen", expectedText: ["Roll 02", "Up next", "10 more queued", "Roll 13", "12 in queue", "42%"],
+                    textOccurrences: ["Roll 06": 0])
     }
 
     func testCaptureMacWorkflowSnapshots() async throws {
@@ -227,7 +359,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         await settle()
         try capture(ContentView(environment: finished.environment), size: CGSize(width: 680, height: 900), name: "mac-completion-workbench")
         try capture(ContentView(environment: finished.environment), size: CGSize(width: 760, height: 480),
-                    name: "mac-completion-short", expectedText: ["Safe to erase", "CameraCard", "Transfer setup"])
+                    name: "mac-completion-short", expectedText: ["Safe to erase", "CameraCard", "Backups"])
         let recordID = try XCTUnwrap(finished.sharedCoordinator.outcomeRecord?.id)
         try capture(TransferLibraryView(coordinator: finished.sharedCoordinator, journal: finished.journal, initialRecordID: recordID),
                     size: CGSize(width: 680, height: 900), name: "mac-completion", expectedText: ["Verified at transfer", "Verification"],

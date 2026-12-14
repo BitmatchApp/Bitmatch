@@ -5,6 +5,8 @@ import SwiftUI
 /// animate between them; platforms that don't define the space ignore them.
 enum QueueFlightSpace {
     static let name = "bitmatch.queue-flight"
+    static let transfers = "bitmatch.transfers"
+    static let setup = "bitmatch.copy-setup"
 }
 
 struct ComposerFrameKey: PreferenceKey {
