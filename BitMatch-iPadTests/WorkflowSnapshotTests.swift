@@ -318,6 +318,23 @@ final class WorkflowSnapshotTests: XCTestCase {
                     expectedText: ["Separate storage", "Start verified copy"])
     }
 
+    func testCaptureFirstBackupChoices() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        fixture.coordinator.currentMode = .copyAndVerify
+        fixture.coordinator.verificationMode = .standard
+        XCTAssertNil(fixture.coordinator.sourceURL)
+        XCTAssertTrue(fixture.coordinator.destinationURLs.isEmpty)
+        await settle()
+        for size in [CGSize(width: 390, height: 844), CGSize(width: 820, height: 1_100)] {
+            let phoneWidth = size.width < 400
+            try await capture(ContentView(coordinator: fixture.coordinator), size: size,
+                name: "first-backup-\(Int(size.width))", expectedText: ["Choose a card", "Add a backup"],
+                appearance: phoneWidth ? .light : .dark)
+        }
+    }
+
     func testCaptureExpandedReceipt() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()
