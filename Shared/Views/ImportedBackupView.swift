@@ -162,5 +162,6 @@ struct ImportedBackupView: View {
             catch { problem = error.localizedDescription }
             await refresh()
         }
+        coordinator.trackBackupInspection(worker)
     }
 }

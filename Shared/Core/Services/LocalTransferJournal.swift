@@ -348,6 +348,7 @@ final class LocalTransferJournal: ObservableObject {
             pausedRecordID: pausedRecordID,
             now: now,
             unconfirmedIDs: requireLiveChecks ? sessionIDs.filter { !hasLiveCheck($0) || busySourceIDs.contains($0) } : [],
+            recheckingIDs: requireLiveChecks ? Set(pendingChecks.keys.filter { canRecheck($0) && !busySourceIDs.contains($0) }) : [],
             completedRows: isRefreshingRecords ? [:] : completedQueueRows,
             onCompletedRowBuilt: { self.completedQueueRowBuildCount += 1 }
         )

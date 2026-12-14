@@ -155,6 +155,20 @@ struct BitMatch_iPadTests {
         #expect(!coordinator.isOperationInProgress)
     }
 
+    @Test @MainActor func localProjectExplainsTheDriveLimitBeforeCardSetup() throws {
+        let name = "BitMatchTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let coordinator = SharedAppCoordinator(platformManager: IOSPlatformManager.shared, defaults: defaults)
+        coordinator.usesProjectWorkflow = true
+        let start = SetupPresentation.make(coordinator: coordinator).start
+        #expect(!start.canStart)
+        #expect(start.title == "Project requires a Mac")
+        #expect(start.accessibilityHint.contains("One-time"))
+        coordinator.usesProjectWorkflow = false
+        #expect(!SetupPresentation.make(coordinator: coordinator).start.startsProject)
+    }
+
     @Test func projectWorkflowUsesTheSameProductLanguageAsMac() {
         #expect(TransferWorkflowPresentation.quick.title == "One-time transfer")
         #expect(TransferWorkflowPresentation.project.title == "Project transfer")

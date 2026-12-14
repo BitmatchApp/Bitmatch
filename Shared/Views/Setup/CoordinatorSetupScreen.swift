@@ -52,10 +52,10 @@ extension SetupPresentation {
             totalFileCount: coordinator.sourceFolderInfo?.fileCount,
             ignoresAppleDouble: review.enabled, reviewedPaths: review.paths)
         let projectBlocker: String? = hasPreparedCard
-            ? jobs.startPresentation(
+            ? jobs.projectStorageBlocker(independence) ?? jobs.startPresentation(
                 preflightReady: plan.canStart,
                 sourceURL: coordinator.sourceURL,
-                destinationCount: independence.independentCopyCount,
+                destinationCount: independence.resolvedIdentityCopyCount,
                 verificationMode: coordinator.verificationMode
             ).blocker
             : nil

@@ -260,6 +260,11 @@ class SharedAppCoordinator: ObservableObject {
     let transferJournal: LocalTransferJournal
     @Published private(set) var queueIsRunning = false
     @Published private(set) var inspectingBackup = false
+    private var inspectionWake: CheckKeepAwake?
+    private var inspectionTask: Task<Void, Never>?
+    private var inspectionID: UUID?
+    private var comparisonID: UUID?
+    var activeCheckID: UUID? { inspectionID ?? comparisonID }
     @Published private(set) var receiptNotices: [UUID: String] = [:]
 
     /// Checking history can read a whole drive. Hold the same admission gate
@@ -267,11 +272,25 @@ class SharedAppCoordinator: ObservableObject {
     func beginBackupInspection() -> Bool {
         guard !inspectingBackup, !isOperationInProgress, !queueIsRunning, !isProcessingQueue,
               activeStartID == nil, pendingStart == nil, pendingRetryIDs.isEmpty else { return false }
+        inspectionID = UUID()
+        inspectionWake = CheckKeepAwake(reason: "Checking recorded backups")
         inspectingBackup = true
         return true
     }
 
-    func endBackupInspection() { inspectingBackup = false }
+    /// Retain the task through its cleanup even if the initiating sheet goes away.
+    func trackBackupInspection(_ task: Task<Void, Never>?) {
+        guard inspectingBackup else { return }
+        inspectionTask = task
+    }
+
+    func endBackupInspection() {
+        inspectionTask = nil
+        inspectionID = nil
+        inspectionWake?.release()
+        inspectionWake = nil
+        inspectingBackup = false
+    }
 
     @Published private(set) var queueMessage: String?
     @Published private(set) var activeOutputFolderMessage: String?
@@ -2436,9 +2455,11 @@ class SharedAppCoordinator: ObservableObject {
             if queueIsRunning { Task { await self.processNextQueuedTransfer() } }
         }
         do {
-            let stale = try await transferJournal.staleResourceIndexes(
-                id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay-stale.\(invocationID)"
-            )
+            let stale = try await withQueueDriveSlot(invocationID) {
+                try await transferJournal.staleResourceIndexes(
+                    id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay-stale.\(invocationID)"
+                )
+            }
             try requireCurrentQueuePreparation(invocationID)
             if stale.contains(0) {
                 let message = "\(record.title) is not connected"
@@ -2446,9 +2467,11 @@ class SharedAppCoordinator: ObservableObject {
                 handleAttemptTerminal(recordID: record.id)
                 return
             }
-            let access = try await transferJournal.prepareToRun(
-                id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay.\(invocationID)"
-            )
+            let access = try await withQueueDriveSlot(invocationID) {
+                try await transferJournal.prepareToRun(
+                    id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay.\(invocationID)"
+                )
+            }
             defer { access.release() }
             try requireCurrentQueuePreparation(invocationID)
             isReplayingQueuedTransfer = true
@@ -2456,14 +2479,16 @@ class SharedAppCoordinator: ObservableObject {
             // since a record can predate it.
             let destinationURLs = access.destinationURLs
             let queuedSource = access.sourceURL
-            try await driveAccessWorker.perform(mountKeys: Set(([queuedSource] + destinationURLs).map { DriveAccessWorker.mountKey(for: $0) }),
-                                                jobKey: driveJobNamespace + ".replay-policy.\(invocationID)") {
-                for destination in destinationURLs {
-                    try Task.checkCancellation()
-                    if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: queuedSource) {
-                        // Tagged at the source so the failure handler below
-                        // never has to guess which step refused.
-                        throw Self.queuePreparationError(refusal, reason: .backupRefused)
+            try await withQueueDriveSlot(invocationID) {
+                try await driveAccessWorker.perform(mountKeys: Set(([queuedSource] + destinationURLs).map { DriveAccessWorker.mountKey(for: $0) }),
+                                                    jobKey: driveJobNamespace + ".replay-policy.\(invocationID)") {
+                    for destination in destinationURLs {
+                        try Task.checkCancellation()
+                        if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: queuedSource) {
+                            // Tagged at the source so the failure handler below
+                            // never has to guess which step refused.
+                            throw Self.queuePreparationError(refusal, reason: .backupRefused)
+                        }
                     }
                 }
             }
@@ -2475,23 +2500,27 @@ class SharedAppCoordinator: ObservableObject {
             let queuedSourceURL = access.sourceURL
             let scanWorker = queuedSourceScanWorker
             let scanKey = driveJobNamespace + ".source-scan.\(invocationID)"
-            let sourceScan = Task {
-                try await scanWorker.performCancellable(
-                    mountKeys: [DriveAccessWorker.mountKey(for: queuedSourceURL)], jobKey: scanKey
-                ) { check in
-                    // Keep access for as long as the enumeration actually
-                    // runs; the caller's lease can end before it returns.
-                    let scoped = queuedSourceURL.startAccessingSecurityScopedResource()
-                    defer { if scoped { queuedSourceURL.stopAccessingSecurityScopedResource() } }
-                    return try CardSource.enumerateRegularFiles(base: queuedSourceURL, checkCancellation: check)
-                }
-            }
-            queuedSourceScanTask = sourceScan
             let sourceManifest: [FileEntry]
             do {
-                sourceManifest = try await sourceScan.value
+                sourceManifest = try await withQueueDriveSlot(invocationID) {
+                    let sourceScan = Task {
+                        try await scanWorker.performCancellable(
+                            mountKeys: [DriveAccessWorker.mountKey(for: queuedSourceURL)], jobKey: scanKey
+                        ) { check in
+                            // Keep access for as long as the enumeration actually
+                            // runs; the caller's lease can end before it returns.
+                            let scoped = queuedSourceURL.startAccessingSecurityScopedResource()
+                            defer { if scoped { queuedSourceURL.stopAccessingSecurityScopedResource() } }
+                            return try CardSource.enumerateRegularFiles(base: queuedSourceURL, checkCancellation: check)
+                        }
+                    }
+                    queuedSourceScanTask = sourceScan
+                    return try await sourceScan.value
+                }
             } catch is CancellationError {
                 throw CancellationError()
+            } catch DriveAccessWorker.WorkerError.busy {
+                throw DriveAccessWorker.WorkerError.busy
             } catch {
                 // The card could not be enumerated: a source read failure the
                 // record must remember, so a later verified retry still warns.
@@ -2531,6 +2560,10 @@ class SharedAppCoordinator: ObservableObject {
                 photographerReportFinalizer: nil
             )
             await executeOperation(context, queuedInvocationID: invocationID)
+        } catch DriveAccessWorker.WorkerError.busy {
+            guard queueIsRunning, cancelledQueueInvocationID != invocationID else { return }
+            queueIsRunning = false
+            queueMessage = "Drive checks are busy. The card is still queued. Choose Resume Queue to try again."
         } catch is CancellationError where cancelledQueueInvocationID == invocationID {
             // No engine attempt was admitted. Keep its record and bookmarks
             // queued; an intentional stop is not a failed transfer.
@@ -2554,6 +2587,26 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
+
+    /// Retry only the step refused admission. Restarting the whole preflight
+    /// can starve a single-slot worker as its last operation releases its slot.
+    private func withQueueDriveSlot<Value>(_ invocationID: UUID,
+                                           _ work: @MainActor () async throws -> Value) async throws -> Value {
+        let waiting = "Waiting for drive checks…"
+        var delayed = false
+        defer { if delayed && queueMessage == waiting { queueMessage = nil } }
+        for attempt in 0...12 {
+            try requireCurrentQueuePreparation(invocationID)
+            do { return try await work() }
+            catch DriveAccessWorker.WorkerError.busy {
+                guard attempt < 12, queueIsRunning else { throw DriveAccessWorker.WorkerError.busy }
+                delayed = true
+                queueMessage = waiting
+                try await Task.sleep(for: .milliseconds(min(500, 50 << attempt)))
+            }
+        }
+        throw DriveAccessWorker.WorkerError.busy
+    }
 
     private func requireCurrentQueuePreparation(_ invocationID: UUID) throws {
         guard queueInvocationID == invocationID, cancelledQueueInvocationID != invocationID else {
@@ -2685,7 +2738,8 @@ class SharedAppCoordinator: ObservableObject {
             estimatedBytes: sourceInfo?.totalSize ?? 1_000_000_000,
             plannedTotalBytes: TransferByteCount.planned(sourceBytes: sourceInfo?.totalSize, destinations: destinationURLs.count),
             sourceIsKnownEmpty: sourceInfo?.fileCount == 0,
-            independentDestinationCount: independence.independentCopyCount,
+            independentDestinationCount: projectIdentity == nil
+                ? independence.independentCopyCount : independence.resolvedIdentityCopyCount,
             photographerReportFinalizer: selectedReportFinalizer
         )
         endStartPreparation(preparation)
@@ -2744,6 +2798,7 @@ class SharedAppCoordinator: ObservableObject {
         defer {
             if activeStartID == startID {
                 activeOutputFolderMessage = nil
+                activeRunContext = nil
                 activeStartID = nil
                 settledStartID = nil
                 startCancellationRequested = false
@@ -2840,7 +2895,7 @@ class SharedAppCoordinator: ObservableObject {
             }
             operationState = .failed
             updateProjectLifecycle(for: .failed, context: initialContext)
-            await platformManager.presentError(startError)
+            presentTransferFailure(startError)
             return
         }
         guard let recordID = context.journalRecordID else {
@@ -2866,7 +2921,7 @@ class SharedAppCoordinator: ObservableObject {
             }
             operationState = .failed
             updateProjectLifecycle(for: .failed, context: context)
-            await platformManager.presentError(error)
+            presentTransferFailure(error)
             return
         }
 
@@ -2984,10 +3039,11 @@ class SharedAppCoordinator: ObservableObject {
                 }
             },
             onResult: { [weak self] result in
-                guard let self,
-                      self.activeStartID == startID,
-                      !self.startCancellationRequested else { return }
+                guard let self, self.activeStartID == startID else { return }
+                // A cancelled re-copy can still deliver the mismatch that
+                // triggered it. Keep that evidence even after the UI stops.
                 runResults.upsert(result)
+                guard !self.startCancellationRequested else { return }
                 self.receiveLiveResult(result)
             },
             onStateChange: { [weak self] state in
@@ -3131,6 +3187,11 @@ class SharedAppCoordinator: ObservableObject {
             let remaining = Set(copyVerifyExecutor.pendingPublishedReportPaths + recorded).subtracting(replaced)
             if !remaining.isEmpty { _ = withdrawPublishedReports(excluding: replaced, includeStaging: false) }
         }
+        // The executor result is provisional. Keep background execution
+        // through final evidence checks, publication and journal settlement.
+        backgroundTaskService.beginOperation(estimatedFiles: config.estimatedFiles)
+        var backgroundEnd = BackgroundCopyEnd.notFinished
+        defer { backgroundTaskService.endOperation(backgroundEnd) }
         do {
             currentOperation = try await copyVerifyExecutor.execute(config: config, callbacks: callbacks)
             let belongsToQueueSession = runBelongsToQueueSession
@@ -3245,6 +3306,9 @@ class SharedAppCoordinator: ObservableObject {
                 )
                 settledStartID = startID
                 attemptingJournalFinish = false
+                if let saved = transferJournal.storedRecord(id: recordID) {
+                    backgroundEnd = BackgroundCopyEnd.savedResult(saved, history: transferJournal.records)
+                }
                 // Start observing before the first suspension after commit.
                 transferJournal.observeVerifiedFiles(recordID, using: driveAccessWorker)
                 // An optional portable inventory must never precede the durable
@@ -3307,12 +3371,14 @@ class SharedAppCoordinator: ObservableObject {
             if let projectIdentity {
                 photographerJobViewModel.operationFailed(jobID: projectIdentity.jobID, cardID: projectIdentity.cardID)
             }
-            if attemptingJournalFinish && !startCancellationRequested {
-                operationState = .failed
-            }
+            // An operator can cancel while we are replacing reports after
+            // an engine failure. The cause of that failure still governs Retry.
+            let interrupted = originalError is CancellationError || originalError is TransferInterruption
+            let userCancelled = interrupted && startCancellationRequested
+            if !userCancelled { operationState = .failed }
             var reportFailure: String?
             do {
-                let reason = startCancellationRequested ? "Transfer cancelled" :
+                let reason = userCancelled ? "Transfer cancelled" :
                     originalError is CancellationError ? "Transfer interrupted unexpectedly" :
                     attemptingJournalFinish ? "Transfer history could not be saved: \(originalError.localizedDescription)" :
                     "Transfer did not finish: \(originalError.localizedDescription)"
@@ -3328,13 +3394,13 @@ class SharedAppCoordinator: ObservableObject {
             let belongsToQueueSession = runBelongsToQueueSession
             queueIsRunning = false
             do {
-                if startCancellationRequested {
+                if userCancelled {
                     let summary = ["Cancelled by user (\(cancellationOrigin.rawValue)).", reportFailure,
                                    reportMatchedByPath ? "Destination identity unavailable; matched by path." : nil].compactMap { $0 }.joined(separator: " ")
                     try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
                     SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
                 } else {
-                    let baseSummary = originalError is CancellationError || originalError is TransferInterruption
+                    let baseSummary = interrupted
                         ? "Transfer interrupted unexpectedly; partial results retained. Keep source media intact."
                         : attemptingJournalFinish
                             ? "Transfer history could not be saved: \(originalError.localizedDescription). Keep the card."
@@ -3366,7 +3432,7 @@ class SharedAppCoordinator: ObservableObject {
                 transferJournal.retainInterruptedOverride(id: recordID, summary: "Transfer interrupted. " + message, results: runResults.rows,
                                                          pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths,
                                                          removedStagingPaths: removedStagingPaths(),
-                                                         pendingCancellation: startCancellationRequested)
+                                                         pendingCancellation: userCancelled)
                 if isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID) {
                     pauseQueueAttempt(recordID: recordID, message: message)
                 } else {
@@ -3374,6 +3440,18 @@ class SharedAppCoordinator: ObservableObject {
                 }
                 operationState = .failed
             }
+            if !interrupted {
+                operationState = .failed
+                presentTransferFailure(originalError)
+            }
+        }
+    }
+
+    // A presenter can be unavailable or wait for user input. Neither
+    // condition should keep the run, its scopes or the queue open.
+    private func presentTransferFailure(_ error: Error) {
+        Task { @MainActor [platformManager] in
+            await platformManager.presentError(error)
         }
     }
 
@@ -3529,6 +3607,12 @@ class SharedAppCoordinator: ObservableObject {
         }.map(\.id)
         guard !matching.isEmpty else { return }
         removedQueueSourceIDs.formUnion(matching)
+    }
+
+    func liveVerdictHold(_ id: UUID) -> TransferOutcomePresentation.LiveHold? {
+        if ejectedQueueSourceIDs.contains(id) || removedQueueSourceIDs.contains(id) { return .ejected }
+        if transferJournal.pendingChecks[id] != nil && canRecheckCard(id) { return .rechecking }
+        return nil
     }
 
     func hasLiveCardCheck(_ id: UUID) -> Bool {
@@ -3697,7 +3781,8 @@ class SharedAppCoordinator: ObservableObject {
             return false
         }
         guard photographerJobViewModel.beginIngest(
-            destinationCount: destinationIndependence.independentCopyCount,
+            destinationCount: independence.resolvedIdentityCopyCount,
+            storage: independence,
             sourceURL: sourceURL,
             verificationMode: verificationMode
         ) else {
@@ -3708,7 +3793,7 @@ class SharedAppCoordinator: ObservableObject {
         // Safety gates count distinct resolved storage groups only. Unresolved
         // identity must not inflate the count, and a resolved group is not
         // proof of a physically separate device.
-        let independentDestinationCount = destinationIndependence.resolvedIdentityCopyCount
+        let independentDestinationCount = independence.resolvedIdentityCopyCount
         photographerReportFinalizer = { [weak self, weak photographerJobViewModel, jobID, cardID, analysis, independentDestinationCount] results, provenSkippedSourcePaths in
             guard let photographerJobViewModel, let analysis,
                   let state = photographerJobViewModel.projectCardState(jobID: jobID, cardID: cardID),
@@ -3798,12 +3883,31 @@ class SharedAppCoordinator: ObservableObject {
         NotificationCenter.default.post(name: .operationCancelledByUser, object: nil)
         
         operationState = .cancelled
-        updateProjectLifecycle(for: .cancelled)
+        if activeStartID != nil, let context = activeRunContext,
+           let id = context.journalRecordID, id == activeJournalRecordID {
+            updateProjectLifecycle(for: .cancelled, context: context)
+        }
     }
 
     private func waitForStartPreparation(_ preparation: StartPreparation?, until deadline: ContinuousClock.Instant) async throws {
         guard let preparation else { return }
         while pendingStart === preparation {
+            guard ContinuousClock.now < deadline else { throw CancellationSettlementError.preparationPending }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// A quit prompt can outlive the check it describes. Never stop another
+    /// check or a newly admitted transfer in response to that prompt.
+    func stopCheckForQuit(_ id: UUID, timeout: Duration = .seconds(15)) async throws {
+        guard activeCheckID == id else { return }
+        if inspectionID == id {
+            inspectionTask?.cancel()
+        } else {
+            comparisonCoordinator.requestCancellation()
+        }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while activeCheckID == id {
             guard ContinuousClock.now < deadline else { throw CancellationSettlementError.preparationPending }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -3929,10 +4033,6 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
     
-    private func updateProjectLifecycle(for state: OperationState) {
-        updateProjectLifecycle(for: state, projectIdentity: activeRunContext?.projectIdentity)
-    }
-
     private func updateProjectLifecycle(for state: OperationState, context: TransferRunContext) {
         updateProjectLifecycle(for: state, projectIdentity: context.projectIdentity)
     }
@@ -4018,6 +4118,8 @@ class SharedAppCoordinator: ObservableObject {
         guard !isOperationInProgress else { return }
         let comparedMode = verificationMode
         let operationID = UUID()
+        comparisonID = operationID
+        defer { if comparisonID == operationID { comparisonID = nil } }
         isOperationInProgress = true
         lastOperationWasCompare = true
         stateService.startOperation(
@@ -4113,6 +4215,8 @@ class SharedAppCoordinator: ObservableObject {
               !isOperationInProgress else { return }
 
         let operationID = UUID()
+        comparisonID = operationID
+        defer { if comparisonID == operationID { comparisonID = nil } }
         isOperationInProgress = true
         lastOperationWasCompare = true
         stateService.startOperation(
@@ -4153,9 +4257,7 @@ class SharedAppCoordinator: ObservableObject {
             lastSavedChecksumResult = result
             lastCompareEnd = .completed
             isOperationInProgress = false
-            let message = result.isIntact
-                ? "\(root.lastPathComponent) still matches"
-                : "Saved checksum check found \(result.changedPaths.count) changed and \(result.missingPaths.count) missing files"
+            let message = CompareVerdictPresentation.makeSaved(result).title
             stateService.completeOperation(
                 operationId: operationID,
                 info: OperationCompletionInfo(success: result.isIntact, message: message)

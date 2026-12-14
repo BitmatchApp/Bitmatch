@@ -198,6 +198,7 @@ struct BackupHistoryView: View {
             catch { issue = error.localizedDescription }
             if !tool.sound { await refresh() }
         }
+        coordinator.trackBackupInspection(job)
     }
 
     private func export(_ data: Data) {

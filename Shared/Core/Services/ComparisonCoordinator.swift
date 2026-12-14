@@ -37,6 +37,8 @@ final class ComparisonCoordinator {
         verificationMode: VerificationMode,
         onProgress: @escaping @MainActor @Sendable (OperationProgress) -> Void
     ) async throws -> CompareStats {
+        let wake = CheckKeepAwake(reason: "Checking file contents")
+        defer { wake.release() }
         cancellationRequested = false
         let comparer = FolderComparer(
             fileAccess: platformManager.fileSystem,
@@ -78,6 +80,8 @@ final class ComparisonCoordinator {
         discovery: SavedChecksumCheck.Discovery,
         onProgress: @escaping @MainActor @Sendable (OperationProgress) -> Void
     ) async throws -> SavedChecksumCheck.Result {
+        let wake = CheckKeepAwake(reason: "Checking file contents")
+        defer { wake.release() }
         cancellationRequested = false
         let checker = SavedChecksumCheck(
             fileAccess: platformManager.fileSystem,

@@ -65,6 +65,17 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     /// The file list shows at most this many rows; the export has them all.
     static let fileListLimit = 1_000
 
+    // Historical verification and a live erase claim have different
+    // lifetimes. Neither a normal eject nor a pending refresh is an alarm.
+    enum LiveHold: Sendable, Equatable {
+        case ejected, rechecking
+        var title: String { self == .ejected ? "Verified at transfer" : "Rechecking" }
+        var symbol: String { self == .ejected ? "eject.circle" : "clock" }
+        var guidance: String {
+            self == .ejected ? "Card ejected. The saved result is in History." : "Wait for the check before erasing."
+        }
+    }
+    private(set) var liveHold: LiveHold? = nil
     private(set) var verdict: CompletionVerdictPresentation
     private(set) var safetyState: CardSafetyState
     /// The selected-file plan verified with only recognized metadata omitted.
@@ -103,14 +114,15 @@ struct TransferOutcomePresentation: Equatable, Sendable {
 
     /// Keep the original file counts and destination results in the detail,
     /// but never repeat a historical green verdict as current guidance.
-    func withholdingLiveClaim() -> Self {
+    func withholdingLiveClaim(_ hold: LiveHold? = nil) -> Self {
         guard safetyState == .safeToErase else { return self }
         var value = self
         value.safetyState = .needsAttention
-        value.guidance = "Keep the card. Verify again before erasing."
+        value.liveHold = hold
+        value.guidance = hold?.guidance ?? "Keep the card. Verify again before erasing."
         value.verdict = CompletionVerdictPresentation(
             title: value.finishTitle, detail: "At transfer · \(verdict.detail)",
-            symbol: value.safetyState.symbol, sourceGuidance: value.guidance)
+            symbol: hold?.symbol ?? value.safetyState.symbol, sourceGuidance: value.guidance)
         value.copySummary = "\(cardName) · \(value.verdict.detail) · \(value.guidance)"
         return value
     }
@@ -121,8 +133,8 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     var announcement: String { "\(finishTitle). \(verdict.detail)" }
 
     var canEject: Bool { safetyState.canEject }
-    var tint: CardSafetyTint { selectedFilesVerified ? .gray : safetyState.tint }
-    var showsBackupRowsInline: Bool { safetyState == .needsAttention && !destinations.isEmpty }
+    var tint: CardSafetyTint { liveHold != nil || selectedFilesVerified ? .gray : safetyState.tint }
+    var showsBackupRowsInline: Bool { liveHold == nil && safetyState == .needsAttention && !destinations.isEmpty }
 
     /// Main-screen guidance for an actual problem or a whole-card verdict.
     /// An intentional metadata selection keeps its scope in detailed evidence.
@@ -154,7 +166,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     }
 
     var finishTitlePlacesCardFirst: Bool {
-        if selectedFilesVerified { return false }
+        if liveHold != nil || selectedFilesVerified { return false }
         return switch safetyState {
         case .failed, .interrupted: false
         default: true
@@ -162,6 +174,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     }
 
     var finishVerdictWords: String {
+        if let liveHold { return liveHold.title }
         if selectedFilesVerified { return "Selected files verified" }
         return switch safetyState {
         case .safeToErase: "is safe to erase"

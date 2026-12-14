@@ -282,12 +282,6 @@ final class CopyVerifyExecutor {
         SharedLogger.info("CopyVerifyExecutor: starting operation \(config.operationId)", category: .transfer)
 
 
-        // Start iOS background task
-        backgroundTaskService.beginOperation(estimatedFiles: config.estimatedFiles)
-        // Stays false on every early exit, error and cancellation.
-        backgroundEnd = .notFinished
-        defer { backgroundTaskService.endOperation(backgroundEnd) }
-
         // Keep the Mac from idle-sleeping until this operation ends.
         let keepAwake = TransferKeepAwake(preventer: sleepPreventer, reason: "Copying and verifying destinations")
         defer { keepAwake.release() }
@@ -411,7 +405,7 @@ final class CopyVerifyExecutor {
 
         } catch {
             acceptsPipelineProgress = false
-            // Release before handleError, which can wait on an error alert.
+            // The coordinator presents errors only after settling the journal.
             keepAwake.release()
             await handleError(
                 error,
@@ -423,10 +417,6 @@ final class CopyVerifyExecutor {
     }
 
     // MARK: - Progress Handling
-
-    /// How the current run ended, for the system's background banner. Set
-    /// only where the verdict is known.
-    private var backgroundEnd = BackgroundCopyEnd.notFinished
 
     private func handleProgress(_ progressUpdate: OperationProgress, callbacks: CopyVerifyCallbacks) {
         // A phase boundary or delayed child callback may not rewind the bar.
@@ -611,7 +601,6 @@ final class CopyVerifyExecutor {
             skippedFinderMetadataPaths: operation.skippedFinderMetadataPaths
         )
         let succeeded = verdict.success
-        backgroundEnd = succeeded ? .verified : (verdict.copiedNotVerified ? .copiedNotVerified : .notFinished)
         let completionMessage = verdict.message
         let completionInfo = OperationCompletionInfo(
             success: succeeded,
@@ -778,7 +767,6 @@ final class CopyVerifyExecutor {
             errorService.completeErrorTracking()
             stateService.failOperation(operationId: config.operationId)
             callbacks.onStateChange(.failed)
-            await platformManager.presentError(error)
         }
 
         SharedLogger.info("CopyVerifyExecutor: operation ended with error", category: .transfer)

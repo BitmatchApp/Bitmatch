@@ -61,7 +61,7 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
         let running = queue.rows.first(where: \QueueSessionRow.isRunning)
         let waiting = queue.rows.filter(\.isEditable)
         let problems = queue.rows.filter { row in
-            if row.selectedFilesVerified { return false }
+            if row.isNeutralResult { return false }
             return switch row.safetyState {
             case .copiedNotVerified: running == nil && (!isQueueRunning || waiting.isEmpty)
             case .needsAttention, .failed, .interrupted: true
@@ -134,8 +134,14 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
             )
         }
 
+        if waiting.isEmpty, let hold = queue.rows.first(where: { $0.liveHold == .rechecking })?.liveHold
+            ?? queue.rows.first(where: { $0.liveHold != nil })?.liveHold {
+            return Self(title: hold.title, detail: queue.rows.count > 1 ? queue.tally.text : hold.guidance,
+                backgroundMessage: nil, symbol: hold.symbol, tone: .neutral,
+                progressFraction: nil, attentionRecordID: nil)
+        }
         if queue.rows.allSatisfy({ $0.safetyState == .safeToErase || $0.selectedFilesVerified }) {
-            return Self(title: "Selected files verified", detail: queue.rows.count > 1 ? queue.tally.text : nil,
+            return Self(title: "Selected files verified", detail: "Keep the card.",
                 backgroundMessage: nil, symbol: "checkmark.circle", tone: .neutral,
                 progressFraction: nil, attentionRecordID: nil)
         }
@@ -187,7 +193,7 @@ struct QueueAccessoryPresentation: Equatable, Sendable {
     }
 
     private static func attentionToken(for row: QueueSessionRow) -> QueueAttentionToken? {
-        if row.selectedFilesVerified { return nil }
+        if row.isNeutralResult { return nil }
         return switch row.safetyState {
         case .copiedNotVerified, .needsAttention, .failed, .interrupted:
             QueueAttentionToken(recordID: row.id, state: row.statusText, reason: row.cause)

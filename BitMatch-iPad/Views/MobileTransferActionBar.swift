@@ -29,7 +29,11 @@ struct MobileTransferActionBar: View {
     }
 
     private var placement: MobileTransferActionPlacement {
-        .make(mode: coordinator.currentMode, isShowingHistory: isShowingHistory,
+        if !coordinator.isOperationInProgress, coordinator.currentMode == .copyAndVerify,
+           coordinator.usesProjectWorkflow || coordinator.photographerJobViewModel.hasPreparedIngestAwaitingStart {
+            return .hidden
+        }
+        return .make(mode: coordinator.currentMode, isShowingHistory: isShowingHistory,
               isOperationInProgress: coordinator.isOperationInProgress, controls: progress.controls,
               setupAction: SetupPresentation.make(coordinator: coordinator).start.action)
     }

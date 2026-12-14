@@ -187,7 +187,7 @@ struct QueueStateLabel: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            Label(detail?.title ?? row.queueLabel,
+            Label(detail?.title ?? (row.selectedFilesVerified ? "Selected files verified. Keep the card." : row.queueLabel),
                   systemImage: detail?.phase.map(TransferProgressPresentation.symbol(for:)) ?? row.queueSymbol)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(

@@ -132,6 +132,17 @@ struct StartButtonPresentation: Equatable, Sendable {
             )
         }
 
+        #if os(iOS)
+        // Files does not expose the drive identities required by the project
+        // finalizer. Never offer a Start that is guaranteed to fail at finish.
+        if isProject {
+            return Self(title: "Project requires a Mac", symbol: "desktopcomputer",
+                        canStart: false, action: .start, startsProject: true, nextStep: nil,
+                        blocker: nil, readyLine: nil,
+                        accessibilityHint: "Use One-time for local copies or Remote for a project on the Mac")
+        }
+        #endif
+
         if sourceFileCount == 0 {
             return Self(
                 title: "Card is empty",

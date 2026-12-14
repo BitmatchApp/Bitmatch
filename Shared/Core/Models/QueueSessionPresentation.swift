@@ -44,6 +44,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
 
     /// Queue wording: says what to do with the card. History keeps `safetyState.title`.
     var queueLabel: String {
+        if let liveHold { return liveHold.title }
         if selectedFilesVerified { return "Selected files verified" }
         switch safetyState {
         case .waiting: return "Queued"
@@ -57,6 +58,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     }
 
     var queueSymbol: String {
+        if let liveHold { return liveHold.symbol }
         if selectedFilesVerified { return "checkmark.circle" }
         return switch safetyState {
         case .waiting: "clock"
@@ -75,7 +77,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         if isRunning { return oneLineStatus(timeRemaining: nil) }
         let word: String
         var needsReason = false
-        switch selectedFilesVerified ? CardSafetyState.safeToErase : safetyState {
+        switch isNeutralResult ? CardSafetyState.safeToErase : safetyState {
         case .safeToErase: word = "Verified"
         case .copiedNotVerified: word = "Copied"
         case .needsAttention: word = "Paused"; needsReason = true
@@ -184,7 +186,9 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     var showsSafeHero: Bool { outcome?.safetyState == .safeToErase }
     var selectedFilesVerified: Bool { outcome?.selectedFilesVerified == true }
     var statusTint: CardSafetyTint { outcome?.tint ?? safetyState.tint }
-    var statusSymbol: String { selectedFilesVerified ? "checkmark.circle" : safetyState.symbol }
+    var liveHold: TransferOutcomePresentation.LiveHold? { outcome?.liveHold }
+    var isNeutralResult: Bool { selectedFilesVerified || liveHold != nil }
+    var statusSymbol: String { liveHold?.symbol ?? (selectedFilesVerified ? "checkmark.circle" : safetyState.symbol) }
     var waitingDestinationText: String {
         destinationNames.isEmpty ? destinations : destinationNames.joined(separator: " + ")
     }
@@ -194,6 +198,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     }
 
     var statusText: String {
+        if let liveHold { return liveHold.title }
         if selectedFilesVerified { return "Selected files verified" }
         return safetyState == .copiedNotVerified
             ? "Copied, not verified: size check only"
@@ -201,7 +206,8 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     }
 
     var accessibilityStatus: String {
-        let warning = safetyState.isSafe || selectedFilesVerified ? "" : ", not safe to erase"
+        if let liveHold { return "\(cardName), \(liveHold.title). \(liveHold.guidance)" }
+        let warning = selectedFilesVerified ? ". Keep the card." : safetyState.isSafe ? "" : ", not safe to erase"
         return "\(cardName), \(statusText)\(warning)" + (cause.map { ", \($0)" } ?? "")
     }
 
@@ -229,15 +235,15 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         return "\(waitingText) · Waiting"
     }
 
-    fileprivate func withholdingLiveClaim() -> Self {
+    fileprivate func withholdingLiveClaim(_ hold: TransferOutcomePresentation.LiveHold? = nil) -> Self {
         guard safetyState == .safeToErase else { return self }
         var row = self
         row.safetyState = .needsAttention
-        row.outcome = outcome?.withholdingLiveClaim()
-        row.cause = "Verify again before erasing"
+        row.outcome = outcome?.withholdingLiveClaim(hold)
+        row.cause = hold == nil ? "Verify again before erasing" : nil
         row.copySummary = row.outcome?.copySummary ?? "Keep the card"
         // Keep the physical status visible without extending the live verdict after unmount.
-        if action != .ejected && action != .removed { row.action = .review }
+        if action != .ejected && action != .removed { row.action = hold == nil ? .review : nil }
         return row
     }
 
@@ -284,6 +290,8 @@ struct QueueRowTransitionState: Equatable, Sendable {
 struct QueueTally: Equatable, Sendable {
     var safeToErase = 0
     var selectedFilesVerified = 0
+    var ejected = 0
+    var rechecking = 0
     var copiedNotVerified = 0
     var needsAttention = 0
     var failed = 0
@@ -316,6 +324,8 @@ struct QueueTally: Equatable, Sendable {
 
     // Each row represents a transfer, even for a folder with many files.
     private func appendSelectedTransfers(to parts: inout [String]) {
+        append(ejected, singular: "ejected", plural: "ejected", to: &parts)
+        append(rechecking, singular: "rechecking", plural: "rechecking", to: &parts)
         append(selectedFilesVerified, singular: "selected transfer verified", plural: "selected transfers verified", to: &parts)
     }
 
@@ -347,7 +357,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
 
     /// nil when the card is safe to erase, so removing it needs no question.
     static func removeConfirmation(for row: QueueSessionRow) -> RemoveConfirmation? {
-        guard !row.safetyState.isSafe else { return nil }
+        guard !row.safetyState.isSafe, row.liveHold != .ejected else { return nil }
         return RemoveConfirmation(
             title: "Remove \(row.cardName) from the queue?",
             message: "It isn't safe to erase yet. Files already copied stay on the backups."
@@ -380,6 +390,7 @@ struct QueueSessionPresentation: Equatable, Sendable {
         /// Terminal rows derived from this exact journal snapshot. The journal
         /// owns invalidation; ordinary callers keep the pure uncached path.
         unconfirmedIDs: Set<UUID> = [],
+        recheckingIDs: Set<UUID> = [],
         completedRows: [UUID: QueueSessionRow] = [:],
         onCompletedRowBuilt: (() -> Void)? = nil
     ) -> Self {
@@ -439,13 +450,17 @@ struct QueueSessionPresentation: Equatable, Sendable {
             )
         }
         let rows = results.map { row in
-            if unconfirmedIDs.contains(row.id) || row.action == .ejected || row.action == .removed {
-                return row.withholdingLiveClaim()
+            if row.action == .ejected || row.action == .removed {
+                return row.withholdingLiveClaim(.ejected)
             }
+            if recheckingIDs.contains(row.id) { return row.withholdingLiveClaim(.rechecking) }
+            if unconfirmedIDs.contains(row.id) { return row.withholdingLiveClaim() }
             return row
         }
         var tally = QueueTally()
         for row in rows {
+            if row.liveHold == .ejected { tally.ejected += 1; continue }
+            if row.liveHold == .rechecking { tally.rechecking += 1; continue }
             if row.selectedFilesVerified {
                 tally.selectedFilesVerified += 1
                 continue
@@ -899,7 +914,7 @@ enum QueueDockBadgePolicy {
 
     private static func unresolvedIDs(rows: [QueueSessionRow], reviewedIDs: Set<UUID>) -> Set<UUID> {
         Set(rows.enumerated().compactMap { index, row in
-            guard !row.selectedFilesVerified else { return nil }
+            guard !row.isNeutralResult else { return nil }
             let laterSafeRetry = rows.dropFirst(index + 1).contains {
                 $0.cardName == row.cardName && $0.safetyState == .safeToErase
             }

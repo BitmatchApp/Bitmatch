@@ -62,6 +62,15 @@ enum DockTileState: Equatable {
         }
     }
 
+    /// A tab selection cannot promote either a folder comparison or
+    /// a historical copy to a current card verdict.
+    @MainActor
+    static func current(_ coordinator: SharedAppCoordinator) -> DockTileState {
+        guard coordinator.lastOperationWasCompare else { return makeTransfer(coordinator: coordinator) }
+        let state = make(state: coordinator.operationState, fraction: coordinator.liveProgress.progress?.overallProgress)
+        return state == .verified ? .appIcon : state
+    }
+
     @MainActor
     static func makeTransfer(coordinator: SharedAppCoordinator) -> DockTileState {
         let record = coordinator.outcomeRecord
@@ -72,6 +81,7 @@ enum DockTileState: Equatable {
             fraction: coordinator.liveProgress.progress?.overallProgress
         )
         guard state == .verified, let record else { return state }
+        if coordinator.liveVerdictHold(record.id) != nil { return .appIcon }
         return coordinator.hasLiveCardCheck(record.id) ? .verified : .needsReview
     }
 }
@@ -105,13 +115,7 @@ final class DockTileController {
     }
 
     private func refresh() {
-        let state = coordinator.operationState
-        let fraction = coordinator.liveProgress.progress?.overallProgress
-        if coordinator.currentMode == .copyAndVerify {
-            show(DockTileState.makeTransfer(coordinator: coordinator))
-        } else {
-            show(DockTileState.make(state: state, fraction: fraction))
-        }
+        show(DockTileState.current(coordinator))
     }
 
     private func show(_ state: DockTileState) {

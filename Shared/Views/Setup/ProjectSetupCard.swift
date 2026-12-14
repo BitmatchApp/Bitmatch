@@ -78,6 +78,22 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            #if os(iOS)
+            Label("Run projects on your Mac", systemImage: "desktopcomputer")
+                .font(.headline)
+            Text("Projects require separate backup drives. Files can’t confirm that here. Open Remote to control your Mac, or choose One-time to copy and verify on this device.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            remoteBackup()
+            if viewModel.hasPreparedIngestAwaitingStart {
+                cancelSetup
+            }
+            #else
+            if viewModel.hasPreparedIngestAwaitingStart,
+               viewModel.projectStorageBlocker(coordinator.destinationIndependence) != nil {
+                cancelSetup
+            }
             disclosureHeader
             if !isExpanded { duplicateWarning }
             if isExpanded {
@@ -91,6 +107,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                 feedback
                 setupAction
             }
+            #endif
         }
         .padding(12)
         .background(
@@ -116,6 +133,15 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
         }
         .animation(.easeInOut(duration: 0.2), value: isExpanded)
         .animation(.easeInOut(duration: 0.2), value: customizeLayers)
+    }
+
+    private var cancelSetup: some View {
+        Button("Cancel card setup") {
+            guard viewModel.hasPreparedIngestAwaitingStart, !coordinator.isOperationInProgress else { return }
+            viewModel.cancelIngest()
+        }
+        .disabled(coordinator.isOperationInProgress || coordinator.isPreparingTransferStart)
+        .accessibilityHint("Cancels the prepared card so you can change workflows. No files are removed.")
     }
 
     // MARK: Header

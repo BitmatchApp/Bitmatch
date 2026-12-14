@@ -26,7 +26,7 @@ struct TransferFinishNotice: Equatable, Sendable {
             let names = record.resultDestinationURLs.map { TransferOutcomePresentation.destinationDriveName($0) }
             return .init(
                 title: "\(record.title): selected files verified",
-                body: "Finished on \(naturalList(names)).",
+                body: "Finished on \(naturalList(names)). Keep the card.",
                 kind: kind
             )
         }

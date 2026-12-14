@@ -46,3 +46,31 @@ final class TransferKeepAwake {
         preventer.endActivity(activity)
     }
 }
+
+/// Read-only checks may run alongside a cart display in another window.
+/// Release only this check's wake request, even on error or cancellation.
+@MainActor
+final class CheckKeepAwake {
+#if os(iOS)
+    private let owner = UUID()
+#else
+    private let activity: TransferKeepAwake
+#endif
+    init(reason: String) {
+#if os(iOS)
+        if IOSBackgroundTaskService.isKeepAwakeEnabled() {
+            DisplayWakeRequests.shared.set(true, for: owner)
+        }
+#else
+        activity = TransferKeepAwake(preventer: ProcessInfoSleepPreventer(), reason: reason)
+#endif
+    }
+
+    func release() {
+#if os(iOS)
+        DisplayWakeRequests.shared.set(false, for: owner)
+#else
+        activity.release()
+#endif
+    }
+}

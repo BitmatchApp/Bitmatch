@@ -545,8 +545,13 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(DockTileState.makeTransfer(coordinator: coordinator), .needsReview)
         journal.liveChecks[plannedRecord.id] = LiveCardCheck { _, _ in true }
         XCTAssertEqual(DockTileState.makeTransfer(coordinator: coordinator), .verified)
+        journal.pendingChecks[plannedRecord.id] = UUID()
+        XCTAssertEqual(DockTileState.current(coordinator), .appIcon)
         journal.retireCheck(plannedRecord.id)
-        XCTAssertEqual(DockTileState.makeTransfer(coordinator: coordinator), .needsReview)
+        for mode in [AppMode.copyAndVerify, .compareFolders, .masterReport] {
+            coordinator.switchMode(to: mode)
+            XCTAssertEqual(DockTileState.current(coordinator), .needsReview)
+        }
     }
 
     func testFailedPlanWriteBlocksAutomaticReportHandoff() async throws {
@@ -1088,6 +1093,42 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
     }
 
+    func testCancelAfterProjectSettlementCannotRewriteTheVerifiedCard() async throws {
+        let f = try CoordinatorFolders(); defer { f.cleanup() }
+        let store = InMemoryPhotographerJobStore()
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, projectStore: store, defaults: f.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks())
+        coordinator.destinationURLs = [f.primary, f.secondary]
+        coordinator.sourceURL = f.source
+        coordinator.generateASCMHL = false
+        coordinator.reportSettings.makeReport = true
+        let scanned = await waitUntil(timeout: .seconds(30)) {
+            coordinator.sourceFolderInfo?.url == f.source && !coordinator.isFolderInfoLoading(for: f.source)
+                && !coordinator.appleDoubleSelection.isReviewing && !coordinator.isAnalysingSource && coordinator.transferReadiness.isReady
+        }
+        guard scanned else { return XCTFail("Source analysis did not settle") }
+        let jobs = coordinator.photographerJobViewModel
+        jobs.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: Date(timeIntervalSince1970: 100))
+        try jobs.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", sourceURL: f.source,
+            setupSignature: PhotographerSetupSignature(clientName: "Smith", jobName: "Smith Wedding", eventDate: Date(timeIntervalSince1970: 100),
+                photographerName: "Mike", cameraName: "Sony A7 IV", cardNumber: 1, recipe: .wedding),
+            analysis: CardAnalysis(fingerprint: "preliminary", fileCount: 1, totalBytes: 4,
+                companionGroups: [], sourcePaths: [f.source.appendingPathComponent("A.ARW").path]))
+        let started = await coordinator.startProjectOperation()
+        XCTAssertTrue(started)
+        let card = try XCTUnwrap(jobs.activeCard)
+        XCTAssertEqual(card.localState, .locallySafe)
+        XCTAssertNil(coordinator.activeRunContext)
+        coordinator.currentMode = .compareFolders
+        coordinator.cancelOperation()
+        XCTAssertEqual(jobs.activeCard, card)
+        XCTAssertEqual(store.storedJobs.first?.cardIngests.first, card)
+        XCTAssertEqual(journal.records.first?.state, .completed)
+    }
+
     func testProjectCardCommitFailureWritesIssuesOnceAndKeepCardReports() async throws {
         let f = try CoordinatorFolders(); defer { f.cleanup() }
         let store = InMemoryPhotographerJobStore()
@@ -1216,6 +1257,34 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
         XCTAssertEqual(object["safeToErase"] as? Bool, false)
         XCTAssertNotNil(object["photographyJob"], "Unsafe evidence must retain project provenance")
+    }
+
+    func testLateCancelPreservesSourceFaultDuringReportSettlement() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: ReportPrefs(makeReport: false),
+            generateASCMHL: false)
+        weak var owner: SharedAppCoordinator?
+        let failure = NSError(domain: "BitMatchTest", code: 1, userInfo: [
+            ResultFailureReason.userInfoKey: ResultFailureReason.sourceReadFailed.rawValue])
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: UnexpectedCancellationOperations(error: failure)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeRecoveryReportSettlement: { owner?.cancelOperation() })
+        owner = coordinator
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(5)) { @MainActor in
+            journal.records.first(where: { $0.id == id })?.endedAt != nil && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        let record = try XCTUnwrap(saved.first { $0.id == id })
+        XCTAssertEqual(record.state, .interrupted)
+        XCTAssertEqual(record.failureReason, ResultFailureReason.sourceReadFailed.rawValue)
+        XCTAssertNil(coordinator.activeRunContext)
+        XCTAssertFalse(coordinator.queueIsRunning)
     }
 
     func testUnexpectedCancellationErrorPersistsInterruptedRatherThanCancelled() async throws {
@@ -3388,6 +3457,57 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.queuePresentation.rows.first { $0.id == unsafeID }?.action, .review)
     }
 
+    func testQuitStopsOnlyTheReviewedBackupCheckAndWaitsForCleanup() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
+            transferJournal: LocalTransferJournal(fileURL: f.journalURL), defaults: f.defaults)
+        XCTAssertTrue(coordinator.beginBackupInspection())
+        let old = try XCTUnwrap(coordinator.activeCheckID)
+        coordinator.endBackupInspection()
+        XCTAssertTrue(coordinator.beginBackupInspection())
+        let current = try XCTUnwrap(coordinator.activeCheckID)
+        let check = Task { @MainActor in
+            defer { coordinator.endBackupInspection() }
+            do { try await Task.sleep(for: .seconds(10)) } catch {}
+        }
+        coordinator.trackBackupInspection(check)
+        try await coordinator.stopCheckForQuit(old)
+        XCTAssertFalse(check.isCancelled)
+        XCTAssertTrue(coordinator.inspectingBackup)
+        try await coordinator.stopCheckForQuit(current)
+        XCTAssertTrue(check.isCancelled)
+        XCTAssertNil(coordinator.activeCheckID)
+        XCTAssertFalse(coordinator.inspectingBackup)
+    }
+
+    func testBusyWorkerBeforeQueueAdmissionLeavesTheCardQueuedAndRetriesOnceFree() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+        let worker = DriveAccessWorker(maxConcurrent: 1, maxQueued: 0, useBlockingThreads: true)
+        let gate = DriveWorkerGate()
+        let blocker = Task { try await worker.perform(mountKey: "other", jobKey: "block") { gate.wait() } }
+        defer { gate.release(); blocker.cancel() }
+        let blocked = await waitUntil { gate.didEnter }
+        XCTAssertTrue(blocked)
+        let service = QueueRecordingOperations()
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(fileOperations: service),
+            transferJournal: journal, defaults: f.defaults, driveAccessWorker: worker)
+        coordinator.startQueue()
+        let waiting = await waitUntil { @MainActor in coordinator.queueMessage == "Waiting for drive checks…" }
+        XCTAssertTrue(waiting)
+        XCTAssertEqual(journal.storedRecord(id: id)?.state, .queued)
+        gate.release()
+        let done = await waitUntil { @MainActor in !coordinator.queueIsRunning && !coordinator.isOperationInProgress }
+        XCTAssertTrue(done)
+        let starts = await service.starts
+        XCTAssertEqual(starts.count, 1)
+        XCTAssertEqual(journal.records.count, 1)
+    }
+
     func testBusyWorkerCannotTurnVerificationIntoACardChange() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -4263,10 +4383,12 @@ private final class QueueCameraDetectionService: CameraDetectionService {
 }
 
 private final class UnexpectedCancellationOperations: FileOperationsService, @unchecked Sendable {
+    private let error: Error
+    init(error: Error = CancellationError()) { self.error = error }
     func performFileOperation(sourceURL: URL, destinationURLs: [URL], verificationMode: VerificationMode,
                               settings: CameraLabelSettings, estimatedTotalBytes: Int64?,
                               progressCallback: @escaping ProgressCallback, onFileResult: FileResultCallback?) async throws -> FileOperation {
-        throw CancellationError() // Deliberately NOT Task.cancel(): error type alone is not user intent.
+        throw error // Deliberately NOT Task.cancel(): error type alone is not user intent.
     }
     func cancelOperation() {}
     func pauseOperation() async {}

@@ -382,6 +382,61 @@ final class WorkflowSnapshotTests: XCTestCase {
         view.subviews.flatMap { [$0] + issue98Descendants(of: $0) }
     }
 
+    func testTransferErrorReturnsWhileQueueSheetAndAlertAreOpen() async throws {
+        try requireCaptureConfiguration()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let oldKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            root.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            oldKey?.makeKey()
+        }
+        let queue = UIViewController()
+        queue.modalPresentationStyle = .pageSheet
+        root.present(queue, animated: false)
+        await settle()
+        XCTAssertTrue(root.presentedViewController === queue)
+        let returned = expectation(description: "Error presentation returned without a tap")
+        Task { @MainActor in
+            await IOSPlatformManager.shared.presentAlert(title: "Transfer stopped", message: "Check the backup.")
+            returned.fulfill()
+        }
+        await fulfillment(of: [returned], timeout: 3)
+        // UIKit may attach the alert on the next run loop, after the
+        // nonblocking presenter has already returned to the transfer task.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while ContinuousClock.now < deadline {
+            if let alert = queue.presentedViewController as? UIAlertController,
+               alert.viewIfLoaded?.window != nil, !alert.isBeingPresented { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let alert = try XCTUnwrap(queue.presentedViewController as? UIAlertController)
+        XCTAssertNotNil(alert.viewIfLoaded?.window)
+        XCTAssertEqual(alert.title, "Transfer stopped")
+        XCTAssertEqual(alert.message, "Check the backup.")
+        await settle()
+    }
+
+    func testCaptureProjectDriveRequirement() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        fixture.coordinator.currentMode = .copyAndVerify
+        fixture.coordinator.usesProjectWorkflow = true
+        await settle()
+        for size in [CGSize(width: 375, height: 1100), CGSize(width: 820, height: 1100)] {
+            try await capture(ContentView(coordinator: fixture.coordinator), size: size,
+                name: "project-drive-requirement-\(Int(size.width))",
+                expectedText: ["Run projects on your Mac", "One-time", "Open Remote"])
+        }
+    }
+
     func testCaptureStagedSetupStorageNote() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()
@@ -464,7 +519,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         for width in [375.0, 760.0] {
             try await capture(TransferQueueSection(coordinator: fixture.coordinator, initiallyExpandedIDs: [id]).padding()
                 .frame(maxHeight: .infinity, alignment: .top), size: CGSize(width: width, height: 800),
-                name: "mobile-selected-files-verified-\(Int(width))", expectedText: ["Selected files verified", "1 file verified on 2 destinations"],
+                name: "mobile-selected-files-verified-\(Int(width))", expectedText: ["Selected files verified", "Keep the card", "1 file verified on 2 destinations"],
                 textOccurrences: ["needs attention": 0, "excluded": 0, "retry": 0])
         }
     }

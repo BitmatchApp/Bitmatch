@@ -290,6 +290,23 @@ struct SetupPresentationTests {
     }
 
     @MainActor
+    @Test func unknownDrivesCannotStartAProjectThatWillNeverVerify() async throws {
+        struct Unknown: PhysicalDiskIdentityProviding {
+            func physicalDiskIdentity(for url: URL) -> String? { nil }
+        }
+        let fixture = try await SharedProjectFixture.make(physicalDiskIdentityProvider: Unknown())
+        defer { fixture.folders.cleanup() }
+        let began = await fixture.coordinator.startProjectOperation()
+        #expect(!began)
+        #expect(await fixture.operations.starts.isEmpty)
+        #expect(fixture.cardState == .notStarted)
+        #expect(fixture.jobs.lastError?.contains("separate drives") == true)
+        let presentation = SetupPresentation.make(coordinator: fixture.coordinator)
+        #expect(!presentation.start.canStart)
+        #expect(presentation.start.blocker == fixture.jobs.lastError)
+    }
+
+    @MainActor
     @Test func sameDiskPairCannotStartATwoCopyProject() async throws {
         let fixture = try await SharedProjectFixture.make(
             physicalDiskIdentityProvider: SamePhysicalDisk()

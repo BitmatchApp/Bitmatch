@@ -327,6 +327,8 @@ struct QueueSessionPresentationTests {
         let row = try #require(queue.rows.first)
         #expect(row.selectedFilesVerified)
         #expect(row.queueLabel == "Selected files verified")
+        #expect(row.accessibilityStatus.contains("Keep the card"))
+        #expect(QueueAccessoryPresentation.make(queue: queue).detail == "Keep the card.")
         let remote = RemoteSnapshotBuilder.row(saved, history: [saved])
         #expect(remote.summary == "Selected files verified. Keep the card.")
         #expect(row.action == nil && row.outcome?.canEject == false)
@@ -1249,6 +1251,22 @@ struct QueueSessionPresentationTests {
         let ejected = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
             progress: nil, mountedSourceIDs: [], ejectedSourceIDs: [record.id])
         #expect(ejected.rows[0].action == .ejected)
+        #expect(ejected.rows[0].queueLabel == "Verified at transfer")
+        #expect(ejected.rows[0].statusTint == .gray)
+        #expect(ejected.tally.text == "1 ejected")
+        #expect(QueueSessionPresentation.removeConfirmation(for: ejected.rows[0]) == nil)
+        #expect(QueueDockBadgePolicy.unresolvedCount(rows: ejected.rows, reviewedIDs: []) == 0)
+        #expect(QueueAccessoryPresentation.make(queue: ejected).tone == .neutral)
+        let pending = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+            progress: nil, mountedSourceIDs: [record.id], recheckingIDs: [record.id])
+        #expect(pending.rows[0].queueLabel == "Rechecking")
+        #expect(pending.tally.text == "1 rechecking")
+        #expect(pending.ejectableCardIDs.isEmpty)
+        #expect(QueueDockBadgePolicy.unresolvedCount(rows: pending.rows, reviewedIDs: []) == 0)
+        let changed = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],
+            progress: nil, mountedSourceIDs: [record.id], unconfirmedIDs: [record.id])
+        #expect(changed.rows[0].queueLabel == "Keep the card")
+        #expect(QueueDockBadgePolicy.unresolvedCount(rows: changed.rows, reviewedIDs: []) == 1)
         #expect(ejected.rows[0].safetyState != .safeToErase)
         #expect(ejected.rows[0].outcome?.safetyState != .safeToErase)
         let removed = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id],

@@ -93,6 +93,25 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
     }
 
     var body: some View {
+#if os(iOS)
+        if presentation.showsProjectSetup {
+            // The Mac owns project source and backup selection. Leave the
+            // local composer intact when moving between One-time and Remote.
+            VStack(alignment: .leading, spacing: Spacing.container) {
+                workflowPicker
+                projectSection
+                evidenceSection
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        } else {
+            localSetup
+        }
+#else
+        localSetup
+#endif
+    }
+
+    private var localSetup: some View {
         VStack(alignment: .leading, spacing: Spacing.container) {
             if !(layout == .sidebar && hasTrailingColumn) { workflowPicker }
             VStack(alignment: .leading, spacing: 0) {
@@ -173,7 +192,7 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
             }
 #else
             workflowSegments
-            if presentation.workflow == .project || presentation.plan.nextStep == .chooseSource {
+            if presentation.workflow != .project && presentation.plan.nextStep == .chooseSource {
                 workflowDescription
             }
 #endif

@@ -121,7 +121,7 @@ extension ModularContentView {
                     .padding(.top, 8)
             }
             
-            IdleStateView(coordinator: coordinator, showingTransfers: $showingTransfers)
+            IdleStateView(coordinator: coordinator, showingTransfers: $showingTransfers, openRemote: openRemote)
         }
         .frame(maxWidth: .infinity)
     }
@@ -180,6 +180,7 @@ struct HeaderSectionView: View {
 struct IdleStateView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @Binding var showingTransfers: Bool
+    let openRemote: () -> Void
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
@@ -187,7 +188,7 @@ struct IdleStateView: View {
             VStack(spacing: 24) {
                 switch coordinator.currentMode {
                 case .copyAndVerify:
-                    CopyAndVerifyView(coordinator: coordinator)
+                    CopyAndVerifyView(coordinator: coordinator, openRemote: openRemote)
                         .frame(maxWidth: 1_100)
                     if horizontalSizeClass == .regular && UIDevice.current.userInterfaceIdiom == .pad
                         && !coordinator.isOperationInProgress && !coordinator.showsOutcomeSummary {

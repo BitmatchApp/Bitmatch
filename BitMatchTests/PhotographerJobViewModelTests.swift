@@ -1026,6 +1026,21 @@ struct PhotographerJobViewModelTests {
         prepared.verifiedDestinationCount = 2
         prepared.provenance.confirmedFingerprint = "prepared-evidence"
         record.projectCardSnapshot = try JSONEncoder().encode(prepared)
+        var oneDrive = record
+        oneDrive.independentDestinationCount = 1
+        var corrupt = record
+        corrupt.projectCardSnapshot = Data("bad snapshot".utf8)
+        var noSnapshot = record
+        noSnapshot.projectCardSnapshot = nil
+        for (candidate, available) in [(oneDrive, true), (corrupt, true), (noSnapshot, true), (record, false)] {
+            try store.save(job)
+            let reopened = PhotographerJobViewModel(store: store, now: { now },
+                workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography),
+                recoveryRecords: [candidate], historyAvailable: available)
+            #expect(reopened.activeJob?.cardIngests.first?.localState != .locallySafe)
+            #expect(store.storedJobs.first?.cardIngests.first?.localState != .locallySafe)
+        }
+        try store.save(job)
         var unsafe = record
         unsafe.state = .issues
         let interrupted = PhotographerJobViewModel(store: store, now: { now },

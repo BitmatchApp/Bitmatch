@@ -465,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             assertionFailure("The app delegate must receive the shared coordinator before a window can close or the app can quit.")
             return true
         }
-        return coordinator.isPreparingTransferStart || TransferExitGuardPolicy.shouldAsk(
+        return coordinator.activeCheckID != nil || coordinator.isPreparingTransferStart || TransferExitGuardPolicy.shouldAsk(
             isOperationInProgress: coordinator.isOperationInProgress,
             queueIsRunning: coordinator.queueIsRunning,
             isCopyAndVerifyMode: coordinator.currentMode == .copyAndVerify,
@@ -479,10 +479,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func presentExitGuard(for action: ExitAction) {
         let alert = NSAlert()
-        alert.messageText = TransferExitGuardPolicy.title
-        alert.informativeText = TransferExitGuardPolicy.message
-        alert.addButton(withTitle: TransferExitGuardPolicy.keepCopyingTitle)
-        let stopButton = alert.addButton(withTitle: TransferExitGuardPolicy.stopTransferTitle)
+        let checkID = coordinator?.activeCheckID
+        let targetID = coordinator?.cancellationTargetID
+        let checking = checkID != nil
+        alert.messageText = checking ? "Stop the current check?" : TransferExitGuardPolicy.title
+        alert.informativeText = checking ? "Wait for BitMatch to finish checking your files, or stop and quit without a final result." : TransferExitGuardPolicy.message
+        alert.addButton(withTitle: checking ? "Keep Checking" : TransferExitGuardPolicy.keepCopyingTitle)
+        let stopButton = alert.addButton(withTitle: checking ? "Stop and Quit" : TransferExitGuardPolicy.stopTransferTitle)
         stopButton.hasDestructiveAction = true
         exitGuardAlert = alert
 
@@ -497,7 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case .allowExit:
                 self.finish(action: action, allowExit: true)
             case .requestCancellation:
-                self.cancelAndSettle(action: action)
+                self.cancelAndSettle(action: action, checkID: checkID, targetID: targetID)
             }
         }
 
@@ -512,16 +515,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func cancelAndSettle(action: ExitAction) {
+    private func cancelAndSettle(action: ExitAction, checkID: UUID?, targetID: UUID?) {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 guard let coordinator else {
                     throw SharedAppCoordinator.CancellationSettlementError.journalRecordMissing
                 }
-                try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit)
-                _ = exitGuard.settlementFinished(success: true)
-                finish(action: action, allowExit: true)
+                if let checkID {
+                    try await coordinator.stopCheckForQuit(checkID)
+                } else if coordinator.activeCheckID == nil,
+                          targetID == nil || targetID == coordinator.cancellationTargetID {
+                    try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit)
+                }
+                let settled = !shouldAskToStopTransfer
+                _ = exitGuard.settlementFinished(success: settled)
+                finish(action: action, allowExit: settled)
             } catch {
                 _ = exitGuard.settlementFinished(success: false)
                 finish(action: action, allowExit: false)

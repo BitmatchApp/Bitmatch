@@ -10,6 +10,7 @@ import BitMatchEngine
 /// objects.
 struct CopyAndVerifyView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
+    let openRemote: () -> Void
     @State private var optionsExpanded = false
     @Environment(\.setupAdvancedInitiallyExpanded) private var opensAdvanced
 
@@ -24,9 +25,14 @@ struct CopyAndVerifyView: View {
             EmptyView()
         } projectSetup: {
             ProjectSetupCard(coordinator: coordinator) {
-                // SFTP management is a documented Mac-only exception. This
-                // device can still choose a destination saved on the Mac.
-                IOSRemoteBackupSummary(coordinator: coordinator)
+                Button(action: openRemote) {
+                    Label("Open Remote", systemImage: "desktopcomputer")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(coordinator.isModeSwitchLocked)
+                if coordinator.photographerJobViewModel.dashboardJob != nil {
+                    IOSRemoteBackupSummary(coordinator: coordinator)
+                }
             }
         } labelContent: {
             CameraLabelEditor(

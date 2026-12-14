@@ -5,10 +5,22 @@ import BitMatchEngine
 /// How a transfer ended, as far as the system's background banner is told.
 enum BackgroundCopyEnd: Sendable {
     case verified
+    case selectedFilesVerified
     /// The copy completed in a mode that does not verify (Quick).
     case copiedNotVerified
     /// Failed, cancelled, interrupted, or ended early for any reason.
     case notFinished
+
+    static func savedResult(_ record: LocalTransferRecord, history: [LocalTransferRecord]) -> Self {
+        if TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history) {
+            return .selectedFilesVerified
+        }
+        switch TransferLibraryPresentation.safetyState(for: record, in: history) {
+        case .safeToErase: return .verified
+        case .copiedNotVerified: return .copiedNotVerified
+        default: return .notFinished
+        }
+    }
 }
 
 #if os(iOS)
@@ -104,7 +116,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     // MARK: - Configuration
 
     @inline(__always)
-    private func isKeepAwakeEnabled() -> Bool {
+    static func isKeepAwakeEnabled() -> Bool {
         if let obj = UserDefaults.standard.object(forKey: "PreventAutoLockDuringTransfer") {
             return (obj as? Bool) ?? true
         }
@@ -125,7 +137,7 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     /// Call when starting a long-running operation
     func beginOperation(estimatedFiles: Int) {
-        if isKeepAwakeEnabled() {
+        if Self.isKeepAwakeEnabled() {
             DisplayWakeRequests.shared.set(true, for: displayOwner)
             maybeDimScreen(true)
         }
@@ -390,6 +402,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     nonisolated static func continuedCompletion(_ end: BackgroundCopyEnd) -> (subtitle: String, success: Bool) {
         switch end {
         case .verified: ("Verified. Open BitMatch for the result.", true)
+        case .selectedFilesVerified: ("Selected files verified. Keep the card.", true)
         case .copiedNotVerified: ("Copied, not verified. Open BitMatch for the result.", true)
         case .notFinished: ("Not finished. Open BitMatch to see what happened.", false)
         }

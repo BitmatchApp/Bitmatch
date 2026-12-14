@@ -96,6 +96,6 @@ struct PhoneContentView: View {
     }
 
     private var copyAndVerifyStack: some View {
-        CopyAndVerifyView(coordinator: coordinator)
+        CopyAndVerifyView(coordinator: coordinator, openRemote: openRemote)
     }
 }

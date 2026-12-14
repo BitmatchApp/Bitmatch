@@ -676,7 +676,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         for width in [580.0, 1100.0] {
             try capture(TransferQueueSection(coordinator: fixture.sharedCoordinator, initiallyExpandedIDs: [id]).padding()
                 .frame(maxHeight: .infinity, alignment: .top), size: CGSize(width: width, height: 650),
-                name: "mac-selected-files-verified-\(Int(width))", expectedText: ["Selected files verified", "1 file verified on 2 destinations"],
+                name: "mac-selected-files-verified-\(Int(width))", expectedText: ["Selected files verified", "Keep the card", "1 file verified on 2 destinations"],
                 textOccurrences: ["needs attention": 0, "excluded": 0, "retry": 0])
         }
     }

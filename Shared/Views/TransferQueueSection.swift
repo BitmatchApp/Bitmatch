@@ -1018,7 +1018,7 @@ struct TransferQueueSection: View {
 
     @ViewBuilder
     private func attentionEdge(for row: QueueSessionRow) -> some View {
-        switch row.selectedFilesVerified ? CardSafetyState.safeToErase : row.safetyState {
+        switch row.isNeutralResult ? CardSafetyState.safeToErase : row.safetyState {
         case .needsAttention, .interrupted:
             // Increase Contrast widens the edge from 4 pt to 6 pt.
             AttentionEdge(

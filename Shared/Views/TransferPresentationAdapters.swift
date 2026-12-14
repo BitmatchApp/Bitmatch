@@ -109,9 +109,8 @@ extension TransferOutcomePresentation {
             priorSourceFault: priorSourceFault,
             lineageIncomplete: lineageIncomplete
         )
-        guard let record, !coordinator.ejectedQueueSourceIDs.contains(record.id),
-              !coordinator.hasLiveCardCheck(record.id) else { return presentation }
-        return presentation.withholdingLiveClaim()
+        guard let record, !coordinator.hasLiveCardCheck(record.id) else { return presentation }
+        return presentation.withholdingLiveClaim(coordinator.liveVerdictHold(record.id))
     }
 
     /// Translate a saved attempt into presentation state without treating an

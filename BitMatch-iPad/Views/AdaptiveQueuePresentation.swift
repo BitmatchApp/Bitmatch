@@ -42,6 +42,8 @@ final class MobileQueueState: ObservableObject {
     }
     @Published private(set) var acknowledgedAttention: Set<QueueAttentionToken> = []
     @Published private(set) var successFeedbackCount = 0
+    @Published private(set) var warningFeedbackCount = 0
+    @Published private(set) var errorFeedbackCount = 0
     private var flashTask: Task<Void, Never>?
     private var announcedSafeIDs: Set<UUID> = []
 
@@ -65,6 +67,25 @@ final class MobileQueueState: ObservableObject {
             with: currentRows
         )
         showSafeFlash(previousRows: previousRows, currentRows: currentRows)
+        announceProblems(previousRows: previousRows, currentRows: currentRows)
+    }
+
+    private func announceProblems(previousRows: [QueueSessionRow], currentRows: [QueueSessionRow]) {
+        // A restored row, a normal eject and a pending recheck are quiet.
+        // Speak the actual result once, including a later withdrawn claim.
+        let eligible = Set(previousRows.lazy.filter {
+            !$0.isFinished || $0.safetyState == .safeToErase || $0.liveHold == .rechecking
+        }.map(\.id))
+        let finished = currentRows.filter {
+            eligible.contains($0.id) && $0.isFinished && $0.liveHold == nil && $0.safetyState != .safeToErase
+        }
+        guard !finished.isEmpty else { return }
+        if finished.contains(where: { $0.safetyState == .failed || $0.safetyState == .interrupted }) {
+            errorFeedbackCount += 1
+        } else if finished.contains(where: { !$0.selectedFilesVerified }) {
+            warningFeedbackCount += 1
+        }
+        AccessibilityNotification.Announcement(finished.map(\.accessibilityStatus).joined(separator: ". ")).post()
     }
 
     private func showSafeFlash(previousRows: [QueueSessionRow], currentRows: [QueueSessionRow]) {
@@ -187,6 +208,8 @@ struct MobileQueuePresentation<Content: View>: View {
                 value: showsStatus
             )
             .sensoryFeedback(.success, trigger: state.successFeedbackCount)
+            .sensoryFeedback(.warning, trigger: state.warningFeedbackCount)
+            .sensoryFeedback(.error, trigger: state.errorFeedbackCount)
             .onChange(of: coordinator.editingSetupTransferID) { _, id in
                 if id != nil { state.showingQueue = false }
             }
@@ -218,6 +241,7 @@ struct MobileQueuePresentation<Content: View>: View {
 }
 
 private struct QueueAccessoryButton: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
     let presentation: QueueAccessoryPresentation
     let reduceMotion: Bool
@@ -341,9 +365,9 @@ private struct QueueAccessoryButton: View {
 
     private var tint: Color {
         switch presentation.tone {
-        case .safeToErase: .green
-        case .warning, .paused: .orange
-        case .failure: .red
+        case .safeToErase: CardSafetyTint.green.color(scheme: colorScheme, increasedContrast: false)
+        case .warning, .paused: CardSafetyTint.amber.color(scheme: colorScheme, increasedContrast: false)
+        case .failure: CardSafetyTint.red.color(scheme: colorScheme, increasedContrast: false)
         case .neutral: .secondary
         case .progress: .accentColor
         }

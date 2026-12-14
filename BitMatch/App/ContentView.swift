@@ -110,6 +110,7 @@ struct MacMainView: View {
     @Namespace private var queueTransition
     /// Cancel asks once (thesis decision), from the button or ⌘.
     @State private var confirmingTransferCancel = false
+    @State private var menuCancelTarget: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
 
@@ -169,7 +170,10 @@ struct MacMainView: View {
             ) {
                 Button(TransferProgressPresentation.cancelConfirmationAction, role: .destructive) {
                     confirmingTransferCancel = false
-                    coordinator.cancelOperation(origin: .menu)
+                    if let target = menuCancelTarget {
+                        coordinator.cancelOperation(ifCurrentTargetID: target, origin: .menu)
+                    }
+                    menuCancelTarget = nil
                 }
                 Button(TransferProgressPresentation.cancelKeepAction, role: .cancel) {
                     confirmingTransferCancel = false
@@ -971,6 +975,8 @@ struct MacMainView: View {
                 // like its Cancel button; Compare cancels at once as before.
                 guard coordinator.isOperationInProgress else { return }
                 if coordinator.currentMode == .copyAndVerify {
+                    guard let target = coordinator.cancellationTargetID else { return }
+                    menuCancelTarget = target
                     confirmingTransferCancel = true
                 } else {
                     coordinator.cancelOperation(origin: .menu)

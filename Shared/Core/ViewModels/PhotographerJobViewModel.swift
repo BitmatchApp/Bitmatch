@@ -455,13 +455,26 @@ final class PhotographerJobViewModel: ObservableObject {
         )
     }
 
+    // Start and completion must count the same evidence. Adding folders on
+    // unidentified storage cannot satisfy a project's required copies.
+    func projectStorageBlocker(_ storage: BackupIndependenceAssessment) -> String? {
+        guard let job = activeJob, storage.unresolvedDestinationCount > 0,
+              storage.resolvedIdentityCopyCount < job.requiredLocalCopyCount else { return nil }
+        return "BitMatch can’t confirm separate drives for this project. Choose identifiable drives on a Mac or use One-time."
+    }
+
     @discardableResult
     func beginIngest(
         destinationCount: Int,
+        storage: BackupIndependenceAssessment? = nil,
         sourceURL: URL? = nil,
         verificationMode: VerificationMode = .standard
     ) -> Bool {
         guard activeJob != nil else { return false }
+        if let storage, let blocker = projectStorageBlocker(storage) {
+            lastError = blocker
+            return false
+        }
         let presentation = startPresentation(
             preflightReady: true,
             sourceURL: sourceURL,
@@ -1151,11 +1164,37 @@ final class PhotographerJobViewModel: ObservableObject {
         focusedCardIngestID = id
     }
 
+    /// Restore a historical project result only. The mounted card's live
+    /// verdict and eject eligibility always require fresh, separate evidence.
+    private func settledProjectCard(
+        _ card: CardIngest, in job: PhotographerJob, record: LocalTransferRecord, history: [LocalTransferRecord]
+    ) -> CardIngest? {
+        guard record.endedAt != nil, record.projectID == job.id, record.projectCardID == card.id,
+              TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase,
+              let count = record.independentDestinationCount,
+              count >= job.requiredLocalCopyCount, count <= record.resultDestinationURLs.count else { return nil }
+        // Without a snapshot only an already-verified job can be confirmed.
+        // Never synthesize project evidence from the number of folders.
+        var saved = card
+        if let snapshot = record.projectCardSnapshot {
+            guard let prepared = try? JSONDecoder().decode(CardIngest.self, from: snapshot),
+                  prepared.id == card.id, prepared.renderedRelativePath == card.renderedRelativePath,
+                  prepared.provenance.preliminaryFingerprint == card.provenance.preliminaryFingerprint else { return nil }
+            saved = prepared
+        }
+        guard saved.localState == .locallySafe, saved.locallySafeAt != nil,
+              saved.verifiedDestinationCount >= job.requiredLocalCopyCount,
+              saved.verifiedDestinationCount <= count else { return nil }
+        if saved.historySettled == false { saved.historySettled = true }
+        return saved
+    }
+
     /// Reconcile only cards with a known journal attempt. Older cards with no
     /// journal entry keep their existing evidence.
     func recoverIncompleteTransfers(_ records: [LocalTransferRecord], historyAvailable: Bool = true) {
         recoveryTransferRecords = records
         recoveryHistoryAvailable = historyAvailable
+        guard historyAvailable else { return }
         // Reconcile loaded cards without resetting an injected view model's
         // current setup. Deferred stores are also checked in loadJobs().
         for job in jobs {
@@ -1164,8 +1203,7 @@ final class PhotographerJobViewModel: ObservableObject {
                     .max { $0.createdAt < $1.createdAt }
                 let unsettled = unsettledCardsAtLoad[card.id] ?? card
                 if card.localState == .locallySafe && card.historySettled == false {
-                    guard historyAvailable else { continue }
-                    if let latest, TransferLibraryPresentation.safetyState(for: latest, in: records) == .safeToErase {
+                    if let latest, settledProjectCard(card, in: job, record: latest, history: records) != nil {
                         do { try confirmHistorySettled(jobID: job.id, cardID: card.id) }
                         catch { lastError = error.localizedDescription }
                     } else {
@@ -1173,31 +1211,14 @@ final class PhotographerJobViewModel: ObservableObject {
                     }
                     continue
                 }
-                if let latest, TransferLibraryPresentation.safetyState(for: latest, in: records) == .safeToErase,
-                   [.notStarted, .copying, .verifying].contains(unsettled.localState) {
+                if let latest, [.notStarted, .copying, .verifying].contains(unsettled.localState) {
+                    guard let recovered = settledProjectCard(unsettled, in: job, record: latest, history: records) else {
+                        operationFailed(jobID: job.id, cardID: card.id)
+                        continue
+                    }
                     do {
                         var recoveredJob = jobForRun(job.id) ?? job
                         guard let index = recoveredJob.cardIngests.firstIndex(where: { $0.id == card.id }) else { continue }
-                        let saved = latest.projectCardSnapshot.flatMap { try? JSONDecoder().decode(CardIngest.self, from: $0) }
-                        var recovered: CardIngest
-                        if let saved, saved.id == card.id, saved.localState == .locallySafe {
-                            recovered = saved
-                        } else {
-                            // Older History lacks the prepared snapshot; retain the
-                            // recorded facts from the completed selected plan.
-                            recovered = unsettled
-                            recovered.localState = .locallySafe
-                            recovered.locallySafeAt = latest.endedAt
-                            recovered.verifiedDestinationCount = min(latest.independentDestinationCount ?? latest.resultDestinationURLs.count, latest.resultDestinationURLs.count)
-                            let skips = Set(latest.skippedFinderMetadataPaths ?? [])
-                            recovered.skippedFinderMetadataPaths = skips.isEmpty ? nil : skips.sorted()
-                            let selected = latest.results.filter(\.isVerifiedStatus)
-                            var seen = Set<String>()
-                            let canonical = selected.filter { seen.insert($0.path).inserted }
-                            recovered.countedSkippedFinderMetadataCount = skips.isEmpty ? nil
-                                : min(skips.count, max(0, recovered.fileCount - canonical.count))
-                            recovered.provenance.confirmedFingerprint = try? confirmedAnalyzer(canonical)
-                        }
                         recoveredJob.cardIngests[index] = recovered
                         try persistRunJobThrowing(recoveredJob)
                         if activeCardDraft?.id == card.id { activeCardDraft = recovered }
@@ -1226,8 +1247,9 @@ final class PhotographerJobViewModel: ObservableObject {
                     let latest = recoveryTransferRecords.filter {
                         $0.projectID == recovered.id && $0.projectCardID == card.id
                     }.max { $0.createdAt < $1.createdAt }
-                    if let latest, TransferLibraryPresentation.safetyState(for: latest, in: recoveryTransferRecords) == .safeToErase,
-                       [.notStarted, .copying, .verifying].contains(card.localState) { continue }
+                    if recoveryHistoryAvailable == true, let latest,
+                       [.notStarted, .copying, .verifying].contains(card.localState),
+                       settledProjectCard(card, in: job, record: latest, history: recoveryTransferRecords) != nil { continue }
                     let interrupted = [PhotographerLocalState.notStarted, .copying, .verifying].contains(card.localState)
                         || (card.localState == .locallySafe && latest.map {
                             TransferLibraryPresentation.safetyState(for: $0, in: recoveryTransferRecords) != .safeToErase

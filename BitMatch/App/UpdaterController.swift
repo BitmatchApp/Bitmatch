@@ -49,12 +49,13 @@ final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDelegate, @
             }
             .store(in: &cancellables)
 
-        Publishers.CombineLatest(
+        Publishers.CombineLatest3(
             coordinator.$isOperationInProgress,
-            coordinator.$queueIsRunning
+            coordinator.$queueIsRunning,
+            coordinator.$inspectingBackup
         )
-        .sink { [weak self] operationIsRunning, queueIsRunning in
-            self?.transferStateDidChange(isRunning: operationIsRunning || queueIsRunning)
+        .sink { [weak self] operationIsRunning, queueIsRunning, inspectingBackup in
+            self?.transferStateDidChange(isRunning: operationIsRunning || queueIsRunning || inspectingBackup)
         }
         .store(in: &cancellables)
     }

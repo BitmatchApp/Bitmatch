@@ -50,6 +50,23 @@ struct QueueAccessoryPresentationTests {
         #expect(state.detent == .large)
     }
 
+    @MainActor @Test func failedAndUnverifiedFinishesGiveFeedbackOnce() {
+        let state = MobileQueueState()
+        let active = row("A001", state: .copying(progress: 40))
+        let failure = row("A001", id: active.id, state: .failed, cause: "Drive full")
+        state.update(previousRows: [], currentRows: [failure])
+        #expect(state.errorFeedbackCount == 0)
+        state.update(previousRows: [active], currentRows: [failure])
+        state.update(previousRows: [failure], currentRows: [failure])
+        #expect(state.errorFeedbackCount == 1)
+        #expect(state.warningFeedbackCount == 0)
+        let quick = row("A001", id: active.id, state: .copiedNotVerified)
+        state.update(previousRows: [active], currentRows: [quick])
+        state.update(previousRows: [quick], currentRows: [quick])
+        #expect(state.warningFeedbackCount == 1)
+        #expect(state.successFeedbackCount == 0)
+    }
+
     @Test func emptyQueueIsHidden() {
         #expect(QueueAccessoryPresentation.make(queue: queue([])) == .hidden)
     }

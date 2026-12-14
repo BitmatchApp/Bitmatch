@@ -477,9 +477,8 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
         XCTAssertEqual(preventer.activeCount, 0)
     }
 
-    // Plant: delete `keepAwake.release()` at the top of execute's catch block
-    // (the defer then releases only after the error alert is dismissed).
-    func testKeepAwakeIsReleasedBeforeFailureAlert() async throws {
+    // A presenter must never block the executor from returning its failure.
+    func testExecutorReleasesKeepAwakeAndLeavesAlertToJournalOwner() async throws {
         let preventer = RecordingSleepPreventer()
         let harness = ExecutorHarness(returnedResults: [], emittedResults: [],
             thrownError: ExecutorFixtureError.persistence, sleepPreventer: preventer)
@@ -491,7 +490,7 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
             XCTFail("A failed operation must throw")
         } catch ExecutorFixtureError.persistence { }
 
-        XCTAssertEqual(activeWhenAlerted, 0, "An unanswered error alert must not keep the Mac awake")
+        XCTAssertNil(activeWhenAlerted, "Only the coordinator knows when failure evidence is saved")
         XCTAssertEqual(preventer.beginCount, 1)
         XCTAssertEqual(preventer.activeCount, 0)
     }
