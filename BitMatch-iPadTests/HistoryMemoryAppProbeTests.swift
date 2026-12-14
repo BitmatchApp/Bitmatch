@@ -6,8 +6,8 @@ import XCTest
 @testable import BitMatch_iPad
 import BitMatchEngine
 
-/// Opt-in History memory probe for iPhone/iPad simulators. It mirrors the
-/// macOS app-host probe's synthetic journal (500 attempts x 100 rows), then
+/// Opt-in History memory probe for iPhone and iPad, on device or in Simulator.
+/// It mirrors the Mac probe's synthetic journal (100–500 attempts x 100 rows), then
 /// measures journal load, search, export, retry, queue presentation and
 /// History-window attach/show through the actual TransferLibraryView.
 /// No production History, app container, user media or retention rule changes.
@@ -442,7 +442,12 @@ private enum HistoryIOSProbeError: Error {
 
 private final class HistoryIOSProbeMetrics: @unchecked Sendable {
     struct Snapshot: Encodable {
-        let scope = "iOS simulator app-host; synthetic owned journal and scratch bookmarks; actual app journal, search model, History view and queue presentation; no media, production paths or physical-device claim"
+        #if targetEnvironment(simulator)
+        let executionEnvironment = "simulator"
+        #else
+        let executionEnvironment = "device"
+        #endif
+        let scope = "The iOS app runs History, search and queue presentation against a synthetic journal and temporary bookmarks. No user media or production paths are involved."
         var complete = false
         let attempts: Int
         let resultRows: Int
