@@ -6,6 +6,7 @@ struct RemoteCartDisplay {
     let host: String
     let source: String
     let title: String
+    let paused: Bool
     let fraction: Double?
     let detail: String?
     let timeRemaining: String?
@@ -16,7 +17,7 @@ struct RemoteCartDisplay {
     init(snapshot: RemoteSnapshot, sample: RemoteProgressSample?) {
         host = snapshot.hostName
         waiting = snapshot.queue.filter { $0.stateRaw == LocalTransferState.queued.rawValue }.count
-        let paused = snapshot.controls?.paused == true
+        paused = snapshot.operationID != nil && snapshot.controls?.paused == true
         let running = snapshot.queue.first { $0.stateRaw == LocalTransferState.running.rawValue }
         let selected = snapshot.controls?.selectedSourceName
             ?? snapshot.cards.first { $0.id == snapshot.selectedCardID }?.name
@@ -38,7 +39,9 @@ struct RemoteCartDisplay {
             }
             detail = lines.isEmpty ? nil : lines.joined(separator: "   ·   ")
             issue = display?.issue ?? snapshot.controls?.message
-            backups = display?.destinations ?? []
+            // A pause snapshot can precede the next progress sample. The
+            // previous drive strings may still say "Copying".
+            backups = paused ? [] : (display?.destinations ?? [])
         } else {
             fraction = nil
             timeRemaining = nil

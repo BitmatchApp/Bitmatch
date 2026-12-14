@@ -119,6 +119,14 @@ final class BitMatch_iPadUITests: XCTestCase {
         // The loss fixture needs its first command to be Start.
         if !lostReply {
             checkLiveConnection(app)
+            // The full-screen cart should show the live Mac even with no
+            // transfer running. Opening it must never start a transfer.
+            let cart = app.buttons["remoteCartDisplay"]
+            XCTAssertTrue(cart.waitForExistence(timeout: 5))
+            cart.tap()
+            XCTAssertTrue(app.navigationBars["Cart display"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Standing by"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["Start copy on Mac"].exists)
             // Relaunch before any Start, while the controller is still in
             // Remote. Pairing and the chosen destination must both survive.
             app.terminate()

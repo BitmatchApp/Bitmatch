@@ -237,7 +237,13 @@ struct PreferencesWindow: View {
             Section(GeneralSettingsPresentation.queueSection) {
                 Toggle(GeneralSettingsPresentation.queueCardsAutomatically, isOn: $generalSettings.queueNewCardsAutomatically)
                 verifiedCardAction
-                Button("Set up ParaShoot…") { selectedPane = .paraShoot }
+                if generalSettings.verifiedCardAction == .paraShoot {
+                    Label("An erase request goes to ParaShoot only after the whole card verifies. Check the card name before confirming in ParaShoot.",
+                          systemImage: "sdcard")
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Set up ParaShoot…", systemImage: "arrow.up.right.circle") { selectedPane = .paraShoot }
                     .buttonStyle(.link)
             }
 

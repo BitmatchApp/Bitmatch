@@ -58,6 +58,25 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         RemoteQueueRow(recordID: id, title: "A00x", stateLabel: "x", summary: "", stateRaw: state.rawValue)
     }
 
+    @Test func pauseHidesThePreviousRateAndDriveActivityBeforeTheNextSample() {
+        var current = snapshot()
+        let id = UUID()
+        current.operationID = id
+        current.controls = RemoteTransferControlsState(paused: true, runningQueue: false,
+            pausedCard: nil, message: nil, selectedSourceName: nil)
+        let progress = OperationProgress(overallProgress: 0.25, currentFile: nil, filesProcessed: 1,
+                                         totalFiles: 4, currentStage: .copying, speed: nil)
+        var sample = RemoteProgressSample(operationID: id, hostTime: now, progress: progress)
+        sample.display = RemoteProgressDisplay(title: "Copying", fraction: 0.25, speed: "50 MB/s",
+            timeRemaining: "3 min", issue: nil, destinations: ["Shuttle · Copying"])
+        let display = RemoteCartDisplay(snapshot: current, sample: sample)
+        #expect(display.paused && display.title == "Paused")
+        #expect(display.fraction == 0.25 && display.detail == "1 of 4 files")
+        #expect(display.timeRemaining == nil && display.backups.isEmpty)
+        let expired = RemoteCartDisplay(snapshot: current, sample: nil)
+        #expect(expired.paused && expired.fraction == nil && expired.title == "Paused")
+    }
+
     /// Plant: use a live heartbeat as proof that the last speed sample is fresh.
     @Test func cartHidesOldOperationsStaleProgressAndDisconnectedState() {
         let view = RemoteCoordinatorView(leaseLength: 10)

@@ -326,8 +326,8 @@ struct SettingsSheetView: View {
                 }
 
                 Section("Privacy and support") {
-                    Link("Privacy policy", destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/PRIVACY.md")!)
-                    Link("BitMatch guide", destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!)
+                    Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/PRIVACY.md")!) { Label("Privacy policy", systemImage: "hand.raised") }
+                    Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!) { Label("BitMatch guide", systemImage: "book") }
                 }
 
                 Section(GeneralSettingsPresentation.notificationsSection) {
@@ -359,16 +359,14 @@ struct SettingsSheetView: View {
                     }
                 }
 
-                Section {
-                    Text("This controls how BitMatch checks a copy. Quick checks file sizes without verifying contents.")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                } header: {
-                    Text("Verification")
-                }
-
-                Section("Current mode") {
-                    Text(coordinator.verificationMode == .standard ? "Verified copy · SHA-256" : coordinator.verificationMode.rawValue)
+                Section("Verification") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(coordinator.verificationMode == .standard ? "Verified copy · SHA-256" : coordinator.verificationMode.rawValue)
+                            .font(.headline)
+                        Text(coordinator.verificationMode.description)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     DisclosureGroup("Change verification mode") {
                         Picker("Mode", selection: $coordinator.verificationMode) {
                             ForEach(VerificationMode.allCases) { mode in
@@ -376,7 +374,6 @@ struct SettingsSheetView: View {
                             }
                         }
                         .onChange(of: coordinator.verificationMode) { _, _ in coordinator.saveVerificationMode() }
-                        Text(coordinator.verificationMode.description).font(.footnote)
                     }
                 }
 

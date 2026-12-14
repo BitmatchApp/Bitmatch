@@ -148,7 +148,8 @@ struct ReportThumbnailTests {
         }
         record.copyDurationSeconds = 2
         record.performanceTelemetry = TransferPerformanceTelemetry(copyBytes: 4 * 1_048_576)
-        #expect(values(record)["Average copy speed (all backups)"] == "2.0 MB/s")
+        // 4 MiB over 2 seconds is 2.097152 decimal MB/s, just as on Mac.
+        #expect(values(record)["Average copy speed (all backups)"] == "2.1 MB/s")
         record.copyDurationSeconds = .nan
         #expect(values(record)["Average copy speed (all backups)"] == "—")
         let quick = LocalTransferRecord(id: UUID(), createdAt: Date(), source: record.source,

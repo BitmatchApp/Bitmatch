@@ -146,6 +146,11 @@ final class WorkflowSnapshotTests: XCTestCase {
         try await capture(ContentView(coordinator: setup.coordinator), size: CGSize(width: 393, height: 852), name: "iphone-setup")
         try await capture(ContentView(coordinator: setup.coordinator), size: CGSize(width: 393, height: 1_300), name: "iphone-setup-full")
         try await capture(ContentView(coordinator: setup.coordinator), size: CGSize(width: 820, height: 1_100), name: "ipad-setup")
+        for (name, width) in [("iphone", 375.0), ("ipad", 760.0)] {
+            try await capture(ScrollView { MasterReportView(coordinator: setup.coordinator).padding() },
+                size: CGSize(width: width, height: 700), name: "\(name)-master-report",
+                expectedText: ["Choose a backup drive", "Lists reports"], appearance: .light)
+        }
         setup.seedComparisonDifferences()
         await settle()
         try await capture(ContentView(coordinator: setup.coordinator), size: CGSize(width: 820, height: 1_100), name: "ipad-comparison-differences")
@@ -195,9 +200,9 @@ final class WorkflowSnapshotTests: XCTestCase {
         try recovery.seedInterruptedTransfer()
         await settle()
         try await capture(TransferLibraryView(coordinator: recovery.coordinator, journal: recovery.journal),
-                    size: CGSize(width: 393, height: 852), name: "iphone-queue-recovery")
+                    size: CGSize(width: 393, height: 852), name: "iphone-queue-recovery", expectedText: ["CameraCard", "Interrupted"])
         try await capture(TransferLibraryView(coordinator: recovery.coordinator, journal: recovery.journal),
-                    size: CGSize(width: 820, height: 1_100), name: "ipad-queue-recovery")
+                    size: CGSize(width: 820, height: 1_100), name: "ipad-queue-recovery", expectedText: ["CameraCard", "Interrupted"])
     }
 
     func testCaptureDiagnosticsHistorySnapshots() async throws {

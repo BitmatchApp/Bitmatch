@@ -29,52 +29,40 @@ struct RemoteCartPanel: View {
     let display: RemoteCartDisplay?
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= 680 && !typeSize.isAccessibilitySize
             ScrollView {
                 if let display {
                     VStack(alignment: .leading, spacing: wide ? 26 : 18) {
-                        Label(display.host, systemImage: "desktopcomputer")
-                            .font(.headline).foregroundStyle(.secondary)
-                        Text(display.source)
-                            .font(.system(size: wide ? 62 : 35, weight: .bold, design: .rounded))
-                            .minimumScaleFactor(0.65).lineLimit(3).truncationMode(.middle)
-                        ViewThatFits(in: .horizontal) {
-                            HStack {
-                                heading(display, wide: wide).fixedSize(horizontal: true, vertical: false)
-                                Spacer(minLength: 20)
-                                percent(display, wide: wide).fixedSize(horizontal: true, vertical: false)
-                            }
-                            VStack(alignment: .leading) { heading(display, wide: wide); percent(display, wide: wide) }
-                        }
-                        if let fraction = display.fraction {
-                            ProgressView(value: fraction).tint(.teal).controlSize(.large)
-                                .scaleEffect(x: 1, y: wide ? 2.5 : 1.5)
-                        }
-                        if let issue = display.issue {
-                            Label(issue, systemImage: "exclamationmark.triangle.fill")
-                                .font(.title3.bold()).foregroundStyle(.orange)
-                        }
-                        let layout = wide ? AnyLayout(HStackLayout(spacing: 24)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-                        layout {
-                            if let detail = display.detail { Text(detail) }
-                            if let time = display.timeRemaining { Text(time).fontWeight(.medium) }
-                        }
-                        .font(wide ? .title : .title3).monospacedDigit()
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading),
-                                                 count: wide && display.backups.count > 1 ? 2 : 1), spacing: 12) {
-                            ForEach(display.backups.indices, id: \.self) { i in
-                                Label(display.backups[i], systemImage: "externaldrive")
-                                    .font(.title3.weight(.medium)).monospacedDigit()
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding()
-                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
+                        statusBar(display)
+                        VStack(alignment: .leading, spacing: wide ? 20 : 12) {
+                            Text(display.source)
+                                .font(wide ? .system(size: 58, weight: .bold) : .largeTitle.bold())
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                                .truncationMode(.middle)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityAddTraits(.isHeader)
+                            transfer(display, wide: wide)
+                            if let issue = display.issue {
+                                Label(issue, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false))
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        Text(display.waiting == 0 ? "Queue empty" : "\(display.waiting) waiting in queue").font(.headline).foregroundStyle(.secondary)
+                        .padding(wide ? 28 : Spacing.container)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(WorkflowPanel())
+                        if !display.backups.isEmpty {
+                            backups(display, wide: wide)
+                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(wide ? 40 : 20)
+                    .frame(maxWidth: 1260, alignment: .leading)
+                    .padding(wide ? Spacing.large : Spacing.container)
+                    .frame(maxWidth: .infinity)
                 } else {
                     ContentUnavailableView("Waiting for the Mac", systemImage: "wifi.exclamationmark",
                         description: Text("Transfers can continue on the Mac. Check there before removing a card."))
@@ -84,15 +72,84 @@ struct RemoteCartPanel: View {
         }
     }
 
-    private func heading(_ display: RemoteCartDisplay, wide: Bool) -> some View {
-        Text(display.title).font(wide ? .system(size: 44, weight: .semibold) : .title.bold())
+    private func statusBar(_ display: RemoteCartDisplay) -> some View {
+        let host = Label(display.host, systemImage: "desktopcomputer")
+        let queue = Label(display.waiting == 0 ? "Queue empty" : "\(display.waiting) waiting in queue",
+                          systemImage: "list.bullet").foregroundStyle(.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack { host.fixedSize(); Spacer(minLength: Spacing.container); queue.fixedSize() }
+            VStack(alignment: .leading, spacing: Spacing.small) { host; queue }
+        }
+        .font(.headline)
     }
 
-    @ViewBuilder private func percent(_ display: RemoteCartDisplay, wide: Bool) -> some View {
-        if let fraction = display.fraction {
-            Text("\(Int((fraction * 100).rounded(.down)))%")
-                .font(wide ? .system(size: 76, weight: .bold, design: .rounded) : .largeTitle.bold())
-                .monospacedDigit().foregroundStyle(.teal)
+    private func transfer(_ display: RemoteCartDisplay, wide: Bool) -> some View {
+        let ink = display.paused || display.issue != nil
+            ? CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false)
+            : WorkflowColor.accent(scheme)
+        let heading = Text(display.title)
+            .font(wide ? .system(size: 38, weight: .medium) : .title2.weight(.medium))
+        return VStack(alignment: .leading, spacing: wide ? 16 : 12) {
+            if let fraction = display.fraction {
+                let percent = Text("\(Int((fraction * 100).rounded(.down)))%")
+                    .font(wide ? .system(size: 76, weight: .bold, design: .rounded) : .largeTitle.bold())
+                    .monospacedDigit().foregroundStyle(ink)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline) {
+                        heading.fixedSize()
+                        Spacer(minLength: 12)
+                        percent.fixedSize()
+                    }
+                    VStack(alignment: .leading) { heading; percent }
+                }
+                .accessibilityElement(children: .combine)
+                // One visible numeric value and one spoken value. This meter
+                // never carries a verification verdict, even at 100%.
+                Capsule().fill(ink.opacity(0.17))
+                    .overlay(alignment: .leading) {
+                        GeometryReader { bounds in
+                            Capsule().fill(ink).frame(width: bounds.size.width * fraction)
+                        }
+                    }
+                    .frame(height: wide ? 14 : 9)
+                    .accessibilityHidden(true)
+            } else {
+                heading.fixedSize(horizontal: false, vertical: true)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.section) {
+                    if let detail = display.detail { Text(detail).fixedSize() }
+                    Spacer(minLength: 0)
+                    if let time = display.timeRemaining { Text(time).fontWeight(.semibold).fixedSize() }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    if let detail = display.detail { Text(detail) }
+                    if let time = display.timeRemaining { Text(time).fontWeight(.semibold) }
+                }
+            }
+            .font(wide ? .title : .title3).monospacedDigit()
+        }
+    }
+
+    private func backups(_ display: RemoteCartDisplay, wide: Bool) -> some View {
+        let count = wide && display.backups.count > 1 ? 2 : 1
+        return VStack(alignment: .leading, spacing: Spacing.row) {
+            Text("Backups").font(.headline).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .leading),
+                                      count: count), spacing: 12) {
+                ForEach(display.backups.indices, id: \.self) { i in
+                    HStack(spacing: Spacing.row) {
+                        if !typeSize.isAccessibilitySize { MediaGlyph(symbol: "externaldrive", size: wide ? 40 : 32) }
+                        Text(display.backups[i])
+                            .font(wide ? .title2.weight(.medium) : .headline)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(wide ? Spacing.container : Spacing.row)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WorkflowPanel())
+                }
+            }
         }
     }
 }

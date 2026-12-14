@@ -188,8 +188,18 @@ struct TransferSettingsReviewView: View {
     }
 
     private var quickWarning: some View {
-        Label("Quick checks file sizes. It does not verify contents.", systemImage: "exclamationmark.triangle")
-            .foregroundStyle(.orange)
+        Label {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text("Quick checks file sizes").font(.headline)
+                Text("It does not verify contents. Keep the card.")
+                    .font(.subheadline)
+            }
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var preservationNote: some View {

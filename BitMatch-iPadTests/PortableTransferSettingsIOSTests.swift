@@ -145,7 +145,7 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
                 host.view.layoutIfNeeded()
             }
-            try capture(host.view, size: size, name: name + "-scrolled", expected: ["quick checks file sizes", "future transfers", "apply", "cancel"])
+            try capture(host.view, size: size, name: name + "-scrolled", expected: ["quick checks file sizes", "keep the card", "future transfers", "apply", "cancel"])
         }
     }
 
