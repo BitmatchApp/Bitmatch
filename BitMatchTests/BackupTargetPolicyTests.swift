@@ -10,6 +10,20 @@ import BitMatchEngine
 struct BackupTargetPolicyTests {
     typealias Facts = BackupTargetPolicy.VolumeFacts
 
+    @Test func otherPartitionOfSourceDriveIsNeverABackup() {
+        let source = URL(fileURLWithPath: "/Volumes/CARD/DCIM")
+        let backup = URL(fileURLWithPath: "/Volumes/OTHER/Backup")
+        let facts = Self.facts([Self.card("/Volumes/CARD"), Self.external("/Volumes/OTHER")])
+        for origin in [BackupTargetPolicy.Origin.userChoice, .restored, .discovered] {
+            let refusal = BackupTargetPolicy.refusal(for: backup, origin: origin, source: source,
+                device: { _ in "disk7" }, facts: facts)
+            #expect(refusal?.contains("another volume on the source drive") == true)
+        }
+        let allowed = BackupTargetPolicy.refusal(for: backup, origin: .userChoice, source: source,
+            device: { $0 == source ? "disk7" : "disk8" }, facts: facts)
+        #expect(allowed == nil)
+    }
+
     // MARK: - Volume fixtures
 
     private static let dataVolume = Facts(

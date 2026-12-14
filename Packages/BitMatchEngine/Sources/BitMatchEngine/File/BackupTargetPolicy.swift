@@ -118,13 +118,28 @@ public enum BackupTargetPolicy: Sendable {
         }
     }
 
+    /// Compare the device that actually contains a partition. For a mounted
+    /// image this is the image file, not the Mac's disk hosting the test data.
+    private static func deviceIdentity(_ url: URL) -> String? {
+#if os(macOS)
+        guard let storage = SystemPhysicalDiskIdentityProvider.storage(for: url) else { return nil }
+        switch storage.location {
+        case .disk(let name): return "disk:" + name
+        case .image(let file): return "image:" + canonicalPath(file)
+        }
+#else
+        return nil
+#endif
+    }
+
     /// Why `target` may not be added as a backup by `origin`, or nil when
-    /// it may. Pure apart from resolving symlinks in the two paths; volume
-    /// facts come from `facts`.
+    /// it may. Device identity and volume facts can be supplied by tests via
+    /// device and `facts`.
     public static func refusal(
         for target: URL,
         origin: Origin,
         source: URL?,
+        device: ((URL) -> String?)? = nil,
         facts: (URL) -> VolumeFacts? = VolumeFacts.read,
         temporaryDirectory: URL = FileManager.default.temporaryDirectory
     ) -> String? {
@@ -173,6 +188,13 @@ public enum BackupTargetPolicy: Sendable {
                 // picked (the stress test); discovery only adds whole
                 // drives, so the root check above already keeps the
                 // source's drive out of it.
+            } else if let sourceFacts, let targetFacts,
+                      !sourceFacts.isNetwork, !targetFacts.isNetwork {
+                // Different volume IDs do not establish separate media.
+                let identify = device ?? deviceIdentity
+                if let disk = identify(source), identify(target) == disk {
+                    return "\(name) is another volume on the source drive. Choose a different drive."
+                }
             }
         }
 

@@ -645,7 +645,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         source: URL, destination: URL, relativePath: String, fileSize: Int64,
         destinationIndex: Int, pinnedRoot: PinnedDestinationDirectory,
         verificationMode: VerificationMode, sourceRoot: URL,
-        markedURL: URL,
+        mismatch: FileOperationResult, onFileResult: FileResultCallback?,
         sourceReadEvidence: DestinationWriter.SourceReadEvidence?,
         hooks: DestinationWriter.FanOutHooks?,
         onIOBytes: DestinationWriter.IOByteCallback?
@@ -685,12 +685,16 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 clipIntegrity: checked.clipIntegrity,
                 failedOutputMarking: marked.marking, recopyOutcome: "stillFailed")
         } catch is CancellationError {
+            // Neither verification path will reach its normal result callback.
+            // Preserve the original marked readback failure for the interrupted
+            // attempt, without counting a second result on successful re-copy.
+            await onFileResult?(mismatch)
             throw CancellationError()
         } catch {
             // Before publication the only file this attempt can vouch
             // for is the marked first copy. Preserve the underlying error.
             return FileOperationResult(
-                sourceURL: source, destinationURL: published ? destination : markedURL,
+                sourceURL: source, destinationURL: published ? destination : mismatch.destinationURL,
                 success: false, error: error, fileSize: fileSize,
                 verificationResult: nil, processingTime: Date().timeIntervalSince(started),
                 failedOutputMarking: "marked", recopyOutcome: "stillFailed")
@@ -1070,7 +1074,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                         source: job.source, destination: job.destination, relativePath: job.relativePath,
                         fileSize: job.fileSize, destinationIndex: job.destinationIndex, pinnedRoot: job.pinnedRoot,
                         verificationMode: operation.verificationMode, sourceRoot: operation.sourceURL,
-                        markedURL: effectiveDestination,
+                        mismatch: verified, onFileResult: onFileResult,
                         sourceReadEvidence: job.sourceReadEvidence, hooks: self.fanOutHooks, onIOBytes: onIOBytes)
                     if verified.success { workMeter.verified(path: job.relativePath, destination: job.destinationIndex) }
                 }
@@ -1412,7 +1416,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                                         source: fileURL, destination: destinationFileURL, relativePath: relativePath,
                                         fileSize: fileSize, destinationIndex: destIndex, pinnedRoot: pinnedDestination,
                                         verificationMode: operation.verificationMode, sourceRoot: operation.sourceURL,
-                                        markedURL: effectiveDestination,
+                                        mismatch: result, onFileResult: onFileResult,
                                         sourceReadEvidence: await sourceReadEvidence.evidence(for: relativePath),
                                         hooks: fanOutHooks, onIOBytes: onIOBytes)
                                     if result.success { workMeter.verified(path: relativePath, destination: destIndex) }

@@ -617,6 +617,41 @@ struct FanOutTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func cancelledRecopyReportsOriginalMismatch(pipelined: Bool) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "cancelled-recopy")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x33, count: 4096), to: "clip.bin")
+            let reads = Mutex(0)
+            let mismatches = Mutex(0)
+            let hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, bytes in
+                let first = reads.withLock { count in count += 1; return count == 1 }
+                guard first else { throw CancellationError() }
+                var altered = bytes
+                altered[altered.startIndex] ^= 0xff
+                return altered
+            })
+            do {
+                _ = try await TransferPipeline(
+                    fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                    pipelinedVerification: pipelined, fanOutHooks: hooks
+                ).performFileOperation(
+                    sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]],
+                    verificationMode: .thorough, settings: CameraLabelSettings(),
+                    progressCallback: { _ in }, onFileResult: { result in
+                        if !result.success && result.verificationResult?.matches == false
+                            && result.failedOutputMarking == "marked" {
+                            mismatches.withLock { $0 += 1 }
+                        }
+                    })
+                Issue.record("The cancelled re-copy must not finish")
+            } catch is CancellationError {}
+            #expect(reads.withLock { $0 } == 2)
+            #expect(mismatches.withLock { $0 } == 1)
+        }
+    }
+
     /// Plant: the copy stream is corrupted once. First readback fails, the
     /// bad file is marked, exactly one re-copy runs clean and verifies.
     @Test(arguments: ["clip.bin", "DCIM/100CAM/clip.bin"], [false, true])
