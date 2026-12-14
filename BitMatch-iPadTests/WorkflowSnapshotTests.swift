@@ -601,6 +601,9 @@ final class WorkflowSnapshotTests: XCTestCase {
                           size: size, name: "\(prefix)-cart", expectedText: ["Copying", "Shuttle", "Camera A"])
         if !phone {
             try await capture(NavigationStack { panel.navigationTitle("Cart display").navigationBarTitleDisplayMode(.inline) },
+                              size: CGSize(width: 820, height: 1180), name: "ipad-portrait-cart",
+                              expectedText: ["Camera A", "Shuttle", "72 of 100", "left to copy"], appearance: .light)
+            try await capture(NavigationStack { panel.navigationTitle("Cart display").navigationBarTitleDisplayMode(.inline) },
                               size: CGSize(width: 390, height: 844), name: "ipad-compact-cart",
                               expectedText: ["Copying", "Shuttle", "left to copy"], appearance: .light)
             try await capture(RemoteCartPanel(display: nil), size: size, name: "ipad-cart-offline",

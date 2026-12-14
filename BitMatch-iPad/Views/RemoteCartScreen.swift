@@ -27,13 +27,20 @@ struct RemoteCartScreen: View {
 
 struct RemoteCartPanel: View {
     let display: RemoteCartDisplay?
+    private let maximumWidth: CGFloat = 1260
     @Environment(\.dynamicTypeSize) private var typeSize
-
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @ScaledMetric(relativeTo: .title2) private var minimumBackupWidth: CGFloat = 400
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= 680 && !typeSize.isAccessibilitySize
+            let inset = wide ? Spacing.large : Spacing.container
+            // Align the Mac, transfer and backups on one pair of edges.
+            // Keep the compact layout and the readable width at large type.
+            let sideInset = wide && sizeClass == .regular
+                ? max(inset, (geo.size.width * 0.05).rounded()) : inset
             ScrollView {
                 if let display {
                     VStack(alignment: .leading, spacing: wide ? 26 : 18) {
@@ -57,11 +64,12 @@ struct RemoteCartPanel: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(WorkflowPanel())
                         if !display.backups.isEmpty {
-                            backups(display, wide: wide)
+                            backups(display, wide: wide, width: min(maximumWidth, geo.size.width - 2 * sideInset))
                         }
                     }
-                    .frame(maxWidth: 1260, alignment: .leading)
-                    .padding(wide ? Spacing.large : Spacing.container)
+                    .frame(maxWidth: maximumWidth, alignment: .leading)
+                    .padding(.horizontal, sideInset)
+                    .padding(.vertical, inset)
                     .frame(maxWidth: .infinity)
                 } else {
                     ContentUnavailableView("Waiting for the Mac", systemImage: "wifi.exclamationmark",
@@ -131,12 +139,14 @@ struct RemoteCartPanel: View {
         }
     }
 
-    private func backups(_ display: RemoteCartDisplay, wide: Bool) -> some View {
-        let count = wide && display.backups.count > 1 ? 2 : 1
+    private func backups(_ display: RemoteCartDisplay, wide: Bool, width: CGFloat) -> some View {
+        let gap = wide && sizeClass == .regular ? Spacing.container : Spacing.row
+        // Give each drive enough room to keep the file count with its status.
+        let count = wide && display.backups.count > 1 && width >= 2 * minimumBackupWidth + gap ? 2 : 1
         return VStack(alignment: .leading, spacing: Spacing.row) {
             Text("Backups").font(.headline).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .leading),
-                                      count: count), spacing: 12) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .leading),
+                                      count: count), spacing: gap) {
                 ForEach(display.backups.indices, id: \.self) { i in
                     HStack(spacing: Spacing.row) {
                         if !typeSize.isAccessibilitySize { MediaGlyph(symbol: "externaldrive", size: wide ? 40 : 32) }
