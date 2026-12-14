@@ -52,6 +52,8 @@ python3 -B Scripts/test-physical-cart.py --device "$UDID" \
 
 The runner checks both plans, the isolated app and UI runner identifiers, both embedded test bundles per platform and recorded Git revisions. A missing marker on just one side or a revision mismatch stops the run. If both markers are missing, rebuild the older pair before collecting release evidence. This checks build metadata only. It cannot establish a working USB route or validate a distribution signature.
 
+For a device-only check, use `--case app-views` with the same arguments. It runs ten app-host tests on the selected iPhone or iPad, including the light-mode Settings sheet, cart, retry, large type and action placement. It also loads 100 synthetic attempts and requires a physical-device receipt with 10,000 covered rows, one recovered interruption and eight queue rows. A skipped test or a simulator receipt fails this check. Images are in the private `Device.xcresult`. This case uses no UI automation or paired Mac station. It cannot confirm taps or network behavior.
+
 Run `walkthrough` first for local network access, then repeat with `lost-reply`, `routes` and optionally `usb-bridge`. The last case requires `iproxy`. The route case needs both Wi-Fi and an active USB network. For a sandboxed run of the two transport cases, add `MAC_CART_SANDBOX=1` to the build command and use the resulting Mac test plan. The runner fails if either side skips its selected test. Diagnostic directories and Xcode results are private. Keep them out of Git. The separate BitMatch Cart Test app and its runner can be removed after testing.
 
 ## Still required on the cart

@@ -1,5 +1,7 @@
 """Local guard checks. No Xcode processes or iOS devices are involved."""
 import io
+import json
+import os
 from pathlib import Path
 import plistlib
 import runpy
@@ -170,6 +172,50 @@ class PhysicalCartGuardTests(unittest.TestCase):
         app.symlink_to(other)
         with self.assertRaises(ValueError):
             self.check(self.unit, self.ui)
+
+    def test_app_views_runs_only_the_isolated_device_tests_and_requires_real_evidence(self):
+        self.write_plan(self.plan, [self.unit, self.ui])
+        argv = ["cart", "--mobile-run", str(self.plan), "--mac-run", str(self.mac),
+                "--device", "12345678-123456789abcdef0", "--case", "app-views"]
+        receipt = dict(executionEnvironment="device", complete=True, coveredRows=10_000,
+                       recoveredRunningAttempts=1, queueSummaryRowsBuilt=8)
+        count = len(cart["APP_VIEW_TESTS"])
+        self.assertEqual(count, len(set(cart["APP_VIEW_TESTS"])))
+        with patch("sys.argv", argv), patch("sys.stdout", new=io.StringIO()), \
+                patch.dict(os.environ, TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION="unrelated"), \
+                patch("tempfile.mkdtemp", return_value=str(self.root)), \
+                patch("subprocess.Popen") as launch, patch("subprocess.check_output") as result:
+            launch.return_value.wait.return_value = 0
+            launch.return_value.poll.return_value = 0
+            result.return_value = json.dumps(dict(result="Passed", passedTests=count, totalTestCount=count))
+
+            def run(receipts):
+                def start(*args, **kwargs):
+                    for report in receipts:
+                        print("HISTORY_IOS_APP_PROBE", json.dumps(report), file=kwargs["stdout"])
+                    return launch.return_value
+                launch.side_effect = start
+                cart["main"]()
+
+            run([receipt])
+            launch.assert_called_once()
+            command = launch.call_args.args[0]
+            self.assertIn(str(self.plan.resolve()), command)
+            self.assertNotIn(str(self.mac.resolve()), command)
+            selected = [item for item in command if item.startswith("-only-testing:")]
+            self.assertEqual(len(selected), count)
+            self.assertTrue(all(item.startswith("-only-testing:BitMatch-iPadTests/") for item in selected))
+            env = launch.call_args.kwargs["env"]
+            self.assertNotIn("TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION", env)
+            self.assertEqual(env["TEST_RUNNER_BITMATCH_HISTORY_ATTEMPTS"], "100")
+            for reports in ([], [receipt, receipt], [dict(receipt, coveredRows=0)],
+                            [dict(receipt, executionEnvironment="simulator")],
+                            [dict(receipt, recoveredRunningAttempts=0)], [dict(receipt, complete=False)]):
+                with self.subTest(reports=reports), self.assertRaises(RuntimeError):
+                    run(reports)
+            result.return_value = json.dumps(dict(result="Passed", passedTests=count - 1, totalTestCount=count))
+            with self.assertRaises(RuntimeError):
+                run([receipt])
 
     def test_only_active_usb_network_interfaces_are_candidates(self):
         sample = ("en1: flags\n\ttype: USB Ethernet\n\tstatus: inactive\n"

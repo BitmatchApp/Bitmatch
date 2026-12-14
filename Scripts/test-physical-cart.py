@@ -132,6 +132,63 @@ def walkthrough_environment(case):
     }
 
 
+# Fixed selectors keep the on-device check independent of UI automation.
+# In particular, do not run the phone-only portrait test on an iPad.
+APP_VIEW_TESTS = (
+    "HistoryMemoryAppProbeTests/testActualHistoryMemoryAppProbe",
+    "WorkflowSnapshotTests/testCaptureCartAndBackupTools",
+    "WorkflowSnapshotTests/testCaptureSettingsSheetAppearance",
+    "WorkflowSnapshotTests/testCapturePhoneAndIPadWorkflowSnapshots",
+    "WorkflowSnapshotTests/testCaptureReadableTransferProgress",
+    "WorkflowSnapshotTests/testCaptureReconnectRetry",
+    "WorkflowSnapshotTests/testCaptureViewportTransferActions",
+    "WorkflowSnapshotTests/testCaptureAccessibleSourceNames",
+    "WorkflowSnapshotTests/testCaptureLargeTextAndKeyboardSafeArea",
+    "WorkflowSnapshotTests/testCaptureStagedSetupStorageNote",
+)
+
+
+def require_passes(root, side, count):
+    summary = json.loads(subprocess.check_output([
+        "xcrun", "xcresulttool", "get", "test-results", "summary",
+        "--path", str(root / (side + ".xcresult"))]))
+    if (summary["result"] != "Passed" or summary["passedTests"] != count
+            or summary["totalTestCount"] != count):
+        raise RuntimeError(f"{side} did not execute exactly {count} passing tests")
+
+
+def run_app_views(args, root, env):
+    env.update(TEST_RUNNER_BITMATCH_HISTORY_IOS_PROBE="1",
+               TEST_RUNNER_BITMATCH_HISTORY_ATTEMPTS="100",
+               TEST_RUNNER_BITMATCH_CAPTURE_WORKFLOW_SNAPSHOTS="1")
+    command = ["xcodebuild", "test-without-building", "-xctestrun", str(args.mobile_run),
+               "-destination", "platform=iOS,id=" + args.device, "-parallel-testing-enabled", "NO",
+               "-resultBundlePath", str(root / "Device.xcresult")]
+    command.extend("-only-testing:BitMatch-iPadTests/" + name for name in APP_VIEW_TESTS)
+    log = root / "Device.log"
+    with log.open("w") as stream:
+        process = subprocess.Popen(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
+        try:
+            if process.wait(timeout=240):
+                raise RuntimeError("Device view check failed. See the private Device.log.")
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("Device view check timed out") from None
+        finally:
+            stop(process)
+    require_passes(root, "Device", len(APP_VIEW_TESTS))
+    prefix = "HISTORY_IOS_APP_PROBE "
+    receipts = [json.loads(line[len(prefix):]) for line in log.read_text(errors="replace").splitlines()
+                if line.startswith(prefix)]
+    if len(receipts) != 1 or not isinstance(receipts[0], dict):
+        raise RuntimeError("Expected one History receipt in Device.log.")
+    receipt = receipts[0]
+    if (receipt.get("executionEnvironment") != "device" or receipt.get("complete") is not True
+            or receipt.get("coveredRows") != 10_000 or receipt.get("queueSummaryRowsBuilt") != 8
+            or receipt.get("recoveredRunningAttempts") != 1):
+        raise RuntimeError("Incomplete physical History receipt. Check the build and Device.log.")
+    print(f"app-views passed on device ({len(APP_VIEW_TESTS)} tests, 10,000 History rows)")
+
+
 def run(args, root):
     ui = args.case in UI_CASES
     mux = args.case == "usb-bridge"
@@ -139,6 +196,8 @@ def run(args, root):
     # Xcode passes TEST_RUNNER_ values only to the test processes. No
     # credentials in arguments. Each invocation creates new disposable keys.
     env = {k: v for k, v in os.environ.items() if not k.startswith("TEST_RUNNER_BITMATCH_")}
+    if args.case == "app-views":
+        return run_app_views(args, root, env)
     if ui:
         source.with_suffix(".ready").touch()
         env.update(walkthrough_environment(args.case))
@@ -209,10 +268,7 @@ def run(args, root):
             time.sleep(0.25)
 
     for side in ("Mac", "Device"):
-        summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results",
-                                                     "summary", "--path", str(root / (side + ".xcresult"))]))
-        if summary["result"] != "Passed" or summary["passedTests"] != 1 or summary["totalTestCount"] != 1:
-            raise RuntimeError(side + " did not execute exactly one passing test")
+        require_passes(root, side, 1)
         for line in (root / (side + ".log")).read_text(errors="replace").splitlines():
             if line.startswith(("BitMatch live route ", "BitMatch station route ")):
                 print(line)
@@ -225,7 +281,7 @@ def main():
     parser.add_argument("--device", help="Physical device UDID")
     parser.add_argument("--mobile-run", type=Path, required=True, help="Isolated Debug iphoneos .xctestrun")
     parser.add_argument("--mac-run", type=Path, required=True, help="Matching Debug macOS .xctestrun")
-    parser.add_argument("--case", choices=(*UI_CASES, "routes", "usb-bridge"))
+    parser.add_argument("--case", choices=(*UI_CASES, "routes", "usb-bridge", "app-views"))
     args = parser.parse_args()
     if not args.check_only:
         if not args.case or not re.fullmatch(r"(?=.{20,40}$)[a-fA-F0-9]+(?:-[a-fA-F0-9]+)?", args.device or ""):
