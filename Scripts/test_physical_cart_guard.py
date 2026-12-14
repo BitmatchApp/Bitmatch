@@ -204,6 +204,10 @@ class PhysicalCartGuardTests(unittest.TestCase):
             self.assertNotIn(str(self.mac.resolve()), command)
             selected = [item for item in command if item.startswith("-only-testing:")]
             self.assertEqual(len(selected), count)
+            for test in ("testCaptureExpandedReceipt", "testCaptureInterruptedReceipt",
+                         "testCaptureVerifiedSelectedFilesWithoutMetadataWarnings",
+                         "testForegroundWithdrawsTheVerdictWhenOneBackupChanges"):
+                self.assertIn("-only-testing:BitMatch-iPadTests/WorkflowSnapshotTests/" + test, selected)
             self.assertTrue(all(item.startswith("-only-testing:BitMatch-iPadTests/") for item in selected))
             env = launch.call_args.kwargs["env"]
             self.assertNotIn("TEST_RUNNER_BITMATCH_REMOTE_UI_INVITATION", env)
