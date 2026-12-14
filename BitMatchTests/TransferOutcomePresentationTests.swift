@@ -156,6 +156,11 @@ struct TransferOutcomePresentationTests {
         #expect(outcome.heroSubtitle == "486 files read back from both backups and matched to the card. 1m 35s.")
     }
 
+    @Test func subsecondResultOmitsRoundedZeroTime() {
+        let outcome = make(state: done, mode: .standard, files: 1, destinations: 2, seconds: 0)
+        #expect(outcome.heroSubtitle == "1 file read back from both backups and matched to the card.")
+    }
+
     @Test func heroSubtitleNamesThreeBackupsAndParanoid() {
         let outcome = make(state: done, mode: .paranoid, files: 12, destinations: 3, seconds: 61)
         #expect(outcome.heroSubtitle == "12 files compared byte for byte and matched to the card on 3 backups. 1m 1s.")
@@ -589,7 +594,7 @@ struct TransferOutcomePresentationTests {
                 #expect(!destination.detail.contains("1 of 1 files verified"))
             } else {
                 #expect(destination.detail == (terminal == "cancelled"
-                    ? "Interrupted: 1 of 1 files verified before the stop" : "Checksums matched for 1 of 1 files"))
+                    ? "Interrupted: 1 of 1 files verified before the stop" : "Checksum matched for 1 file"))
             }
         }
         #expect(rows.allSatisfy { $0.status == "✅ Match" && $0.checksum == "retained-digest" && $0.wasReused })
@@ -803,7 +808,7 @@ struct TransferOutcomePresentationTests {
 
         #expect(outcome.safetyState == .needsAttention)
         #expect(outcome.verdict.detail == "1 file failed on B")
-        #expect(outcome.destinations[0].detail == "Checksums matched for 1 of 1 files")
+        #expect(outcome.destinations[0].detail == "Checksum matched for 1 file")
         #expect(outcome.destinations[1].detail == "1 file failed")
         #expect(outcome.showsBackupRowsInline)
         #expect(outcome.primaryAction == .retry)

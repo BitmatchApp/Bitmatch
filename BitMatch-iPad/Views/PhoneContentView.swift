@@ -67,6 +67,7 @@ struct PhoneContentView: View {
                         Button { showingTransfers = true } label: {
                             Label("History", systemImage: "clock.arrow.circlepath")
                         }
+                        .keyboardShortcut("y", modifiers: .command)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {

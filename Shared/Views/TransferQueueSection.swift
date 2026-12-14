@@ -13,7 +13,6 @@ struct TransferQueueSection: View {
     @State private var expandedIDs: Set<UUID> = []
     @State private var selectedWaitingID: UUID?
     @State private var heroID: UUID?
-    @State private var heroDismissTask: Task<Void, Never>?
     @State private var editTask: Task<Void, Never>?
     @State private var addCardTask: Task<Void, Never>?
     @State private var retryTask: Task<Void, Never>?
@@ -29,6 +28,8 @@ struct TransferQueueSection: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.hiddenQueueRowID) private var hiddenQueueRowID
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.colorSchemeContrast) private var accessibilityContrast
     /// Rows playing the commit flash right now; see `playCommit(for:)`.
     @State private var commitFlashIDs: Set<UUID> = []
@@ -107,18 +108,19 @@ struct TransferQueueSection: View {
             }
         }
         .animation(
-            reduceMotion ? Motion.quick : Motion.settle,
+            reduceMotion ? nil : Motion.settle,
             value: presentation.rows.map(\.id)
         )
         .onChange(of: presentation.rows.map(QueueRowTransitionState.init)) { oldRows, _ in
             handleRowChanges(from: oldRows, to: presentation.rows)
         }
+        .onChange(of: reduceMotion) { _, reduced in
+            if reduced { cancelCommitEffects() }
+        }
         .onDisappear {
-            heroDismissTask?.cancel()
             addCardTask?.cancel()
             retryTask?.cancel()
-            commitTasks.values.forEach { $0.cancel() }
-            commitTasks = [:]
+            cancelCommitEffects()
         }
         .fileImporter(
             isPresented: $choosingSource,
@@ -164,7 +166,8 @@ struct TransferQueueSection: View {
         } else {
             HStack(spacing: 8) {
                 if !presentation.tally.queueHeaderText.isEmpty {
-                    tallyText(presentation.tally.queueHeaderText).font(.callout).lineLimit(2)
+                    tallyText(presentation.tally.queueHeaderText).font(.callout)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 2)
                 }
                 Spacer(minLength: 0)
                 headerActions(presentation)
@@ -188,7 +191,8 @@ struct TransferQueueSection: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Transfers").font(.headline).accessibilityAddTraits(.isHeader)
                 if !presentation.tally.queueHeaderText.isEmpty {
-                    tallyText(presentation.tally.queueHeaderText).font(.callout).lineLimit(2)
+                    tallyText(presentation.tally.queueHeaderText).font(.callout)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 2)
                 }
             }
             if let detail = presentation.headerDetail {
@@ -201,8 +205,9 @@ struct TransferQueueSection: View {
     private func tallyText(_ text: String) -> Text {
         var result = Text("")
         for (index, part) in text.components(separatedBy: " \u{00B7} ").enumerated() {
-            let color: Color = part.hasSuffix("safe to erase") ? CardSafetyTint.green.color
-                : part.hasSuffix("to review") ? CardSafetyTint.amber.color : .secondary
+            let color: Color = part.hasSuffix("safe to erase")
+                ? CardSafetyTint.green.color(scheme: scheme, increasedContrast: false)
+                : part.hasSuffix("to review") ? CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false) : .secondary
             result = result + Text(index == 0 ? part : " \u{00B7} " + part).foregroundColor(color)
         }
         return result
@@ -322,8 +327,12 @@ struct TransferQueueSection: View {
                     isExpanded: expandedIDs.contains(row.id),
                     reduceMotion: reduceMotion
                 ) {
-                    Divider().padding(.horizontal, 10)
-                    expandedContent(row).padding(12)
+                    // Measure the receipt as one unit, including its divider.
+                    VStack(alignment: .leading, spacing: 0) {
+                        Divider().padding(.horizontal, Spacing.row)
+                        VStack(alignment: .leading, spacing: Spacing.row) { expandedContent(row) }
+                            .padding(Spacing.row)
+                    }
                 }
             } else if expandedIDs.contains(row.id) {
                 Divider().padding(.horizontal, 10)
@@ -341,18 +350,20 @@ struct TransferQueueSection: View {
         .overlay {
             // Commit flash: green over the row, settling back to the plain
             // surface so the pill stays the only persistent green.
-            RoundedRectangle(cornerRadius: Radius.container)
-                .fill(CardSafetyTint.green.color.opacity(commitFlashIDs.contains(row.id) ? 0.16 : 0))
-                .animation(.easeOut(duration: Motion.commitSettleDuration), value: commitFlashIDs.contains(row.id))
-                // Decoration only: a filled shape in an overlay would otherwise
-                // swallow every click meant for the row's buttons and menu.
-                .allowsHitTesting(false)
+            if row.showsSafeHero && !reduceMotion {
+                RoundedRectangle(cornerRadius: Radius.container)
+                    .fill(CardSafetyTint.green.color.opacity(commitFlashIDs.contains(row.id) ? 0.09 : 0))
+                    .animation(.easeOut(duration: commitFlashIDs.contains(row.id)
+                        ? Motion.commitFlashDuration : Motion.commitSettleDuration), value: commitFlashIDs.contains(row.id))
+                    .transition(.identity)
+                    .allowsHitTesting(false)
+            }
         }
         .overlay {
             // Hover only brightens the surface; the row never lifts.
             RoundedRectangle(cornerRadius: Radius.container)
                 .fill(Color.primary.opacity(hoveredRowID == row.id ? 0.03 : 0))
-                .animation(Motion.quick, value: hoveredRowID == row.id)
+                .animation(reduceMotion ? nil : Motion.quick, value: hoveredRowID == row.id)
                 .allowsHitTesting(false)
         }
         .overlay {
@@ -374,11 +385,12 @@ struct TransferQueueSection: View {
             ? row.runningDetail(progress: progress.progress, live: liveProgressPresentation)
             : nil
         let meta = detail?.metaLine ?? row.metaLine()
+        let showMeta = !row.isFinished || !expandedIDs.contains(row.id) || row.cause == nil
         return VStack(alignment: .leading, spacing: 5) {
             if coordinator.editingSetupTransferID == row.id {
                 Spacer(minLength: 0).frame(maxWidth: .infinity, minHeight: 30)
             } else {
-                QueueRowContent(row: row, metaLine: meta, detail: detail, headline: headline(row)) {
+                QueueRowContent(row: row, metaLine: showMeta ? meta : "", detail: detail, headline: headline(row)) {
                     rowControls(row)
                 }
             }
@@ -389,11 +401,10 @@ struct TransferQueueSection: View {
         .background {
             // The header strip is the progress bar; when the row expands,
             // the fill stays here and becomes the hero's background.
-            if row.isRunning || commitFlashIDs.contains(row.id) {
+            if row.isRunning {
                 RowProgressFill(
                     fraction: row.progressFraction ?? 0,
-                    isVerifying: isVerifying(row),
-                    flashGreen: commitFlashIDs.contains(row.id)
+                    isVerifying: isVerifying(row)
                 )
                 .equatable()
             }
@@ -403,10 +414,15 @@ struct TransferQueueSection: View {
         .contextMenu { rowMenuItems(row) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            "\(detail?.title ?? row.queueLabel), \(row.cardName), "
-                + meta.replacingOccurrences(of: " · ", with: ", ")
+            row.isFinished && row.cause != nil ? row.accessibilityStatus :
+                (row.isFinished ? row.accessibilityStatus : "\(detail?.title ?? row.queueLabel), \(row.cardName)")
+                    + ", " + meta.replacingOccurrences(of: " · ", with: ", ")
         )
-        .accessibilityValue(runningAccessibilityValue(row, detail: detail))
+        .accessibilityValue(row.isFinished
+            ? (expandedIDs.contains(row.id) ? "Expanded" : "Collapsed")
+            : runningAccessibilityValue(row, detail: detail))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { selectOrExpand(row) }
         .accessibilityActions { rowAccessibilityActions(row) }
     }
 
@@ -461,7 +477,7 @@ struct TransferQueueSection: View {
         switch row.action {
         case .some(.eject):
             guard QueueEjectPolicy.canOfferEject(row: row, platformSupportsEject: ejectSource != nil),
-                  heroID != row.id, !expandedIDs.contains(row.id) else { return nil }
+                  !expandedIDs.contains(row.id) else { return nil }
             return .eject
         case .some(.review): return .review
         default: return nil
@@ -600,7 +616,7 @@ struct TransferQueueSection: View {
     private func headline(_ row: QueueSessionRow) -> some View {
         let text = Text(row.cardName)
             .font(headlineFont)
-            .lineLimit(1).truncationMode(.middle)
+            .lineLimit(textSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
             .frame(maxWidth: .infinity, alignment: .leading)
         if let transferTransitionContext {
             if reduceMotion {
@@ -648,17 +664,6 @@ struct TransferQueueSection: View {
                 ),
                 confirmingCancel: $confirmingCancel
             )
-        } else if heroID == row.id, let outcome = row.outcome, outcome.safetyState == .safeToErase {
-            SafeTransferHero(
-                row: row,
-                outcome: outcome,
-                reduceMotion: reduceMotion,
-                eject: QueueEjectPolicy.canOfferEject(
-                    row: row,
-                    platformSupportsEject: ejectSource != nil
-                ) ? { eject(row.id) } : nil,
-                ejectState: ejectSource != nil ? row.action : nil
-            )
         } else if let outcome = row.outcome {
             finishedDetails(row, outcome: outcome)
         }
@@ -696,13 +701,23 @@ struct TransferQueueSection: View {
     }
 
     private func finishedDetails(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(outcome.verdict.detail)
-                .font(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: Spacing.row) {
+            if row.showsSafeHero {
+                SafeTransferHero(outcome: outcome, animate: heroID == row.id && !reduceMotion && scenePhase == .active)
+            } else {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Text(outcome.verdict.detail)
+                        .font(.callout.weight(.medium))
+                    if let cause = row.cause, !outcome.verdict.detail.localizedCaseInsensitiveContains(cause) {
+                        Label(cause, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(outcome.tint.color(scheme: scheme, increasedContrast: false))
+                    }
+                    if let guidance = outcome.bannerGuidance {
+                        Text(guidance).font(.callout.weight(.semibold))
+                    }
+                }
                 .fixedSize(horizontal: false, vertical: true)
-            if let cause = row.cause {
-                Label(cause, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(outcome.safetyState.tint.color)
+                .accessibilityElement(children: .combine)
             }
             ForEach(outcome.advisoryLines, id: \.self) { advisory in
                 Label(advisory, systemImage: "exclamationmark.triangle")
@@ -714,36 +729,54 @@ struct TransferQueueSection: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            ForEach(outcome.destinations) { destination in
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: destination.needsAttention ? "exclamationmark.triangle" : "externaldrive")
-                        .foregroundStyle(destination.needsAttention ? CardSafetyTint.red.color : Color.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(destination.title).font(.subheadline.weight(.medium))
-                        Text(destination.detail).font(.caption).foregroundStyle(.secondary)
+            if !outcome.destinations.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    ForEach(outcome.destinations) { destination in
+                        destinationLine(destination)
                     }
-                    Spacer()
                 }
+                .padding(Spacing.row)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: Radius.control))
             }
             finishedActions(row, outcome: outcome)
         }
     }
 
-    @ViewBuilder
-    private func finishedActions(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
-        #if os(macOS)
-        finishedActionRow(row, outcome: outcome)
-        #else
-        ViewThatFits(in: .horizontal) {
-            finishedActionRow(row, outcome: outcome)
-            VStack(alignment: .leading, spacing: 8) { finishedActionButtons(row, outcome: outcome) }
+    private func destinationLine(_ destination: OutcomeDestinationLine) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
+            Image(systemName: destination.needsAttention ? "exclamationmark.triangle" : "externaldrive")
+                .foregroundStyle(destination.needsAttention
+                    ? CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false) : Color.secondary)
+                .accessibilityHidden(true)
+            let title = Text(destination.title).font(.subheadline.weight(.semibold))
+            let detail = Text(destination.detail).font(.callout).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.row) {
+                    title.fixedSize()
+                    Spacer(minLength: 0)
+                    detail.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                    detail
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .controlSize(.large)
-        #endif
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
-    private func finishedActionRow(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
-        HStack(spacing: 8) { finishedActionButtons(row, outcome: outcome) }
+    @ViewBuilder
+    private func finishedActions(_ row: QueueSessionRow, outcome: TransferOutcomePresentation) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.small) { finishedActionButtons(row, outcome: outcome) }
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: Spacing.small) { finishedActionButtons(row, outcome: outcome) }
+        }
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
     }
 
     @ViewBuilder
@@ -753,6 +786,8 @@ struct TransferQueueSection: View {
             platformSupportsEject: ejectSource != nil
         ) {
             Button("Eject") { eject(row.id) }
+                .buttonStyle(.borderedProminent)
+                .accessibilityLabel("Eject \(row.cardName)")
         } else if ejectSource != nil {
             EjectProgressLabel(action: row.action)
         }
@@ -879,6 +914,7 @@ struct TransferQueueSection: View {
     }
 
     private func toggleExpanded(_ id: UUID) {
+        if heroID == id { heroID = nil }
         let update = {
             if expandedIDs.contains(id) { expandedIDs.remove(id) }
             else { expandedIDs.insert(id) }
@@ -912,6 +948,12 @@ struct TransferQueueSection: View {
         }
     }
 
+    private func cancelCommitEffects() {
+        commitTasks.values.forEach { $0.cancel() }
+        commitTasks.removeAll()
+        commitFlashIDs.removeAll()
+    }
+
     private func handleRowChanges(from oldRows: [QueueRowTransitionState], to newRows: [QueueSessionRow]) {
         let newlySafeIDs = newRows.compactMap { row -> UUID? in
             // A recheck can restore the display after a reconnect. It must
@@ -921,10 +963,18 @@ struct TransferQueueSection: View {
             else { return nil }
             return row.id
         }
-        playCommit(for: newlySafeIDs)
-        if let heroID, newRows.contains(where: { $0.id != heroID && $0.isRunning }) {
-            settleHero(heroID)
+        // Retiring a verdict also retires any staggered colour or ring.
+        // Keep the details open so the operator can see the new warning.
+        let safeIDs = Set(newRows.filter(\.showsSafeHero).map(\.id))
+        for id in Array(commitTasks.keys) where !safeIDs.contains(id) {
+            commitTasks.removeValue(forKey: id)?.cancel()
+            commitFlashIDs.remove(id)
         }
+        if let heroID, !safeIDs.contains(heroID) { self.heroID = nil }
+        if let heroID, newRows.contains(where: { $0.id != heroID && $0.isRunning }) {
+            toggleExpanded(heroID)
+        }
+        playCommit(for: newlySafeIDs)
         for row in newRows where newlySafeIDs.contains(row.id) {
             if QueueEjectPolicy.shouldAutoEject(
                 row: row,
@@ -937,29 +987,12 @@ struct TransferQueueSection: View {
                 row: row, wasSafe: false,
                 otherCardIsRunning: newRows.contains { $0.id != row.id && $0.isRunning }
             ) {
-                showHero(for: row)
+                // No timer. A result stays readable until closed or the next
+                // transfer starts. Leave manually opened details alone.
+                if !expandedIDs.contains(row.id) { heroID = row.id }
+                expand(row.id)
             }
         }
-    }
-
-    private func showHero(for row: QueueSessionRow) {
-        heroDismissTask?.cancel()
-        heroID = row.id
-        expand(row.id)
-        heroDismissTask = Task {
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            await MainActor.run { settleHero(row.id) }
-        }
-    }
-
-    private func settleHero(_ id: UUID) {
-        guard heroID == id else { return }
-        heroDismissTask?.cancel()
-        heroDismissTask = nil
-        heroID = nil
-        if reduceMotion { expandedIDs.remove(id) }
-        else { withAnimation(Motion.settle) { _ = expandedIDs.remove(id) } }
     }
 
     private func remove(_ id: UUID) { perform { try coordinator.removeQueuedTransfer(id) } }
@@ -1099,9 +1132,7 @@ private struct FinishedQueueRowExpansion<Content: View>: View {
     var body: some View {
         if reduceMotion {
             if isExpanded {
-                content
-                    .transition(.opacity)
-                    .animation(.easeInOut(duration: 0.18), value: isExpanded)
+                content.transition(.identity)
             }
         } else {
             content
@@ -1115,6 +1146,7 @@ private struct FinishedQueueRowExpansion<Content: View>: View {
                 .opacity(isExpanded ? 1 : 0)
                 .clipped()
                 .allowsHitTesting(isExpanded)
+                .disabled(!isExpanded)
                 .accessibilityHidden(!isExpanded)
         }
     }
@@ -1151,110 +1183,51 @@ private struct AttentionEdge: View {
     let color: Color
     let width: CGFloat
     @State private var grown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Rectangle()
             .fill(color)
-            .frame(width: grown ? width : 0)
+            .frame(width: reduceMotion || grown ? width : 0)
             .onAppear {
-                withAnimation(Motion.attention) { grown = true }
+                withAnimation(reduceMotion ? nil : Motion.attention) { grown = true }
             }
             .accessibilityHidden(true)
     }
 }
 
 private struct SafeTransferHero: View {
-    let row: QueueSessionRow
     let outcome: TransferOutcomePresentation
-    let reduceMotion: Bool
-    let eject: (() -> Void)?
-    /// Mac only: nil when the platform cannot eject.
-    var ejectState: QueueRowAction?
+    let animate: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var closesRing = false
-    /// Check and Eject land at +280 ms in the commit choreography.
-    @State private var landed = false
 
     var body: some View {
-        Group {
-            #if os(macOS)
-            heroRow
-            #else
-            ViewThatFits(in: .horizontal) {
-                heroRow
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .center, spacing: 16) {
-                        ring
-                        evidence
-                    }
-                    if let eject {
-                        Button("Eject", action: eject)
-                            .buttonStyle(.borderedProminent).tint(CardSafetyTint.green.color)
-                            .controlSize(.large)
-                            .opacity(landed || reduceMotion ? 1 : 0)
-                    } else if let ejectState {
-                        EjectProgressLabel(action: ejectState)
-                    }
+        let green = CardSafetyTint.green.color(scheme: scheme, increasedContrast: false)
+        HStack(alignment: .center, spacing: Spacing.row) {
+            if !textSize.isAccessibilitySize {
+                ZStack {
+                    Circle().stroke(green.opacity(0.18), lineWidth: 3)
+                    Circle()
+                        .trim(from: 0, to: !animate || closesRing ? 1 : 0.06)
+                        .stroke(green, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "checkmark").font(.headline.bold()).foregroundStyle(green)
                 }
+                .frame(width: 38, height: 38)
+                .accessibilityHidden(true)
             }
-            #endif
+            Text(outcome.heroSubtitle)
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
-            guard !reduceMotion else { closesRing = true; landed = true; return }
-            withAnimation(Motion.commitRing(reduceMotion: reduceMotion)) { closesRing = true }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(Motion.commitLabelDelay))
-                withAnimation(Motion.quick) { landed = true }
-            }
+            guard animate else { return }
+            withAnimation(Motion.commitRing(reduceMotion: false)) { closesRing = true }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(outcome.finishTitle). \(outcome.heroSubtitle)")
-    }
-
-    private var heroRow: some View {
-        HStack(alignment: .center, spacing: 16) {
-            ring
-            evidence
-            Spacer(minLength: 8)
-            if let eject {
-                Button("Eject", action: eject)
-                    .buttonStyle(.borderedProminent).tint(CardSafetyTint.green.color)
-                    .opacity(landed || reduceMotion ? 1 : 0)
-            } else if let ejectState {
-                EjectProgressLabel(action: ejectState)
-            }
-        }
-    }
-
-    private var ring: some View {
-        ZStack {
-            Circle().stroke(CardSafetyTint.green.color.opacity(0.18), lineWidth: 5)
-            Circle()
-                .trim(from: 0, to: reduceMotion ? 1 : (closesRing ? 1 : 0.06))
-                .stroke(CardSafetyTint.green.color, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Image(systemName: "checkmark")
-                .font(.title2.bold()).foregroundStyle(CardSafetyTint.green.color)
-                .scaleEffect(reduceMotion ? 1 : (closesRing ? 1 : 0.72))
-                .opacity(reduceMotion ? 1 : (closesRing ? 1 : 0))
-                .symbolEffect(.bounce, value: closesRing)
-        }
-        .frame(width: 62, height: 62)
-        .shadow(color: CardSafetyTint.green.color.opacity(0.22), radius: 10)
-        .accessibilityHidden(true)
-    }
-
-    private var evidence: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(outcome.finishTitle)
-                .font(.title2.weight(.semibold)).foregroundStyle(CardSafetyTint.green.color)
-            Text(outcome.heroSubtitle).font(.subheadline).foregroundStyle(.secondary)
-            ForEach(outcome.advisoryLines, id: \.self) { advisory in
-                Label(advisory, systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .foregroundStyle(CardSafetyTint.amber.color)
-            }
-        }
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

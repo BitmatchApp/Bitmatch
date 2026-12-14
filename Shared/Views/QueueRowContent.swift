@@ -20,6 +20,7 @@ struct QueueRowContent<Headline: View, Controls: View>: View {
     @State private var latestDetail: RunningRowDetail?
     @State private var deferredUpdate: Task<Void, Never>?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var textSize
 
     init(
         row: QueueSessionRow,
@@ -63,10 +64,12 @@ struct QueueRowContent<Headline: View, Controls: View>: View {
                     QueueStateLabel(row: row, detail: detail)
                 }
             }
-            Text(detail?.metaLine ?? metaLine)
-                .font(.callout).monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(detail?.phase == .paused ? nil : 2)
+            if !(detail?.metaLine ?? metaLine).isEmpty {
+                Text(detail?.metaLine ?? metaLine)
+                    .font(.callout).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(textSize.isAccessibilitySize || detail?.phase == .paused ? nil : 2)
+            }
             if row.isRunning, showsFile && shownFile != nil || shownTimeAndRate != nil {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(showsFile ? shownFile ?? "" : "")

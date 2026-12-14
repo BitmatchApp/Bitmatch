@@ -126,12 +126,18 @@ struct MacMainView: View {
         configuredMainContentView
     }
     
-    @ViewBuilder
-    private var configuredMainContentView: some View {
-        keyboardShortcutsView
+    private var windowCommandsView: some View {
+        let eject: String? = showingTransfers ? nil : menuPresentation.ejectTitle
+        return keyboardShortcutsView
             .background(MacHostingWindowReader(window: $hostingWindow).frame(width: 0, height: 0))
             .focusedSceneValue(\.canCancelOperation, coordinator.isOperationInProgress)
-            .focusedSceneValue(\.ejectCardTitle, menuPresentation.ejectTitle)
+            .focusedSceneValue(\.ejectCardTitle, eject)
+            .focusedSceneValue(\.canShowTransferHistory, !showingTransfers)
+    }
+
+    @ViewBuilder
+    private var configuredMainContentView: some View {
+        windowCommandsView
             .toolbar { mainToolbar }
             .onAppear {
 #if DEBUG
@@ -301,6 +307,7 @@ struct MacMainView: View {
                     activeTransfer: coordinator.currentMode == .copyAndVerify && coordinator.isOperationInProgress
                         ? coordinator : nil
                 )
+                .focusedSceneValue(\.canStartOperation, canStartFromMenu(bar.presentation))
             }
         }
         .onPreferenceChange(MasterReportBarKey.self) { masterReportBar = $0 }
@@ -327,6 +334,13 @@ struct MacMainView: View {
         case .masterReport:
             return masterReportBar.map { ($0.presentation, $0.action) }
         }
+    }
+
+    private func canStartFromMenu(_ presentation: WorkflowActionBarPresentation) -> Bool {
+        HeaderPresentationPolicy.canStartFromMenu(
+            mode: coordinator.currentMode, showingHistory: showingTransfers,
+            editingText: isEditingText, enabled: presentation.isEnabled
+        )
     }
 
     private func runSetupAdmission(startBatch: Bool) {
@@ -472,14 +486,11 @@ struct MacMainView: View {
         // Standard toolbar spacing: no custom frames, padding, or button
         // styles on these items, so the icons sit evenly at system size.
         ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                transferToReviewID = nil
-                showingTransfers = true
-            } label: {
+            Button(action: openHistory) {
                 Image(systemName: "clock.arrow.circlepath")
             }
             .accessibilityLabel("History")
-            .help("History")
+            .help("Show History (⌘Y)")
 
             Button { openSettings() } label: {
                 Image(systemName: "gearshape")
@@ -591,7 +602,7 @@ struct MacMainView: View {
     }
 
     private func ejectCardFromMenu() {
-        guard menuPresentation.ejectTitle != nil else { return }
+        guard !showingTransfers, menuPresentation.ejectTitle != nil else { return }
         Task {
             if let error = await coordinator.ejectOutcomeSource() {
                 await coordinator.showAlert(title: TransferMenuPresentation.ejectErrorTitle, message: error)
@@ -711,6 +722,12 @@ struct MacMainView: View {
             closeHistory()
         }
         coordinator.switchMode(to: mode)
+    }
+
+    private func openHistory() {
+        guard !showingTransfers else { return }
+        transferToReviewID = nil
+        showingTransfers = true
     }
 
     private func closeHistory() {
@@ -966,6 +983,10 @@ struct MacMainView: View {
     @ViewBuilder
     private var keyboardShortcutsView: some View {
         notificationObserversView
+            .onReceive(NotificationCenter.default.publisher(for: .showTransferHistory)) { _ in
+                guard hostingWindow?.isKeyWindow == true else { return }
+                openHistory()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .switchToCopyMode)) { _ in
                 guard !isModeSwitchLocked else { return }
                 selectTab(.copyAndVerify)
@@ -979,10 +1000,9 @@ struct MacMainView: View {
                 selectTab(.masterReport)
             }
             .onReceive(NotificationCenter.default.publisher(for: .startVerification)) { _ in
-                // ⌘R is the bar's button: the same readiness rule and the same
-                // admission path. Master Report has no ⌘R action.
-                guard coordinator.currentMode != .masterReport else { return }
-                actionBar?.action()
+                // Never start the underlying composer from a History search.
+                guard !showingTransfers, let bar = actionBar, canStartFromMenu(bar.presentation) else { return }
+                bar.action()
             }
             .onReceive(NotificationCenter.default.publisher(for: .cancelOperation)) { _ in
                 // ⌘. does nothing when nothing runs. A transfer asks first,
@@ -1022,6 +1042,8 @@ extension Notification.Name {
     static let startVerification = Notification.Name("startVerification")
     static let cancelOperation = Notification.Name("cancelOperation")
     static let ejectCard = Notification.Name("ejectCard")
+    static let showTransferHistory = Notification.Name("BitMatch.showTransferHistory")
+    static let findTransferHistory = Notification.Name("BitMatch.findTransferHistory")
     static let switchToCopyMode = Notification.Name("switchToCopyMode")
     static let switchToCompareMode = Notification.Name("switchToCompareMode")
     static let switchToMasterReportMode = Notification.Name("switchToMasterReportMode")

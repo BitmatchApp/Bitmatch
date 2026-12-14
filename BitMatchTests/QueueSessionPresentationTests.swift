@@ -320,7 +320,7 @@ struct QueueSessionPresentationTests {
             record: nil, history: [nil].compactMap { $0 }, fraction: 1) == .needsReview)
         #expect(outcome.destinations.count == 1)
         #expect(outcome.destinations.first?.needsAttention == false)
-        #expect(outcome.destinations.first?.detail == "Checksums matched for 1 of 1 files")
+        #expect(outcome.destinations.first?.detail == "Checksum matched for 1 file")
         #expect(!row.copySummary.contains("needs attention"))
         #expect(!row.copySummary.contains("excluded"))
 

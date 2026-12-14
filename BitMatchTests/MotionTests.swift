@@ -17,11 +17,9 @@ struct MotionTests {
         #expect(Motion.commitFlashDuration == 0.2)
         #expect(Motion.commitRingDelay == 0.08)
         #expect(Motion.commitRingDuration == 0.24)
-        #expect(Motion.commitLabelDelay == 0.28)
         #expect(Motion.commitSettleDuration == 0.6)
         #expect(Motion.commitStagger == 0.12)
         #expect(Motion.commitStaggerCap == 3)
-        #expect(Motion.commitTotal == 0.56)
     }
 
     @Test func dataMotionStopsUnderReduceMotion() {

@@ -107,7 +107,7 @@ final class ResultPresentationTests: XCTestCase {
                 XCTAssertEqual(summary.unverifiedCount, mode == .quick ? 1 : 0)
                 XCTAssertEqual(summary.needsAttention, mode == .quick)
                 XCTAssertEqual(summary.detail, mode == .quick
-                    ? "1 file copied, contents not verified" : "Checksums matched for 1 of 1 files")
+                    ? "1 file copied, contents not verified" : "Checksum matched for 1 file")
                 XCTAssertEqual(summary.rows.first?.status, status)
                 XCTAssertEqual(summary.rows.first?.checksum, "recorded-digest")
                 XCTAssertEqual(summary.rows.first?.id, row.id)

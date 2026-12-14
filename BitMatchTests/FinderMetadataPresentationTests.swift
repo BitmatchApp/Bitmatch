@@ -113,7 +113,7 @@ struct FinderMetadataPresentationTests {
         #expect(backup.issueCount == 0)
         #expect(backup.skippedCount == 1)
         #expect(!backup.needsAttention)
-        #expect(backup.detail == "Checksums matched for 1 of 1 files · 1 Finder view file skipped")
+        #expect(backup.detail == "Checksum matched for 1 file · 1 Finder view file skipped")
     }
 
     // MARK: - History, notifications and the finish screen

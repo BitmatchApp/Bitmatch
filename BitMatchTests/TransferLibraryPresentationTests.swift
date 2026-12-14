@@ -306,6 +306,33 @@ struct TransferLibraryPresentationTests {
         #expect(label.tint != .green)
     }
 
+    @Test func emptyEvidenceDoesNotImplyAnEmptySourceOrACompleteCheck() {
+        let record = PresentationTestSupport.record(state: .interrupted)
+        let evidence = VerificationScopeEvidence(record: record)
+        #expect(evidence.historyCounts == "No results were saved for the selected files.")
+        #expect(TransferLibraryPresentation.detailLine(destinationCount: 1, fileCount: 0)
+            == "1 destination · No selected files recorded")
+    }
+
+    @Test func historyDescribesPastVerificationAndDoesNotRepeatAWithdrawnClaim() {
+        var record = PresentationTestSupport.record(state: .completed)
+        record.results = [PresentationTestSupport.row(.verified, destination: record.destinations[0].url)]
+        record.summary = "Safe to erase"
+        let saved = TransferLibraryPresentation.rowPresentation(for: record, in: [record]).stateLabel
+        #expect(VerificationScopeEvidence(record: record).historyCounts == "1 source file · 1 saved result marked verified")
+        #expect(saved.title == "Safe to erase")
+        #expect(saved.historyTitle == "Verified at transfer")
+        #expect(saved.historyAccessibilityLabel == saved.historyTitle)
+
+        record.plannedFileCounts = [2]
+        let incomplete = TransferLibraryPresentation.rowPresentation(for: record, in: [record]).stateLabel
+        #expect(incomplete.historyTitle == "Needs attention")
+        #expect(incomplete.historyAccessibilityLabel == incomplete.historyTitle)
+        let message = TransferLibraryPresentation.historyMessage(for: record, in: [record], safety: .needsAttention)
+        #expect(!message.localizedCaseInsensitiveContains("safe to erase"))
+        #expect(message.contains("can’t confirm"))
+    }
+
     @Test func completedRecordWithMissingPlannedResultIsNotSafe() {
         var record = PresentationTestSupport.record(state: .completed)
         record.plannedFileCounts = [2]

@@ -144,7 +144,8 @@ struct HeaderSectionView: View {
             Button("History", systemImage: "clock.arrow.circlepath") {
                 showingTransfers = true
             }
-                .frame(minHeight: 44)
+            .keyboardShortcut("y", modifiers: .command)
+            .frame(minHeight: 44)
             Spacer()
 
             QueueInspectorToolbarButton(

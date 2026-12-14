@@ -77,7 +77,8 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         switch selectedFilesVerified ? CardSafetyState.safeToErase : safetyState {
         case .safeToErase: word = "Verified"
         case .copiedNotVerified: word = "Copied"
-        case .needsAttention, .interrupted: word = "Paused"; needsReason = true
+        case .needsAttention: word = "Paused"; needsReason = true
+        case .interrupted: word = "Interrupted"; needsReason = true
         case .failed: word = "Stopped"; needsReason = true
         default: word = "Queued"
         }

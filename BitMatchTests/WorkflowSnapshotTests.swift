@@ -220,7 +220,8 @@ final class WorkflowSnapshotTests: XCTestCase {
         try capture(ContentView(environment: finished.environment), size: CGSize(width: 680, height: 900), name: "mac-completion-workbench")
         let recordID = try XCTUnwrap(finished.sharedCoordinator.outcomeRecord?.id)
         try capture(TransferLibraryView(coordinator: finished.sharedCoordinator, journal: finished.journal, initialRecordID: recordID),
-                    size: CGSize(width: 680, height: 900), name: "mac-completion", expectedText: ["Safe to erase", "Saved attempt message"])
+                    size: CGSize(width: 680, height: 900), name: "mac-completion", expectedText: ["Verified at transfer", "Verification"],
+                        textOccurrences: ["Safe to erase": 0])
 
         let running = try SnapshotFixture()
         defer { running.restoreGlobalPreferences() }
@@ -441,12 +442,54 @@ final class WorkflowSnapshotTests: XCTestCase {
         for width in [580.0, 1_100.0] {
             for state in TransferHistorySearchPlaceholder.allCases {
                 let expected = state == .failed ? ["Search", "finish", "Try again"]
-                    : [state.title.replacingOccurrences(of: "…", with: "")]
-                try capture(TransferHistorySearchPlaceholderView(state: state),
+                    : [state.title.replacingOccurrences(of: "…", with: "")] + (state == .noMatches ? ["Clear search"] : [])
+                try capture(TransferHistorySearchPlaceholderView(state: state, clearSearch: {}),
                             size: CGSize(width: width, height: 500),
                             name: "mac-history-search-\(state)-\(Int(width))", expectedText: expected)
             }
         }
+    }
+
+    func testCaptureInterruptedReceipt() throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        fixture.seedSetup()
+        let coordinator = fixture.sharedCoordinator
+        let id = try coordinator.enqueue(source: fixture.source,
+            destinations: [fixture.backup, fixture.secondBackup], verificationMode: .standard)
+        try fixture.journal.markRunning(id: id)
+        try fixture.journal.recordPlan(id: id, fileCounts: [1, 1], selectedSourceBytes: 11)
+        try fixture.journal.interrupt(id: id, summary: "Interrupted while verifying. Reconnect the original folders and retry.", results: [])
+        coordinator.reviewQueuedTransfer(id)
+        XCTAssertEqual(coordinator.queuePresentation.rows.first?.safetyState, .interrupted)
+        try capture(ScrollView {
+            TransferQueueSection(coordinator: coordinator, initiallyExpandedIDs: [id]).padding()
+        }, size: CGSize(width: 760, height: 900), name: "mac-interrupted",
+           expectedText: ["Keep the card", "Retry"], textOccurrences: ["Safe to erase": 0])
+        try capture(TransferLibraryView(coordinator: coordinator, journal: fixture.journal, initialRecordID: id),
+                    size: CGSize(width: 760, height: 640), name: "mac-interrupted-history",
+                    expectedText: ["Interrupted", "Do not erase", "Verification", "No results", "Reconnect"],
+                    textOccurrences: ["Safe to erase": 0, "0/0": 0])
+    }
+
+    func testCaptureExpandedReceipt() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedCompletion()
+        try await fixture.assertCompletionRoute()
+        let coordinator = fixture.sharedCoordinator
+        let id = try XCTUnwrap(coordinator.outcomeRecord?.id)
+        let width = 780.0
+        let content = ScrollView {
+            TransferQueueSection(coordinator: coordinator, initiallyExpandedIDs: [id])
+                .padding()
+        }
+        try capture(content, size: CGSize(width: width, height: 850),
+            name: "receipt-\(Int(width))", expectedText: ["Safe to erase", "BackupDrive", "SecondBackup", "Copy Summary"])
+        try capture(content.environment(\.dynamicTypeSize, .accessibility2),
+            size: CGSize(width: width, height: 1450), name: "receipt-large-\(Int(width))")
     }
 
     func testCaptureVerifiedSelectedFilesWithoutMetadataWarnings() async throws {

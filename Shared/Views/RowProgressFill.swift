@@ -14,8 +14,6 @@ struct RowProgressFill: View, Equatable {
     /// 0...1; rows are created at zero before the first tick lands.
     let fraction: Double
     let isVerifying: Bool
-    /// True only during the commit flash, when the fill turns green.
-    var flashGreen = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -23,7 +21,6 @@ struct RowProgressFill: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.fraction == rhs.fraction
             && lhs.isVerifying == rhs.isVerifying
-            && lhs.flashGreen == rhs.flashGreen
     }
 
     private var clamped: Double { min(max(fraction, 0), 1) }
@@ -39,7 +36,6 @@ struct RowProgressFill: View, Equatable {
     }
 
     private var fillColor: Color {
-        if flashGreen { return CardSafetyTint.green.color }
         return Color.accentColor.opacity(isVerifying ? fillOpacity * 0.55 : fillOpacity)
     }
 
@@ -51,7 +47,7 @@ struct RowProgressFill: View, Equatable {
                     .frame(width: geometry.size.width * clamped)
                     .overlay(alignment: .trailing) {
                         Rectangle()
-                            .fill(flashGreen ? CardSafetyTint.green.color : Color.accentColor)
+                            .fill(Color.accentColor)
                             .frame(width: 1.5)
                     }
                     .drawingGroup()
@@ -66,11 +62,7 @@ struct RowProgressFill: View, Equatable {
             .overlay(alignment: .bottom) {
                 GeometryReader { track in
                     Rectangle()
-                        .fill(
-                            flashGreen
-                                ? CardSafetyTint.green.color
-                                : Color.accentColor.opacity(isVerifying ? 0.45 : 0.8)
-                        )
+                        .fill(Color.accentColor.opacity(isVerifying ? 0.45 : 0.8))
                         .frame(width: track.size.width * clamped, height: 2)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                 }
@@ -78,7 +70,6 @@ struct RowProgressFill: View, Equatable {
             }
         }
         .animation(Motion.data(reduceMotion: reduceMotion), value: clamped)
-        .animation(Motion.quick, value: flashGreen)
         .accessibilityHidden(true)
     }
 }

@@ -26,24 +26,17 @@ struct TransferRecordRow<Trailing: View>: View {
         let row = TransferLibraryPresentation.rowPresentation(for: record, in: history)
         HStack(alignment: .center, spacing: Spacing.small) {
             VStack(alignment: .leading, spacing: 5) {
-                #if os(iOS)
-                // The disclosure control can collapse labels to their symbol
-                // in compact space. Keep the verdict on a line of its own.
-                title
-                stateLabel(row.stateLabel)
-                #else
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.row) {
-                        title.fixedSize(horizontal: true, vertical: false)
+                        title.fixedSize()
                         Spacer(minLength: 4)
-                        stateLabel(row.stateLabel).fixedSize(horizontal: true, vertical: false)
+                        stateLabel(row.stateLabel).fixedSize()
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         title
                         stateLabel(row.stateLabel)
                     }
                 }
-                #endif
                 Text(contextLine)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -52,7 +45,6 @@ struct TransferRecordRow<Trailing: View>: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
-                        .textSelection(.enabled)
                 }
                 if let clipMatchLine {
                     Label(clipMatchLine, systemImage: "magnifyingglass")
@@ -62,9 +54,10 @@ struct TransferRecordRow<Trailing: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
             trailing()
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, Spacing.row)
     }
 
     private var title: some View {
@@ -84,20 +77,13 @@ struct TransferRecordRow<Trailing: View>: View {
     private func stateLabel(_ state: TransferLibraryPresentation.StateLabel) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: state.systemImage).accessibilityHidden(true)
-            Text(state.title).fixedSize(horizontal: false, vertical: true)
+            Text(state.historyTitle).fixedSize(horizontal: false, vertical: true)
         }
         .font(.subheadline.weight(.semibold))
-        .foregroundStyle(needsAction || state.tint == .green
-            ? state.tint.color(scheme: scheme, increasedContrast: false) : Color.secondary)
+        .foregroundStyle(state.tint == .gray ? Color.secondary
+            : state.tint.color(scheme: scheme, increasedContrast: false))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(state.accessibilityLabel)
-        .help(state.accessibilityLabel)
-    }
-
-    private var needsAction: Bool {
-        switch record.state {
-        case .failed, .interrupted, .cancelled, .issues: true
-        case .queued, .running, .completed: false
-        }
+        .accessibilityLabel(state.historyAccessibilityLabel)
+        .help(state.historyAccessibilityLabel)
     }
 }

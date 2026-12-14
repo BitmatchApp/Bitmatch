@@ -26,20 +26,14 @@ enum Motion {
     static let attentionDuration: Double = 0.15
     static var attention: Animation { .easeOut(duration: attentionDuration) }
 
-    // The commit choreography, 560 ms end to end. The flash crossfades to
-    // green over 200 ms; the ring draws over 240 ms starting at +80 ms;
-    // the check and Eject land at +280 ms; the flash then settles to the
-    // plain surface over 600 ms so the pill stays the only green. Several
-    // cards finishing together stagger by 120 ms, capped at three. Eject
-    // enables the instant the result commits: there is no lockout beat.
+    // A subtle wash and a short ring draw mark new verified results.
+    // Text, controls and accessibility actions are immediately available.
     static let commitFlashDuration: Double = 0.2
     static let commitRingDelay: Double = 0.08
     static let commitRingDuration: Double = 0.24
-    static let commitLabelDelay: Double = 0.28
     static let commitSettleDuration: Double = 0.6
     static let commitStagger: Double = 0.12
     static let commitStaggerCap = 3
-    static let commitTotal: Double = 0.56
 
     static func commitRing(reduceMotion: Bool) -> Animation {
         reduceMotion

@@ -14,6 +14,19 @@ struct HeaderPresentationPolicyTests {
         #expect(WindowPresentationPolicy.initialWidth >= WindowPresentationPolicy.minimumWidth)
     }
 
+    @Test func startShortcutRequiresAVisibleReadyButtonOutsideTextEditing() {
+        for mode in AppMode.allCases {
+            #expect(!HeaderPresentationPolicy.canStartFromMenu(
+                mode: mode, showingHistory: true, editingText: false, enabled: true))
+            #expect(!HeaderPresentationPolicy.canStartFromMenu(
+                mode: mode, showingHistory: false, editingText: true, enabled: true))
+            #expect(!HeaderPresentationPolicy.canStartFromMenu(
+                mode: mode, showingHistory: false, editingText: false, enabled: false))
+            #expect(HeaderPresentationPolicy.canStartFromMenu(
+                mode: mode, showingHistory: false, editingText: false, enabled: true) == (mode != .masterReport))
+        }
+    }
+
     @Test func returningUsersKeepTheirWindowPlacement() {
         #expect(!WindowPresentationPolicy.shouldCenterWindow(hasSavedPlacement: true, isInterfaceLab: false))
         #expect(WindowPresentationPolicy.shouldCenterWindow(hasSavedPlacement: false, isInterfaceLab: false))

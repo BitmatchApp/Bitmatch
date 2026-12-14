@@ -192,7 +192,8 @@ final class WorkflowSnapshotTests: XCTestCase {
                              ("narrowpad-completion", CGSize(width: 500, height: 1_000)),
                              ("ipad-completion", CGSize(width: 820, height: 1_100))] {
             try await capture(TransferLibraryView(coordinator: finished.coordinator, journal: finished.journal, initialRecordID: recordID),
-                        size: size, name: name, expectedText: ["Safe to erase", "Saved attempt message"])
+                        size: size, name: name, expectedText: ["Verified at transfer", "Verification"],
+                        textOccurrences: ["Safe to erase": 0])
         }
 
         let recovery = try SnapshotFixture()
@@ -315,6 +316,25 @@ final class WorkflowSnapshotTests: XCTestCase {
         try await capture(ContentView(coordinator: fixture.coordinator),
                     size: CGSize(width: 820, height: 1_100), name: "ipad-staged-setup",
                     expectedText: ["Separate storage", "Start verified copy"])
+    }
+
+    func testCaptureExpandedReceipt() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        try fixture.seedCompletion()
+        try await fixture.assertCompletionRoute()
+        let coordinator = fixture.coordinator
+        let id = try XCTUnwrap(coordinator.outcomeRecord?.id)
+        let width = UIDevice.current.userInterfaceIdiom == .phone ? 375.0 : 820.0
+        let content = ScrollView {
+            TransferQueueSection(coordinator: coordinator, initiallyExpandedIDs: [id])
+                .padding()
+        }
+        try await capture(content, size: CGSize(width: width, height: 850),
+            name: "receipt-\(Int(width))", expectedText: ["Safe to erase", "BackupDrive", "SecondBackup", "Copy Summary"])
+        try await capture(content.environment(\.dynamicTypeSize, .accessibility2),
+            size: CGSize(width: width, height: 1450), name: "receipt-large-\(Int(width))", appearance: .light)
     }
 
     func testCaptureVerifiedSelectedFilesWithoutMetadataWarnings() async throws {
@@ -1028,8 +1048,8 @@ final class WorkflowSnapshotTests: XCTestCase {
         for width in [375.0, 760.0] {
             for state in TransferHistorySearchPlaceholder.allCases {
                 let expected = state == .failed ? ["Search", "finish", "Try again"]
-                    : [state.title.replacingOccurrences(of: "…", with: "")]
-                try await capture(TransferHistorySearchPlaceholderView(state: state),
+                    : [state.title.replacingOccurrences(of: "…", with: "")] + (state == .noMatches ? ["Clear search"] : [])
+                try await capture(TransferHistorySearchPlaceholderView(state: state, clearSearch: {}),
                             size: CGSize(width: width, height: 560),
                             name: "ios-history-search-\(state)-\(Int(width))", expectedText: expected)
             }

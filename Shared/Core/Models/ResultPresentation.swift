@@ -494,6 +494,7 @@ struct DestinationResultSummary: Identifiable {
                 ? "\(counted) \(counted == 1 ? "file" : "files") copied, contents not verified"
                 : "\(unverifiedCount) of \(counted) files not verified") + skipSuffix
         }
+        if counted == 1 { return "Checksum matched for 1 file" + skipSuffix }
         return "Checksums matched for \(counted) of \(counted) files" + skipSuffix
     }
 

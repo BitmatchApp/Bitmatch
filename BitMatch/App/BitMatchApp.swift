@@ -309,10 +309,25 @@ struct MainWindowAccessor: NSViewRepresentable {
 /// File menu transfer commands. The composer is always present, so there is
 /// no New Transfer command; Eject exists only for a safe, removable card.
 struct OperationCommands: Commands {
+    @FocusedValue(\.canShowTransferHistory) private var canShowTransferHistory
+    @FocusedValue(\.canFindTransferHistory) private var canFindTransferHistory
+    @FocusedValue(\.canStartOperation) private var canStartOperation
     @FocusedValue(\.canCancelOperation) private var canCancelOperation
     @FocusedValue(\.ejectCardTitle) private var ejectCardTitle
 
     var body: some Commands {
+        CommandGroup(before: .toolbar) {
+            Button("Show History") { NotificationCenter.default.post(name: .showTransferHistory, object: nil) }
+                .keyboardShortcut("y", modifiers: .command)
+                .disabled(canShowTransferHistory != true)
+            if canFindTransferHistory == true {
+                Button("Find in History") {
+                    NotificationCenter.default.post(name: .findTransferHistory, object: nil)
+                }
+                    .keyboardShortcut("f", modifiers: .command)
+            }
+        }
+
         CommandGroup(replacing: .newItem) {
         }
 
@@ -323,6 +338,7 @@ struct OperationCommands: Commands {
                 NotificationCenter.default.post(name: .startVerification, object: nil)
             }
             .keyboardShortcut(.return, modifiers: .command)
+            .disabled(canStartOperation != true)
 
             Divider()
 
@@ -353,6 +369,10 @@ struct EjectCardTitleKey: FocusedValueKey {
 }
 
 extension FocusedValues {
+    @Entry var canShowTransferHistory: Bool?
+    @Entry var canFindTransferHistory: Bool?
+    @Entry var canStartOperation: Bool?
+
     var canCancelOperation: Bool? {
         get { self[CanCancelOperationKey.self] }
         set { self[CanCancelOperationKey.self] = newValue }

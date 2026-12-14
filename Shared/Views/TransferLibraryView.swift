@@ -7,6 +7,15 @@ struct TransferLibraryView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @ObservedObject var journal: LocalTransferJournal
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    #if os(macOS)
+    @State private var selectedRecordID: UUID?
+    @FocusState private var listFocused: Bool
+    #endif
     @State private var pdfTask: Task<Void, Never>?
     @State private var retryTask: Task<Void, Never>?
     @State private var preparingPDF = false
@@ -68,17 +77,14 @@ struct TransferLibraryView: View {
         let matches = visibleMatches
         let counts = tabCounts
         return listContent(matches: matches, historyCount: counts.history)
-            #if os(macOS)
             .navigationTitle("History")
-            .toolbar { toolbarContent }
-            #else
-            .navigationTitle("History")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             #endif
             // Search only makes sense once History has something to search,
             // and it never grabs focus on its own — `.searchable` never autofocuses.
-            .modifier(OptionalSearchable(isActive: counts.history > 0, text: searchBinding))
+            .modifier(OptionalSearchable(isActive: counts.history > 0, text: searchBinding, focus: $searchFocused))
             .onAppear {
                 historySearch.resume(records: journal.records, query: search)
                 journal.historyAppeared()
@@ -137,8 +143,17 @@ struct TransferLibraryView: View {
                 if case .failure(let error) = result { errorMessage = error.localizedDescription }
             }
         #if os(macOS)
-        .onExitCommand { onBack?() }
+        .onExitCommand {
+            guard !coordinator.inspectingBackup else { return }
+            if !search.isEmpty || searchFocused { clearSearch() }
+            else { onBack?() }
+        }
         #endif
+    }
+
+    private func clearSearch() {
+        searchBinding.wrappedValue = ""
+        searchFocused = false
     }
 
     @ViewBuilder
@@ -176,25 +191,19 @@ struct TransferLibraryView: View {
             }
 
             if let placeholder = searchPlaceholder(matches: matches, historyCount: historyCount) {
-                TransferHistorySearchPlaceholderView(state: placeholder) {
-                    historySearch.resume(records: journal.records, query: search)
-                }
+                TransferHistorySearchPlaceholderView(
+                    state: placeholder,
+                    retry: { historySearch.resume(records: journal.records, query: search) },
+                    clearSearch: clearSearch
+                )
             } else {
                 ScrollViewReader { proxy in
-                    List {
-                        ForEach(matches) { match in
-                            rowView(match.record, clipLine: match.clipLine)
-                                .id(match.id)
-                                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                                .listRowSeparator(.visible)
-                                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-                                .alignmentGuide(.listRowSeparatorTrailing) { dimensions in dimensions.width }
-                        }
-                    }
+                    recordsList(matches)
                     .task(id: reviewTargetID(matches: matches)) {
                         guard let targetID = reviewTargetID(matches: matches) else { return }
                         await Task.yield()
-                        proxy.scrollTo(targetID, anchor: .center)
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(targetID, anchor: .top)
                     }
                     #if os(macOS)
                     .listStyle(.inset)
@@ -208,37 +217,71 @@ struct TransferLibraryView: View {
     }
 
     @ViewBuilder
-    private var historyActions: some View {
-        Button { showingImports = true } label: {
-            Label("History from a backup…", systemImage: "externaldrive")
-                .frame(minHeight: 44)
-        }
-        Button { exportDiagnostics() } label: {
-            Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
-                .frame(minHeight: 44)
+    private func recordsList(_ matches: [TransferLibraryPresentation.SearchMatch]) -> some View {
+        #if os(macOS)
+        List(selection: $selectedRecordID) { recordRows(matches) }
+            .focused($listFocused)
+            .onKeyPress(keys: [.return, .leftArrow, .rightArrow]) { press in
+                guard press.modifiers.isEmpty, listFocused, !searchFocused, !coordinator.inspectingBackup,
+                      let id = selectedRecordID, matches.contains(where: { $0.id == id })
+                else { return .ignored }
+                let binding = expandedBinding(id)
+                let expand = press.key == .return ? !binding.wrappedValue : press.key == .rightArrow
+                if binding.wrappedValue != expand { binding.wrappedValue = expand }
+                return .handled
+            }
+        #else
+        List { recordRows(matches) }
+        #endif
+    }
+
+    private func recordRows(_ matches: [TransferLibraryPresentation.SearchMatch]) -> some View {
+        ForEach(matches) { match in
+            rowView(match.record, clipLine: match.clipLine)
+                .id(match.id)
+                .tag(match.id)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                .listRowSeparator(.visible)
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                .alignmentGuide(.listRowSeparatorTrailing) { dimensions in dimensions.width }
         }
     }
 
+    @ViewBuilder
+    private var historyActions: some View {
+        Button { showingImports = true } label: {
+            Label("History from a backup…", systemImage: "externaldrive")
+        }
+        .modifier(TouchTarget())
+        .accessibilityHint("Opens a saved receipt on a backup drive")
+        Button { exportDiagnostics() } label: {
+            Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
+        }
+        .modifier(TouchTarget())
+        .accessibilityHint("Saves a file locally. Nothing is sent automatically.")
+    }
+
     private var diagnosticsFooter: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
+            Divider()
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 24) { historyActions }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 0) { historyActions }
+                HStack(spacing: Spacing.section) { historyActions }
+                    .fixedSize(horizontal: true, vertical: false)
+                if textSize.isAccessibilitySize || verticalSize == .compact {
+                    Menu("History tools", systemImage: "ellipsis.circle") { historyActions }
+                        .modifier(TouchTarget())
+                } else {
+                    VStack(alignment: .leading, spacing: 0) { historyActions }
+                }
             }
+            .labelStyle(.titleAndIcon)
+            .font(.subheadline)
             .buttonStyle(.plain)
-            .foregroundStyle(.primary)
-            #if os(macOS)
-            Text("Diagnostics stay on this Mac until you export them.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            #else
-            Text("Diagnostics stay on this device until you export them.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            #endif
+            .foregroundStyle(WorkflowColor.accent(scheme))
+            .padding(.horizontal, Spacing.container)
+            .padding(.vertical, Spacing.small)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
     }
 
     private func searchPlaceholder(
@@ -257,24 +300,19 @@ struct TransferLibraryView: View {
         )
     }
 
+    #if os(iOS)
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        #if os(iOS)
         if let onBack {
             ToolbarItem(placement: .navigation) {
                 Button(action: onBack) { Label("Back", systemImage: "chevron.left") }
+                    .keyboardShortcut("[", modifiers: .command)
                     .disabled(coordinator.inspectingBackup)
                     .accessibilityHint("Returns to the transfer screen")
             }
         }
-        #endif
-        ToolbarItem(placement: .primaryAction) {
-            Button { exportDiagnostics() } label: {
-                Label("Export diagnostics…", systemImage: "doc.badge.gearshape")
-            }
-            .accessibilityHint("Exports diagnostics as a file; nothing is sent automatically")
-        }
     }
+    #endif
 
     private func historyRecovery(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -328,7 +366,10 @@ struct TransferLibraryView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .modifier(TouchTarget())
+                #if os(iOS)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                #endif
                 .accessibilityLabel("More actions for \(record.title)")
             }
         }
@@ -353,22 +394,19 @@ struct TransferLibraryView: View {
         Binding(
             get: { expandedIDs.contains(id) },
             set: { isExpanded in
-                if isExpanded {
-                    journal.retryPendingReportWithdrawalsFromView(id: id)
-                    expandedIDs.insert(id)
-                } else { expandedIDs.remove(id) }
+                if isExpanded { journal.retryPendingReportWithdrawalsFromView(id: id) }
+                withAnimation(reduceMotion ? nil : Motion.quick) {
+                    if isExpanded { expandedIDs.insert(id) }
+                    else { expandedIDs.remove(id) }
+                }
             }
         )
     }
 
     @ViewBuilder
-    private func menuItems(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
+    private func recordActions(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
         if actions.retry {
             Button("Retry") { retry(record.id) }
-                .disabled(retryTask != nil)
-        }
-        if actions.retryWithoutASCMHL {
-            Button("Retry without ASC MHL") { retry(record.id, generateASCMHL: false) }
                 .disabled(retryTask != nil)
         }
         if actions.reconnect {
@@ -393,6 +431,29 @@ struct TransferLibraryView: View {
                     Button("Sound report (CSV)…") { backupTool = BackupHistoryTool(record: record, sound: true) }
                 }
             }
+        }
+    }
+
+    private func evidenceActions(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.small) { recordActions(record, actions: actions) }.fixedSize()
+            VStack(alignment: .leading, spacing: Spacing.small) { recordActions(record, actions: actions) }
+        }
+        .font(.callout)
+        .buttonStyle(.bordered)
+        #if os(iOS)
+        .controlSize(.large)
+        #else
+        .menuStyle(.button)
+        #endif
+    }
+
+    @ViewBuilder
+    private func menuItems(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
+        recordActions(record, actions: actions)
+        if actions.retryWithoutASCMHL {
+            Button("Retry without ASC MHL") { retry(record.id, generateASCMHL: false) }
+                .disabled(retryTask != nil)
         }
         if actions.removeFromQueue {
             Divider()
@@ -421,10 +482,16 @@ struct TransferLibraryView: View {
     @ViewBuilder
     private func detailsView(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
         let safetyState = TransferLibraryPresentation.safetyState(for: record, in: journal.records)
-        let scope = VerificationScopeEvidence(record: record)
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Saved attempt message: \(record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary)")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Spacing.row) {
+            if let warning = safetyState.eraseWarning {
+                Label(warning, systemImage: safetyState.symbol)
+                    .labelStyle(.titleAndIcon)
+                    .font(.headline)
+                    .foregroundStyle(safetyState.tint.color(scheme: scheme, increasedContrast: false))
+            }
+            Text(TransferLibraryPresentation.historyMessage(for: record, in: journal.records, safety: safetyState))
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
             if let conflict = actions.folderConflict {
                 Label(conflict, systemImage: "exclamationmark.triangle")
                     .fixedSize(horizontal: false, vertical: true)
@@ -448,27 +515,7 @@ struct TransferLibraryView: View {
                     }
                 }
             }
-            Text(scope.selectedModeLine).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text(scope.recordedResultsLine).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let exclusion = scope.exclusionLine {
-                Text(exclusion).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if let skip = TransferCompletion.finderMetadataSkipSummary(results: record.results, skipsProven: TransferJournal.finderMetadataSkipsProven(record)) {
-                Text(skip).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if let setting = scope.finderViewFilesSettingLine {
-                Text(setting).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if record.plannedFileCounts == nil {
-                Text("Original selected-file plan was not saved; these details describe recorded results only.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else if TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false {
-                Text("Saved results do not cover the selected-file plan.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } else if [.interrupted, .cancelled, .failed].contains(record.state) {
-                Text("The attempt ended before completion; the selected mode does not mean every check finished.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            savedVerification(record)
             if let operatorName = EvidenceWriter.normalizedNotes(record.reportSettings.operatorName) {
                 Text("Operator: \(operatorName)").font(.caption).textSelection(.enabled)
             }
@@ -478,27 +525,12 @@ struct TransferLibraryView: View {
             if let notice = coordinator.receiptNotices[record.id] {
                 Label(notice, systemImage: "exclamationmark.triangle").font(.caption)
             }
-            if let warning = safetyState.eraseWarning {
-                Label(warning, systemImage: safetyState.symbol)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(safetyState.tint.color)
-            }
             if actions.showsProjectReviewNote {
                 Text("Review this card in its project before preparing another ingest.")
                     .foregroundStyle(.secondary)
             }
-            TransferMeasurementsView(record: record)
-            TransferRecoveryDetails(record: record, history: coordinator.transferJournal.records)
-            VStack(alignment: .leading, spacing: Spacing.small) {
-                historyLocation("Source", symbol: "sdcard", url: record.source.url)
-                ForEach(record.destinations.indices, id: \.self) { index in
-                    Divider()
-                    historyLocation("Destination \(index + 1)", symbol: "externaldrive",
-                                    url: record.destinations[index].url)
-                }
-            }
-            .padding(Spacing.row)
-            .background(WorkflowPanel())
+            TransferRecoveryDetails(record: record, history: journal.records)
+            evidenceActions(record, actions: actions)
             if actions.retryWithoutASCMHL {
                 Button("Retry without ASC MHL") {
                     retry(record.id, generateASCMHL: false)
@@ -509,6 +541,89 @@ struct TransferLibraryView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            VStack(alignment: .leading, spacing: 0) {
+                DisclosureGroup {
+                    historyLocations(record)
+                } label: {
+                    Label("Source and backup folders", systemImage: "externaldrive")
+                }
+                Divider()
+                DisclosureGroup {
+                    TransferMeasurementsView(record: record)
+                        .padding(.vertical, Spacing.small)
+                } label: {
+                    Label("Timing and speed", systemImage: "gauge.with.dots.needle.50percent")
+                }
+                if !record.results.isEmpty {
+                    Divider()
+                    DisclosureGroup {
+                        historyResults(record)
+                    } label: {
+                        Label("File results (\(record.results.count.formatted()))", systemImage: "doc.on.doc")
+                    }
+                }
+            }
+            .disclosureGroupStyle(HistoryEvidenceStyle())
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Spacing.row)
+    }
+
+    private func savedVerification(_ record: LocalTransferRecord) -> some View {
+        let scope = VerificationScopeEvidence(record: record)
+        return VStack(alignment: .leading, spacing: Spacing.small) {
+            Label("Verification · \(scope.selectedMode.rawValue)", systemImage: "doc.text.magnifyingglass")
+                .labelStyle(.titleAndIcon)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text(scope.historyCounts).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            if let checks = scope.configuredChecks {
+                Text(checks).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("The original check settings weren’t recorded.").foregroundStyle(.secondary)
+            }
+            if let exclusion = scope.exclusionLine {
+                Text(exclusion).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let skip = TransferCompletion.finderMetadataSkipSummary(results: record.results, skipsProven: TransferJournal.finderMetadataSkipsProven(record)) {
+                Text(skip).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let setting = scope.finderViewFilesSettingLine {
+                Text(setting).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if record.plannedFileCounts == nil {
+                Text("The original file list wasn’t saved. Only recorded results are shown.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false {
+                Text("The saved results don’t cover the full selection.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if [.interrupted, .cancelled, .failed].contains(record.state) {
+                Text("The transfer stopped before all checks finished.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Spacing.row)
+        .background(WorkflowPanel())
+    }
+
+    private func historyLocations(_ record: LocalTransferRecord) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            historyLocation("Source", symbol: "sdcard", url: record.source.url)
+            ForEach(record.destinations.indices, id: \.self) { index in
+                Divider()
+                historyLocation("Destination \(index + 1)", symbol: "externaldrive",
+                                url: record.destinations[index].url)
+            }
+        }
+        .padding(Spacing.row)
+        .background(WorkflowPanel())
+    }
+
+    private func historyResults(_ record: LocalTransferRecord) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(TransferHistoryResultPresentation.previewRows(record.results, limit: 100)) { row in
                 VStack(alignment: .leading) {
                     Text(row.fileName)
@@ -519,9 +634,8 @@ struct TransferLibraryView: View {
             }
             if record.results.count > 100 { Text("Showing 100 results, copied and failed files first. Export includes every result.") }
         }
-        .font(.caption)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 4)
+        .font(.callout)
+        .padding(.top, Spacing.small)
     }
 
     private func exportPDF(_ record: LocalTransferRecord, previews: Bool) {
@@ -562,15 +676,59 @@ struct TransferLibraryView: View {
     }
 }
 
-/// Attaches `.searchable` only when it makes sense, so the field never
-/// appears empty over an empty Queue and never grabs focus on its own.
+/// A List can hide nested disclosure chevrons. Keep the entire heading
+/// clickable, with the same keyboard and spoken state on both platforms.
+private struct HistoryEvidenceStyle: DisclosureGroupStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : Motion.quick) { configuration.isExpanded.toggle() }
+            } label: {
+                HStack(spacing: Spacing.small) {
+                    configuration.label
+                        .labelStyle(.titleAndIcon)
+                        .font(.callout.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 2)
+                    Image(systemName: configuration.isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(WorkflowColor.accent(scheme))
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 34)
+                .modifier(TouchTarget())
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded {
+                configuration.content
+                    .padding(.bottom, Spacing.small)
+                    .transition(.opacity)
+            }
+        }
+    }
+}
+
+/// Avoid a search field when there is nothing to find.
 private struct OptionalSearchable: ViewModifier {
     let isActive: Bool
     @Binding var text: String
+    let focus: FocusState<Bool>.Binding
 
     func body(content: Content) -> some View {
         if isActive {
             content.searchable(text: $text, prompt: "Search cards, clips, or backups")
+                .searchFocused(focus)
+                #if os(macOS)
+                .focusedSceneValue(\.canFindTransferHistory, true)
+                .onReceive(NotificationCenter.default.publisher(for: .findTransferHistory)) { _ in
+                    focus.wrappedValue = true
+                }
+                #endif
         } else {
             content
         }

@@ -295,6 +295,11 @@ enum TransferLibraryPresentation {
         /// Collapsed History rows never repeat the finish-screen erase
         /// guidance; the pill already carries words, symbol and color.
         let rowDetail: String?
+        // History is a receipt. Even a fully proven record can't vouch
+        // for a card that has been reused since this attempt.
+        let historicalTitle: String?
+        var historyTitle: String { historicalTitle ?? title }
+        var historyAccessibilityLabel: String { historicalTitle ?? accessibilityLabel }
     }
 
     /// What this record alone says. Private on purpose: a verified retry
@@ -367,7 +372,7 @@ enum TransferLibraryPresentation {
     private static func stateLabel(for record: LocalTransferRecord, in records: [LocalTransferRecord], hasVerifiedSelectedFiles: Bool) -> StateLabel {
         if hasVerifiedSelectedFiles {
             return StateLabel(title: "Selected files verified", accessibilityLabel: "Selected files verified",
-                systemImage: "checkmark.circle", tint: .gray, rowDetail: nil)
+                systemImage: "checkmark.circle", tint: .gray, rowDetail: nil, historicalTitle: nil)
         }
         return stateLabel(safetyState(for: record, in: records))
     }
@@ -400,8 +405,29 @@ enum TransferLibraryPresentation {
             accessibilityLabel: accessibilityLabel,
             systemImage: safetyState.symbol,
             tint: safetyState.tint,
-            rowDetail: nil
+            rowDetail: nil,
+            historicalTitle: safetyState == .safeToErase ? "Verified at transfer" : nil
         )
+    }
+
+    /// Older successful summaries can outlive their proof. Keep operational
+    /// failure details, but never repeat a completed attempt's original
+    /// success message when an earlier source fault or incomplete plan wins.
+    static func historyMessage(for record: LocalTransferRecord, in records: [LocalTransferRecord],
+                               safety: CardSafetyState) -> String {
+        if record.state == .completed {
+            if safety == .safeToErase {
+                let folders = record.destinations.map {
+                    $0.displayName ?? DestinationIdentityPresentation.title(for: $0.url)
+                }
+                return "Backed up to \(folders.formatted(.list(type: .and)))."
+            }
+            if TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: records) {
+                return "Only the selected files were verified. Keep the card."
+            }
+            return "The saved evidence can’t confirm a complete backup."
+        }
+        return record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary
     }
 
     private static func hasCompleteEvidence(
@@ -595,6 +621,7 @@ enum TransferLibraryPresentation {
 
     static func detailLine(destinationCount: Int, fileCount: Int) -> String {
         let locations = destinationCount == 1 ? "1 destination" : "\(destinationCount) destinations"
+        guard fileCount > 0 else { return "\(locations) · No selected files recorded" }
         let files = fileCount == 1 ? "1 file" : "\(fileCount) files"
         return "\(locations) · \(files)"
     }
@@ -656,6 +683,19 @@ enum TransferLibraryPresentation {
 }
 
 extension VerificationScopeEvidence {
+    /// Counts here describe stored evidence, including partial attempts.
+    /// Only the history-aware verdict can speak for the whole card.
+    var historyCounts: String {
+        guard recordedSelectedResults > 0 else { return "No results were saved for the selected files." }
+        let files = recordedSelectedSourceFiles == 1 ? "1 source file" : "\(recordedSelectedSourceFiles.formatted()) source files"
+        if recordedSelectedResults == 1 {
+            return recordedVerifiedResults == 1
+                ? "\(files) · 1 saved result marked verified"
+                : "\(files) · No verified result recorded"
+        }
+        return "\(files) · \(recordedVerifiedResults.formatted()) of \(recordedSelectedResults.formatted()) saved results marked verified"
+    }
+
     /// A saved attempt's scope, with the Finder-file setting that applied to
     /// it: on when the run recorded a proven list (even an empty one), off
     /// when its settings say so, and unknown (nil) for an older record, which

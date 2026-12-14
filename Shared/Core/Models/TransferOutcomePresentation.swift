@@ -426,7 +426,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             sentence = "\(files) copied to \(readBackFrom); verification not recorded"
         }
         sentence += "."
-        if let duration { sentence += " \(durationText(duration))." }
+        if let duration, let seconds = wholeSeconds(duration), seconds > 0 { sentence += " \(durationText(duration))." }
         return sentence
     }
 
