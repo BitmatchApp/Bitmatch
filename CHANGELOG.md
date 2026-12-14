@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- The Mac disk image opens to a drag-to-install window with a shortcut to Applications.
+- Set up another card while the current transfer runs. Tap the bottom progress bar on iPhone or iPad to open the queue. The iPhone title opens the task menu, and iPad offers a full-screen cart display in Remote.
+- History keeps the original checksum warning if an automatic re-copy stops. The Mac Dock follows the live card verdict on every tab. Ejecting a verified card keeps the result on record without claiming the card is still safe to erase.
+- A mobile transfer error can finish saving while another sheet is open. Partial copies and incomplete reports explain what still needs checking.
+- Project checks for separate backup drives before starting. On iPhone and iPad, use Remote for a Mac project or One-time for a local backup.
+
 ## [0.3.1] - 2026-12-13
 
 - The queue counts verified selections by transfer. Exported SHA-256 manifests work with strict shasum checks without a blank-line warning.

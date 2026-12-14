@@ -158,6 +158,8 @@ If a retry encounters an existing history, **History → the transfer's details 
 
 ## Photographer Jobs
 
+Choose **Project** on Mac. BitMatch checks that it can identify the required number of separate physical backup drives. If your storage setup hides that information, review the drives before starting. On iPhone and iPad, choose **Project → Open Remote** to control the Mac. To back up directly with Files, choose **One-time**.
+
 A wedding with two photographers, three cameras, and a pile of cards gets messy fast. Jobs keep it together. Pick a folder recipe, tell BitMatch whose card it is, and keep the original card contents intact.
 
 For example:

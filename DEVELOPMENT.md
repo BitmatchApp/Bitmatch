@@ -127,6 +127,28 @@ Debug builds of the Mac app have a **Developer** menu (`BitMatch/App/BitMatchApp
 
 Prerequisites: a Developer ID Application certificate for the release team, a notarytool profile named `bitmatch-notary` (override with `NOTARY_PROFILE`), and a Sparkle EdDSA key in the login Keychain.
 
+For the Mac installer, set up the local Finder metadata tools once in the ignored build directory. These packages are used only on the packaging Mac.
+
+```sh
+python3 -m venv .derived-data/dmg
+.derived-data/dmg/bin/python3 -m pip install --only-binary :all: --require-hashes -r Scripts/dmg/requirements.txt
+.derived-data/dmg/bin/python3 -B Scripts/dmg/build.py --check
+```
+
+The release script checks these dependencies before archiving. The builder creates a read-only HFS+ image with an open-folder marker, a link to /Applications, the app's volume icon, and a dual-resolution Finder background. It remounts the compressed image privately to validate the layout and the nested app signature before signing the DMG. No Finder scripting permission is required.
+
+To review the installer with an existing signed archive, use a new output path outside `dist`. This makes a local unsigned disk image with the archived app. It does not submit anything to Apple.
+
+```sh
+review=$(mktemp -d)
+.derived-data/dmg/bin/python3 -B Scripts/dmg/build.py \
+  --app dist/BitMatch-0.3.1.xcarchive/Products/Applications/BitMatch.app \
+  --title "BitMatch Preview" --output "$review/BitMatch Preview.dmg"
+open "$review/BitMatch Preview.dmg"
+```
+
+Check that the window opens on mount, that the icons and Finder labels line up with the arrow, and that the shortcut goes to /Applications. Eject the preview. Repeat with the actual signed and stapled release DMG, including the installed app launch. Finder preferences can change the visible bars and window behavior.
+
 Release in this order:
 
 1. Raise `MARKETING_VERSION` **and** `CURRENT_PROJECT_VERSION` in the project, and add the version to `CHANGELOG.md`. Sparkle decides "newer" by the build number, so an unchanged build number means nobody gets the update.

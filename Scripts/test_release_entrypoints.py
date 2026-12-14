@@ -32,6 +32,22 @@ class ReleaseEntryTests(unittest.TestCase):
         scripts.mkdir(parents=True)
         for name in (IOS, MAC, "check_ios_release.py", "mac_release_products.py"):
             shutil.copyfile(SCRIPTS / name, scripts / name)
+        # The real image test mounts a disposable HFS+ volume separately.
+        # The entry-point fixture checks the boundary with that builder.
+        (scripts / "dmg").mkdir()
+        (scripts / "dmg" / "build.py").write_text("""
+import os, subprocess, sys
+from pathlib import Path
+if sys.argv[1:] == ["--check"]:
+    sys.exit(82 if os.environ.get("FAIL") == "dmg-tools" else 0)
+_, app, _, title, _, output = sys.argv[1:]
+assert Path(app).is_dir() and Path(app).name == "BitMatch.app"
+assert title == "BitMatch 1.2.3"
+assert Path(output).parent == Path(app).parents[3]
+subprocess.run(["hdiutil", "create", output], check=True)
+if os.environ.get("FAIL") == "dmg-layout":
+    sys.exit(83)
+""")
         self.calls = self.root / "calls"
         self.build = self.root / "output"
         self.key = self.root / "fake-key"
@@ -450,6 +466,22 @@ printf 'new image' > "$path"
         image.write_bytes(b"changed image")
         with self.assertRaisesRegex(ValueError, "Checksum"):
             products.install(run, "1.2.3")
+        self.assertTrue(all(p.read_bytes() == data for p, data in self.old_mac.items()))
+
+    def test_missing_installer_tools_stop_before_archiving(self):
+        self.prepare_mac_release()
+        result = self.run_script(MAC, "1.2.3", FAIL="dmg-tools")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("xcodebuild", self.calls.read_text())
+        self.assertNotIn("notarytool", self.calls.read_text())
+
+    def test_failed_layout_check_never_publishes_or_submits_the_image(self):
+        self.prepare_mac_release()
+        result = self.run_script(MAC, "1.2.3", FAIL="dmg-layout")
+        self.assertEqual(result.returncode, 83, result.stderr)
+        calls = self.calls.read_text()
+        self.assertIn("hdiutil create", calls)
+        self.assertFalse(any("notarytool submit" in line and ".dmg" in line for line in calls.splitlines()))
         self.assertTrue(all(p.read_bytes() == data for p, data in self.old_mac.items()))
 
     def test_skip_notarize_only_creates_a_local_image(self):

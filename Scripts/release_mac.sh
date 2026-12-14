@@ -59,13 +59,18 @@ if [[ "$SKIP_NOTARIZE" == 0 ]]; then
   fi
   SOURCE_REVISION=$(release_revision) || exit 65
 fi
+# Check local packaging tools before spending time on an archive or notarization.
+DMG_PYTHON="$ROOT_DIR/.derived-data/dmg/bin/python3"
+if [[ ! -x "$DMG_PYTHON" ]]; then DMG_PYTHON=python3; fi
+DMG_BUILDER="$ROOT_DIR/Scripts/dmg/build.py"
+"$DMG_PYTHON" -B "$DMG_BUILDER" --check
+
 mkdir -p "$DIST_DIR"
 RUN_DIR=$(mktemp -d "$DIST_DIR/BitMatch-$VERSION.run.XXXXXXXX")
 echo "Working folder: $RUN_DIR"
 DERIVED_DATA_PATH="$DIST_DIR/DerivedData"
 ARCHIVE_PATH="$RUN_DIR/BitMatch-$VERSION.xcarchive"
 ZIP_PATH="$RUN_DIR/BitMatch-$VERSION.app.zip"
-DMG_ROOT="$RUN_DIR/dmg-root"
 DMG_PATH="$RUN_DIR/BitMatch-$VERSION.dmg"
 if [[ "$SKIP_NOTARIZE" == 1 ]]; then
   DMG_PATH="$RUN_DIR/BitMatch-$VERSION-unnotarized.dmg"
@@ -161,12 +166,8 @@ if [[ "$SKIP_NOTARIZE" != "1" ]]; then
   xcrun stapler staple "$APP_PATH"
 fi
 
-echo "Creating DMG"
-mkdir -p "$DMG_ROOT"
-ditto "$APP_PATH" "$DMG_ROOT/BitMatch.app"
-ln -s /Applications "$DMG_ROOT/Applications"
-hdiutil create -volname "BitMatch $VERSION" -srcfolder "$DMG_ROOT" -ov -format UDZO "$DMG_PATH"
-rm -rf "$DMG_ROOT"
+echo "Building and checking the Finder installer"
+"$DMG_PYTHON" -B "$DMG_BUILDER" --app "$APP_PATH" --title "BitMatch $VERSION" --output "$DMG_PATH"
 codesign --force --sign "$SIGN_IDENTITY" "$DMG_PATH"
 
 if [[ "$SKIP_NOTARIZE" != "1" ]]; then
