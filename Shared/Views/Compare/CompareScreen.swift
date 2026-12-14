@@ -335,7 +335,10 @@ private struct SavedChecksumResultsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             CompareVerdictHeader(verdict: CompareVerdictPresentation.makeSaved(result))
-            pathSection(title: "Changed", paths: result.changedPaths)
+            CheckPathGroup(title: "Changed", systemImage: "exclamationmark.triangle",
+                           paths: result.changedPaths, canExport: false)
+            CheckPathGroup(title: "Missing", systemImage: "questionmark.folder",
+                           paths: result.missingPaths, canExport: false)
             if !result.possibleMoves.isEmpty {
                 DisclosureGroup("Possible moves (\(result.possibleMoves.count))") {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -348,8 +351,8 @@ private struct SavedChecksumResultsView: View {
                     }
                 }
             }
-            pathSection(title: "Missing", paths: result.missingPaths)
-            pathSection(title: "New files", paths: result.newPaths)
+            CheckPathGroup(title: "New files", systemImage: "plus.circle",
+                           paths: result.newPaths, canExport: false)
             DisclosureGroup("Records used (\(result.records.count))") {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(result.records, id: \.url) { record in
@@ -364,21 +367,6 @@ private struct SavedChecksumResultsView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(WorkflowPanel())
-    }
-
-    @ViewBuilder
-    private func pathSection(title: String, paths: [String]) -> some View {
-        if !paths.isEmpty {
-            DisclosureGroup("\(title) (\(paths.count))") {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(paths.prefix(200), id: \.self) { path in
-                        Text(path)
-                            .font(.system(.callout, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-        }
     }
 }
 

@@ -114,8 +114,7 @@ struct ComparePresentationTests {
 
         #expect(verdict.title == "Saved checksum check found differences")
         #expect(verdict.tone == .differ)
-        #expect(verdict.detail.contains("changed"))
-        #expect(verdict.detail.contains("1 missing"))
+        #expect(verdict.detail.contains("1 file changed, 1 missing"))
         #expect(verdict.detail.contains("1 new file not in the record"))
         #expect(verdict.detail.contains("File contents checked against classic MHL; copy history and authenticity were not verified."))
         #expect(!verdict.detail.contains("after copying"))

@@ -15,8 +15,6 @@ struct CompareResultsView: View {
     @State private var exportType = UTType.json
     @State private var errorMessage: String?
 
-    private static let maxListedPaths = 200
-
     /// Headline wording and tone come from the shared model, so Quick mode
     /// can only ever say "Sizes match, not verified" (amber), never green.
     private var verdict: CompareVerdictPresentation {
@@ -42,22 +40,22 @@ struct CompareResultsView: View {
                 .foregroundStyle(.secondary)
             if !stats.isClean {
                 Divider()
-                pathSection(
+                CheckPathGroup(
                     title: verifiesContents ? "Content differs" : "Size differs",
                     systemImage: "exclamationmark.triangle",
                     paths: stats.mismatchedPaths
                 )
-                pathSection(
+                CheckPathGroup(
                     title: "Only in \(leftName)",
                     systemImage: "folder",
                     paths: stats.onlyInLeftPaths
                 )
-                pathSection(
+                CheckPathGroup(
                     title: "Only in \(rightName)",
                     systemImage: "folder",
                     paths: stats.onlyInRightPaths
                 )
-                pathSection(
+                CheckPathGroup(
                     title: "Not compared (links or special files)",
                     systemImage: "questionmark.circle",
                     paths: stats.notComparedPaths
@@ -97,8 +95,33 @@ struct CompareResultsView: View {
         }
     }
 
-    @ViewBuilder
-    private func pathSection(title: String, systemImage: String, paths: [String]) -> some View {
+    private func export(asCSV: Bool) {
+        do {
+            exportDocument = try CompareReportDocument(
+                stats: stats,
+                leftName: leftName,
+                rightName: rightName,
+                verificationMode: verificationMode,
+                asCSV: asCSV
+            )
+            exportType = asCSV ? .commaSeparatedText : .json
+            showExport = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// A path is evidence. Show one immediately and keep the same reading
+/// order for two folders and for a check against a saved record.
+struct CheckPathGroup: View {
+    let title: String
+    let systemImage: String
+    let paths: [String]
+    var canExport = true
+    private static let maxListedPaths = 200
+
+    var body: some View {
         if let first = paths.first {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
                 Image(systemName: systemImage)
@@ -116,7 +139,9 @@ struct CompareResultsView: View {
                         }
                         .frame(minHeight: 44)
                         if paths.count > Self.maxListedPaths {
-                            Text("Showing the first \(Self.maxListedPaths) paths. Export includes every path.")
+                            Text(canExport
+                                ? "Showing the first \(Self.maxListedPaths) paths. Export includes every path."
+                                : "Showing the first \(Self.maxListedPaths) of \(paths.count) paths.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -133,22 +158,6 @@ struct CompareResultsView: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-    }
-
-    private func export(asCSV: Bool) {
-        do {
-            exportDocument = try CompareReportDocument(
-                stats: stats,
-                leftName: leftName,
-                rightName: rightName,
-                verificationMode: verificationMode,
-                asCSV: asCSV
-            )
-            exportType = asCSV ? .commaSeparatedText : .json
-            showExport = true
-        } catch {
-            errorMessage = error.localizedDescription
-        }
     }
 }
 

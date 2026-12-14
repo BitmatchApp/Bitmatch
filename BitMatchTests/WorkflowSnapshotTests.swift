@@ -190,10 +190,14 @@ final class WorkflowSnapshotTests: XCTestCase {
         fixture.seedSetup()
         await settle()
         try render("ready", expected: ["Start", "2 folders"], occurrences: ["same drive": 1])
+        fixture.sharedCoordinator.verificationMode = .quick
+        await settle()
+        try render("quick", expected: ["Sizes only", "verified", "Quick"])
+        fixture.sharedCoordinator.verificationMode = .standard
         try fixture.seedActiveQueue(rowCount: 3)
         defer { fixture.endRunning() }
         await settle()
-        try render("active", expected: ["Copying", "42%", "Add to queue"])
+        try render("active", expected: ["Copying", "42%", "Add to queue", "Pause", "Keep the card"])
     }
 
     func testCaptureMacWorkflowSnapshots() async throws {
@@ -207,10 +211,14 @@ final class WorkflowSnapshotTests: XCTestCase {
                     size: CGSize(width: 680, height: 500), name: "mac-history-diagnostics")
         try capture(ScrollView { MasterReportView(coordinator: fixture.sharedCoordinator).padding() },
                     size: CGSize(width: 580, height: 480), name: "mac-master-report",
-                    expectedText: ["Choose a backup drive", "Lists reports"])
+                    expectedText: ["Daily transfer report", "Choose a backup drive", "PDF", "JSON"])
         fixture.seedComparisonDifferences()
         await settle()
-        try capture(ContentView(environment: fixture.environment), size: CGSize(width: 680, height: 900), name: "mac-comparison-differences")
+        try capture(ContentView(environment: fixture.environment), size: CGSize(width: 680, height: 900), name: "mac-comparison-differences",
+                    expectedText: ["Folders differ", "Content differs"], expectedFilenames: ["clip.txt"])
+        try capture(ContentView(environment: fixture.environment), size: CGSize(width: 1_180, height: 700),
+                    name: "mac-comparison-wide",
+                    expectedText: ["Folders differ", "Content differs", "Compare with"], expectedFilenames: ["clip.txt"])
 
         let finished = try SnapshotFixture()
         defer { finished.restoreGlobalPreferences() }
@@ -218,6 +226,8 @@ final class WorkflowSnapshotTests: XCTestCase {
         try await finished.assertCompletionRoute()
         await settle()
         try capture(ContentView(environment: finished.environment), size: CGSize(width: 680, height: 900), name: "mac-completion-workbench")
+        try capture(ContentView(environment: finished.environment), size: CGSize(width: 760, height: 480),
+                    name: "mac-completion-short", expectedText: ["Safe to erase", "CameraCard", "Transfer setup"])
         let recordID = try XCTUnwrap(finished.sharedCoordinator.outcomeRecord?.id)
         try capture(TransferLibraryView(coordinator: finished.sharedCoordinator, journal: finished.journal, initialRecordID: recordID),
                     size: CGSize(width: 680, height: 900), name: "mac-completion", expectedText: ["Verified at transfer", "Verification"],
@@ -662,6 +672,11 @@ final class WorkflowSnapshotTests: XCTestCase {
                 choice: .savedChecksums, savedAvailability: .found(fileCount: 3),
                 mode: .standard, isRunning: false, progress: nil, stats: nil,
                 savedResult: result, end: .completed)
+            // Check exact copy in the model. In the image, verify the same
+            // counts, affected filenames and scope without relying on Vision
+            // to distinguish a small lowercase f from t in "file".
+            let detail = try XCTUnwrap(presentation.verdict?.detail)
+            XCTAssertEqual(detail.components(separatedBy: "1 file changed").count - 1, differences ? 1 : 0)
             // Plant: omit the classic-MHL scope from makeSaved; OCR must fail.
             for width in [580.0, 1100.0] {
                 try capture(CompareScreen(presentation: presentation, checkAgainst: .constant(.savedChecksums),
@@ -671,8 +686,9 @@ final class WorkflowSnapshotTests: XCTestCase {
                     name: "mac-classic-mhl-\(differences ? "differences" : "intact")-\(Int(width))",
                     expectedText: [differences ? "found differences" : "matches recorded checksums",
                         "classic MHL", "authenticity were not verified", "Records used", "Check again"],
+                    expectedFilenames: differences ? ["added.txt", "sidecar.xml", "clip-2.mov"] : ["added.txt"],
                     textOccurrences: ["classic-md5-sha1.mhl": 0, "hash mismatch": 0,
-                        "1 file changed": differences ? 1 : 0, "1 new file": 1])
+                        "changed, 1 missing": differences ? 1 : 0, "1 new file": 1])
             }
         }
     }
@@ -914,7 +930,7 @@ final class WorkflowSnapshotTests: XCTestCase {
     }
 
     private func capture<V: View>(_ view: V, size: CGSize, name: String,
-                                 expectedText: [String] = [], textOccurrences: [String: Int] = [:],
+                                 expectedText: [String] = [], expectedFilenames: [String] = [], textOccurrences: [String: Int] = [:],
                                  expectedComposerText: [String] = [], composerBounds: ComposerCaptureBounds? = nil) throws {
         // ContentView saves its measured frame in the app's standard defaults.
         // A capture must leave the user's original window preference intact.
@@ -954,12 +970,18 @@ final class WorkflowSnapshotTests: XCTestCase {
         guard let data = bitmap.representation(using: .png, properties: [:]) else {
             throw SnapshotError.couldNotEncodePNG(name)
         }
-        if !expectedText.isEmpty || !textOccurrences.isEmpty {
+        if !expectedText.isEmpty || !expectedFilenames.isEmpty || !textOccurrences.isEmpty {
             let cgImage = try XCTUnwrap(bitmap.cgImage)
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             try VNImageRequestHandler(cgImage: cgImage).perform([request])
             let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ").lowercased()
+            // Vision can split a monospaced extension ("sidecar. xml").
+            // Keep the complete filename assertion and normalize only that gap.
+            for file in expectedFilenames {
+                let filenames = text.replacingOccurrences(of: ". ", with: ".")
+                XCTAssertTrue(filenames.contains(file.lowercased()), "\(name) missing \(file). Recognized: \(text)")
+            }
             for expected in expectedText {
                 XCTAssertTrue(text.contains(expected.lowercased()), "\(name) did not render \(expected). Recognized: \(text)")
             }
