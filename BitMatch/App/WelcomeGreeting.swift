@@ -16,6 +16,8 @@ final class WelcomeGreeting: ObservableObject {
     static let shownKey = "BitMatchWelcomeShown.2"
     static let testFlightURL = URL(string: "https://testflight.apple.com/join/eYvCADyn")!
     static let repositoryURL = URL(string: "https://github.com/BitmatchApp/Bitmatch")!
+    static let discussionsURL = repositoryURL.appendingPathComponent("discussions")
+
     /// Pause after the main window appears, so the greeting follows it rather
     /// than competing with it.
     static let launchDelay: Duration = .milliseconds(500)

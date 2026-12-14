@@ -29,7 +29,7 @@ struct MacMenuBarCompanion: View {
                 .font(.headline)
 
             if coordinator.isOperationInProgress && coordinator.currentMode == .copyAndVerify {
-                activeTransfer
+                MenuBarTransferStatus(presentation: .make(coordinator: coordinator))
             } else if coordinator.queueIsRunning {
                 Label("Preparing the next card", systemImage: "hourglass")
                     .foregroundStyle(.secondary)
@@ -51,7 +51,8 @@ struct MacMenuBarCompanion: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(recent.cardName)
-                        .lineLimit(1)
+                        .lineLimit(2).truncationMode(.middle)
+                        .help(recent.cardName)
                     if let notice = coordinator.paraShootNotices[recent.recordID] {
                         Text(notice).font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
@@ -79,49 +80,102 @@ struct MacMenuBarCompanion: View {
         .padding(16)
         .frame(width: 320, alignment: .leading)
     }
+}
 
-    private var activeTransfer: some View {
-        let presentation = TransferProgressPresentation.make(coordinator: coordinator)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(presentation.title).font(.headline)
-                Spacer()
-                if let percent = presentation.percentText {
-                    Text(percent).monospacedDigit().foregroundStyle(.secondary)
+/// Keep the same card in view when a pause, stall or report stage replaces
+/// the normal route description. All progress still comes from the live row.
+struct MenuBarTransferStatus: View {
+    let presentation: TransferProgressPresentation
+    @Environment(\.colorScheme) private var scheme
+
+    private var ink: Color {
+        presentation.tone == .active ? WorkflowColor.accent(scheme) : presentation.tone.color(in: scheme)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(presentation.sourceName)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2).truncationMode(.middle)
+                    .help(presentation.sourceName)
+                HStack(alignment: .firstTextBaseline) {
+                    Label(presentation.waitingForProgress ? "Waiting for progress" : presentation.title,
+                          systemImage: presentation.waitingForProgress ? "hourglass" : presentation.symbol)
+                        .labelStyle(.titleAndIcon)
+                    Spacer(minLength: 4)
+                    if let percent = presentation.percentText {
+                        Text(percent)
+                            .font(.title2.weight(.semibold).monospacedDigit())
+                            .fixedSize()
+                    }
+                }
+                .foregroundStyle(ink)
+                if let fraction = presentation.fraction {
+                    MacTransferProgressTrack(fraction: fraction, ink: ink)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(ink)
+                        .accessibilityHidden(true)
                 }
             }
-            if let fraction = presentation.fraction {
-                ProgressView(value: fraction)
-                    .accessibilityLabel(presentation.title)
-                    .accessibilityValue(presentation.percentText ?? "")
-            } else {
-                ProgressView().accessibilityLabel(presentation.title)
-            }
-            if let detail = presentation.detail {
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+
+            if let detail = presentation.phase == .paused ? presentation.detail : presentation.phaseDetail {
+                Text(detail)
+                    .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if let metrics = copyMetrics {
+                Text(metrics)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if let issue = presentation.issueLine {
+                Label(issue, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(ink)
             }
             if !presentation.destinations.isEmpty {
                 Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(presentation.destinations) { destination in
-                            HStack(spacing: 8) {
-                                Text(destination.name).lineLimit(2).truncationMode(.middle)
-                                    .help(destination.helpPath)
-                                Spacer(minLength: 4)
-                                Text(MenuBarDestinationLabel.text(for: destination.state))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .accessibilityElement(children: .combine)
-                        }
-                    }
+                ViewThatFits(in: .vertical) {
+                    destinations.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { destinations }
                 }
-                .frame(maxHeight: 145)
+                .frame(maxHeight: 145, alignment: .top)
             }
-            if let issueLine = presentation.issueLine {
-                Text(issueLine).font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    private var copyMetrics: String? {
+        guard presentation.phase == .copying else { return nil }
+        var parts: [String] = []
+        if let speed = presentation.speed, speed != TransferProgressPresentation.estimating {
+            parts.append(speed)
+        }
+        if let time = presentation.timeRemaining, time != TransferProgressPresentation.estimatingTimeLeft {
+            parts.append("\(time) left to copy")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var destinations: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(presentation.destinations) { destination in
+                HStack(spacing: 8) {
+                    Image(systemName: "externaldrive").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(destination.name).lineLimit(2).truncationMode(.middle)
+                        .help(destination.helpPath)
+                    Spacer(minLength: 4)
+                    Text(presentation.waitingForProgress
+                         ? destination.countText ?? "Waiting"
+                         : MenuBarDestinationLabel.text(for: destination.state))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
             }
         }
     }

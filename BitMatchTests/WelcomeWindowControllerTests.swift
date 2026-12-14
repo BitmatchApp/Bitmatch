@@ -101,6 +101,22 @@ struct WelcomeWindowControllerTests {
         #expect(greeting.hasBeenShown == false)
     }
 
+    @Test func betaAndDiscussionOpenTheRightPagesWithoutDismissingTheWelcome() throws {
+        let box = try DefaultsBox()
+        var opened: [URL] = []
+        let (greeting, controller) = makeController(defaults: box.defaults) { opened.append($0) }
+        controller.show()
+        defer { controller.panel?.close() }
+        controller.openTestFlight()
+        controller.openDiscussions()
+        #expect(opened.map(\.absoluteString) == [
+            "https://testflight.apple.com/join/eYvCADyn",
+            "https://github.com/BitmatchApp/Bitmatch/discussions"
+        ])
+        #expect(controller.panel != nil)
+        #expect(!greeting.hasBeenShown)
+    }
+
     @Test func starButtonOpensRepositoryURL() throws {
         let box = try DefaultsBox()
         var opened: [URL] = []

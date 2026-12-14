@@ -429,12 +429,42 @@ final class WorkflowSnapshotTests: XCTestCase {
         print("ISSUE98 resize_and_phase rows=29 samples=30 max_interval=\(longest)")
     }
 
+    func testCaptureMenuBarTransferStates() throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        let progress = OperationProgress(overallProgress: 0.42, currentFile: "clip.mov",
+            filesProcessed: 84, totalFiles: 200, currentStage: .copying,
+            speed: 92_000_000, elapsedTime: 120, averageSpeed: 92_000_000, peakSpeed: nil,
+            bytesProcessed: nil, totalBytes: nil,
+            perDestinationTotals: [100, 100], perDestinationCompleted: [45, 39])
+
+        func render(_ name: String, state: OperationState, waiting: Bool = false, expected: [String]) throws {
+            let live = TransferProgressPresentation.make(
+                state: state, isRunning: true, progress: progress,
+                waitingForProgress: waiting, sourceName: "A014 · Camera A",
+                destinations: [fixture.backup, fixture.secondBackup], speed: "92 MB/s",
+                timeRemaining: "6 min", elapsed: "2 min", issueCount: 0, device: .mac)
+            XCTAssertEqual(live.sourceName, "A014 · Camera A")
+            try capture(MenuBarTransferStatus(presentation: live)
+                .padding(16).frame(maxHeight: .infinity, alignment: .top),
+                size: CGSize(width: 320, height: 300), name: "mac-menu-\(name)",
+                expectedText: ["A014", "Camera", "BackupDrive", "SecondBackup"] + expected,
+                textOccurrences: ["Safe to erase": 0, "left to copy": name == "copying" ? 1 : 0])
+        }
+        try render("copying", state: .copying, expected: ["42%", "92 MB/s", "6 min"])
+        try render("waiting", state: .copying, waiting: true, expected: ["Waiting for progress", "30 seconds", "connected"])
+        try render("paused", state: .paused(.init(pausedAt: Date(), currentFile: nil, filesProcessed: 84,
+            totalFiles: 200, bytesProcessed: 9, reason: .lowBattery)), expected: ["Paused", "Connect power"])
+    }
+
     func testCaptureWelcomePanel() throws {
         try requireCaptureConfiguration()
-        try capture(WelcomeView(starOnGitHub: {}, getIOSAlpha: {}, close: {}),
+        try capture(WelcomeView(starOnGitHub: {}, getIOSAlpha: {}, joinDiscussion: {}, close: {}),
                     size: WelcomeView.size, name: "mac-welcome",
                     expectedText: ["Welcome to BitMatch", "Choose a card", "Pick your backups", "Copy and verify",
-                                   "iPhone and iPad", "ParaShoot", "Get Started"])
+                                   "iPhone and iPad", "ParaShoot", "Star on GitHub", "Join the discussion",
+                                   "your day on set", "Get Started"])
     }
 
     func testCaptureHistorySearchStates() throws {

@@ -97,15 +97,7 @@ private struct MacTransferStatus: View {
                 .truncationMode(.middle)
                 .help(live.fullHeading)
             if let fraction = live.fraction, let percent = live.percentText {
-                Capsule().fill(ink.opacity(0.16))
-                    .overlay(alignment: .leading) {
-                        GeometryReader { track in
-                            Capsule().fill(ink).frame(width: track.size.width * fraction)
-                        }
-                    }
-                    .frame(minWidth: 72, maxWidth: .infinity)
-                    .frame(height: 7)
-                    .accessibilityHidden(true)
+                MacTransferProgressTrack(fraction: fraction, ink: ink)
                 Text(percent).font(.headline).foregroundStyle(ink).fixedSize()
             } else {
                 Spacer(minLength: 0)
@@ -116,5 +108,24 @@ private struct MacTransferStatus: View {
         }
         .monospacedDigit()
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The live percent is read by the enclosing status. The track adds no
+/// second VoiceOver stop and stays legible in an inactive menu-bar window.
+struct MacTransferProgressTrack: View {
+    let fraction: Double
+    let ink: Color
+
+    var body: some View {
+        Capsule().fill(ink.opacity(0.16))
+            .overlay(alignment: .leading) {
+                GeometryReader { track in
+                    Capsule().fill(ink).frame(width: track.size.width * fraction)
+                }
+            }
+            .frame(minWidth: 72, maxWidth: .infinity)
+            .frame(height: 7)
+            .accessibilityHidden(true)
     }
 }
