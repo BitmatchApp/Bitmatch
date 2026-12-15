@@ -100,13 +100,16 @@ If something goes wrong, **keep the card**. [File an issue](https://github.com/B
 
 Pull requests are welcome. For a big change, please [start a discussion](https://github.com/BitmatchApp/Bitmatch/discussions) first. You’ll find the [app code](App) and [app tests](Tests) in separate folders. Open `BitMatch.xcodeproj` and build both schemes before submitting. `BitMatch` is the Mac app. `BitMatch-iPad` covers iPhone and iPad.
 
-The [BitMatchEngine Swift package](Packages/BitMatchEngine) contains the shared copy, verification and comparison code. You can use it in your own apps, including commercial ones. Keep the applicable license and third-party notices.
+<a id="license-mit-but-read-this"></a>
 
-## License (MIT, but read this)
+## License and reuse
 
-- **Please do** fork it, use it, improve it, credit me.
-- **Please don't** change the name, put essentially the same app on the Mac or iOS App Store, and charge for it. If you ship a fork, build something of your own and give it its own name and icon.
+**Building your own app?** You can use [BitMatchEngine](Packages/BitMatchEngine) to copy and verify files and compare folders, even in a paid app. I’d love to see what you build with it.
 
-MIT does allow independently branded forks, including App Store distribution. If you spot a listing pretending to be BitMatch, [file an issue](https://github.com/BitmatchApp/Bitmatch/issues) so I can take a look.
+**What MIT covers.** The [MIT License](LICENSE) covers the BitMatch app code and transfer engine in this revision. You can build, modify, distribute and sell copies. Include the copyright and permission notices with any copy or substantial portion of the software. Keep the applicable third-party notices, including [xxHash](Packages/BitMatchEngine/Sources/BitMatchEngine/xxHash-LICENSE.txt) if you use the engine.
 
-Built over a year of "I'll just add one more feature." Be a good person. See [LICENSE](LICENSE) for the code license and [BRANDING.md](BRANDING.md) for the name and icon.
+**Shipping a fork?** Please give it [its own name, icon and store listing](BRANDING.md). Make it clear who maintains it. You’re welcome to say it’s based on BitMatch.
+
+I built BitMatch so crews could back up their footage for free. If you’re putting a fork on the App Store, please add something of your own beyond a new name and icon. That’s a personal request. MIT permits commercial forks.
+
+If you spot a listing pretending to be an official BitMatch release, please [let me know](https://github.com/BitmatchApp/Bitmatch/issues).
