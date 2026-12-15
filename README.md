@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/mac.png" width="840" alt="BitMatch on Mac. Card A014 is copying to DIT SSD and Shuttle SSD at 64 percent. A015 is queued, and the next card can be added above.">
+  <img src="docs/screenshots/mac-queue-0.3.2.png" width="840" alt="BitMatch on Mac. Card A014 is copying to DIT SSD and Shuttle SSD at 64 percent. A015 is queued, and the next card can be added above.">
 </p>
 
 Card A014 is still copying when someone hands you A015. Pick the new card, check the backup drives and choose **Add to queue**. Each card keeps its own destinations and verification settings. Expand a transfer to see how each drive is doing.
