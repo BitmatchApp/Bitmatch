@@ -98,7 +98,7 @@ printf 'VICTIM-UNCHANGED' > "$SCRATCH/remote/victim"
 cp "$SCRATCH/remote/victim" "$SCRATCH/victim-expected"
 remote_helper() {
   local remote_command
-  remote_command=$(python3 -c 'import pathlib,shlex,sys; print("python3 -c " + shlex.quote(pathlib.Path(sys.argv[1]).read_text()) + " " + " ".join(shlex.quote(s) for s in sys.argv[2:]))' "$ROOT/BitMatch/Resources/SFTPRemoteHelper.py" "$@")
+  remote_command=$(python3 -c 'import pathlib,shlex,sys; print("python3 -c " + shlex.quote(pathlib.Path(sys.argv[1]).read_text()) + " " + " ".join(shlex.quote(s) for s in sys.argv[2:]))' "$ROOT/App/BitMatch/Resources/SFTPRemoteHelper.py" "$@")
   /usr/bin/ssh -i "$SCRATCH/client_key" -o IdentitiesOnly=yes -o BatchMode=yes \
     -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$SCRATCH/known_hosts" \
     -o GlobalKnownHostsFile=/dev/null -o PasswordAuthentication=no \

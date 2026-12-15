@@ -5,7 +5,7 @@ Written as a checklist when no build or test had been run. On 2026-11-22 the bat
 ## First checks
 
 1. Review the complete working-tree diff and resolve any compile errors or conflicting changes.
-2. Run the repository's engine and Mac suites: `bash test.sh engine-test` and `bash test.sh mac-test`. Run `bash test.sh ipad-build`, then the iPhone/iPad tests with an available simulator destination as described in [development](../../DEVELOPMENT.md).
+2. Run the repository's engine and Mac suites: `bash test.sh engine-test` and `bash test.sh mac-test`. Run `bash test.sh ipad-build`, then the iPhone/iPad tests with an available simulator destination as described in [development](../DEVELOPMENT.md).
 3. Run the release builds and signed-app checks only when preparing a release, following the standing gates in [TODO](../TODO.md). Keep the existing CI policy.
 
 ## Focused coverage (ran: engine and Mac suites plus the iPad build on each slice, then the iOS simulator suite on the integrated tree; not run: anything physical, anything on a device)

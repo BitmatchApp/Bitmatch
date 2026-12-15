@@ -1,8 +1,8 @@
 # BitMatch Development Guide
 
-The working to-do list is [docs/TODO.md](docs/TODO.md).
+The working to-do list is [docs/TODO.md](TODO.md).
 
-Read [docs/THESIS.md](docs/THESIS.md) for what BitMatch promises and the current plan, and [ARCHITECTURE.md](ARCHITECTURE.md) for how the code is laid out. [AGENTS.md](AGENTS.md) has the platform rules every change follows. This guide covers building, testing, debugging and releasing.
+Read [docs/THESIS.md](THESIS.md) for what BitMatch promises and the current plan, and [ARCHITECTURE.md](ARCHITECTURE.md) for how the code is laid out. [AGENTS.md](../AGENTS.md) has the platform rules every change follows. This guide covers building, testing, debugging and releasing.
 
 ## Building
 
@@ -11,15 +11,17 @@ Read [docs/THESIS.md](docs/THESIS.md) for what BitMatch promises and the current
 - Schemes:
   - `BitMatch`: the macOS app (macOS 15.5 or newer).
   - `BitMatch-iPad`: the iPhone and iPad app (iOS/iPadOS 18.5 or newer). Despite the name it targets both device families.
-- Both apps compile everything under `Shared/` and depend on the local package `Packages/BitMatchEngine`. Everything builds in Swift 6 language mode; keep it warning-free. `bash test.sh engine-test` runs the engine's own tests in seconds.
+- Both apps compile everything under `App/Shared/` and depend on the local package `Packages/BitMatchEngine`. Everything builds in Swift 6 language mode; keep it warning-free. `bash test.sh engine-test` runs the engine's own tests in seconds.
 - For an iPhone or iPad device build, set your development team in Signing & Capabilities.
 
 ## Where changes go
 
-- **The engine and its rules** live in `Packages/BitMatchEngine`: copy, verify, safety, readiness (`TransferReadiness`), what may be chosen (`DestinationSelectionPolicy`, `BackupTargetPolicy`), the verdict (`ResultOutcome`, `TransferCompletion`), evidence and the journal. The one state owner, `SharedAppCoordinator`, and the presentation models live in `Shared/Core/`.
-- **Screens** live in `Shared/Views/`. Each draws a pure presentation value (`*Presentation` in `Shared/Core/Models/`) and decides nothing itself. Put a new rule in the presentation or model, with a test, not in a view.
-- **Platform code** stays in `BitMatch/` (Mac) or `BitMatch-iPad/` and `Platforms/iOS/` (iPhone and iPad), and should be limited to what only that platform can do: pickers, drag and drop, panels and share sheets, Disk Arbitration and volume monitoring, SFTP (Mac only). Shared screens take these as slots or closures (`SetupLocationsPlatform`, `MasterReportPlatform`, the `CoordinatorSetupScreen` slots).
-- Files in `Shared/` must compile on both platforms. Wrap AppKit or UIKit use in `#if os(...)`.
+Run project commands from the repository root. App code and configuration live under [App](../App). The four app test targets live under [Tests](../Tests). The Swift package keeps its own tests in [Packages/BitMatchEngine/Tests](../Packages/BitMatchEngine/Tests).
+
+- **The engine and its rules** live in `Packages/BitMatchEngine`: copy, verify, safety, readiness (`TransferReadiness`), what may be chosen (`DestinationSelectionPolicy`, `BackupTargetPolicy`), the verdict (`ResultOutcome`, `TransferCompletion`), evidence and the journal. The one state owner, `SharedAppCoordinator`, and the presentation models live in `App/Shared/Core/`.
+- **Screens** live in `App/Shared/Views/`. Each draws a pure presentation value (`*Presentation` in `App/Shared/Core/Models/`) and decides nothing itself. Put a new rule in the presentation or model, with a test, not in a view.
+- **Platform code** stays in `App/BitMatch/` (Mac) or `App/BitMatch-iPad/` and `App/Platforms/iOS/` (iPhone and iPad), and should be limited to what only that platform can do: pickers, drag and drop, panels and share sheets, Disk Arbitration and volume monitoring, SFTP (Mac only). Shared screens take these as slots or closures (`SetupLocationsPlatform`, `MasterReportPlatform`, the `CoordinatorSetupScreen` slots).
+- Files in `App/Shared/` must compile on both platforms. Wrap AppKit or UIKit use in `#if os(...)`.
 
 ### Transfer safety boundary
 
@@ -78,7 +80,7 @@ The offline Python regression suite runs with `python3 -m unittest discover -s S
 
 ### Useful test helpers
 
-- `BitMatchTests/TestHelpers/FakeFileSystemService.swift`: the one fake `FileSystemService`.
+- `Tests/BitMatchTests/TestHelpers/FakeFileSystemService.swift`: the one fake `FileSystemService`.
 - `DisposableTransferFixture` and `TestFixtures`: real temporary folders.
 - `CameraCardLayouts`: folder trees for camera cards.
 - `SharedCoordinatorTestSupport`: builds a `SharedAppCoordinator` for tests.
@@ -97,28 +99,28 @@ xcrun xccov view --report --json coverage.xcresult
 - `Scripts/run_apfs_fault_tests.sh` creates and removes a marked, disposable APFS image, then checks the case in which one destination becomes inaccessible while another succeeds.
 - `Scripts/run_soak_tests.sh` runs repeatable transfer stress. Set `BITMATCH_SOAK_SEED` and `BITMATCH_SOAK_ITERATIONS` to reproduce a failure; the defaults are `20260711` and `25`. It prints validated JSON before removing its marked temporary folder.
 - `Scripts/ascmhl/validate_reference.sh` checks generated ASC MHL against the official reference tooling.
-- `python Scripts/ascmhl/validate_corpus.py /path/to/pinned/ascmitc/mhl` checks the permanent external-tool corpus on Linux or macOS without Swift. Use Python 3.11+ with the pinned reference checkout installed; see the [fixture README](Packages/BitMatchEngine/Tests/BitMatchEngineTests/Fixtures/EvidenceCompatibility/README.md). This does not run the Swift reader or validate newly generated BitMatch output.
-- The [large-file app-host memory probe](docs/validation/physical-large-file-app-host-2026-10-20.md) has an explicit marked-fixture wrapper. Run its 64 MiB smoke workflow before the separate 119.6 GB workload; a smoke pass does not validate the larger run.
-- For cable removal, sleep, low-power hubs, exFAT and other physical-media cases, follow [docs/HARDWARE_TESTING.md](docs/HARDWARE_TESTING.md) and record results in [docs/HARDWARE_COMPATIBILITY.md](docs/HARDWARE_COMPATIBILITY.md). The automated APFS and exFAT disk-image tests do not prove that real hardware faults are safe.
+- `python Scripts/ascmhl/validate_corpus.py /path/to/pinned/ascmitc/mhl` checks the permanent external-tool corpus on Linux or macOS without Swift. Use Python 3.11+ with the pinned reference checkout installed; see the [fixture README](../Packages/BitMatchEngine/Tests/BitMatchEngineTests/Fixtures/EvidenceCompatibility/README.md). This does not run the Swift reader or validate newly generated BitMatch output.
+- The [large-file app-host memory probe](validation/physical-large-file-app-host-2026-10-20.md) has an explicit marked-fixture wrapper. Run its 64 MiB smoke workflow before the separate 119.6 GB workload; a smoke pass does not validate the larger run.
+- For cable removal, sleep, low-power hubs, exFAT and other physical-media cases, follow [docs/HARDWARE_TESTING.md](HARDWARE_TESTING.md) and record results in [docs/HARDWARE_COMPATIBILITY.md](HARDWARE_COMPATIBILITY.md). The automated APFS and exFAT disk-image tests do not prove that real hardware faults are safe.
 
 ## Debug tools (Mac)
 
-Debug builds of the Mac app have a **Developer** menu (`BitMatch/App/BitMatchApp.swift`, `#if DEBUG`):
+Debug builds of the Mac app have a **Developer** menu (`App/BitMatch/App/BitMatchApp.swift`, `#if DEBUG`):
 
-- **Open Interface Lab** (⌥⌘L): launches a second app instance with `--interface-lab`, a no-I/O visual harness with its own sample screens (`BitMatch/Views/InterfaceLab/`).
+- **Open Interface Lab** (⌥⌘L): launches a second app instance with `--interface-lab`, a no-I/O visual harness with its own sample screens (`App/BitMatch/Views/InterfaceLab/`).
 - **Enable/Disable Dev Mode** (⌥⌘D). The items below need Dev Mode on.
 - **Fill Test Data** (⌥⌘T): fills in a sample source, backups and detected camera.
 - **Stress Test (Small / Medium / Large)**: runs a real copy between generated folders in the temp directory.
 - **Verbose Dev Logs.**
 - **Clear All Data**: resets the last operation's results and state.
 
-`DevModeManager` (`BitMatch/Core/Services/DevModeManager.swift`) implements them. None of this exists in Release builds. iPhone and iPad have no debug menu.
+`DevModeManager` (`App/BitMatch/Core/Services/DevModeManager.swift`) implements them. None of this exists in Release builds. iPhone and iPad have no debug menu.
 
 ## Debugging notes
 
 - **Folder picking on iOS does nothing.** `IOSFileSystemService` retains its document-picker delegate (`currentDelegate`) until the picker finishes; check that it is still retained and that the picker is presented from a valid view controller. Look for "SWIFT TASK CONTINUATION MISUSE" in the console.
 - **File access denied on iOS.** Every scan, size check and copy must hold security-scoped access, released with `defer`. See `IOSFileSystemService` and `SharedAppCoordinator.executeOperation`.
-- **A backup is refused on a device but not in the simulator.** Simulator paths sit under the Mac's `/Users`; device Files locations sit under `/private/var/mobile`. `SafetyValidator.isProtectedSystemPath` treats that as user storage on iOS only (`BitMatch-iPadTests/IOSStoragePathTests.swift`).
+- **A backup is refused on a device but not in the simulator.** Simulator paths sit under the Mac's `/Users`; device Files locations sit under `/private/var/mobile`. `SafetyValidator.isProtectedSystemPath` treats that as user storage on iOS only (`Tests/BitMatch-iPadTests/IOSStoragePathTests.swift`).
 - **A view does not update.** State that drives UI should be `@Published` on `SharedAppCoordinator` or a model it forwards, except live progress and rows, which views observe on `LiveProgressFeed`, `LiveResultsFeed` or `ProgressPresentationModel` directly.
 - **Concurrency.** Do heavy file-system enumeration off the main actor and marshal results back. Do not iterate `NSDirectoryEnumerator` with `for in` inside async code; use `while let url = enumerator.nextObject() as? URL`. Do not call actor-isolated methods from nonisolated initializers.
 - **Logging.** Use `SharedLogger`. `AppLogger` (Mac) forwards to it.
@@ -182,7 +184,7 @@ Every update must be signed with the same private key, or installed copies refus
 1. **The release Mac's login Keychain:** a generic password with account `bitmatch` (service `https://sparkle-project.org`). `Scripts/publish_appcast.sh` signs with it from there; nothing needs to be found by hand.
 2. **The backup:** an entry named **"BitMatch Sparkle private key"** in Apple's Passwords app. It syncs end-to-end encrypted to the maintainer's other Apple devices through iCloud Keychain.
 
-The matching public key is `SUPublicEDKey` in `Config/BitMatch-Info.plist`. Never change it; doing so cuts off updates to every existing install.
+The matching public key is `SUPublicEDKey` in `App/Config/BitMatch-Info.plist`. Never change it; doing so cuts off updates to every existing install.
 
 To restore on a new Mac, copy the backup into a temporary file, run `generate_keys --account bitmatch -f <file>` from Sparkle's resolved package artifacts, then delete the file. To make a fresh backup export, run `generate_keys --account bitmatch -x <file>`. BitMatch uses its own Keychain account, `bitmatch`, separate from any other app's Sparkle key. Never commit an exported key.
 
@@ -212,7 +214,7 @@ Run this read-only check on the Mac app after re-signing and the iOS device app 
 
 The check reads both products’ local network and Bonjour declarations and runs the iOS checks below. It verifies the Mac code signature and inspects its entitlements for sandboxing, inbound and outbound connections, folder access and a single temporary file exception for the ParaShoot pipe. It does not check notarization, publisher identity, the iOS signature, receiver behavior or cable routing.
 
-For an unsigned compile check only, append `--unsigned`. This reads `BitMatch/BitMatch.entitlements` from the checkout. Recheck the actual signed product before the [cart test](docs/validation/remote-parashoot-cart.md).
+For an unsigned compile check only, append `--unsigned`. This reads `App/BitMatch/BitMatch.entitlements` from the checkout. Recheck the actual signed product before the [cart test](validation/remote-parashoot-cart.md).
 
 ## iPhone and iPad release checks
 
@@ -222,7 +224,7 @@ Use `/usr/bin/python3 -B Scripts/check_ios_release.py "/path/to/BitMatch-iPad.ap
 
 Each invocation prints its private release folder under `BUILD_DIR` (by default `/private/tmp/bitmatch-ios-release-<uid>`). The archive, logs, export options, DerivedData and export belong to that run. A later run leaves those files alone. Keep important archives and symbols outside temporary storage. Remove individual scratch runs when you no longer need them.
 
-A dry run also checks the exported IPA for ZIP integrity, one app, an executable and matching version, build, bundle ID and platform. To repeat that check, add `--export-dir "/path/to/run/export"` to the device checker above. This compares package contents with the archive. It does not authenticate the signer. Verify the [combined cart checklist](docs/validation/remote-parashoot-cart.md) before shipping Remote and ParaShoot.
+A dry run also checks the exported IPA for ZIP integrity, one app, an executable and matching version, build, bundle ID and platform. To repeat that check, add `--export-dir "/path/to/run/export"` to the device checker above. This compares package contents with the archive. It does not authenticate the signer. Verify the [combined cart checklist](validation/remote-parashoot-cart.md) before shipping Remote and ParaShoot.
 
 ## Conventions
 

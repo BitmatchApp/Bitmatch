@@ -14,7 +14,7 @@ try:
     from ds_store import DSStore
     from mac_alias import Alias
 except ImportError:
-    raise SystemExit("Install the pinned packaging tools in Scripts/dmg/requirements.txt (see DEVELOPMENT.md).")
+    raise SystemExit("Install the pinned packaging tools in Scripts/dmg/requirements.txt (see docs/DEVELOPMENT.md).")
 
 ART = Path(__file__).with_name("Install.tiff")
 WIDTH, HEIGHT = 660, 472

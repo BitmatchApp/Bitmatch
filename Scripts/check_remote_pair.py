@@ -9,7 +9,7 @@ else:
     from check_ios_release import check_app, check_product, parse_plist, read_plist
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "BitMatch" / "BitMatch.entitlements"
+SOURCE = Path(__file__).resolve().parents[1] / "App" / "BitMatch" / "BitMatch.entitlements"
 PIPE = "/Library/Application Support/ParaShoot/erase_mountpoint"
 EXCEPTION = "com.apple.security.temporary-exception.files.home-relative-path.read-write"
 

@@ -1,6 +1,6 @@
 # BitMatch Architecture
 
-This document describes the code as it is today. It covers what exists and where it lives, not history or plans. For what BitMatch promises, and the plan for bringing the code in line with those promises, read [docs/THESIS.md](docs/THESIS.md).
+This document describes the code as it is today. It covers what exists and where it lives, not history or plans. For what BitMatch promises, and the plan for bringing the code in line with those promises, read [docs/THESIS.md](THESIS.md).
 
 Paths are relative to the repository root. Symbols are cited by type or function name rather than line number, because line numbers drift.
 
@@ -14,81 +14,81 @@ Paths are relative to the repository root. Symbols are cited by type or function
 
 | Target | Product | Platform | Compiles |
 |---|---|---|---|
-| `BitMatch` | macOS app | macOS 15.5 | `BitMatch/`, `Shared/`, and one file from `Platforms/`: `Platforms/macOS/Services/MacOSPlatformManager.swift` |
-| `BitMatch-iPad` | iPhone and iPad app (`TARGETED_DEVICE_FAMILY = 1,2`) | iOS 18.5 | `BitMatch-iPad/`, `Shared/`, `Platforms/`, and one item from `BitMatch/`: `BitMatch.xcdatamodeld` |
-| `BitMatchTests` | unit tests hosted in `BitMatch.app` | macOS | `BitMatchTests/`, including `BitMatchTests/TestHelpers/` |
-| `BitMatchUITests` | UI tests for `BitMatch` | macOS | `BitMatchUITests/` |
-| `BitMatch-iPadTests` | unit tests hosted in `BitMatch-iPad.app` | iOS | `BitMatch-iPadTests/` |
-| `BitMatch-iPadUITests` | UI tests for `BitMatch-iPad` | iOS | `BitMatch-iPadUITests/` |
+| `BitMatch` | macOS app | macOS 15.5 | `App/BitMatch/`, `App/Shared/`, and one file from `App/Platforms/`: `App/Platforms/macOS/Services/MacOSPlatformManager.swift` |
+| `BitMatch-iPad` | iPhone and iPad app (`TARGETED_DEVICE_FAMILY = 1,2`) | iOS 18.5 | `App/BitMatch-iPad/`, `App/Shared/`, `App/Platforms/`, and one item from `App/BitMatch/`: `BitMatch.xcdatamodeld` |
+| `BitMatchTests` | unit tests hosted in `BitMatch.app` | macOS | `Tests/BitMatchTests/`, including `Tests/BitMatchTests/TestHelpers/` |
+| `BitMatchUITests` | UI tests for `BitMatch` | macOS | `Tests/BitMatchUITests/` |
+| `BitMatch-iPadTests` | unit tests hosted in `BitMatch-iPad.app` | iOS | `Tests/BitMatch-iPadTests/` |
+| `BitMatch-iPadUITests` | UI tests for `BitMatch-iPad` | iOS | `Tests/BitMatch-iPadUITests/` |
 
 Target membership comes from Xcode file-system synchronized folders (`PBXFileSystemSynchronizedRootGroup`). Each target lists the folders it compiles; there are no per-file build phase entries. Only two single files cross over, each through a membership exception in `project.pbxproj`:
 
-- `MacOSPlatformManager.swift` is added to the Mac target. The iPad target also compiles all of `Platforms/`, but that file's body is inside `#if os(macOS)`, so it compiles to nothing on iOS.
-- The Core Data model `BitMatch/BitMatch.xcdatamodeld` is added to the iPad target.
+- `MacOSPlatformManager.swift` is added to the Mac target. The iPad target also compiles all of `App/Platforms/`, but that file's body is inside `#if os(macOS)`, so it compiles to nothing on iOS.
+- The Core Data model `App/BitMatch/BitMatch.xcdatamodeld` is added to the iPad target.
 
-Test targets reach app code through `@testable import`. `test.sh` wraps the `xcodebuild` invocations for these jobs: `mac-test`, `mac-build`, `ipad-build`, `ipad-test` (which needs `IOS_SIMULATOR_DESTINATION`), and `release-builds`. `DEVELOPMENT.md` covers building and testing.
+Test targets reach app code through `@testable import`. `test.sh` wraps the `xcodebuild` invocations for these jobs: `mac-test`, `mac-build`, `ipad-build`, `ipad-test` (which needs `IOS_SIMULATOR_DESTINATION`), and `release-builds`. `docs/DEVELOPMENT.md` covers building and testing.
 
 ## Source layout
 
 | Folder | Role | Built into |
 |---|---|---|
-| `Shared/Core/Models/` | Value types (operation state, progress, results and `ResultOutcome`, verification modes, camera, photographer and remote-backup models), the pure rules `TransferReadiness` and `DestinationSelectionPolicy`, and the view-ready `*Presentation` types each shared screen draws | Both apps |
+| `App/Shared/Core/Models/` | Value types (operation state, progress, results and `ResultOutcome`, verification modes, camera, photographer and remote-backup models), the pure rules `TransferReadiness` and `DestinationSelectionPolicy`, and the view-ready `*Presentation` types each shared screen draws | Both apps |
 | `Packages/BitMatchEngine/` | The engine package (above) | Both apps, as a package product |
-| `Shared/Core/Services/` | App services around the engine: `SharedAppCoordinator`, `CopyVerifyExecutor` (runs a transfer and its project lifecycle), `ComparisonCoordinator`, `ReportExporter` (PDF and project evidence), `ReportScanner`, `LocalTransferJournal` (observable journal), camera detection (`Camera/`), timing, errors | Both apps |
-| `Shared/Core/ViewModels/` | `PhotographerJobViewModel`, `CameraLabelModel` (label suggestion, per-card memory, saved settings), `ProgressPresentationModel` (smoothed progress, speed and time left), `LiveProgressFeed` and `LiveResultsFeed` (live progress and per-file rows, observed apart from the coordinator) | Both apps |
-| `Shared/Views/` | The SwiftUI screens both apps show: `Setup/`, `Progress/`, `Outcome/`, `Compare/`, `MasterReport/`, plus `TransferLibraryView` (queue and history), `CompareResultsView`, `TransferAttentionBanner` and `SkippedReportsNotice` | Both apps |
-| `Platforms/iOS/Services/` | `IOSPlatformManager`, `IOSFileSystemService`, `IOSDriverScanner` (the Files folder picker for Master Report) | iOS app |
-| `Platforms/macOS/Services/` | `MacOSPlatformManager` | Mac app (via the exception above) |
-| `BitMatch/` | Mac app shell: `App/` (entry point, `ContentView`, `MacAppEnvironment`), `Core/ViewModels/MacVolumeAccessModel.swift`, Mac-only services, and the Mac adapters and slots for the shared screens | Mac app |
-| `BitMatch-iPad/` | iPhone/iPad app shell: entry point, `ContentView`, the two layouts, and the iOS adapters and slots for the shared screens | iOS app |
+| `App/Shared/Core/Services/` | App services around the engine: `SharedAppCoordinator`, `CopyVerifyExecutor` (runs a transfer and its project lifecycle), `ComparisonCoordinator`, `ReportExporter` (PDF and project evidence), `ReportScanner`, `LocalTransferJournal` (observable journal), camera detection (`Camera/`), timing, errors | Both apps |
+| `App/Shared/Core/ViewModels/` | `PhotographerJobViewModel`, `CameraLabelModel` (label suggestion, per-card memory, saved settings), `ProgressPresentationModel` (smoothed progress, speed and time left), `LiveProgressFeed` and `LiveResultsFeed` (live progress and per-file rows, observed apart from the coordinator) | Both apps |
+| `App/Shared/Views/` | The SwiftUI screens both apps show: `Setup/`, `Progress/`, `Outcome/`, `Compare/`, `MasterReport/`, plus `TransferLibraryView` (queue and history), `CompareResultsView`, `TransferAttentionBanner` and `SkippedReportsNotice` | Both apps |
+| `App/Platforms/iOS/Services/` | `IOSPlatformManager`, `IOSFileSystemService`, `IOSDriverScanner` (the Files folder picker for Master Report) | iOS app |
+| `App/Platforms/macOS/Services/` | `MacOSPlatformManager` | Mac app (via the exception above) |
+| `App/BitMatch/` | Mac app shell: `App/` (entry point, `ContentView`, `MacAppEnvironment`), `Core/ViewModels/MacVolumeAccessModel.swift`, Mac-only services, and the Mac adapters and slots for the shared screens | Mac app |
+| `App/BitMatch-iPad/` | iPhone/iPad app shell: entry point, `ContentView`, the two layouts, and the iOS adapters and slots for the shared screens | iOS app |
 
-Some files under `Shared/` are wrapped in `#if os(...)` and so exist on only one platform. `RemoteBackupQueue.swift`, `RemoteBackupCoordinator.swift`, and `RemoteBackupProvider.swift` are macOS-only. `IOSBackgroundTaskService.swift` is real on iOS and a no-op stub on macOS. `TransferSleepPreventer.swift` takes an idle-sleep assertion on macOS and does nothing on iOS.
+Some files under `App/Shared/` are wrapped in `#if os(...)` and so exist on only one platform. `RemoteBackupQueue.swift`, `RemoteBackupCoordinator.swift`, and `RemoteBackupProvider.swift` are macOS-only. `IOSBackgroundTaskService.swift` is real on iOS and a no-op stub on macOS. `TransferSleepPreventer.swift` takes an idle-sleep assertion on macOS and does nothing on iOS.
 
 ## Screens
 
-Every flow is one shared screen in `Shared/Views/`. Each screen draws a pure presentation value from `Shared/Core/Models/` and decides nothing itself. Layout follows the screen's own width through `AdaptiveNavigationPolicy` (`Shared/Core/Models/AdaptiveNavigationPresentation.swift`: compact under 600 pt, toolbar under 960 pt, sidebar above), not the device.
+Every flow is one shared screen in `App/Shared/Views/`. Each screen draws a pure presentation value from `App/Shared/Core/Models/` and decides nothing itself. Layout follows the screen's own width through `AdaptiveNavigationPolicy` (`App/Shared/Core/Models/AdaptiveNavigationPresentation.swift`: compact under 600 pt, toolbar under 960 pt, sidebar above), not the device.
 
-| Flow | Screen (`Shared/Views/`) | Presentation (`Shared/Core/Models/`) | Adapter from `SharedAppCoordinator` | What each platform adds |
+| Flow | Screen (`App/Shared/Views/`) | Presentation (`App/Shared/Core/Models/`) | Adapter from `SharedAppCoordinator` | What each platform adds |
 |---|---|---|---|---|
-| Setup | `Setup/SetupScreen.swift` | `SetupPresentation`, `StartButtonPresentation`, `TransferPlanPresentation` | `Setup/CoordinatorSetupScreen.swift`, one for all platforms | Slots for the location pickers, problem banners, project setup, camera label editor and project evidence. Mac: `BitMatch/Views/CopyAndVerify/MacSetupView.swift`. iOS: `BitMatch-iPad/Views/CopyAndVerifyView.swift` |
+| Setup | `Setup/SetupScreen.swift` | `SetupPresentation`, `StartButtonPresentation`, `TransferPlanPresentation` | `Setup/CoordinatorSetupScreen.swift`, one for all platforms | Slots for the location pickers, problem banners, project setup, camera label editor and project evidence. Mac: `App/BitMatch/Views/CopyAndVerify/MacSetupView.swift`. iOS: `App/BitMatch-iPad/Views/CopyAndVerifyView.swift` |
 | Source and backup boxes | `Setup/SetupLocationsView.swift` | `SetupLocationsPresentation` | `Setup/CoordinatorSetupLocations.swift`, one for all platforms | A `SetupLocationsPlatform`. Mac: `MacSetupLocations.swift` (open panel, drag and drop, drop toast). iOS: `IOSSetupLocations` in `CopyAndVerifyView.swift` (Files picker, alert) |
 | Advanced options | `Setup/TransferOptionsSection.swift` | `TransferOptionsPresentation` | takes bindings | Nothing. Compare uses the form with only the verification picker |
 | Transfer queue and progress | `TransferQueueSection.swift`, `Progress/ProgressScreen.swift` | `QueueSessionPresentation`, `TransferProgressPresentation` | `TransferPresentationAdapters.swift`, one for all platforms | Running and finished transfers remain in expandable rows below Setup. iOS adds the Files-based Add Card action; Mac adds Eject and the composer transition |
 | Outcome | finished content in `TransferQueueSection.swift` | `TransferOutcomePresentation` | journal records become immutable finished-row presentations | Retry, export, copy summary, destination evidence and the safe-to-erase hero adapt to row width; Eject is Mac-only |
-| Compare | `Compare/CompareScreen.swift`, `CompareResultsView.swift` | `ComparePresentation`, including the shared coordinator builder and start gate | one thin view per platform: `BitMatch/Views/CompareFoldersView.swift`; `CompareFoldersView` in `BitMatch-iPad/Views/ModularContentView.swift` | Folder picking; dropping on the Mac |
-| Master Report | `MasterReport/MasterReportScreen.swift` | `MasterReportModel`, `MasterReportPresentation` | one per platform, both named `MasterReportView` (`BitMatch/Views/`, `BitMatch-iPad/Views/`) | A `MasterReportPlatform`: open and save panels and Show in Finder on the Mac; the Files picker and share sheet on iOS |
+| Compare | `Compare/CompareScreen.swift`, `CompareResultsView.swift` | `ComparePresentation`, including the shared coordinator builder and start gate | one thin view per platform: `App/BitMatch/Views/CompareFoldersView.swift`; `CompareFoldersView` in `App/BitMatch-iPad/Views/ModularContentView.swift` | Folder picking; dropping on the Mac |
+| Master Report | `MasterReport/MasterReportScreen.swift` | `MasterReportModel`, `MasterReportPresentation` | one per platform, both named `MasterReportView` (`App/BitMatch/Views/`, `App/BitMatch-iPad/Views/`) | A `MasterReportPlatform`: open and save panels and Show in Finder on the Mac; the Files picker and share sheet on iOS |
 | Transfers (queue and history) | `TransferLibraryView.swift` | `TransferLibraryPresentation` | none: it takes the coordinator and journal | Opened as a sheet from a toolbar button on every platform |
 
 ## App shells
 
 ### iPhone and iPad
 
-- **Entry point.** `BitMatch-iPad/BitMatch_iPadApp.swift` shows `ContentView`; `IOSBackgroundTaskService` asks for extended background time per transfer (iOS 26 and later).
-- **Coordinator.** `BitMatch-iPad/ContentView.swift` owns a `SharedAppCoordinator()` directly. Its iOS convenience initializer passes in `IOSPlatformManager.shared`.
+- **Entry point.** `App/BitMatch-iPad/BitMatch_iPadApp.swift` shows `ContentView`; `IOSBackgroundTaskService` asks for extended background time per transfer (iOS 26 and later).
+- **Coordinator.** `App/BitMatch-iPad/ContentView.swift` owns a `SharedAppCoordinator()` directly. Its iOS convenience initializer passes in `IOSPlatformManager.shared`.
 - **Layout.** The layout is chosen by window width, not device idiom:
-  - `.compact`: `BitMatch-iPad/Views/PhoneContentView.swift`
-  - `.toolbar` or `.sidebar`: `BitMatch-iPad/Views/ModularContentView.swift`. The mode switcher is `AdaptiveModeNavigation` (`BitMatch-iPad/Views/HeaderTabsView.swift`).
+  - `.compact`: `App/BitMatch-iPad/Views/PhoneContentView.swift`
+  - `.toolbar` or `.sidebar`: `App/BitMatch-iPad/Views/ModularContentView.swift`. The mode switcher is `AdaptiveModeNavigation` (`App/BitMatch-iPad/Views/HeaderTabsView.swift`).
 - **Modes.** Both layouts switch on `coordinator.currentMode` (`AppMode`: Copy & Verify, Check, Master Report). Copy & Verify always shows `CopyAndVerifyView`; its shared `TransferQueueSection` sits directly below the setup locations while transfers wait, run and finish. Compare shows its own progress and outcome inside `CompareScreen`.
 - **Settings.** `SettingsSheetView` in `ModularContentView.swift`: report and camera settings, the project's remote destination (kept for the Mac to upload), and screen dimming.
 
 ### macOS
 
-- **Entry point.** `BitMatch/App/BitMatchApp.swift` shows `BitMatch/App/ContentView.swift`. Menu commands are posted as `NotificationCenter` events and handled in `ContentView`: Settings (⌘,), View → the three modes (⌘1–3), and File → Start (⌘R) and Cancel (⌘., disabled while nothing runs).
-- **Coordinator.** As on iPhone and iPad, the Mac views bind to `SharedAppCoordinator` directly; it is the only state owner. `ContentView` holds a `MacAppEnvironment` (`BitMatch/App/MacAppEnvironment.swift`) as its one `@StateObject` and renders `MacMainView`. `MacAppEnvironment.make()` builds the Core Data–backed `PhotographerJobViewModel`, a `SharedAppCoordinator` on `MacOSPlatformManager.shared` that uses it, and the Mac companions below. Start and ⌘R call `startCurrentMode()`, the same entry point on every platform.
+- **Entry point.** `App/BitMatch/App/BitMatchApp.swift` shows `App/BitMatch/App/ContentView.swift`. Menu commands are posted as `NotificationCenter` events and handled in `ContentView`: Settings (⌘,), View → the three modes (⌘1–3), and File → Start (⌘R) and Cancel (⌘., disabled while nothing runs).
+- **Coordinator.** As on iPhone and iPad, the Mac views bind to `SharedAppCoordinator` directly; it is the only state owner. `ContentView` holds a `MacAppEnvironment` (`App/BitMatch/App/MacAppEnvironment.swift`) as its one `@StateObject` and renders `MacMainView`. `MacAppEnvironment.make()` builds the Core Data–backed `PhotographerJobViewModel`, a `SharedAppCoordinator` on `MacOSPlatformManager.shared` that uses it, and the Mac companions below. Start and ⌘R call `startCurrentMode()`, the same entry point on every platform.
 - **Routing.** `MacMainView.mainContentSwitch` always shows the selected mode. In Copy & Verify, `MacSetupView` keeps Setup visible and places `MacQueueSection` below it; running and finished transfers stay in expandable rows.
 - **Mac-only companions.** Each reads from and writes to the shared coordinator and keeps no copy of its state:
-  - `MacRemoteBackupController` (`BitMatch/Core/Services/`): the SFTP remote-backup queue, scheduler and host-key prompt (the thesis's named Mac exception).
-  - `MacVolumeAccessModel` (`BitMatch/Core/ViewModels/`): volume monitoring, backup-drive discovery, `/Volumes` bookmarks, and last-used backups. At launch it restores last-used backups only when every one of them can be restored (`LastBackupsRestorePolicy`, `Shared/Core/Models/SetupPresentation.swift`).
-  - `MacCameraAutoSourceController` (`BitMatch/Core/Services/`): choosing a detected camera card as the source when Preferences allow it.
+  - `MacRemoteBackupController` (`App/BitMatch/Core/Services/`): the SFTP remote-backup queue, scheduler and host-key prompt (the thesis's named Mac exception).
+  - `MacVolumeAccessModel` (`App/BitMatch/Core/ViewModels/`): volume monitoring, backup-drive discovery, `/Volumes` bookmarks, and last-used backups. At launch it restores last-used backups only when every one of them can be restored (`LastBackupsRestorePolicy`, `App/Shared/Core/Models/SetupPresentation.swift`).
+  - `MacCameraAutoSourceController` (`App/BitMatch/Core/Services/`): choosing a detected camera card as the source when Preferences allow it.
 
-  `MacRemoteBackupController` and `MacVolumeAccessModel` reach views as environment objects (`macCompanions(_:)`); the Preferences window (`BitMatch/Views/PreferencesWindow.swift`) receives its companions explicitly.
-- **Debug builds.** A Developer menu (DEBUG only, `BitMatchApp.swift`) opens the Interface Lab (`BitMatch/Views/InterfaceLab/`, a separate app instance started with `--interface-lab`), toggles Dev Mode, and, with Dev Mode on, fills test data, runs small/medium/large stress tests, toggles verbose logs, and resets the last operation (Clear All Data). `DevModeManager` (`BitMatch/Core/Services/DevModeManager.swift`) implements them.
+  `MacRemoteBackupController` and `MacVolumeAccessModel` reach views as environment objects (`macCompanions(_:)`); the Preferences window (`App/BitMatch/Views/PreferencesWindow.swift`) receives its companions explicitly.
+- **Debug builds.** A Developer menu (DEBUG only, `BitMatchApp.swift`) opens the Interface Lab (`App/BitMatch/Views/InterfaceLab/`, a separate app instance started with `--interface-lab`), toggles Dev Mode, and, with Dev Mode on, fills test data, runs small/medium/large stress tests, toggles verbose logs, and resets the last operation (Clear All Data). `DevModeManager` (`App/BitMatch/Core/Services/DevModeManager.swift`) implements them.
 
 ## Operation state
 
-State is stored once. `OperationStateService.currentState` (`Shared/Core/Services/OperationStateService.swift`) is the only stored `OperationState` (`Shared/Core/Models/OperationModels.swift`). `SharedAppCoordinator.operationState` is a computed property over it: reading returns `stateService.currentState`, and writing calls `stateService.adopt(_:)`, which records the state as reported and logs, rather than rejects, a transition that `OperationStateMachine` does not list. The service's own lifecycle calls (start, pause, resume, complete, fail, cancel) go through `OperationStateMachine.transition(to:)`, which can reject them. The coordinator forwards the service's `objectWillChange`, so views observing the coordinator see every change. `pauseOperation()` and `resumeOperation()` pause or resume the engine first, then update the service.
+State is stored once. `OperationStateService.currentState` (`App/Shared/Core/Services/OperationStateService.swift`) is the only stored `OperationState` (`App/Shared/Core/Models/OperationModels.swift`). `SharedAppCoordinator.operationState` is a computed property over it: reading returns `stateService.currentState`, and writing calls `stateService.adopt(_:)`, which records the state as reported and logs, rather than rejects, a transition that `OperationStateMachine` does not list. The service's own lifecycle calls (start, pause, resume, complete, fail, cancel) go through `OperationStateMachine.transition(to:)`, which can reject them. The coordinator forwards the service's `objectWillChange`, so views observing the coordinator see every change. `pauseOperation()` and `resumeOperation()` pause or resume the engine first, then update the service.
 
-The verdict is derived from results. Each file result's `outcome` (`FileOperationResult`, `Packages/BitMatchEngine/Sources/BitMatchEngine/EngineProtocols.swift`) is a `ResultOutcome` (`Shared/Core/Models/TransferModels.swift`): `verified`, `copiedUnverified`, `checksumMismatch` or `failed`. The engine writes `ResultOutcome.statusText` into `ResultRow.status`, and `ResultRow.isSuccessStatus` reads it back through `ResultOutcome(statusText:)`. Text that is none of the four (older saved history) falls back to a fail-safe rule: it must contain "✅" and no failure marker. `copiedUnverified` counts as a success but never as verified. A failed row may also carry `ResultRow.failureReason`, a canonical token from `ResultFailureReason` (`outOfSpace`, `companionConflict`) that `DestinationWriter` sets in the error's `userInfo` and `TransferCompletion.row(from:)` copies through; it is persisted only when present, never holds error text or paths, and is worded only in `ResultPresentation.swift` (`rowNote`, `backupLead`, `DestinationResultSummary.sharedFailureReason`).
+The verdict is derived from results. Each file result's `outcome` (`FileOperationResult`, `Packages/BitMatchEngine/Sources/BitMatchEngine/EngineProtocols.swift`) is a `ResultOutcome` (`App/Shared/Core/Models/TransferModels.swift`): `verified`, `copiedUnverified`, `checksumMismatch` or `failed`. The engine writes `ResultOutcome.statusText` into `ResultRow.status`, and `ResultRow.isSuccessStatus` reads it back through `ResultOutcome(statusText:)`. Text that is none of the four (older saved history) falls back to a fail-safe rule: it must contain "✅" and no failure marker. `copiedUnverified` counts as a success but never as verified. A failed row may also carry `ResultRow.failureReason`, a canonical token from `ResultFailureReason` (`outOfSpace`, `companionConflict`) that `DestinationWriter` sets in the error's `userInfo` and `TransferCompletion.row(from:)` copies through; it is persisted only when present, never holds error text or paths, and is worded only in `ResultPresentation.swift` (`rowNote`, `backupLead`, `DestinationResultSummary.sharedFailureReason`).
 
 ## Choosing the source and backups
 
@@ -110,9 +110,9 @@ With Project chosen on Setup (`SharedAppCoordinator.usesProjectWorkflow`), `star
 
 Progress ticks and per-file rows are observed apart from the coordinator, so they never redraw a whole shell.
 
-- **`LiveProgressFeed`** (`Shared/Core/ViewModels/LiveProgressFeed.swift`) holds the engine's latest `OperationProgress`. `SharedAppCoordinator.progress` reads and writes it and is not `@Published`. `TransferQueueSection` and the platform Compare views observe it; both Compare views build state through the shared `ComparePresentation.make(coordinator:)` adapter.
-- **`LiveResultsFeed`** (`Shared/Core/ViewModels/LiveResultsFeed.swift`) holds the run's `ResultRow`s, one per file and backup. `SharedAppCoordinator.results` reads and writes it; a whole-list write (clear, or the engine's authoritative list) also announces itself on the coordinator. A live row arrives through `receiveLiveResult(_:)`, which updates only the feed. Finished queue rows, the journal and export read the same recorded rows.
-- **`ProgressPresentationModel`** (`Shared/Core/ViewModels/ProgressPresentationModel.swift`) smooths progress for display. `SharedAppCoordinator.setupProgressPresentation()` feeds it at most every 120 ms and starts, pauses, resumes and stops its tracking from the operation state. Speed is an EMA over active time; paused time is left out.
+- **`LiveProgressFeed`** (`App/Shared/Core/ViewModels/LiveProgressFeed.swift`) holds the engine's latest `OperationProgress`. `SharedAppCoordinator.progress` reads and writes it and is not `@Published`. `TransferQueueSection` and the platform Compare views observe it; both Compare views build state through the shared `ComparePresentation.make(coordinator:)` adapter.
+- **`LiveResultsFeed`** (`App/Shared/Core/ViewModels/LiveResultsFeed.swift`) holds the run's `ResultRow`s, one per file and backup. `SharedAppCoordinator.results` reads and writes it; a whole-list write (clear, or the engine's authoritative list) also announces itself on the coordinator. A live row arrives through `receiveLiveResult(_:)`, which updates only the feed. Finished queue rows, the journal and export read the same recorded rows.
+- **`ProgressPresentationModel`** (`App/Shared/Core/ViewModels/ProgressPresentationModel.swift`) smooths progress for display. `SharedAppCoordinator.setupProgressPresentation()` feeds it at most every 120 ms and starts, pauses, resumes and stops its tracking from the operation state. Speed is an EMA over active time; paused time is left out.
 - **Time left** comes only from observed copy speed: the copy bytes still to go (scanned source size times the number of backups, minus bytes copied) over the rate measured across a 10-second rolling window of active copying. Until two seconds of copying have been measured it reads "Estimating…" (`TransferProgressPresentation.estimatingTimeLeft`). With the planned work unknown or already copied, it shows nothing. There is no drive benchmark and no estimate before a transfer starts.
 
 ## Copy → verify pipeline
@@ -132,7 +132,7 @@ SharedAppCoordinator.startCurrentMode()  // Start and ⌘R on every platform; ch
     → ReportExporter.export                                        // optional
 ```
 
-### 1. SharedAppCoordinator (`Shared/Core/Services/SharedAppCoordinator.swift`)
+### 1. SharedAppCoordinator (`App/Shared/Core/Services/SharedAppCoordinator.swift`)
 
 `executeOperation(journalRecordID:)` runs these steps in order:
 
@@ -145,12 +145,12 @@ SharedAppCoordinator.startCurrentMode()  // Start and ⌘R on every platform; ch
 
 The executor's `onResult` callback streams live rows into `liveResults` through `receiveLiveResult(_:)`; `onAuthoritativeResults` then replaces them with the final list through `results`. `onStateChange` sets `operationState`.
 
-### 2. CopyVerifyExecutor (`Shared/Core/Services/CopyVerifyExecutor.swift`)
+### 2. CopyVerifyExecutor (`App/Shared/Core/Services/CopyVerifyExecutor.swift`)
 
 `@MainActor`. It starts the services that run alongside the copy:
 
 - `IOSBackgroundTaskService`: background task, idle timer, and Live Activity on iOS; a no-op stub on macOS
-- `TransferKeepAwake` over `ProcessInfoSleepPreventer` (`Shared/Core/Services/TransferSleepPreventer.swift`): keeps the Mac from idle-sleeping until the operation ends
+- `TransferKeepAwake` over `ProcessInfoSleepPreventer` (`App/Shared/Core/Services/TransferSleepPreventer.swift`): keeps the Mac from idle-sleeping until the operation ends
 - `OperationTimingService`
 - `ErrorReportingService`
 - `OperationStateService`
@@ -206,10 +206,10 @@ For each operation, in order:
   2. Is synced to disk, and its size is checked against the source.
   3. Is checked for a source change during the copy (size, modification date, file identity).
   4. Gets the source modification date.
-  5. Is published without replacing anything (`PinnedDestinationDirectory.publishTemporaryFile`): `linkat` to the final name, then the temp file is removed. On exFAT and FAT, which have no hard links (`linkat` fails with `ENOTSUP`/`EOPNOTSUPP`), publication writes directly to the final name through an exclusive-create descriptor under a durable attempt status marker (`TransferStatusMarker`); there is no claim-and-rename step. Any other failure, including an existing file, fails the file. See [the exFAT publication design](docs/EXFAT_PUBLICATION_DESIGN.md); `ExFATDestinationTests` covers this.
+  5. Is published without replacing anything (`PinnedDestinationDirectory.publishTemporaryFile`): `linkat` to the final name, then the temp file is removed. On exFAT and FAT, which have no hard links (`linkat` fails with `ENOTSUP`/`EOPNOTSUPP`), publication writes directly to the final name through an exclusive-create descriptor under a durable attempt status marker (`TransferStatusMarker`); there is no claim-and-rename step. Any other failure, including an existing file, fails the file. See [the exFAT publication design](EXFAT_PUBLICATION_DESIGN.md); `ExFATDestinationTests` covers this.
   6. After a checksum mismatch on a new file, `markFailedReadbackOutput` checks device, inode, size, mtime and ctime. It requires `RENAME_EXCL` for both the move to `<name>.bitmatch-failed` and any attempt to restore a swapped file. The post-move check excludes ctime because renaming updates it. Reused files and read errors never trigger marking. Only a confirmed, synced move allows one re-copy. It uses the original source root, relative path, pinned destination and existing publication marker. A new occupant at the original name blocks the retry. The result records why the move or re-copy failed.
 - **Existing destination files.** An existing file is reused only if it matches the source size and every check for the verification mode (in Paranoid, the byte-by-byte comparison as well as SHA-256). Otherwise the file fails with a conflict and is never overwritten. In Quick mode, any existing file is a conflict.
-- **Verification.** `verifyPinnedDestinationFile` reads the destination through the pinned descriptor. The source is hashed through the injected `ChecksumService` with `useCache: false`. The algorithms come from `VerificationMode.checksumTypes` (`Shared/Core/Models/SharedModels.swift`):
+- **Verification.** `verifyPinnedDestinationFile` reads the destination through the pinned descriptor. The source is hashed through the injected `ChecksumService` with `useCache: false`. The algorithms come from `VerificationMode.checksumTypes` (`App/Shared/Core/Models/SharedModels.swift`):
 
   | Mode | Verification | Existing-file reuse check |
   |---|---|---|
@@ -221,16 +221,16 @@ For each operation, in order:
 ### Checksums
 
 - **`ChecksumEngine`** (`Packages/BitMatchEngine/Sources/BitMatchEngine/ChecksumEngine.swift`) does chunked MD5 (CryptoKit `Insecure.MD5`), SHA-1, and SHA-256, plus byte comparison.
-- **`SharedChecksumCache`** (`Shared/Core/Services/ChecksumCache.swift`) is an actor-backed cache stored at `Caches/com.bitmatch.app/checksum_cache.json`. Entries last 1 hour, the cache holds at most 50,000 entries, and each key includes path, algorithm, size, modification time, and inode. The copy/verify path and Compare both bypass it (`useCache: false`).
+- **`SharedChecksumCache`** (`App/Shared/Core/Services/ChecksumCache.swift`) is an actor-backed cache stored at `Caches/com.bitmatch.app/checksum_cache.json`. Entries last 1 hour, the cache holds at most 50,000 entries, and each key includes path, algorithm, size, modification time, and inode. The copy/verify path and Compare both bypass it (`useCache: false`).
 
 ## Compare
 
 The public mode is **Check**; many source types retain their Compare names. It offers **Its saved checksums** and **Another folder**. `SavedChecksumCheck` discovers supported saved records, selects evidence per file and re-reads the selected folder. Contributing records are deduplicated by record URL, since one report or MHL can contain many files. The folder-to-folder path follows below. Both paths emit privacy-safe phase, count and terminal diagnostics correlated by run ID; exported differences can contain paths.
 
-- **Entry point.** `SharedAppCoordinator.compareFolders()` calls `ComparisonCoordinator.compareFolders(left:right:verificationMode:onProgress:)` (`Shared/Core/Services/ComparisonCoordinator.swift`).
+- **Entry point.** `SharedAppCoordinator.compareFolders()` calls `ComparisonCoordinator.compareFolders(left:right:verificationMode:onProgress:)` (`App/Shared/Core/Services/ComparisonCoordinator.swift`).
 - **Callers.**
-  - On Mac, `BitMatch/Views/CompareFoldersView.swift` starts it through `SharedAppCoordinator.startCurrentMode()`.
-  - On iPhone and iPad, the `CompareFoldersView` adapter in `BitMatch-iPad/Views/ModularContentView.swift` (used by both layouts) calls `compareFolders()` directly.
+  - On Mac, `App/BitMatch/Views/CompareFoldersView.swift` starts it through `SharedAppCoordinator.startCurrentMode()`.
+  - On iPhone and iPad, the `CompareFoldersView` adapter in `App/BitMatch-iPad/Views/ModularContentView.swift` (used by both layouts) calls `compareFolders()` directly.
 - **Enumeration.** Both sides go through `FileSystemService.getFileList`, which is `CardSource.enumerateRegularFiles` on both platforms. It uses the same hidden-file, symlink, and volume-metadata rules as the copy manifest. Files are matched by relative path.
 - **Ignored files.**
   - `isFinderMetadata` ignores `.DS_Store`, `Icon\r`, and `._*` on both sides.
@@ -242,9 +242,9 @@ The public mode is **Check**; many source types retain their Compare names. It o
      - Standard: SHA-256
      - Thorough: SHA-256 + MD5
      - Paranoid: byte-by-byte comparison plus SHA-256
-  - The checks per mode are `CompareCheckPlan` (`Shared/Core/Models/ComparePresentation.swift`), which both `ComparisonCoordinator` and the screen's wording read. Files are processed one at a time, with `useCache: false`.
+  - The checks per mode are `CompareCheckPlan` (`App/Shared/Core/Models/ComparePresentation.swift`), which both `ComparisonCoordinator` and the screen's wording read. Files are processed one at a time, with `useCache: false`.
 - **Result.** `CompareStats` (in the engine, `Models/CompareStats.swift`) holds counts and sorted path lists: only in source, only in destination, and mismatched. `isClean` is true only when all three are empty. The result is thrown away if the folders or mode change while the compare is running.
-- **Display.** Both apps show the result in `Shared/Views/CompareResultsView.swift`. It lists up to 200 paths per group and exports JSON or CSV through `CompareReportDocument`.
+- **Display.** Both apps show the result in `App/Shared/Views/CompareResultsView.swift`. It lists up to 200 paths per group and exports JSON or CSV through `CompareReportDocument`.
 
 ## ASC MHL
 
@@ -272,15 +272,15 @@ The public mode is **Check**; many source types retain their Compare names. It o
 
 ## Reports
 
-- **`ReportExporter.export`** (`Shared/Core/Services/ReportExporter.swift`): the per-transfer report. `CopyVerifyExecutor` calls it when `ReportPrefs.makeReport` is on.
+- **`ReportExporter.export`** (`App/Shared/Core/Services/ReportExporter.swift`): the per-transfer report. `CopyVerifyExecutor` calls it when `ReportPrefs.makeReport` is on.
   - Location: `<first destination>/Reports/` for Copy & Verify.
   - Always written: CSV and JSON.
-  - Written when the full report is on: a checksum `.txt` list, and a PDF rendered from `Shared/Views/ReportView.swift` through `Shared/Views/ReportPDFRenderer.swift` (SwiftUI `ImageRenderer` into a PDF `CGContext`) on every platform.
-- **`SharedReportGenerationService`** (`Shared/Core/Services/SharedReportGenerationService.swift`): the Master Report PDF and JSON, built from scanned transfer reports.
-  - Screen: `Shared/Views/MasterReport/MasterReportScreen.swift` over `MasterReportModel` and `MasterReportPresentation` (`Shared/Core/Models/`): choose a drive or folder and a day (today by default), include transfers grouped by camera, then save or share.
-  - Scanning: `Shared/Core/Services/ReportScanner.swift` on every platform (filenames, size limit, day, and what "verified" means). Each platform picks the folder its own way: an open panel on the Mac, the Files document picker (`IOSDriverScanner.chooseFolder`) on iOS. `scanReports` also returns the reports it skipped (too large or unreadable), which `SkippedReportsNotice` (`Shared/Views/`) names on every platform; a long list scrolls.
+  - Written when the full report is on: a checksum `.txt` list, and a PDF rendered from `App/Shared/Views/ReportView.swift` through `App/Shared/Views/ReportPDFRenderer.swift` (SwiftUI `ImageRenderer` into a PDF `CGContext`) on every platform.
+- **`SharedReportGenerationService`** (`App/Shared/Core/Services/SharedReportGenerationService.swift`): the Master Report PDF and JSON, built from scanned transfer reports.
+  - Screen: `App/Shared/Views/MasterReport/MasterReportScreen.swift` over `MasterReportModel` and `MasterReportPresentation` (`App/Shared/Core/Models/`): choose a drive or folder and a day (today by default), include transfers grouped by camera, then save or share.
+  - Scanning: `App/Shared/Core/Services/ReportScanner.swift` on every platform (filenames, size limit, day, and what "verified" means). Each platform picks the folder its own way: an open panel on the Mac, the Files document picker (`IOSDriverScanner.chooseFolder`) on iOS. `scanReports` also returns the reports it skipped (too large or unreadable), which `SkippedReportsNotice` (`App/Shared/Views/`) names on every platform; a long list scrolls.
   - Saving: through a save panel on Mac (PDF plus a sibling JSON), or shared from a temporary folder on iOS. Success shows only after the write or share finished.
-- **Other exports.** Transfers (history) and the outcome screen's Export, on every platform, write JSON or CSV through `TransferHistoryDocument` (`Shared/Core/Services/TransferHistoryDocument.swift`).
+- **Other exports.** Transfers (history) and the outcome screen's Export, on every platform, write JSON or CSV through `TransferHistoryDocument` (`App/Shared/Core/Services/TransferHistoryDocument.swift`).
 
 ## Transfer journal and queue
 
@@ -308,24 +308,24 @@ The public mode is **Check**; many source types retain their Compare names. It o
   - `processNextQueuedTransfer()` takes the oldest `queued` record with no project ID, loads its settings, and runs it through the same `executeOperation` path.
   - The queue stops when a transfer does not complete cleanly, and on cancel.
   - On iOS it runs only while the app is in the foreground; otherwise it pauses with a message.
-- **UI.** Both apps show `Shared/Views/TransferLibraryView.swift` for queue, history, retry, reconnect, and export. Both shells show an interrupted-transfer banner.
+- **UI.** Both apps show `App/Shared/Views/TransferLibraryView.swift` for queue, history, retry, reconnect, and export. Both shells show an interrupted-transfer banner.
 
 ### Remote backup queue (Mac only)
 
-- **Components.** `RemoteBackupQueue`, `RemoteBackupCoordinator`, and `RemoteBackupProvider` are in `Shared/Core/Services/` but compile only on macOS. The SFTP implementation is `BitMatch/Core/Services/SFTPRemoteBackupProvider.swift`, which runs the system `ssh`, `sftp`, `ssh-keyscan`, and `ssh-keygen`. Credentials are stored in the Keychain (`BitMatch/Utilities/KeychainHelper.swift`).
+- **Components.** `RemoteBackupQueue`, `RemoteBackupCoordinator`, and `RemoteBackupProvider` are in `App/Shared/Core/Services/` but compile only on macOS. The SFTP implementation is `App/BitMatch/Core/Services/SFTPRemoteBackupProvider.swift`, which runs the system `ssh`, `sftp`, `ssh-keyscan`, and `ssh-keygen`. Credentials are stored in the Keychain (`App/BitMatch/Utilities/KeychainHelper.swift`).
 - **Queue behavior.** Queue items and manifests persist through the photographer job store. The queue retries network errors with backoff, and never replaces an existing remote file.
 - **Wiring.** `MacRemoteBackupController.makeDefault` builds and schedules the queue; `MacAppEnvironment.make()` calls it.
-- **On iOS.** `SharedAppCoordinator` always uses `UnavailableRemoteProjectCoordinator` (`Shared/Core/Services/ProjectRemoteCoordinator.swift`), which records the destination choice and throws `remoteUploadsRequireMac`.
+- **On iOS.** `SharedAppCoordinator` always uses `UnavailableRemoteProjectCoordinator` (`App/Shared/Core/Services/ProjectRemoteCoordinator.swift`), which records the destination choice and throws `remoteUploadsRequireMac`.
 
 ### Photographer job stores
 
-- **Protocol.** `PhotographerJobStore` is defined in `Shared/Core/Services/ProjectStoreProtocol.swift`.
-- **iOS store.** iOS uses `UserDefaultsPhotographerJobStore` (`Shared/Core/Services/UserDefaultsPhotographerJobStore.swift`), which is the `SharedAppCoordinator` default.
-- **Mac store.** The Mac uses `CoreDataPhotographerJobStore` (`BitMatch/Core/Services/Photographer/PhotographerJobStore.swift`) on `BitMatchPersistenceController` (model `BitMatch/BitMatch.xcdatamodeld`). `MacAppEnvironment.make()` passes its job view model into `SharedAppCoordinator`, so the Mac has one.
+- **Protocol.** `PhotographerJobStore` is defined in `App/Shared/Core/Services/ProjectStoreProtocol.swift`.
+- **iOS store.** iOS uses `UserDefaultsPhotographerJobStore` (`App/Shared/Core/Services/UserDefaultsPhotographerJobStore.swift`), which is the `SharedAppCoordinator` default.
+- **Mac store.** The Mac uses `CoreDataPhotographerJobStore` (`App/BitMatch/Core/Services/Photographer/PhotographerJobStore.swift`) on `BitMatchPersistenceController` (model `App/BitMatch/BitMatch.xcdatamodeld`). `MacAppEnvironment.make()` passes its job view model into `SharedAppCoordinator`, so the Mac has one.
 
 ## BitMatch Remote
 
-The Mac owns the transfer engine and the journal. An iPad or iPhone can control the Mac from the Remote screen while its main window is closed. Mac Settings → Remote enables hosting and approves devices. The menu bar shows the connection count and transfer status. The [protocol contract](docs/REMOTE_PROTOCOL_CONTRACT.md) covers enrollment and transport. The [cart design](docs/superpowers/specs/2026-11-26-bitmatch-remote-design.md) defines the intended workflow.
+The Mac owns the transfer engine and the journal. An iPad or iPhone can control the Mac from the Remote screen while its main window is closed. Mac Settings → Remote enables hosting and approves devices. The menu bar shows the connection count and transfer status. The [protocol contract](REMOTE_PROTOCOL_CONTRACT.md) covers enrollment and transport. The [cart design](superpowers/specs/2026-11-26-bitmatch-remote-design.md) defines the intended workflow.
 
 - **Two streams.**
   - Reliable state is a `RemoteSnapshot` followed by `RemoteStateUpdate`s. `ResourceRevisions` has a revision for each of selection, queue, operation and settings, which commands are checked against, and a `state` revision that moves with every update (there is no outcome revision: the outcome, mode, host name and safety claim move `state` only). An update carries a `RemoteSnapshotPatch` with the fields that changed. A patch field that can be cleared uses `RemotePatchValue` (`unchanged` or `set(value?)`), so a cleared outcome or safety claim is distinct from one that did not change.
@@ -348,7 +348,7 @@ The Mac owns the transfer engine and the journal. An iPad or iPhone can control 
   - `RemoteLink` carries `RemoteEnvelope`s, with `close()`. Production uses `NetworkRemoteLink` over Network.framework. Tests also exercise an in-memory link.
 - **Where the types live.**
   - Engine, `Packages/BitMatchEngine/Sources/BitMatchEngine/Remote/`: `RemoteProtocol.swift`, `RemoteCommand.swift`, `RemoteStateApplier.swift`, `RemoteSafetyLease.swift`, `RemoteAdmissionStore.swift`.
-  - Shared, `Shared/Core/Remote/`: `RemoteSurface.swift`, `RemoteHostState.swift`, `RemoteSnapshotBuilder.swift`, `RemoteCommandExecutor.swift`, `RemoteHostCore.swift`, `RemoteClientCore.swift`, `RemoteCommandSender.swift`, `RemotePendingOutcomes.swift`, `RemoteCoordinatorView.swift`, `RemoteLink.swift`.
+  - Shared, `App/Shared/Core/Remote/`: `RemoteSurface.swift`, `RemoteHostState.swift`, `RemoteSnapshotBuilder.swift`, `RemoteCommandExecutor.swift`, `RemoteHostCore.swift`, `RemoteClientCore.swift`, `RemoteCommandSender.swift`, `RemotePendingOutcomes.swift`, `RemoteCoordinatorView.swift`, `RemoteLink.swift`.
   - `SharedAppCoordinator` conforms to `RemoteSurface` (an extension at the end of `SharedAppCoordinator.swift`, which forwards the prepared source and backup intents to `SetupLocationSelection`); `queueSessionRecordOrder` became `private(set)` so the surface can read it.
 - **App integration.** `MacRemoteStation` follows the Mac coordinator, volume monitor and transfer progress. `MobileRemoteSession` pairs, reconnects and requests a fresh snapshot when the app returns to the foreground. The Remote screen routes commands to the Mac and displays the Mac’s history and reports. Compare and Master Report run on the device where the operator opens them.
 
@@ -363,9 +363,9 @@ The Mac owns the transfer engine and the journal. An iPad or iPhone can control 
 - `supportsDragAndDrop`
 - `presentAlert`, `presentError`, and `openURL`
 
-| | `MacOSPlatformManager` (`Platforms/macOS/Services/`) | `IOSPlatformManager` (`Platforms/iOS/Services/`) |
+| | `MacOSPlatformManager` (`App/Platforms/macOS/Services/`) | `IOSPlatformManager` (`App/Platforms/iOS/Services/`) |
 |---|---|---|
-| File system | `MacOSFileSystemService` (`BitMatch/Core/Services/Platform/`): `NSOpenPanel` pickers. `startAccessing` returns `true`, and `stopAccessing` does nothing. | `IOSFileSystemService`: `UIDocumentPickerViewController` folder picker (the delegate is retained). Uses security-scoped access at folder level, with per-file scopes for size and directory creation. |
+| File system | `MacOSFileSystemService` (`App/BitMatch/Core/Services/Platform/`): `NSOpenPanel` pickers. `startAccessing` returns `true`, and `stopAccessing` does nothing. | `IOSFileSystemService`: `UIDocumentPickerViewController` folder picker (the delegate is retained). Uses security-scoped access at folder level, with per-file scopes for size and directory creation. |
 | Checksum | `ChecksumEngine.shared` | `ChecksumEngine.shared` |
 | File operations | `TransferPipeline` | `TransferPipeline` |
 | Camera detection | `SharedCameraDetectionService` | `SharedCameraDetectionService` |
@@ -376,22 +376,22 @@ Both file system services list files through `CardSource`.
 
 ### Camera detection
 
-- **One set of layout rules.** `CardLayoutClassifier` (`Shared/Core/Services/Camera/`) decides a card's brand from a bounded listing of its folder tree, brand-unique markers first. `CameraStructureDetector` (Mac auto-detect), the orchestrator and its folder-structure stage all use it, so they name the same brand.
+- **One set of layout rules.** `CardLayoutClassifier` (`App/Shared/Core/Services/Camera/`) decides a card's brand from a bounded listing of its folder tree, brand-unique markers first. `CameraStructureDetector` (Mac auto-detect), the orchestrator and its folder-structure stage all use it, so they name the same brand.
 - **Detection chain.** `SharedCameraDetectionService` first asks `CameraDetectionOrchestrator`. When the layout names a brand, the orchestrator only adds a model name, from that brand's reader (MEDIAPRO.XML, RAF header, ALE) or from Spotlight when it agrees with the brand. Otherwise it tries the remaining heuristic detectors in order and stops at the first match. A brand from the orchestrator is not overridden by the service's own folder-name and file-extension guesses. The card name used as the default destination folder follows one rule on every platform: a known model uses `CleanCameraNameService` on "brand model" (the Mac label, e.g. A7SIII), and a brand alone keeps the long-standing folder names (GOPRO, not that cleaner's GP). `CameraFolderNameTests` pins both.
 - **Callers.** `SharedAppCoordinator` calls it when a source is chosen. Its `CameraLabelModel` suggests the label with `CameraNamingService` and remembers it per card with `CameraMemoryService`, on every platform.
-- **Mac-only callers.** `CameraStructureDetector` is in `Shared/`, but only the Mac's `CameraCardDetectionService` calls it.
+- **Mac-only callers.** `CameraStructureDetector` is in `App/Shared/`, but only the Mac's `CameraCardDetectionService` calls it.
 
-### Other Mac-only services (`BitMatch/Core/Services/`)
+### Other Mac-only services (`App/BitMatch/Core/Services/`)
 
 - `VolumeMonitorService` and `CameraCardDetectionService`: volume mount monitoring and card detection
-- `UnreadableMediaMonitor`: watches Disk Arbitration for removable disks that appear with no file system macOS can read, and builds an `UnreadableMediaNotice` (Sony SxS cards: Sony's SxS UDF Driver; Sony AXS cards: Sony's AXS reader software; anything else: a generic notice). The Mac Setup screen shows it through `UnreadableMediaBanner` (`BitMatch/Views/CopyAndVerify/`). iOS has no equivalent: the Files app shows only what it can read.
+- `UnreadableMediaMonitor`: watches Disk Arbitration for removable disks that appear with no file system macOS can read, and builds an `UnreadableMediaNotice` (Sony SxS cards: Sony's SxS UDF Driver; Sony AXS cards: Sony's AXS reader software; anything else: a generic notice). The Mac Setup screen shows it through `UnreadableMediaBanner` (`App/BitMatch/Views/CopyAndVerify/`). iOS has no equivalent: the Files app shows only what it can read.
 - `DevModeManager`: the DEBUG tools behind the Developer menu
 - `ErrorHandling/GlobalErrorHandler`
 - `Logging/AppLogger`: forwards to `SharedLogger`
 
 ## Tests
 
-The `BitMatchTests` unit tests run on macOS against the shared engine through `@testable import BitMatch`. One fake, `BitMatchTests/TestHelpers/FakeFileSystemService.swift`, stands in for `FileSystemService`; `TestHelpers/` also holds disposable real-folder fixtures and camera card layouts.
+The `BitMatchTests` unit tests run on macOS against the shared engine through `@testable import BitMatch`. One fake, `Tests/BitMatchTests/TestHelpers/FakeFileSystemService.swift`, stands in for `FileSystemService`; `TestHelpers/` also holds disposable real-folder fixtures and camera card layouts.
 
 | Area | Test files |
 |---|---|

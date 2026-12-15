@@ -6,6 +6,7 @@
 .LSOverride
 .swiftpm/
 *.log
+*.profraw
 *.bak
 dist/
 *.moved-aside

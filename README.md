@@ -94,11 +94,11 @@ I built BitMatch for the days when the same person is juggling camera cards, bac
 
 If something goes wrong, **keep the card**. [File an issue](https://github.com/BitmatchApp/Bitmatch/issues) with the app and OS versions, verification mode, hardware and exact error. [Export diagnostics](docs/DIAGNOSTICS.md) from History and review anything you share for client information.
 
-[Hardware test procedure](docs/HARDWARE_TESTING.md) · [Build and test locally](DEVELOPMENT.md) · [Architecture](ARCHITECTURE.md)
+[Hardware test procedure](docs/HARDWARE_TESTING.md) · [Build and test locally](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## Contributing
 
-Pull requests are welcome. For a big change, please [start a discussion](https://github.com/BitmatchApp/Bitmatch/discussions) first. Open `BitMatch.xcodeproj` and build both schemes before submitting. `BitMatch` is the Mac app. `BitMatch-iPad` covers iPhone and iPad.
+Pull requests are welcome. For a big change, please [start a discussion](https://github.com/BitmatchApp/Bitmatch/discussions) first. You’ll find the [app code](App) and [app tests](Tests) in separate folders. Open `BitMatch.xcodeproj` and build both schemes before submitting. `BitMatch` is the Mac app. `BitMatch-iPad` covers iPhone and iPad.
 
 The [BitMatchEngine Swift package](Packages/BitMatchEngine) contains the shared copy, verification and comparison code. You can use it in your own apps, including commercial ones. Keep the applicable license and third-party notices.
 

@@ -235,7 +235,7 @@ Not for big budget shows or union shoots with a full DIT cart.
 
 ## Building and Tests
 
-Use Xcode 26.3 or newer, with SDKs for the supported targets. See the [development guide](../DEVELOPMENT.md) for toolchain, simulator, and local test setup.
+Use Xcode 26.3 or newer, with SDKs for the supported targets. See the [development guide](DEVELOPMENT.md) for toolchain, simulator, and local test setup.
 
 1. Clone this repository and open `BitMatch.xcodeproj`.
 2. Pick `BitMatch` for Mac or `BitMatch-iPad` for iPad or iPhone.

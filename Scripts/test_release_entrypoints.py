@@ -141,7 +141,7 @@ fi
         binary = self.app / "BitMatch-iPad"
         binary.write_bytes(b"fixture")
         binary.chmod(0o700)
-        shutil.copyfile(SCRIPTS.parent / "BitMatch-iPad" / "PrivacyInfo.xcprivacy", self.app / "PrivacyInfo.xcprivacy")
+        shutil.copyfile(SCRIPTS.parent / "App" / "BitMatch-iPad" / "PrivacyInfo.xcprivacy", self.app / "PrivacyInfo.xcprivacy")
         (self.root / "mac.plist").write_bytes(plistlib.dumps(dict(CFBundleShortVersionString="1.2.2")))
 
     def stub(self, name, body):
