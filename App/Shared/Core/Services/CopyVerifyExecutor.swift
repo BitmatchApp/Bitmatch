@@ -24,6 +24,9 @@ typealias PhotographerReportFinalizer = @MainActor (
 struct CopyVerifyConfig {
     let operationId: UUID
     let reportJobID: UUID?
+    // A journal-backed report belongs to the attempt. The pipeline generates
+    // a separate ID even when the coordinator has already assigned one.
+    func reportID(for operation: FileOperation) -> UUID { reportJobID ?? operation.id }
     let recordReportPaths: (@Sendable ([String]) throws -> Void)?
     let recordIntendedReportFacts: (@Sendable ([ReportFileFact]) throws -> Void)?
     let recordPublishedReportPaths: (@Sendable ([String], [String]) throws -> Void)?
@@ -558,6 +561,11 @@ final class CopyVerifyExecutor {
                 perDestinationTotals: lastMediaProgress?.perDestinationTotals,
                 perDestinationCompleted: lastMediaProgress?.perDestinationCompleted,
                 perDestinationProgress: lastMediaProgress?.perDestinationProgress), callbacks: callbacks)
+            let selection = VerifiedReportSelection.beforeReport(
+                operation: operation, expectedMode: config.verificationMode, handoffIssues: handoffIssues,
+                project: Self.expectedExclusionProjectGate(config: config, lifecycle: photographerLifecycle),
+                reportJobID: config.reportID(for: operation),
+                priorSourceFaultPreventsSafeClaim: config.priorSourceFaultPreventsSafeClaim)
             reportIssue = try await generateReport(
                 operation: operation,
                 results: allResults,
@@ -565,9 +573,7 @@ final class CopyVerifyExecutor {
                 photographerContext: config.deferReportSafetyUntilHistory ? Self.cautiousReportContext(photographerLifecycle.context) : photographerLifecycle.context,
                 handoffSummary: handoffIssues.isEmpty ? nil : handoffIssues.joined(separator: "; "),
                 safetyState: config.deferReportSafetyUntilHistory ? .needsAttention : preReportSafetyState,
-                verifiedSelection: config.deferReportSafetyUntilHistory ? nil : VerifiedReportSelection.beforeReport(operation: operation,
-                    expectedMode: config.verificationMode, handoffIssues: handoffIssues,
-                    project: Self.expectedExclusionProjectGate(config: config, lifecycle: photographerLifecycle)),
+                verifiedSelection: config.deferReportSafetyUntilHistory ? nil : selection,
                 phaseDurations: phaseDurations,
                 verdictMessage: preReportVerdict.message,
                 skipsProven: finderSkipsProven,
@@ -579,9 +585,7 @@ final class CopyVerifyExecutor {
                     photographerContext: photographerLifecycle.context,
                     handoffSummary: handoffIssues.isEmpty ? nil : handoffIssues.joined(separator: "; "),
                     safetyState: preReportSafetyState,
-                    verifiedSelection: VerifiedReportSelection.beforeReport(operation: operation,
-                        expectedMode: config.verificationMode, handoffIssues: handoffIssues,
-                        project: Self.expectedExclusionProjectGate(config: config, lifecycle: photographerLifecycle)),
+                    verifiedSelection: selection,
                     phaseDurations: phaseDurations, verdictMessage: preReportVerdict.message,
                     skipsProven: finderSkipsProven, files: lastReportFiles)
             }
@@ -852,7 +856,7 @@ final class CopyVerifyExecutor {
         let reportResults = results
         let reportOperation = operation
         let reportContext = photographerContext
-        let reportJobID = config.reportJobID ?? reportOperation.id
+        let reportJobID = config.reportID(for: reportOperation)
         let beforePublish = recovery ? beforeRecoveryReportPublish : nil
         let beforeRestore = recovery ? beforeRecoveryReportRestore : nil
         let recorder = config.recordReportPaths

@@ -258,6 +258,9 @@ struct TransferDetailsReportTests {
         #expect(proof.matches(summary: summary, rows: record.results))
         let selected = record.results[0]
         let mutations = [Array(record.results.dropFirst()), record.results + [selected],
+            [ResultRow(path: selected.path, status: selected.status, size: selected.size, checksum: selected.checksum,
+                destination: selected.destination, destinationPath: selected.destinationPath,
+                failureReason: ResultFailureReason.sourceReadFailed.rawValue), record.results[1]],
             [ResultRow(path: selected.path, status: selected.status, size: selected.size, checksum: "different",
                 destination: selected.destination, destinationPath: selected.destinationPath), record.results[1]],
             [ResultRow(path: selected.path, status: ResultOutcome.failed.statusText, size: selected.size, checksum: nil,

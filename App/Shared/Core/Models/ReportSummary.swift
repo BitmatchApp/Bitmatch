@@ -74,11 +74,14 @@ struct VerifiedReportSelection: Sendable {
         let destinationPath: String?
         let clipIntegrity: ClipIntegrityFinding?
         let wasReused: Bool
+        // A row can keep its status and checksum while acquiring a failure.
+        let hasVerifiedCopyEvidence: Bool
 
         init(_ row: ResultRow) {
             path = row.path; status = row.status; size = row.size; checksum = row.checksum
             destination = row.destination; destinationPath = row.destinationPath
             clipIntegrity = row.clipIntegrity; wasReused = row.wasReused
+            hasVerifiedCopyEvidence = row.hasVerifiedCopyEvidence
         }
     }
 
@@ -112,7 +115,10 @@ struct VerifiedReportSelection: Sendable {
     }
 
     static func beforeReport(operation: FileOperation, expectedMode: VerificationMode,
-                             handoffIssues: [String], project: TransferCompletion.ProjectGate) -> Self? {
+                             handoffIssues: [String], project: TransferCompletion.ProjectGate,
+                             reportJobID: UUID, priorSourceFaultPreventsSafeClaim: Bool) -> Self? {
+        // A queue qualification alone only says the next transfer may start.
+        guard !priorSourceFaultPreventsSafeClaim else { return nil }
         // The authoritative classifier/manifest, exact coverage, MHL and project
         // gates already passed. This says nothing about the report being written.
         guard TransferCompletion.expectedExclusionQueueQualification(operation: operation,
@@ -120,9 +126,8 @@ struct VerifiedReportSelection: Sendable {
         let rows = TransferCompletion.rows(from: operation)
         // A skipped Finder view file passes only because the qualification
         // above already applied `finderMetadataSkipsProven` to this operation.
-        guard rows.allSatisfy({ $0.isOmittedBySelection
-            || ($0.isVerifiedStatus && $0.checksum?.isEmpty == false) }) else { return nil }
-        return Self(jobID: operation.id, source: operation.sourceURL, destinations: operation.destinationURLs,
+        guard TransferCompletion.verifiedEvidenceAgrees(rows) else { return nil }
+        return Self(jobID: reportJobID, source: operation.sourceURL, destinations: operation.destinationURLs,
             mode: expectedMode, rows: rows)
     }
 

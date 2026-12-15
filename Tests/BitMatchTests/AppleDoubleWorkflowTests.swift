@@ -38,11 +38,12 @@ final class AppleDoubleWorkflowTests: XCTestCase {
                 sourceURL: folders.source, destinationURLs: [folders.primary, folders.secondary], verificationMode: .standard,
                 cameraLabelSettings: settings, reportSettings: ReportPrefs(), estimatedFiles: 3, estimatedBytes: 0,
                 currentMode: .copyAndVerify, generateASCMHL: true,
-                expectedExclusionQueueIdentity: .ordinaryTransfer), callbacks: CopyVerifyCallbacks(
+                expectedExclusionQueueIdentity: .ordinaryTransfer, reportJobID: id), callbacks: CopyVerifyCallbacks(
                     onProgress: { _ in }, onResult: { _ in }, onStateChange: { state in
                         if case .completed(let info) = state { terminal = info }
                     }, onAuthoritativeResults: { _ in }))
             let operation = try XCTUnwrap(execution)
+            XCTAssertNotEqual(operation.id, id)
             XCTAssertEqual(operation.results.count, 6)
             XCTAssertEqual(operation.results.filter(\.excludedAppleDouble).count, 2)
             XCTAssertEqual(operation.sourceManifest?.count, 3)
@@ -139,9 +140,11 @@ final class AppleDoubleWorkflowTests: XCTestCase {
             func proof(_ value: FileOperation, mode: VerificationMode = .standard,
                        issues: [String] = [], gate: TransferCompletion.ProjectGate? = nil) -> VerifiedReportSelection? {
                 VerifiedReportSelection.beforeReport(operation: value, expectedMode: mode, handoffIssues: issues,
-                    project: gate ?? project)
+                    project: gate ?? project, reportJobID: value.id, priorSourceFaultPreventsSafeClaim: false)
             }
             XCTAssertNotNil(proof(operation))
+            XCTAssertNil(VerifiedReportSelection.beforeReport(operation: operation, expectedMode: .standard,
+                handoffIssues: [], project: project, reportJobID: UUID(), priorSourceFaultPreventsSafeClaim: true))
             func copy(manifest: [URL]?, results: [FileOperationResult], fingerprint: String?, reviewed: [String]?) -> FileOperation {
                 var value = FileOperation(sourceURL: operation.sourceURL, destinationURLs: operation.destinationURLs,
                     startTime: operation.startTime, endTime: operation.endTime, results: results,
@@ -169,7 +172,9 @@ final class AppleDoubleWorkflowTests: XCTestCase {
             var missing = operation.results; missing.remove(at: index)
             var duplicate = operation.results; duplicate.append(selected)
             var badDigests = [[FileOperationResult]]()
-            for digest in [nil, ""] as [String?] {
+            // Even two individually successful readbacks must agree on
+            // the source checksum for this file across both destinations.
+            for digest in [nil, "", " ", String(repeating: "0", count: 64)] as [String?] {
                 var rows = operation.results
                 rows[index] = FileOperationResult(sourceURL: selected.sourceURL, destinationURL: selected.destinationURL,
                     success: true, error: nil, fileSize: selected.fileSize,
