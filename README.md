@@ -1,122 +1,106 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" alt="BitMatch app icon">
+  <img src="docs/icon.png" width="96" alt="">
 </p>
 
 <h1 align="center">BitMatch</h1>
 
 <p align="center">
-  <b>Free, open-source camera card offloading for Mac, now in alpha on iPhone and iPad.</b><br>
-  Copy to several drives, verify the files you chose, and know when it’s safe to erase the card.
+  <strong>Copy a camera card to several drives and verify each backup.</strong><br>
+  Free and open source for Mac, iPhone and iPad.
 </p>
 
 <p align="center">
-  <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><img src="https://img.shields.io/github/v/release/BitmatchApp/Bitmatch?label=download&color=2ea44f" alt="Download the latest release"></a>
-  <img src="https://img.shields.io/badge/macOS-15.5%2B-blue" alt="macOS 15.5 or newer">
-  <a href="https://testflight.apple.com/join/eYvCADyn"><img src="https://img.shields.io/badge/iPadOS%20%26%20iOS-TestFlight%20alpha-blue" alt="iPad and iPhone: TestFlight alpha"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
+  <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><strong>Download for Mac</strong></a> &nbsp;·&nbsp;
+  <a href="https://testflight.apple.com/join/eYvCADyn"><strong>Join TestFlight</strong></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/BitmatchApp/Bitmatch/releases/latest"><img src="https://img.shields.io/badge/Download_for_Mac-1D2226?style=for-the-badge&logo=apple&logoColor=white" height="44" alt="Download for Mac"></a>
-  &nbsp;
-  <a href="https://testflight.apple.com/join/eYvCADyn"><img src="https://img.shields.io/badge/iPhone_and_iPad-TestFlight_alpha-2f9fc4?style=for-the-badge&logo=apple&logoColor=white" height="44" alt="Get BitMatch for iPhone and iPad: TestFlight alpha"></a>
+  <img src="docs/screenshots/mac.png" width="840" alt="BitMatch on Mac. Card A014 is copying to DIT SSD and Shuttle SSD at 64 percent. A015 is queued, and the next card can be added above.">
 </p>
 
-<p align="center">
-  <a href="https://bitmatchapp.github.io">Website</a> ·
-  <a href="CHANGELOG.md">What's new</a> ·
-  <a href="docs/GUIDE.md">Guide</a> ·
-  <a href="https://github.com/BitmatchApp/Bitmatch/issues">Report a problem</a>
-</p>
+Card A014 is still copying when someone hands you A015. Pick the new card, check the backup drives and choose **Add to queue**. Each card keeps its own destinations and verification settings. Expand a transfer to see how each drive is doing.
 
-<p align="center">
-  <img src="docs/screenshots/mac.png" width="760" alt="BitMatch on Mac: choose a card and destinations; each card in the queue shows its own progress and says when it is safe to erase">
-</p>
+In **Standard**, the default mode, BitMatch reads each new file once and writes it to all your backup drives as it calculates a SHA-256 checksum. It then reads each copy back and compares the checksums. Open **History** to see which files passed on each drive.
 
-For indie filmmakers, YouTubers, photographers, and small productions that don't want a subscription just to copy files.
+## Get BitMatch
 
-BitMatch gets better with your help. I can test a lot here, but I can't try every camera, file format, card reader, drive, and dock people use. If something goes wrong, [file an issue](https://github.com/BitmatchApp/Bitmatch/issues). Got a question, an idea, or a setup that worked well? [Join the Discussions](https://github.com/BitmatchApp/Bitmatch/discussions). You don't have to write code to help. Real-world testing and feedback make a huge difference.
+**Mac** · [Download the latest disk image](https://github.com/BitmatchApp/Bitmatch/releases/latest), open it and drag BitMatch into Applications. The signed, notarized app runs on Apple silicon and Intel Macs with macOS 15.5 or later.
 
-## Download
-
-Signed and notarized macOS build on the [Releases page](https://github.com/BitmatchApp/Bitmatch/releases/latest), or with [Homebrew](https://brew.sh):
+Or install with [Homebrew](https://brew.sh/).
 
 ```sh
 brew install --cask bitmatchapp/tap/bitmatch
 ```
-Supports Apple Silicon and Intel Macs.
 
-Requires **macOS 15.5 or newer**.
+**iPhone and iPad** · [Join the TestFlight alpha](https://testflight.apple.com/join/eYvCADyn) on iOS or iPadOS 18.5 or later. Try your reader, hub and drives with spare media before relying on them on a shoot. [Tell me how it went](https://github.com/BitmatchApp/Bitmatch/discussions/99).
 
-### iPhone and iPad (alpha)
+[Website](https://bitmatchapp.github.io/) · [Guide](docs/GUIDE.md) · [What’s new](CHANGELOG.md) · [Hardware compatibility](docs/HARDWARE_COMPATIBILITY.md)
 
-BitMatch for iPhone and iPad is on TestFlight: **[join the alpha](https://testflight.apple.com/join/eYvCADyn)**. Install Apple's free TestFlight app, then open that link on the device. It requires **iOS or iPadOS 18.5 or newer**.
+## Copy directly on iPad or iPhone
 
-This is an alpha build with far less testing than the Mac app. Test with dummy footage or cards you have already backed up before using it on a shoot, and [tell me what breaks](https://github.com/BitmatchApp/Bitmatch/discussions/99).
+Connect the card reader and backup drives to your device. In **Copy & Verify**, choose **One-time**, then select the card and backup folders through Files. Tap the progress bar at the bottom to open the queue. Keep BitMatch onscreen while it works. iOS and iPadOS can interrupt a local transfer in the background.
 
-## ParaShoot and Remote
+<p align="center">
+  <img src="docs/screenshots/ipad-copy.png" width="72%" alt="Copy and Verify on iPad with card A014, two backups and the transfer queue collapsed at the bottom.">
+  <img src="docs/screenshots/iphone-copy.png" width="21.7%" alt="The same local transfer on iPhone with Pause and Cancel below the progress bar.">
+</p>
 
-On Mac, open **BitMatch → Set Up ParaShoot…** to check the connection and enable **Send to ParaShoot**. This optional handoff leaves the verified card mounted. Configure your backup destinations in ParaShoot, turn off Prep Mode and review the card there before confirming. [See which cards qualify](docs/GUIDE.md#parashoot-on-mac).
+## Run the Mac from the cart
 
-To control a Mac from your cart, open **Settings → Remote** on the Mac and pair an iPhone or iPad with a Remote-capable build. [Read the pairing guide](docs/GUIDE.md#use-an-ipad-or-iphone-as-a-mac-remote).
+Leave the reader and drives connected to the Mac. Put both devices on the same local network. On the Mac, open **Settings → Remote**, enable remote control and choose **Pair a device**. Tap **Remote** in the iPad toolbar or choose it from the title menu on iPhone, then scan the invitation.
 
-## How It Works
+Close the Mac window and keep working in another app. BitMatch stays in the menu bar and the Mac keeps copying, even if the phone goes to sleep. Use **Cart display** on an iPad in a holder, or check a drive and pause the transfer from your phone.
 
-```text
-📷 Camera Card
-       │
-       ▼
-   BitMatch
-    │    │
-    ▼    ▼
-  💾 A   💾 B
-```
+<p align="center">
+  <img src="docs/screenshots/ipad-cart.png" width="72%" alt="iPad Cart display showing Camera A at 64 percent, estimated copy time and progress for both Mac backup drives.">
+  <img src="docs/screenshots/iphone-remote.png" width="21.7%" alt="BitMatch Remote on iPhone connected to Cart Mac over Wi-Fi with Pause, Cart display and Mac transfer history.">
+</p>
 
-Plug in your card and drives, allow BitMatch to use them once, and it picks up the card as the source; you choose the destinations. In the default **Standard** mode, BitMatch hashes each new file as it copies to every drive, then reads each drive back from disk with SHA-256. An existing file is checked against a fresh source read before reuse. **Thorough** independently rereads the card for new copies; **Paranoid** also compares bytes. **Quick** checks sizes only and never earns a safe verdict. The card is only **Safe to erase** when the required verification, coverage and evidence checks pass on every destination. Queue the next card while one copies; each card is a row that shows its own progress and verdict. Use **One-time transfer** for one card or **Project transfer** for a shoot with several cards and cameras.
+[Pair a device and check the connection](docs/GUIDE.md#use-an-ipad-or-iphone-as-a-mac-remote)
 
-For new copies, Standard does not independently reread the source: a wrong source read can be copied and hashed consistently. Extra reads can catch differing bytes, but no mode can prove the original camera bytes or detect every repeatably wrong source read. See [How verification works](docs/GUIDE.md#how-verification-works) for scope and limits.
+## Before you hand back a card
 
-## What It Does
+**Wait for the final result.** Copying can reach 100% while verification is still running. Choose the card itself to check everything on it. If you select only DCIM, **Selected files verified** covers that folder. Audio or sidecars may still be elsewhere on the card. Keep the card if anything was excluded or still needs review.
 
-- **Multi destination copy**: for new files, the copy pass reads the card once and writes to every drive at the same time. Verification reads each drive back; reused files get a fresh source read, and Thorough and Paranoid reread the card too. Each destination gets its own results.
-- **Careful about "safe to erase"**: a card or folder that changes during the copy, or online-only iCloud/Dropbox files, won't earn a safe verdict. Two folders on the same physical drive count as one backup, not two independent ones. Recognized AppleDouble `._` metadata companions are skipped by default; other hidden files and camera sidecars stay in the copy. Turn off **Ignore AppleDouble metadata files** in **Settings → File handling** to preserve them. When files are excluded, BitMatch can verify the selected files, but it won't mark the whole card safe to erase.
-- **Photographer jobs** for shoots with several photographers, cameras, and cards. Save the setup instead of rebuilding it every time.
-- **Camera detection** for Sony, Canon, ARRI, RED, Blackmagic, Panasonic, Fujifilm, GoPro, DJI, Insta360, and generic DCIM.
-- **Check** for stuff you already copied: compare two folders, or check a backup against its saved checksums, including supported ASC MHL and classic MHL 1.1 inventories.
-- **ASC MHL inventories** to hand over with your backups, so someone else can check them too.
-- **PDF, CSV, and JSON reports** for producers who want documentation, or you when you want to check what happened.
-- **Transfer queue and history** on Mac, iPad, and iPhone. Interrupted attempts can be reviewed and retried. Copying a card you already backed up tells you so.
-- **Updates itself** on Mac: new versions arrive inside the app, signed and checked before they install.
-- **Optional SFTP backup on Mac** for an off-site copy once the local one is verified.
+Use separate physical drives for independent backups. Two folders or partitions on one drive share the same risk.
 
-## Verification Modes
+BitMatch skips recognized [AppleDouble metadata files](docs/GUIDE.md#appledouble-companions) by default. If you need them, turn off **Ignore AppleDouble metadata files** in **Settings → File handling** before copying.
 
-| Mode | What it checks |
+| Mode | What BitMatch checks |
 | --- | --- |
-| Quick | Copies and checks file sizes only; no checksum verification |
-| Standard — default | New copies: reads the card while copying, then reads each backup back with SHA-256. Reused files get a fresh source read |
-| Thorough | Also re-reads the card; SHA-256 and MD5 |
-| Paranoid | Also re-reads the card and compares every byte, plus SHA-256 |
+| **Quick** | File sizes only. Never earns a safe-to-erase result. |
+| **Standard** | SHA-256 during copying and a full readback of each backup. |
+| **Thorough** | A separate source read as well, using SHA-256 and MD5. |
+| **Paranoid** | SHA-256 plus a byte-for-byte comparison with the source. |
 
-Quick means copy only; it does **not** prove the contents match.
+Standard checks new copies against the bytes read during copying. A bad source read can produce matching backups. Extra reads can reveal inconsistent data, but no mode can prove what the camera originally recorded.
 
-## Before You Trust It With Your Footage
+**If a drive drops out**, keep the card. Reconnect the original drives, open **History** and choose **Reconnect…** on the interrupted transfer. In verified modes, **Retry transfer** rechecks existing copies and reuses matching files. If a file with the same name has different contents, BitMatch leaves it alone. Start a new transfer to an empty folder.
 
-**This is beta software from a one-person project.** I have not tested every camera, drive, filesystem, hub, or OS combination. Try it with disposable files first, keep the source card until every destination finishes cleanly, check the report, and keep another independent copy of anything you can't replace.
+**ParaShoot on Mac** is optional. Configure your backup destinations in ParaShoot and leave Prep Mode off. In **BitMatch → Set Up ParaShoot…**, enable **Send to ParaShoot**. After an eligible whole-card verification, BitMatch leaves the card mounted and sends a request to ParaShoot. Check the card name there before confirming. Quick copies, subfolders and incomplete transfers do not qualify.
 
-See the [validation status](docs/HARDWARE_COMPATIBILITY.md) and [hardware testing procedure](docs/HARDWARE_TESTING.md).
+[Verification](docs/GUIDE.md#how-verification-works) · [Recovery](docs/GUIDE.md#queue-recovery-and-handoff) · [ParaShoot setup](docs/GUIDE.md#parashoot-on-mac)
 
-More detail (queue and recovery, ASC MHL, photographer jobs, SFTP, cards and drives, building and tests, FAQ): [the guide](docs/GUIDE.md).
+## After the shoot
 
-## Something Went Wrong?
+- **Check** two folders against each other or [verify a backup against saved checksums](docs/GUIDE.md#check-existing-backups), including supported ASC MHL and classic MHL inventories and MD5 or SHA-256 lists.
+- **History** lets you look up a card, clip or backup, export [PDF, CSV and JSON reports](docs/GUIDE.md#reports), or create a [sound report](docs/GUIDE.md#production-sound-report) from verified WAVE recordings.
+- **Master Report** brings the day’s transfer reports together and flags possible gaps in numbered rolls. Use Check to read the media again.
+- On Mac, [Project transfers](docs/GUIDE.md#photographer-jobs) organize multi-camera jobs. You can also [send a verified backup off site over SFTP](docs/GUIDE.md#optional-sftp-backup--mac).
 
-Keep the card, then open **History → Export diagnostics…**. If the app closed, reopen it first. Attach that file to your [bug report](https://github.com/BitmatchApp/Bitmatch/issues), along with the exact error, whether you were using **Copy & Verify** or **Check**, and the drives and dock you were using. It keeps recent transfer and Check activity across an app restart, without footage names or paths. Nothing gets sent automatically. [What it includes](docs/DIAGNOSTICS.md).
+## Help me test it
+
+I built BitMatch for the days when the same person is juggling camera cards, backups and everything else on set. I can’t try every reader, dock or camera myself. If you’ve got a setup that works, I’d love to hear about it in [Discussions](https://github.com/BitmatchApp/Bitmatch/discussions).
+
+If something goes wrong, **keep the card**. [File an issue](https://github.com/BitmatchApp/Bitmatch/issues) with the app and OS versions, verification mode, hardware and exact error. [Export diagnostics](docs/DIAGNOSTICS.md) from History and review anything you share for client information.
+
+[Hardware test procedure](docs/HARDWARE_TESTING.md) · [Build and test locally](DEVELOPMENT.md) · [Architecture](ARCHITECTURE.md)
 
 ## Contributing
 
-PRs welcome. For anything big, start a thread in [Discussions](https://github.com/BitmatchApp/Bitmatch/discussions) first so we can talk it through before you sink time into it. BitMatch is supposed to stay simple, and I'd hate for you to build something that doesn't fit.
+Pull requests are welcome. For a big change, please [start a discussion](https://github.com/BitmatchApp/Bitmatch/discussions) first. Open `BitMatch.xcodeproj` and build both schemes before submitting. `BitMatch` is the Mac app. `BitMatch-iPad` covers iPhone and iPad.
 
-Build both the Mac and iPad schemes before submitting. Not a coder? Testing on your own cameras, cards, readers, and drives helps just as much. So does telling me what confused you.
+The [BitMatchEngine Swift package](Packages/BitMatchEngine) contains the shared copy, verification and comparison code. You can use it in your own apps, including commercial ones. Keep the applicable license and third-party notices.
 
 ## License (MIT, but read this)
 
