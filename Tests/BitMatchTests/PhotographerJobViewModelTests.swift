@@ -173,6 +173,39 @@ struct PhotographerJobViewModelTests {
         #expect(store.saveCount == 2)
     }
 
+    @Test func retryReusesTheOriginalPackageAndCannotFollowAnUnrelatedCard() throws {
+        let model = preparedViewModel(store: InMemoryPhotographerJobStore())
+        let job = try #require(model.activeJob)
+        let card = try #require(model.activeCard)
+        model.cancelIngest()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var row = LocalTransferRecord(id: UUID(), createdAt: now, source: try LocalTransferResource(url: root),
+            destinations: [], verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        row.state = .cancelled
+        let retry = try #require(row.projectRetry(in: [row]))
+        #expect(throws: PhotographerJobViewModelError.staleRetry) {
+            try model.prepareProjectCardForRetry(jobID: job.id, cardID: UUID(), retry: retry)
+        }
+        #expect(model.pendingProjectRetry == nil)
+        try model.prepareProjectCardForRetry(jobID: job.id, cardID: card.id, retry: retry)
+        #expect(throws: PhotographerJobViewModelError.staleRetry) {
+            try model.prepareCard(photographerName: "Mike", cameraName: "Camera B", analysis: analysis("changed"))
+        }
+        #expect(throws: PhotographerJobViewModelError.changedRetrySource) {
+            try model.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("new clips"))
+        }
+        #expect(model.activeCard?.provenance.preliminaryFingerprint == "preliminary")
+        try model.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("preliminary"))
+        #expect(model.renderedRecipe?.relativePath == card.renderedRelativePath)
+        #expect(model.activeCard?.id == card.id)
+        #expect(model.pendingProjectRetry?.id == row.id)
+        model.cancelIngest()
+        #expect(model.pendingProjectRetry == nil)
+    }
+
     @Test func preparedCardUsesHumanReadableDefaultSourceName() throws {
         let store = InMemoryPhotographerJobStore()
         let viewModel = makeViewModel(store: store)

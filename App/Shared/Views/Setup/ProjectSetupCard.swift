@@ -91,7 +91,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             }
             #else
             if viewModel.hasPreparedIngestAwaitingStart,
-               viewModel.projectStorageBlocker(coordinator.destinationIndependence) != nil {
+               viewModel.pendingProjectRetry != nil || viewModel.projectStorageBlocker(coordinator.destinationIndependence) != nil {
                 cancelSetup
             }
             disclosureHeader
@@ -99,9 +99,14 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             if isExpanded {
                 workflowPicker
                 setupFields
-                    .disabled(viewModel.isPreparing)
-                layerDisclosure
-                    .disabled(viewModel.isPreparing)
+                    .disabled(viewModel.isPreparing || viewModel.pendingProjectRetry != nil)
+                if viewModel.pendingProjectRetry == nil {
+                    layerDisclosure
+                        .disabled(viewModel.isPreparing)
+                } else {
+                    Text("Retry uses the original card and backup folders.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 packageRoute
                 remoteBackup()
                 feedback
@@ -119,6 +124,11 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                 )
         )
         .onAppear(perform: hydrateOnce)
+        .onChange(of: viewModel.pendingProjectRetry?.id) { _, id in
+            guard id != nil else { return }
+            didHydrate = false
+            hydrateOnce()
+        }
         .onChange(of: setupSignature) { _, signature in
             viewModel.updateSetupSignature(signature)
         }
@@ -356,13 +366,20 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
 
     // MARK: Package route
 
+    private var pathPreview: String {
+        if viewModel.pendingProjectRetry != nil, let original = viewModel.activeCard {
+            return original.renderedRelativePath
+        }
+        return presentation.pathPreview
+    }
+
     private var packageRoute: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Text("Package route")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
-                Text(presentation.pathPreview)
+                Text(pathPreview)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -372,7 +389,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
         }
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Package route: \(presentation.pathPreview)")
+        .accessibilityLabel("Package route: \(pathPreview)")
     }
 
     // MARK: Feedback and action
@@ -490,7 +507,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
         if let card = viewModel.activeCard {
             contributorName = card.provenance.photographerName
             cameraName = card.provenance.cameraName
-            isExpanded = false
+            isExpanded = viewModel.pendingProjectRetry != nil
         } else if let label = coordinator.cameraLabels.detectedCameraName {
             cameraName = label
         }

@@ -241,7 +241,6 @@ class SharedAppCoordinator: ObservableObject {
     /// `cameraLabelSettings` and cleared when that run starts. A prepared
     /// project card puts its job's folder recipe here, so the recipe never
     /// becomes the saved label.
-    private var projectRetryRecordID: UUID?
     var projectRunCameraSettings: CameraLabelSettings?
     /// Saved across launches with the Mac's keys (decision: iPad and iPhone
     /// remember report settings too). A queued transfer's replay uses its
@@ -2292,17 +2291,30 @@ class SharedAppCoordinator: ObservableObject {
             && (isReplayingQueuedTransfer || queueIsRunning || queueSessionRecordIDs.count >= 2)
     }
 
+    private func projectRetryIsIdle(except requestID: UUID? = nil) -> Bool {
+        !isOperationInProgress && !inspectingBackup && !queueIsRunning && !isProcessingQueue
+            && activeStartID == nil && pendingStart == nil && pendingRetryIDs.allSatisfy { $0 == requestID }
+            && editingSetupTransferID == nil && !isPreparingSelection
+            && !photographerJobViewModel.isPreparing && !photographerJobViewModel.hasPreparedIngestAwaitingStart
+            && currentMode == .copyAndVerify
+    }
+
     func retryTransfer(_ id: UUID, generateASCMHL: Bool? = nil) {
         guard !inspectingBackup else { return }
         do {
             if let record = transferJournal.records.first(where: { $0.id == id }),
                let projectID = record.projectID,
                let projectCardID = record.projectCardID {
+                guard projectRetryIsIdle(except: id) else {
+                    queueMessage = "Finish or cancel the current setup or transfer before retrying this project card."
+                    return
+                }
+                guard let retry = record.projectRetry(in: transferJournal.records) else {
+                    throw PhotographerJobViewModelError.staleRetry
+                }
                 try photographerJobViewModel.prepareProjectCardForRetry(
-                    jobID: projectID,
-                    cardID: projectCardID
+                    jobID: projectID, cardID: projectCardID, retry: retry
                 )
-                projectRetryRecordID = record.id
                 usesProjectWorkflow = true
                 isReplayingQueuedTransfer = true
                 defer { isReplayingQueuedTransfer = false }
@@ -2829,8 +2841,13 @@ class SharedAppCoordinator: ObservableObject {
         // Commit the immutable selection before copying. Failed persistence must
         // never leave a transfer running without a recoverable record.
         let context: TransferRunContext
+        let projectRetry = initialContext.projectCardID == nil ? nil : photographerJobViewModel.pendingProjectRetry
         var admittingID = initialContext.journalRecordID
         do {
+            if let projectRetry, initialContext.journalRecordID != nil
+                || projectRetry.jobID != initialContext.projectID || projectRetry.cardID != initialContext.projectCardID {
+                throw PhotographerJobViewModelError.staleRetry
+            }
             let recordID: UUID
             if let existingID = initialContext.journalRecordID {
                 recordID = existingID
@@ -2849,16 +2866,18 @@ class SharedAppCoordinator: ObservableObject {
                     reportSettings: initialContext.reportSettings,
                     generateASCMHL: initialContext.generateASCMHL,
                     projectID: initialContext.projectID, projectCardID: initialContext.projectCardID,
+                    retryingProject: projectRetry,
                     using: driveAccessWorker, jobKey: driveJobNamespace + ".start-commit"
                 )
             }
             admittingID = recordID
-            let retryID = initialContext.projectCardID == nil ? nil : projectRetryRecordID
-            if initialContext.projectCardID != nil { projectRetryRecordID = nil }
+            // Admission already superseded the parent. If reservation fails,
+            // the catch below fails this child. Review it to try again.
+            if let projectRetry { photographerJobViewModel.consumeProjectRetry(projectRetry) }
             let admitted = try await transferJournal.reserveAndStart(
                 id: recordID, independentDestinationCount: initialContext.independentDestinationCount,
                 source: sourceURL, destinations: destinationURLs, sessionIDs: Set(queueSessionRecordIDs),
-                operationID: startID, projectRetryID: retryID, using: driveAccessWorker, jobKey: driveJobNamespace + ".reserve-output"
+                operationID: startID, projectRetryID: projectRetry?.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".reserve-output"
             )
             context = initialContext.recording(in: recordID, settings: admitted.runCameraSettings)
             if let components = admitted.outputReservation?.components,

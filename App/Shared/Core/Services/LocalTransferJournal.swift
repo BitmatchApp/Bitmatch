@@ -378,6 +378,7 @@ final class LocalTransferJournal: ObservableObject {
         estimatedSourceBytes: Int64? = nil,
         projectID: UUID? = nil,
         projectCardID: UUID? = nil,
+        retryingProject: LocalTransferRecord.ProjectRetry? = nil,
         using worker: DriveAccessWorker,
         jobKey: String
     ) async throws -> UUID {
@@ -400,7 +401,8 @@ final class LocalTransferJournal: ObservableObject {
                     generateASCMHL: generateASCMHL,
                     projectID: projectID,
                     projectCardID: projectCardID,
-                    estimatedSourceBytes: estimatedSourceBytes
+                    estimatedSourceBytes: estimatedSourceBytes,
+                    retryingProject: retryingProject
                 )
             }
         }

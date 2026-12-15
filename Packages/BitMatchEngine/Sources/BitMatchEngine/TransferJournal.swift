@@ -272,6 +272,26 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     public var sourceFingerprint: String?
     /// A retry is a separate attempt; its predecessor remains immutable.
     public let retryOf: UUID?
+    /// The reviewed predecessor's revision, saved in the same commit as the child.
+    public fileprivate(set) var projectRetryRevision: UInt64?
+
+    public struct ProjectRetry: Sendable {
+        public let id: UUID
+        public let jobID: UUID
+        public let cardID: UUID
+        fileprivate let revision: UInt64
+    }
+
+    /// History is newest first. Only an explicit retry of the latest attempt
+    /// for this exact project card can claim its output directories.
+    public func projectRetry(in history: [LocalTransferRecord]) -> ProjectRetry? {
+        guard let projectID, let projectCardID, state.canRetry, state != .queued,
+              !hasPendingReportRecovery,
+              let current = history.first(where: { $0.projectID == projectID && $0.projectCardID == projectCardID }),
+              current.id == id, current.revision == revision, current.state == state,
+              !current.hasPendingReportRecovery else { return nil }
+        return ProjectRetry(id: id, jobID: projectID, cardID: projectCardID, revision: revision ?? 0)
+    }
     /// Selected files per destination, from the engine manifest (exclusions omitted).
     public var plannedFileCounts: [Int]?
     /// Selection-size estimate for queue progress only. Never copy evidence.
@@ -366,7 +386,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings, outputReservation
         case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt, revision
         case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, copyUSBLinkRate, backupWrites, summary, results, sourceFingerprint
-        case independentDestinationCount, retryOf, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
+        case independentDestinationCount, retryOf, projectRetryRevision, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
         case expectedExclusionQueueQualification, skippedFinderMetadataPaths, runSourceURL, resolvedManifestRoot, runDestinationURLs, pendingReportPaths, reportStagingPath, reportStagingPaths, cleanupOnlyStagingPaths, relativeReportPaths, pendingWithdrawalPaths, withdrawalReportsNotFound, operationID, reportPublicationID, reportFileFacts, intendedReportFileFacts, withdrawalReason, lastWithdrawnReportPaths, projectCardSnapshot
     }
 
@@ -412,6 +432,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         sourceFingerprint = try c.decodeIfPresent(String.self, forKey: .sourceFingerprint)
         independentDestinationCount = try c.decodeIfPresent(Int.self, forKey: .independentDestinationCount)
         retryOf = try c.decodeIfPresent(UUID.self, forKey: .retryOf)
+        projectRetryRevision = try c.decodeIfPresent(UInt64.self, forKey: .projectRetryRevision)
         plannedFileCounts = try c.decodeIfPresent([Int].self, forKey: .plannedFileCounts)
         estimatedSourceBytes = try c.decodeIfPresent(Int64.self, forKey: .estimatedSourceBytes)
         quickOnlyUnverified = try c.decodeIfPresent(Bool.self, forKey: .quickOnlyUnverified)
@@ -622,7 +643,11 @@ public final class TransferJournal: Sendable {
                 })
                 var recoveredInterruption = false
                 for index in recovered.indices {
-                    if recovered[index].state == .running || (unsettledIDs.contains(recovered[index].id)
+                    // Project cards have no ordinary queue runner. A crash in
+                    // the gap before markRunning needs a fresh project review.
+                    let abandonedProject = recovered[index].state == .queued
+                        && recovered[index].projectID != nil && recovered[index].projectCardID != nil
+                    if abandonedProject || recovered[index].state == .running || (unsettledIDs.contains(recovered[index].id)
                         && (recovered[index].state == .completed || recovered[index].state == .issues)) {
                         recovered[index].state = .interrupted
                         recovered[index].endedAt = Date()
@@ -1883,14 +1908,16 @@ public final class TransferJournal: Sendable {
     @discardableResult
     public func enqueue(sourceURL: URL, destinationURLs: [URL], verificationMode: VerificationMode,
                  cameraSettings: CameraLabelSettings, reportSettings: ReportPrefs, generateASCMHL: Bool = true,
-                 projectID: UUID? = nil, projectCardID: UUID? = nil, estimatedSourceBytes: Int64? = nil) throws -> UUID {
+                 projectID: UUID? = nil, projectCardID: UUID? = nil, estimatedSourceBytes: Int64? = nil,
+                 retryingProject: LocalTransferRecord.ProjectRetry? = nil) throws -> UUID {
         try Self.checkDestinationList(destinationURLs)
         var record = LocalTransferRecord(id: UUID(), createdAt: Date(), source: try LocalTransferResource(url: sourceURL),
                                          destinations: try destinationURLs.map(LocalTransferResource.init(url:)),
                                          verificationMode: verificationMode, cameraSettings: cameraSettings, reportSettings: reportSettings,
-                                         generateASCMHL: generateASCMHL, projectID: projectID, projectCardID: projectCardID)
+                                         generateASCMHL: generateASCMHL, projectID: projectID, projectCardID: projectCardID,
+                                         retryOf: retryingProject?.id)
         record.estimatedSourceBytes = estimatedSourceBytes.flatMap { $0 >= 0 ? $0 : nil }
-        try commit { [record] + $0 }
+        try insert(record, retryingProject: retryingProject)
         return record.id
     }
 
@@ -1903,7 +1930,8 @@ public final class TransferJournal: Sendable {
                         verificationMode: VerificationMode, cameraSettings: CameraLabelSettings,
                         reportSettings: ReportPrefs, generateASCMHL: Bool = true,
                         projectID: UUID? = nil, projectCardID: UUID? = nil,
-                        estimatedSourceBytes: Int64? = nil) throws -> UUID {
+                        estimatedSourceBytes: Int64? = nil,
+                        retryingProject: LocalTransferRecord.ProjectRetry? = nil) throws -> UUID {
         try Self.checkDestinationList(destinations.map(\.url))
         let resources = [source] + destinations
         let scopedURLs = resources.map(\.url).filter { $0.startAccessingSecurityScopedResource() }
@@ -1916,10 +1944,60 @@ public final class TransferJournal: Sendable {
                                          destinations: destinations,
                                          verificationMode: verificationMode, cameraSettings: cameraSettings,
                                          reportSettings: reportSettings, generateASCMHL: generateASCMHL,
-                                         projectID: projectID, projectCardID: projectCardID)
+                                         projectID: projectID, projectCardID: projectCardID, retryOf: retryingProject?.id)
         record.estimatedSourceBytes = estimatedSourceBytes.flatMap { $0 >= 0 ? $0 : nil }
-        try commit { [record] + $0 }
+        try insert(record, retryingProject: retryingProject)
         return record.id
+    }
+
+    private static var staleProjectRetry: FileOperationError {
+        .unsafeOperation("This retry needs the original card and backup folders. Review the latest attempt in History or set up a new card with fresh backup folders.")
+    }
+
+    private func insert(_ record: LocalTransferRecord, retryingProject claim: LocalTransferRecord.ProjectRetry?) throws {
+        try commit { history in
+            var child = record
+            if let claim {
+                guard child.projectID == claim.jobID, child.projectCardID == claim.cardID else {
+                    throw Self.staleProjectRetry
+                }
+                child.projectRetryRevision = claim.revision
+                child.outputReservation = try Self.projectReservation(for: child, prior: history)
+            } else if let job = child.projectID, let card = child.projectCardID,
+                      history.contains(where: { $0.projectID == job && $0.projectCardID == card }) {
+                // A stale setup cannot bypass the retry path by dropping its parent ID.
+                throw Self.staleProjectRetry
+            }
+            return [child] + history
+        }
+    }
+
+    /// Called under the journal lock both at enqueue and after asynchronous
+    /// preflight. A missing reservation is valid only for a matching attempt
+    /// that never acquired one. A mismatch must never fall back to mkdir.
+    private static func projectReservation(for child: LocalTransferRecord,
+                                           prior: [LocalTransferRecord]) throws -> OffloadFolderReservation? {
+        guard let job = child.projectID, let card = child.projectCardID,
+              let parent = prior.first(where: { $0.projectID == job && $0.projectCardID == card }),
+              parent.id == child.retryOf, parent.id != child.id,
+              let claim = parent.projectRetry(in: prior), claim.revision == child.projectRetryRevision,
+              parent.source.namesSameFolder(as: child.source),
+              parent.destinations.count == child.destinations.count,
+              zip(parent.destinations, child.destinations).allSatisfy({ $0.namesSameFolder(as: $1) }) else {
+            throw staleProjectRetry
+        }
+        let requested = SafetyValidator.destinationRootComponents(source: child.source.url, settings: child.cameraSettings)
+        let frozen = parent.outputReservation?.components ??
+            SafetyValidator.destinationRootComponents(source: parent.source.url, settings: parent.cameraSettings)
+        func identical(_ left: [String], _ right: [String]) -> Bool {
+            left.elementsEqual(right, by: { $0.utf8.elementsEqual($1.utf8) })
+        }
+        guard !frozen.isEmpty, identical(frozen, requested),
+              identical(parent.cameraSettings.destinationPathComponents ?? frozen,
+                        child.cameraSettings.destinationPathComponents ?? requested) else {
+            throw staleProjectRetry
+        }
+        return parent.outputReservation
     }
 
     /// A retry is a new attempt, preserving the previous attempt and its evidence.
@@ -2199,17 +2277,17 @@ public final class TransferJournal: Sendable {
                 for (resource, url) in zip(record.destinations, destinations) {
                     try resource.validateIdentity(at: url)
                 }
-                if reserveOutputFolders {
-                    if let cardID = record.projectCardID, record.outputReservation == nil,
-                       let previous = records.first(where: {
-                           $0.id == projectRetryID && $0.projectCardID == cardID && $0.projectID == record.projectID
-                               && $0.outputReservation != nil
-                       }), previous.source.namesSameFolder(as: record.source),
-                       previous.destinations.count == record.destinations.count,
-                       zip(previous.destinations, record.destinations).allSatisfy({ $0.namesSameFolder(as: $1) }),
-                       previous.outputReservation?.components == SafetyValidator.destinationRootComponents(source: source, settings: record.cameraSettings) {
-                        record.outputReservation = previous.outputReservation
+                if projectRetryID != nil || (record.projectID != nil && record.retryOf != nil) {
+                    guard reserveOutputFolders, let job = record.projectID, let card = record.projectCardID,
+                          let projectRetryID, projectRetryID == record.retryOf,
+                          records.first(where: { $0.projectID == job && $0.projectCardID == card })?.id == id else {
+                        throw Self.staleProjectRetry
                     }
+                    let reservation = try Self.projectReservation(for: record, prior: records.filter { $0.id != id })
+                    guard reservation?.directories == record.outputReservation?.directories else { throw Self.staleProjectRetry }
+                    record.outputReservation = reservation
+                }
+                if reserveOutputFolders {
                     if let reservation = record.outputReservation {
                         guard reservation.directories.count == destinations.count else { throw LocalTransferJournalError.invalidState }
                         try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: record.runCameraSettings)
