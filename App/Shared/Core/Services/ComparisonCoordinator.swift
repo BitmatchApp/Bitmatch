@@ -66,14 +66,27 @@ final class ComparisonCoordinator {
         }
     }
 
-    func discoverSavedChecksums(at root: URL, list: URL? = nil) async throws -> SavedChecksumCheck.Discovery {
+    enum ChecksumSource: Equatable, Sendable {
+        case automatic
+        case list(URL)
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        case classicMHL
+        #endif
+    }
+
+    func discoverSavedChecksums(at root: URL, source: ChecksumSource) async throws -> SavedChecksumCheck.Discovery {
         let checker = SavedChecksumCheck(
             fileAccess: platformManager.fileSystem,
             checksum: platformManager.checksum,
             stagingRecords: stagingRecords()
         )
-        if let list { return try await checker.discoverList(list, under: root) }
-        return try await checker.discover(under: root)
+        switch source {
+        case .automatic: return try await checker.discover(under: root)
+        case .list(let list): return try await checker.discoverList(list, under: root)
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        case .classicMHL: return try await checker.discoverExperimentalClassicMHL(under: root)
+        #endif
+        }
     }
 
     func checkSavedChecksums(

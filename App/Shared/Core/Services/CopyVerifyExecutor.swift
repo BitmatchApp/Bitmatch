@@ -498,8 +498,13 @@ final class CopyVerifyExecutor {
         let provenSkippedSourcePaths = finderSkipsProven
             ? Set(allResults.filter(\.isSkippedFinderMetadata).map(\.path)) : []
         try checkCancellation()
-        let handoffIssues = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
+        let manifestIssues = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
         try checkCancellation()
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        let handoffIssues = manifestIssues + [operation.sourceMediaConcern].compactMap { $0 }
+        #else
+        let handoffIssues = manifestIssues
+        #endif
         let photographerLifecycle: PhotographerLifecycleFinalization
         if !handoffIssues.isEmpty && config.photographerReportFinalizer != nil {
             // A requested handoff is part of the transfer contract. Do not

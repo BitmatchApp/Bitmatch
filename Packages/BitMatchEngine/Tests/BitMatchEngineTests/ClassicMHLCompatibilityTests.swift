@@ -328,3 +328,255 @@ private final class ClassicInventoryFixtureParser: NSObject, XMLParserDelegate {
         text = ""
     }
 }
+
+#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+import CXXHash
+
+extension ClassicMHLCompatibilityTests {
+    /// Compare the Swift inventory stream with the vendored upstream xxHash
+    /// one-shot and streaming implementations, including canonical byte order.
+    @Test func experimentalXXH64MatchesUpstreamAtEveryShortSplit() throws {
+        let state = try #require(XXH64_createState())
+        defer { XXH64_freeState(state) }
+        // The inventory reader requests one extra byte to detect growth.
+        let readLimit = 1_048_577
+        let pattern = Data((0..<251).map { UInt8(truncatingIfNeeded: 73 * $0 + 41) })
+        var input = Data(capacity: readLimit + 37)
+        while input.count < readLimit + 37 { input.append(pattern) }
+        for length in Array(0...100) + [readLimit + 37] {
+            let bytes = Data(input.prefix(length))
+            let expected = bytes.withUnsafeBytes { CXXHash.XXH64($0.baseAddress, $0.count, 0) }
+            var canonical = XXH64_canonical_t()
+            XXH64_canonicalFromHash(&canonical, expected)
+            let hex = withUnsafeBytes(of: canonical.digest) { $0.map { String(format: "%02x", $0) }.joined() }
+            if length == 40 {
+                // The first two updates together are still short of one 32-byte stripe.
+                let parts = [Data(bytes.prefix(10)), Data(bytes[10..<20]), Data(bytes.suffix(20))]
+                try #require(SavedChecksumCheck.experimentalXXH64Hex(parts) == hex)
+            }
+            let splits = length > 100 ? [readLimit] : Array(0...length)
+            for split in splits {
+                let chunks = [Data(bytes.prefix(split)), Data(bytes.dropFirst(split))]
+                try #require(XXH64_reset(state, 0) == XXH_OK)
+                for chunk in chunks where !chunk.isEmpty {
+                    let status = chunk.withUnsafeBytes { XXH64_update(state, $0.baseAddress, $0.count) }
+                    try #require(status == XXH_OK)
+                }
+                try #require(XXH64_digest(state) == expected)
+                try #require(SavedChecksumCheck.experimentalXXH64Hex(chunks) == hex,
+                             "XXH64BE, \(length) bytes split at \(split)")
+            }
+        }
+    }
+
+    /// These bytes and checksums come from a separate implementation. The
+    /// standard reader must continue rejecting this exact same manifest.
+    @Test func experimentalIndependentXXH64BE() async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let before = try snapshot(fixture.root)
+        let discovery = try await checker.discoverExperimentalClassicMHL(under: fixture.media)
+        #expect(discovery.expectedFiles.count == 3)
+        #expect(discovery.expectedFiles.values.allSatisfy { $0.algorithm == .xxh64 })
+        #expect(discovery.records.map(\.kind) == [.classicMHL])
+        let result = try await checker.check(discovery) { _ in }
+        #expect(result.isIntact)
+        #expect(result.matchingPaths.count == 3)
+        #expect(result.newPaths.isEmpty)
+        await #expect(throws: SavedChecksumCheck.CheckError.unsupportedEvidence) {
+            _ = try await checker.discover(under: fixture.media)
+        }
+        #expect(try snapshot(fixture.root) == before)
+    }
+
+    /// Plant: check only the first digest, or reset XXH64 between read chunks.
+    @Test(arguments: ["missing", "changed", "swapped", "empty", "leadingZero", "multiChunk", "mixed", "badMD5", "badXXH"])
+    func experimentalEveryClaimMustMatch(variant: String) async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let media = fixture.media.appendingPathComponent("Reel A/two.mov")
+        let manifest = fixture.media.appendingPathComponent("xxh64.mhl")
+        var xml = try String(contentsOf: manifest, encoding: .utf8)
+        let pathAndSize = "<file>Reel A/two.mov</file>\n    <size>36</size>"
+        try #require(xml.contains(pathAndSize))
+        let hash = "fc8f3359f1d82da9"
+        switch variant {
+        case "missing": try FileManager.default.removeItem(at: media)
+        case "changed": try Data(repeating: 0, count: 36).write(to: media)
+        case "swapped":
+            xml = xml.replacingOccurrences(of: hash, with: "a92dd8f159338ffc")
+        case "leadingZero":
+            // Python xxhash 3.6.0, xxh64(bytes([5]) * 36, seed=0).hexdigest()
+            try Data(repeating: 5, count: 36).write(to: media)
+            xml = xml.replacingOccurrences(of: hash, with: "07F8DE5CB26F80A9")
+        case "empty":
+            try Data().write(to: media)
+            xml = xml.replacingOccurrences(of: hash, with: "EF46DB3751D8E999")
+                .replacingOccurrences(of: pathAndSize, with: "<file>Reel A/two.mov</file><size>0</size>")
+        case "multiChunk":
+            // Python xxhash 3.6.0, xxh64(b'\x5a' * 1048613, seed=0).hexdigest()
+            try Data(repeating: 0x5a, count: 1_048_613).write(to: media)
+            xml = xml.replacingOccurrences(of: hash, with: "295e2c1decc975c0")
+                .replacingOccurrences(of: pathAndSize, with: "<file>Reel A/two.mov</file><size>1048613</size>")
+        default:
+            let md5 = variant == "badMD5" ? String(repeating: "0", count: 32) : "d5e836a4b7fbcfc4e08b0c8c379c94b2"
+            let xxh = variant == "badXXH" ? String(repeating: "0", count: 16) : hash
+            xml = xml.replacingOccurrences(of: "<xxhash64be>\(hash)", with: "<md5>\(md5)</md5><xxhash64be>\(xxh)")
+        }
+        try xml.write(to: manifest, atomically: true, encoding: .utf8)
+        let before = try snapshot(fixture.root)
+        let discovery = try await checker.discoverExperimentalClassicMHL(under: fixture.media)
+        let result = try await checker.check(discovery) { _ in }
+        #expect(result.isIntact == ["empty", "leadingZero", "multiChunk", "mixed"].contains(variant))
+        if variant == "missing" { #expect(result.missingPaths == ["Reel A/two.mov"]) }
+        else if !result.isIntact { #expect(result.changedPaths == ["Reel A/two.mov"]) }
+        #expect(try snapshot(fixture.root) == before)
+    }
+
+    @Test(arguments: [
+        ("xxhash64be", "XXHASH64BE"), ("xxhash64be", "xxhash64"), ("xxhash64be", "xxh64"), ("xxhash64be", "null"),
+        ("xxhash64be", "c4"), ("fc8f3359f1d82da9", "fc8f3359f1d82da"),
+        ("fc8f3359f1d82da9", "0fc8f3359f1d82da9"), ("fc8f3359f1d82da9", "xc8f3359f1d82da9"),
+        ("<size>36", "<size>-1"), ("<size>36", "<size>9223372036854775808"),
+        ("Reel A/two.mov", "../two.mov"), ("Reel A/two.mov", "/two.mov"),
+        ("Reel A/two.mov", "Reel A\\two.mov"),
+        ("</xxhash64be>", "</xxhash64be><xxhash64be>1111111111111111</xxhash64be>"),
+        ("<hashlist ", "<!DOCTYPE hashlist [<!ENTITY example 'x'>]><hashlist ")
+    ])
+    func experimentalInvalidEvidence(old: String, new: String) async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let manifest = fixture.media.appendingPathComponent("xxh64.mhl")
+        let original = try String(contentsOf: manifest, encoding: .utf8)
+        let replacement = original.replacingOccurrences(of: old, with: new)
+        try #require(replacement != original)
+        try replacement.write(to: manifest, atomically: true, encoding: .utf8)
+        let reason: SavedChecksumCheck.CheckError = old == "xxhash64be" || old == "<hashlist "
+            ? .unsupportedEvidence : .unreadableEvidence
+        await #expect(throws: reason) {
+            _ = try await checker.discoverExperimentalClassicMHL(under: fixture.media)
+        }
+    }
+
+    @Test(arguments: [
+        ("</xxhash64be>", "<xxhash64le>a92dd8f159338ffc</xxhash64le>"),
+        ("</xxhash64be>", "<c4>unsupported</c4>"),
+        ("</creatorinfo>", "<sourceInfo>unit A</sourceInfo>")
+    ])
+    func experimentalUnknownClaimsCannotHideBehindAKnownDigest(end: String, extra: String) async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let manifest = fixture.media.appendingPathComponent("xxh64.mhl")
+        let xml = try String(contentsOf: manifest, encoding: .utf8)
+        try #require(xml.contains(end))
+        let updated = end == "</creatorinfo>" ? extra + end : end + extra
+        try xml.replacingOccurrences(of: end, with: updated).write(to: manifest, atomically: true, encoding: .utf8)
+        await #expect(throws: SavedChecksumCheck.CheckError.unsupportedEvidence) {
+            _ = try await checker.discoverExperimentalClassicMHL(under: fixture.media)
+        }
+    }
+
+    @Test func experimentalNestedManifestsRequireEveryWriterDigest() async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let bundled = try #require(Bundle.module.resourceURL)
+            .appendingPathComponent("Fixtures/EvidenceCompatibility/classic-single-algorithm")
+        for name in ["sha1-only", "md5-only"] {
+            let source = bundled.appendingPathComponent("\(name)/\(name).mhl")
+            try FileManager.default.copyItem(at: source, to: fixture.media.appendingPathComponent("\(name).mhl"))
+        }
+        let before = try snapshot(fixture.root)
+        let discovery = try await checker.discoverExperimentalClassicMHL(under: fixture.root)
+        #expect(discovery.records.count == 3)
+        #expect(discovery.expectedFiles.count == 3)
+        #expect(discovery.expectedFiles.keys.contains("xxh64/Reel A/two.mov"))
+        for entry in discovery.expectedFiles.values {
+            #expect(Set(entry.requiredDigests.map { $0.algorithm }) == [.md5, .sha1, .xxh64])
+        }
+        let result = try await checker.check(discovery) { _ in }
+        #expect(result.isIntact)
+        #expect(Set(result.matchingPaths) == Set(discovery.expectedFiles.keys))
+        #expect(try snapshot(fixture.root) == before)
+    }
+
+    @Test(arguments: ["swap", "grow"])
+    func experimentalMutationInvalidatesTheRead(mutation: String) async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let media = fixture.media.appendingPathComponent("Reel A/two.mov")
+        let original = try Data(contentsOf: media)
+        let replacement = mutation == "grow" ? original + Data([1]) : original
+        let swapping = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
+            inventoryChunkRead: { url, count in
+                if url.lastPathComponent == "two.mov", count == 36 {
+                    if mutation == "grow" {
+                        let writer = try FileHandle(forWritingTo: url)
+                        defer { try? writer.close() }
+                        try writer.seekToEnd()
+                        try writer.write(contentsOf: Data([1]))
+                    } else {
+                        try original.write(to: url, options: .atomic)
+                    }
+                }
+            })
+        let discovery = try await swapping.discoverExperimentalClassicMHL(under: fixture.media)
+        await #expect(throws: SavedChecksumCheck.CheckError.changedDuringCheck) {
+            _ = try await swapping.check(discovery) { _ in }
+        }
+        #expect(try Data(contentsOf: media) == replacement)
+    }
+
+    @Test(arguments: ["differentDigest", "caseAlias", "sameManifest"])
+    func experimentalConflictingManifests(conflict: String) async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let manifest = fixture.media.appendingPathComponent("xxh64.mhl")
+        let xml = try String(contentsOf: manifest, encoding: .utf8)
+        let replacement = xml.replacingOccurrences(of: "fc8f3359f1d82da9", with: "fc8f3359f1d82da0")
+        if conflict == "sameManifest" {
+            let start = try #require(replacement.range(of: "<hash>"))
+            let end = try #require(replacement.range(of: "</hash>"))
+            let row = String(replacement[start.lowerBound..<end.upperBound])
+            try xml.replacingOccurrences(of: "</hashlist>", with: row + "</hashlist>")
+                .write(to: manifest, atomically: true, encoding: .utf8)
+        } else {
+            let second = conflict == "caseAlias"
+                ? xml.replacingOccurrences(of: "Reel A/two.mov", with: "reel a/TWO.mov") : replacement
+            try second.write(to: fixture.media.appendingPathComponent("second.mhl"), atomically: true, encoding: .utf8)
+        }
+        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+            _ = try await checker.discoverExperimentalClassicMHL(under: fixture.media)
+        }
+    }
+
+    @Test func experimentalStandaloneCheckRejectsEvenAnEmptyReport() async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let reports = fixture.media.appendingPathComponent("Reports")
+        try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: false)
+        let json = #"{"timestamp":"2026-10-20T00:00:00Z","mode":"compare","results":[]}"#
+        try Data(json.utf8).write(to: reports.appendingPathComponent("BitMatch_Report_one.json"))
+        await #expect(throws: SavedChecksumCheck.CheckError.unsupportedEvidence) {
+            _ = try await checker.discoverExperimentalClassicMHL(under: fixture.media)
+        }
+    }
+
+    @Test func experimentalRestartAndCancellation() async throws {
+        let fixture = try copyVariant("xxh64")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let before = try snapshot(fixture.root)
+        let cancelling = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
+            inventoryChunkRead: { _, _ in withUnsafeCurrentTask { $0?.cancel() } })
+        let discovery = try await cancelling.discoverExperimentalClassicMHL(under: fixture.media)
+        let worker = Task { try await cancelling.check(discovery) { _ in } }
+        await #expect(throws: CancellationError.self) { _ = try await worker.value }
+        #expect(try await checker.check(discovery) { _ in }.isIntact)
+        #expect(try snapshot(fixture.root) == before)
+        let manifest = fixture.media.appendingPathComponent("xxh64.mhl")
+        try Data(contentsOf: manifest).write(to: manifest, options: .atomic)
+        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+            _ = try await checker.check(discovery) { _ in }
+        }
+    }
+}
+#endif

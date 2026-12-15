@@ -23,7 +23,7 @@ let package = Package(
         ),
         .testTarget(
             name: "BitMatchEngineTests",
-            dependencies: ["BitMatchEngine"],
+            dependencies: ["BitMatchEngine", "CXXHash"],
             resources: [.copy("Fixtures")]
         ),
         .executableTarget(

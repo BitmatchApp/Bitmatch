@@ -148,6 +148,12 @@ final class LocalTransferJournal: ObservableObject {
     }
 
     private let store: TransferJournal
+
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    func reviewingSource(_ settings: CameraLabelSettings, id: UUID, operationID: UUID) -> CameraLabelSettings {
+        store.reviewingSource(settings, id: id, operationID: operationID)
+    }
+    #endif
     var historyAvailable: Bool { store.historyAvailable }
     var repairPlan: JournalRepairPlan? { store.repairPlan }
     @Published private(set) var repairingHistory = false

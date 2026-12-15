@@ -206,6 +206,68 @@ struct PhotographerJobViewModelTests {
         #expect(model.pendingProjectRetry == nil)
     }
 
+    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    @Test func reviewProjectRetryRequiresAnIdleMacAndNeverStartsACopy() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let history = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: history, projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        coordinator.usesProjectWorkflow = true
+        let model = coordinator.photographerJobViewModel
+        model.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: eventDate)
+        try model.prepareCard(photographerName: "Sam", cameraName: "A", analysis: analysis("original"))
+        let job = try #require(model.activeJob)
+        let card = try #require(model.activeCard)
+        model.cancelIngest()
+        let first = try history.enqueue(sourceURL: folders.source, destinationURLs: [folders.primary, folders.secondary],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(destinationPathComponents: model.renderedRecipe?.components),
+            reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        try history.fail(id: first, summary: "Reader stopped", reason: .sourceReadFailed)
+        let row = try #require(coordinator.projectRetryCandidate(jobID: job.id, cardID: card.id))
+        coordinator.isOperationInProgress = true
+        coordinator.reviewProjectRetry(row)
+        #expect(model.pendingProjectRetry == nil)
+        coordinator.isOperationInProgress = false
+        var stale = row
+        stale.revision = (row.revision ?? 0) + 1
+        coordinator.reviewProjectRetry(stale)
+        #expect(model.pendingProjectRetry == nil)
+        coordinator.reviewProjectRetry(row)
+        #expect(model.pendingProjectRetry?.id == first)
+        #expect(model.preliminaryAnalysis == nil)
+        #expect(model.activeCard?.localState == .notStarted)
+        #expect(!coordinator.canReviewProjectRetry)
+        #expect(!coordinator.isOperationInProgress)
+        #expect(history.records.map(\.id) == [first])
+    }
+
+    @Test func productionDraftFreezesTheReviewedSoundPathAndRejectsDuplicateRolls() throws {
+        let model = makeViewModel(store: InMemoryPhotographerJobStore())
+        model.selectWorkflow(.videoDIT)
+        model.createWeddingJob(clientName: "Indie", jobName: "Night", eventDate: eventDate)
+        var signature = PhotographerSetupSignature(clientName: "Indie", jobName: "Night", eventDate: eventDate,
+            photographerName: "Chris", cameraName: "MixPre", cardNumber: 1, recipe: model.draftRecipe)
+        signature.productionRoll = ProductionRollDraft(day: 3, sound: true, roll: "S003", layout: .unitFirst)
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("S003")
+        try model.prepareCard(photographerName: "Chris", cameraName: "MixPre", sourceURL: source,
+                              setupSignature: signature, analysis: analysis("one"))
+        #expect(model.activeCard?.renderedRelativePath == "Night/SOUND/DAY_03/S003")
+        signature.productionRoll?.day = 4
+        #expect(model.renderedRecipe?.relativePath == "Night/SOUND/DAY_03/S003")
+        model.cancelIngest()
+        model.resetForNextCard()
+        signature.productionRoll?.day = 3
+        signature.productionRoll?.roll = "s003"
+        #expect(throws: PhotographerJobViewModelError.duplicatePackageRoute("Night/SOUND/DAY_03/s003")) {
+            try model.prepareCard(photographerName: "Chris", cameraName: "MixPre", sourceURL: source,
+                                  setupSignature: signature, analysis: analysis("two"))
+        }
+        #expect(model.activeJob?.cardIngests.count == 1)
+    }
+    #endif
+
     @Test func preparedCardUsesHumanReadableDefaultSourceName() throws {
         let store = InMemoryPhotographerJobStore()
         let viewModel = makeViewModel(store: store)

@@ -21,6 +21,11 @@ public struct CameraLabelSettings: Codable, Sendable {
     // Only the journal owns reservations. Never encode one in a preset or preference.
     var outputReservation: OffloadFolderReservation? = nil
 
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    // Ephemeral, like the reservation. Never encode callbacks into settings.
+    var reviewSource: (@Sendable (CardSource.SourceEnumeration) throws -> String?)? = nil
+    #endif
+
     private enum CodingKeys: String, CodingKey {
         case label, position, separator, autoNumber, groupByCamera, generateUniqueName
         case destinationPathComponents, excludedAppleDoublePaths, skipFinderViewFiles

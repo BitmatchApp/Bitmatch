@@ -47,6 +47,7 @@ public enum SourceFaultLineage {
     /// evidence the card read fine. A cancellation is the person's choice,
     /// and a classified non-source failure says the card read fine.
     static func predecessorIsUnclassified(_ record: LocalTransferRecord) -> Bool {
+        if record.sourceMediaConcern != nil { return true }
         // AppleDouble exclusions are deliberate; Finder skips are only
         // explained when the saved record proves them.
         let skipsProven = TransferJournal.finderMetadataSkipsProven(record)

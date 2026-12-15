@@ -274,6 +274,8 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     public let retryOf: UUID?
     /// The reviewed predecessor's revision, saved in the same commit as the child.
     public fileprivate(set) var projectRetryRevision: UInt64?
+    // Preserve a previously recorded hold even when its detector is unavailable.
+    public fileprivate(set) var sourceMediaConcern: String?
 
     public struct ProjectRetry: Sendable {
         public let id: UUID
@@ -386,7 +388,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings, outputReservation
         case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt, revision
         case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, copyUSBLinkRate, backupWrites, summary, results, sourceFingerprint
-        case independentDestinationCount, retryOf, projectRetryRevision, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
+        case independentDestinationCount, retryOf, projectRetryRevision, sourceMediaConcern, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
         case expectedExclusionQueueQualification, skippedFinderMetadataPaths, runSourceURL, resolvedManifestRoot, runDestinationURLs, pendingReportPaths, reportStagingPath, reportStagingPaths, cleanupOnlyStagingPaths, relativeReportPaths, pendingWithdrawalPaths, withdrawalReportsNotFound, operationID, reportPublicationID, reportFileFacts, intendedReportFileFacts, withdrawalReason, lastWithdrawnReportPaths, projectCardSnapshot
     }
 
@@ -433,6 +435,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         independentDestinationCount = try c.decodeIfPresent(Int.self, forKey: .independentDestinationCount)
         retryOf = try c.decodeIfPresent(UUID.self, forKey: .retryOf)
         projectRetryRevision = try c.decodeIfPresent(UInt64.self, forKey: .projectRetryRevision)
+        sourceMediaConcern = try c.decodeIfPresent(String.self, forKey: .sourceMediaConcern)
         plannedFileCounts = try c.decodeIfPresent([Int].self, forKey: .plannedFileCounts)
         estimatedSourceBytes = try c.decodeIfPresent(Int64.self, forKey: .estimatedSourceBytes)
         quickOnlyUnverified = try c.decodeIfPresent(Bool.self, forKey: .quickOnlyUnverified)
@@ -652,6 +655,7 @@ public final class TransferJournal: Sendable {
                         recovered[index].state = .interrupted
                         recovered[index].endedAt = Date()
                         recovered[index].summary = Self.interruptedSummary
+                        if let concern = recovered[index].sourceMediaConcern { recovered[index].summary += " " + concern }
                         let paths = Array(Set((recovered[index].pendingReportPaths ?? []) + (recovered[index].reportStagingPaths ?? []))).sorted()
                         recovered[index].pendingWithdrawalPaths = paths.isEmpty ? nil : paths
                         if let paths = recovered[index].pendingWithdrawalPaths, !paths.isEmpty {
@@ -2258,6 +2262,34 @@ public final class TransferJournal: Sendable {
         }
     }
 
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    /// Bind to the exact live operation. The callback runs once after source
+    /// enumeration, before starting any copy workers. A failed write stops it.
+    public func reviewingSource(_ settings: CameraLabelSettings, id: UUID, operationID: UUID) -> CameraLabelSettings {
+        var bound = settings
+        bound.reviewSource = { [weak self] source in
+            guard let self else { throw LocalTransferJournalError.invalidState }
+            let concern = try SourceMediaReview(attempt: operationID, source: source).concern
+            guard let concern else {
+                guard let current = self.records.first(where: { $0.id == id }),
+                      current.state == .running, current.operationID == operationID else {
+                    throw LocalTransferJournalError.invalidState
+                }
+                return current.sourceMediaConcern
+            }
+            try self.update(id: id) { record in
+                guard record.state == .running, record.operationID == operationID else {
+                    throw LocalTransferJournalError.invalidState
+                }
+                record.sourceMediaConcern = record.sourceMediaConcern ?? concern
+                record.summary = record.sourceMediaConcern ?? concern
+            }
+            return concern
+        }
+        return bound
+    }
+    #endif
+
     public func markRunning(id: UUID, independentDestinationCount: Int? = nil,
                             sourceURL: URL? = nil, destinationURLs: [URL]? = nil,
                             sessionRecordIDs: Set<UUID> = [], operationID: UUID? = nil,
@@ -2579,7 +2611,7 @@ public final class TransferJournal: Sendable {
             // unproven list is an issue even when no skipped row remains, and
             // a record with no copied file is never complete.
             let skipsProven = Self.finderMetadataSkipsProven(record)
-            record.state = hadIssues || results.isEmpty || incompletePlan || missingVerification
+            record.state = record.sourceMediaConcern != nil || hadIssues || results.isEmpty || incompletePlan || missingVerification
                 || !skipsProven || !results.contains(where: \.isSuccessStatus)
                 || results.contains(where: { !$0.isSuccessStatus && !($0.isSkippedFinderMetadata && skipsProven) })
                 ? .issues : .completed
@@ -2629,6 +2661,10 @@ public final class TransferJournal: Sendable {
                     record.backupWrites = writes
                 }
             }
+            if record.sourceMediaConcern != nil {
+                record.quickOnlyUnverified = false
+                record.projectCardSnapshot = nil
+            }
             record.expectedExclusionQueueQualification = expectedExclusionQueueQualification
             if !Self.permitsExpectedExclusionQueueContinuation(record) {
                 record.expectedExclusionQueueQualification = nil
@@ -2640,7 +2676,7 @@ public final class TransferJournal: Sendable {
     /// Recheck durable selected-file scope without opening old source media.
     /// Legacy, interrupted, cancelled and Quick records never qualify.
     public static func permitsExpectedExclusionQueueContinuation(_ record: LocalTransferRecord) -> Bool {
-        guard (record.pendingWithdrawalPaths ?? []).isEmpty,
+        guard record.sourceMediaConcern == nil, (record.pendingWithdrawalPaths ?? []).isEmpty,
               let qualification = record.expectedExclusionQueueQualification,
               TransferCompletion.verifiedEvidenceAgrees(record.results),
               record.state == .issues, record.verificationMode != .quick,
@@ -2882,6 +2918,9 @@ public final class TransferJournal: Sendable {
         guard let index = updated.firstIndex(where: { $0.id == id }) else { throw LocalTransferJournalError.invalidState }
         let revision = updated[index].revision ?? 0
         try mutation(&updated[index])
+        if let concern = updated[index].sourceMediaConcern, !updated[index].summary.contains(concern) {
+            updated[index].summary += " " + concern
+        }
         updated[index].revision = revision &+ 1
         return updated
     }

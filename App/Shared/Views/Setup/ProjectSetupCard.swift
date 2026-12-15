@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+import BitMatchEngine
+#endif
 
 /// The project (photographer job) setup card, shared by Mac, iPad and
 /// iPhone (UI plan step 4.8, wave 2): identity fields, the folder-layer
@@ -26,6 +29,39 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     @State private var customizeLayers = false
     @State private var presetName = ""
     @State private var didHydrate = false
+    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    @State private var useProductionRoll = false
+    @State private var roll = ProductionRollDraft()
+    private var editingRoll: Bool {
+        useProductionRoll && viewModel.selectedWorkflow == .videoDIT && viewModel.pendingProjectRetry == nil
+    }
+
+    private var rollPreview: ProductionFolderPreview? {
+        guard editingRoll else { return nil }
+        let signature = setupSignature
+        return try? roll.preview(job: signature.jobName, camera: signature.cameraName)
+    }
+
+    @ViewBuilder
+    private var rollFields: some View {
+        if viewModel.selectedWorkflow == .videoDIT {
+            Toggle("Production folders (experimental)", isOn: $useProductionRoll)
+            if editingRoll {
+                Picker("Department", selection: $roll.sound) {
+                    Text("Camera").tag(false)
+                    Text("Sound").tag(true)
+                }.pickerStyle(.segmented)
+                Picker("Folder order", selection: $roll.layout) {
+                    Text("Day first").tag(ProductionFolderPreview.Layout.dayFirst)
+                    Text("Unit first").tag(ProductionFolderPreview.Layout.unitFirst)
+                }
+                Stepper("Shoot day \(roll.day)", value: $roll.day, in: 1...9999)
+                setupField("Roll", text: $roll.roll, prompt: roll.sound ? "S003" : "A017")
+            }
+        }
+        if !editingRoll { layerDisclosure }
+    }
+    #endif
 
     init(
         coordinator: SharedAppCoordinator,
@@ -41,7 +77,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     private var cardNumber: Int { viewModel.proposedCardNumber(cameraName: cameraName) }
 
     private var setupSignature: PhotographerSetupSignature {
-        PhotographerSetupSignature(
+        var signature = PhotographerSetupSignature(
             clientName: clientName.trimmingCharacters(in: .whitespacesAndNewlines),
             jobName: jobName.trimmingCharacters(in: .whitespacesAndNewlines),
             eventDate: eventDate,
@@ -50,6 +86,10 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             cardNumber: cardNumber,
             recipe: viewModel.draftRecipe
         )
+        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        if editingRoll { signature.productionRoll = roll }
+        #endif
+        return signature
     }
 
     private var presentation: PhotographerJobSetupPresentation {
@@ -101,8 +141,11 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                 setupFields
                     .disabled(viewModel.isPreparing || viewModel.pendingProjectRetry != nil)
                 if viewModel.pendingProjectRetry == nil {
-                    layerDisclosure
-                        .disabled(viewModel.isPreparing)
+                    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    rollFields.disabled(viewModel.isPreparing)
+                    #else
+                    layerDisclosure.disabled(viewModel.isPreparing)
+                    #endif
                 } else {
                     Text("Retry uses the original card and backup folders.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -133,7 +176,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             viewModel.updateSetupSignature(signature)
         }
         .onChange(of: viewModel.isPreparing) { wasPreparing, isPreparing in
-            if wasPreparing, !isPreparing, viewModel.activeCardDraft != nil {
+            if wasPreparing, !isPreparing, viewModel.activeCardDraft != nil, viewModel.preparationError == nil {
                 customizeLayers = false
                 isExpanded = false
             }
@@ -179,7 +222,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                 Spacer()
                 // The workflow picker shows it when expanded.
                 if !isExpanded {
-                    Text(presentation.presetTitle)
+                    Text(presetNameForHeader)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 8)
@@ -213,6 +256,21 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             : "Sets safe folder defaults for new project media")
     }
 
+    private var presetNameForHeader: String {
+        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        if editingRoll { return roll.roll.isEmpty ? "Roll" : String(roll.roll.prefix(16)) }
+        #endif
+        if viewModel.pendingProjectRetry != nil { return "Retry" }
+        return presentation.presetTitle
+    }
+
+    private var equipmentLabel: String {
+        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        if editingRoll && roll.sound { return "Recorder" }
+        #endif
+        return "Camera"
+    }
+
     private var setupFields: some View {
         let examples = viewModel.selectedWorkflow.fieldExamples
         let stack = AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
@@ -225,7 +283,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                 }
                 GridRow {
                     setupField(viewModel.selectedWorkflow.contributorLabel, text: $contributorName, prompt: examples.contributor)
-                    setupField("Camera", text: $cameraName, prompt: examples.camera)
+                    setupField(equipmentLabel, text: $cameraName, prompt: equipmentLabel == "Recorder" ? "MixPre" : examples.camera)
                     cardNumberField
                 }
             }
@@ -234,7 +292,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                 setupField("Job name", text: $jobName, prompt: examples.job)
                 dateField
                 setupField(viewModel.selectedWorkflow.contributorLabel, text: $contributorName, prompt: examples.contributor)
-                setupField("Camera", text: $cameraName, prompt: examples.camera)
+                setupField(equipmentLabel, text: $cameraName, prompt: equipmentLabel == "Recorder" ? "MixPre" : examples.camera)
                 cardNumberField
             }
         }
@@ -370,7 +428,19 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
         if viewModel.pendingProjectRetry != nil, let original = viewModel.activeCard {
             return original.renderedRelativePath
         }
+        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        if editingRoll {
+            return rollPreview?.components.joined(separator: "/") ?? "Check job, equipment and roll names"
+        }
+        #endif
         return presentation.pathPreview
+    }
+
+    private var canSetUp: Bool {
+        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        if editingRoll && rollPreview == nil { return false }
+        #endif
+        return presentation.canSetUpCard
     }
 
     private var packageRoute: some View {
@@ -444,6 +514,9 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             if let state = viewModel.activeCard?.localState,
                state == .locallySafe || state == .issues || state == .cancelled {
                 Button("Set up next \(viewModel.selectedWorkflow.sourceUnitLabel.lowercased())") {
+                    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    roll.roll = ""
+                    #endif
                     viewModel.resetForNextCard()
                     isExpanded = true
                 }
@@ -451,7 +524,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             } else {
                 Button("Set up \(viewModel.selectedWorkflow.sourceUnitLabel.lowercased())", action: setUpCard)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!presentation.canSetUpCard || coordinator.isProjectRunInProgress)
+                    .disabled(!canSetUp || coordinator.isProjectRunInProgress)
                     .keyboardShortcut(claimsDefaultAction ? KeyboardShortcut.defaultAction : nil)
                     .accessibilityHint("Analyzes the selected source and prepares its job package")
             }
@@ -490,7 +563,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
 
     private func setUpCard() {
         guard !coordinator.isProjectRunInProgress,
-              presentation.canSetUpCard,
+              canSetUp,
               let sourceURL = coordinator.sourceURL else { return }
         viewModel.startPreparingDraftCard(sourceURL: sourceURL, setupSignature: setupSignature)
     }
@@ -498,6 +571,10 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     private func hydrateOnce() {
         guard !didHydrate else { return }
         didHydrate = true
+        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        useProductionRoll = viewModel.preparedRoll != nil
+        roll = viewModel.preparedRoll ?? ProductionRollDraft()
+        #endif
         if let job = viewModel.activeJob {
             clientName = job.clientName
             jobName = job.jobName

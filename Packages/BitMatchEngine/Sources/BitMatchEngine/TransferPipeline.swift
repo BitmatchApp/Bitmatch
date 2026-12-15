@@ -765,6 +765,10 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 return try CardSource.enumerateSource(base: sourceURL, checkCancellation: check)
             }
         }
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        let sourceConcern = try operation.settings.reviewSource?(sourceEnumeration)
+        try Task.checkCancellation()
+        #endif
         let completeSourceManifest = sourceEnumeration.files
         // Links, pipes, sockets and devices on the card are never copied. Each
         // gets a failed row per backup below, so the verdict cannot say the
@@ -1877,7 +1881,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             settings: operation.settings,
             estimatedTotalBytes: operation.estimatedTotalBytes
         )
-        if selectedFilesSucceeded, operation.verificationMode != .quick,
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        completed.sourceMediaConcern = sourceConcern
+        let permitsLiveEvidence = sourceConcern == nil
+        #else
+        let permitsLiveEvidence = true
+        #endif
+        if permitsLiveEvidence, selectedFilesSucceeded, operation.verificationMode != .quick,
            excluded.isEmpty, unsupportedEntries.isEmpty {
             completed.liveEvidence = LiveTransferEvidence(
                 files: sourceManifest, readback: readback, destinations: operation.destinationURLs,

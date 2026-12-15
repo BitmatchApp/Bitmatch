@@ -1029,16 +1029,28 @@ class SharedAppCoordinator: ObservableObject {
         lastCompareEnd = nil
     }
 
-    @Published private(set) var selectedChecksumList: URL?
+    @Published private(set) var checksumSource: ComparisonCoordinator.ChecksumSource = .automatic
+    var selectedChecksumList: URL? {
+        if case .list(let url) = checksumSource { return url }
+        return nil
+    }
+
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    func selectClassicMHL(for root: URL) {
+        guard !isOperationInProgress, leftURL == root else { return }
+        clearCompareOutcome()
+        beginSavedChecksumDiscovery(at: root, source: .classicMHL)
+    }
+    #endif
 
     func selectChecksumList(_ list: URL?, for root: URL) {
         guard !isOperationInProgress, leftURL == root else { return }
         clearCompareOutcome()
-        beginSavedChecksumDiscovery(at: root, list: list)
+        beginSavedChecksumDiscovery(at: root, source: list.map(ComparisonCoordinator.ChecksumSource.list) ?? .automatic)
     }
 
-    private func beginSavedChecksumDiscovery(at url: URL?, list: URL? = nil) {
-        selectedChecksumList = list
+    private func beginSavedChecksumDiscovery(at url: URL?, source: ComparisonCoordinator.ChecksumSource = .automatic) {
+        checksumSource = source
         savedChecksumDiscoveryTask?.cancel()
         savedChecksumDiscovery = nil
         savedChecksumAvailability = url == nil ? .notFound : .checking
@@ -1047,7 +1059,7 @@ class SharedAppCoordinator: ObservableObject {
         savedChecksumDiscoveryTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let discovery = try await comparisonCoordinator.discoverSavedChecksums(at: url, list: list)
+                let discovery = try await comparisonCoordinator.discoverSavedChecksums(at: url, source: source)
                 guard !Task.isCancelled, leftURL == url else { return }
                 savedChecksumDiscovery = discovery
                 savedChecksumAvailability = .found(fileCount: discovery.expectedFiles.count)
@@ -2291,6 +2303,33 @@ class SharedAppCoordinator: ObservableObject {
             && (isReplayingQueuedTransfer || queueIsRunning || queueSessionRecordIDs.count >= 2)
     }
 
+    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    /// A local project action only. Neither History nor Remote may enqueue a
+    /// project card directly, and opening setup never starts a transfer.
+    func projectRetryCandidate(jobID: UUID, cardID: UUID) -> LocalTransferRecord? {
+        guard photographerJobViewModel.dashboardJob?.id == jobID,
+              let state = photographerJobViewModel.projectCardState(jobID: jobID, cardID: cardID),
+              state == .issues || state == .cancelled || state == .notStarted,
+              let record = transferJournal.records.first(where: { $0.projectID == jobID && $0.projectCardID == cardID }),
+              record.projectRetry(in: transferJournal.records) != nil else { return nil }
+        return record
+    }
+
+    var canReviewProjectRetry: Bool {
+        usesProjectWorkflow && projectRetryIsIdle()
+    }
+
+    func reviewProjectRetry(_ displayed: LocalTransferRecord) {
+        guard canReviewProjectRetry, let job = displayed.projectID, let card = displayed.projectCardID,
+              let current = projectRetryCandidate(jobID: job, cardID: card),
+              current.id == displayed.id, current.revision == displayed.revision else {
+            queueMessage = "This project or transfer changed. Review the card in Project media again."
+            return
+        }
+        retryTransfer(current.id)
+    }
+    #endif
+
     private func projectRetryIsIdle(except requestID: UUID? = nil) -> Bool {
         !isOperationInProgress && !inspectingBackup && !queueIsRunning && !isProcessingQueue
             && activeStartID == nil && pendingStart == nil && pendingRetryIDs.allSatisfy { $0 == requestID }
@@ -3009,12 +3048,17 @@ class SharedAppCoordinator: ObservableObject {
         let lineagePreventsSafeClaim = transferJournal.records.first(where: { $0.id == recordID })
             .map { SourceFaultLineage.assess(for: $0, in: transferJournal.records).preventsSafeToEraseClaim } ?? false
         activeRunLineagePreventsSafeClaim = lineagePreventsSafeClaim
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        let runSettings = transferJournal.reviewingSource(context.cameraLabelSettings, id: recordID, operationID: startID)
+        #else
+        let runSettings = context.cameraLabelSettings
+        #endif
         let config = CopyVerifyConfig(
             operationId: startID,
             sourceURL: context.sourceURL,
             destinationURLs: context.destinationURLs,
             verificationMode: context.verificationMode,
-            cameraLabelSettings: context.cameraLabelSettings,
+            cameraLabelSettings: runSettings,
             reportSettings: context.reportSettings,
             estimatedFiles: context.estimatedFiles,
             estimatedBytes: context.estimatedBytes,

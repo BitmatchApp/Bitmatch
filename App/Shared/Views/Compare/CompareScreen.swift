@@ -16,6 +16,22 @@ struct CompareActions {
     var cancel: () -> Void
     var listName: String? = nil
     var selectList: ((URL?, URL) -> Void)? = nil
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    var classicSelected = false
+    var selectClassic: ((URL) -> Void)?
+    #endif
+
+    @MainActor
+    func withChecksumControls(_ coordinator: SharedAppCoordinator) -> Self {
+        var actions = self
+        actions.listName = coordinator.selectedChecksumList?.lastPathComponent
+        actions.selectList = { coordinator.selectChecksumList($0, for: $1) }
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        actions.classicSelected = coordinator.checksumSource == .classicMHL
+        actions.selectClassic = { coordinator.selectClassicMHL(for: $0) }
+        #endif
+        return actions
+    }
 }
 
 /// One Compare screen for Mac, iPad and iPhone (UI plan step 4.2). It shows a
@@ -175,6 +191,19 @@ struct CompareScreen: View {
         if !presentation.isRunning {
             VStack(alignment: .leading, spacing: 12) {
                 checkAgainstControl
+                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                if let root = presentation.left.url, let select = actions.selectClassic,
+                   let reset = actions.selectList, actions.listName == nil {
+                    if actions.classicSelected {
+                        Label("Classic MHL · Experimental", systemImage: "doc.text.magnifyingglass")
+                        Button("Return to automatic detection") { reset(nil, root) }
+                            .disabled(!presentation.allowsEditing)
+                    } else if case .unreadable = presentation.savedAvailability {
+                        Button("Try classic MHL with XXH64BE (experimental)") { select(root) }
+                            .disabled(!presentation.allowsEditing)
+                    }
+                }
+                #endif
                 if let root = presentation.left.url, let select = actions.selectList,
                    presentation.savedAvailability != .checking,
                    presentation.savedAvailability == .notFound || actions.listName != nil {

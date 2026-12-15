@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+import BitMatchEngine
+#endif
 
 struct PhotographerSessionDashboard: View {
     @ObservedObject var viewModel: PhotographerJobViewModel
@@ -8,6 +11,10 @@ struct PhotographerSessionDashboard: View {
     let cancelRemoteBackup: (UUID) -> Void
     @AccessibilityFocusState private var accessibilityFocusedCardID: UUID?
     @FocusState private var keyboardFocusedCardID: UUID?
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    @EnvironmentObject private var coordinator: SharedAppCoordinator
+    @State private var retryReview: LocalTransferRecord?
+    #endif
 
     private var presentation: PhotographerSessionPresentation {
         PhotographerSessionPresentation.make(job: job)
@@ -61,6 +68,17 @@ struct PhotographerSessionDashboard: View {
             )
             .accessibilityElement(children: .contain)
             .accessibilityLabel("\(presentation.title). \(presentation.requiredCopyTitle)")
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            .confirmationDialog("Reopen this card in project setup?", isPresented: Binding(
+                get: { retryReview != nil },
+                set: { if !$0 { retryReview = nil } }
+            ), presenting: retryReview) { record in
+                Button("Review in setup") { coordinator.reviewProjectRetry(record) }
+                Button("Cancel", role: .cancel) {}
+            } message: { record in
+                Text("Replace the current selection with \(record.source.url.lastPathComponent) and its original backup folders. Check the card and folders before starting the retry.")
+            }
+            #endif
         }
     }
 
@@ -106,6 +124,13 @@ struct PhotographerSessionDashboard: View {
                             )
                     }
                 }
+                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                if let record = coordinator.projectRetryCandidate(jobID: job.id, cardID: row.id) {
+                    Button("Review retry…") { retryReview = record }
+                        .disabled(!coordinator.canReviewProjectRetry)
+                        .accessibilityLabel("Review retry for \(row.cameraName), \(row.cardTitle)")
+                }
+                #endif
                 let remoteStates = Set(row.remoteBackupPresentations.values.map(\.state))
                 if remoteStates.contains(where: { [.paused, .retrying, .failed].contains($0) }) {
                     Button("Retry off-site backup") { retryRemoteBackup(row.id) }

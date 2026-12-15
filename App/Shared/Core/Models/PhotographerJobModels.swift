@@ -229,7 +229,24 @@ struct CardIngest: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+struct ProductionRollDraft: Codable, Equatable, Sendable {
+    var day = 1
+    var sound = false
+    var roll = ""
+    var layout: ProductionFolderPreview.Layout = .dayFirst
+
+    func preview(job: String, camera: String) throws -> ProductionFolderPreview {
+        try ProductionFolderPreview(production: job, day: day, department: sound ? .sound : .camera(camera),
+                                    roll: roll, layout: layout)
+    }
+}
+#endif
+
 struct PhotographerSetupSignature: Codable, Equatable, Sendable {
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    var productionRoll: ProductionRollDraft? = nil
+    #endif
     let clientName: String
     let jobName: String
     let eventDate: Date

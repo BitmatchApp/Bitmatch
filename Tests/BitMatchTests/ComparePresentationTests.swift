@@ -202,6 +202,60 @@ struct ComparePresentationTests {
         #expect(result.records == records)
     }
 
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    @Test func classicMHLRequiresExplicitSelectionAndResetsWithTheFolder() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        try Data("abc".utf8).write(to: folders.primary.appendingPathComponent("clip.mov"))
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <hashlist version="1.1">
+          <creatorinfo>
+            <username>fixture</username><hostname>fixture</hostname><tool>test</tool>
+            <startdate>2026-10-21T17:13:39-04:00</startdate>
+            <finishdate>2026-10-21T17:13:40-04:00</finishdate>
+          </creatorinfo>
+          <hash>
+            <file>clip.mov</file><size>3</size>
+            <lastmodificationdate>2026-10-21T17:13:39-04:00</lastmodificationdate>
+            <xxhash64be>44bc2cf5ad770999</xxhash64be>
+            <hashdate>2026-10-21T17:13:40-04:00</hashdate>
+          </hash>
+        </hashlist>
+        """
+        try Data(xml.utf8).write(to: folders.primary.appendingPathComponent("roll.mhl"))
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        coordinator.currentMode = .compareFolders
+        func settle() async throws {
+            let limit = ContinuousClock.now.advanced(by: .seconds(5))
+            while coordinator.savedChecksumAvailability == .checking && ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(coordinator.savedChecksumAvailability != .checking)
+        }
+        coordinator.leftURL = folders.primary
+        try await settle()
+        #expect(coordinator.checksumSource == .automatic)
+        #expect(!coordinator.savedChecksumAvailability.hasRecords)
+        coordinator.selectClassicMHL(for: folders.primary)
+        try await settle()
+        try #require(coordinator.checkAgainst == .savedChecksums)
+        await coordinator.compareFolders()
+        #expect(coordinator.lastSavedChecksumResult?.matchingPaths == ["clip.mov"])
+        coordinator.selectClassicMHL(for: folders.primary)
+        coordinator.selectChecksumList(nil, for: folders.primary)
+        try await settle()
+        #expect(!coordinator.savedChecksumAvailability.hasRecords)
+        coordinator.leftURL = nil
+        coordinator.selectClassicMHL(for: folders.primary)
+        #expect(coordinator.checksumSource == .automatic)
+        #expect(coordinator.lastSavedChecksumResult == nil)
+    }
+    #endif
+
     @Test func explicitlySelectedListResetsWithFolderAndDescribesItsScope() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }

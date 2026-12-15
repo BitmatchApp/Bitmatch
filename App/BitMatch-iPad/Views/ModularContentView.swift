@@ -271,10 +271,8 @@ struct CompareFoldersView: View {
                 dropLeft: nil,
                 dropRight: nil,
                 compare: { ComparePresentation.startIfReady(coordinator) },
-                cancel: { coordinator.cancelOperation() },
-                listName: coordinator.selectedChecksumList?.lastPathComponent,
-                selectList: { coordinator.selectChecksumList($0, for: $1) }
-            )
+                cancel: { coordinator.cancelOperation() }
+            ).withChecksumControls(coordinator)
         )
     }
 }

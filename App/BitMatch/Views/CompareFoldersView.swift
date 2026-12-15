@@ -32,10 +32,8 @@ struct CompareFoldersView: View {
                 dropLeft: { url in acceptDrop(url) { coordinator.leftURL = $0 } },
                 dropRight: { url in acceptDrop(url) { coordinator.rightURL = $0 } },
                 compare: { ComparePresentation.startIfReady(coordinator) },
-                cancel: { coordinator.cancelOperation() },
-                listName: coordinator.selectedChecksumList?.lastPathComponent,
-                selectList: { coordinator.selectChecksumList($0, for: $1) }
-            ),
+                cancel: { coordinator.cancelOperation() }
+            ).withChecksumControls(coordinator),
             showsInlineAction: false
         )
     }

@@ -7,6 +7,26 @@ import FoundationXML
 /// A read-only subset of classic MHL 1.1. Every recorded MD5/SHA-1 value is
 /// retained. Parsing an inventory proves neither a copy nor its authenticity.
 enum ClassicMHLReader {
+    /// Keep recognition, text bounds and validation tied to one allowlist.
+    enum Profile: Sendable {
+        case standard
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        case includingXXH64BE
+        #endif
+
+        func digest(for tag: String) -> (algorithm: SavedChecksumCheck.Algorithm, length: Int)? {
+            switch tag {
+            case "md5": return (.md5, 32)
+            case "sha1": return (.sha1, 40)
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            // Classic 1.1 xxhash64 (without "be") has the opposite byte order.
+            case "xxhash64be" where self == .includingXXH64BE: return (.xxh64, 16)
+            #endif
+            default: return nil
+            }
+        }
+    }
+
     struct File: Equatable, Sendable {
         let path: String
         let size: Int64
@@ -22,7 +42,7 @@ enum ClassicMHLReader {
         let files: [File]
     }
 
-    static func read(at url: URL) throws -> Snapshot {
+    static func read(at url: URL, profile: Profile = .standard) throws -> Snapshot {
         try Task.checkCancellation()
         let file = try ClassicMHLFile(url: url)
         let bytes = try file.boundedData(maxBytes: EvidenceReader.maxReportBytes)
@@ -45,7 +65,7 @@ enum ClassicMHLReader {
                 throw SavedChecksumCheck.CheckError.unsupportedEvidence
             }
         }
-        let delegate = Parser()
+        let delegate = Parser(profile: profile)
         let parser = XMLParser(data: bytes)
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
@@ -83,6 +103,12 @@ enum ClassicMHLReader {
     }
 
     private final class Parser: NSObject, XMLParserDelegate {
+        private let profile: Profile
+
+        init(profile: Profile) {
+            self.profile = profile
+        }
+
         private struct Item {
             var path: String?
             var size: Int64?
@@ -179,9 +205,10 @@ enum ClassicMHLReader {
                 case "size": order = 1
                 case "creationdate": order = 2
                 case "lastmodificationdate": order = 3
-                case "md5", "sha1": order = 4
                 case "hashdate": order = 5
-                default: reject(parser, .unsupportedEvidence); return
+                default:
+                    guard profile.digest(for: name) != nil else { reject(parser, .unsupportedEvidence); return }
+                    order = 4
                 }
                 guard order >= hashOrder, order == 4 || item?.fields.contains(name) == false else {
                     reject(parser); return
@@ -203,7 +230,7 @@ enum ClassicMHLReader {
             }
             let limit: Int
             if stack == ["hashlist", "hash", "file"] { limit = 4096 }
-            else if stack == ["hashlist", "hash", "md5"] || stack == ["hashlist", "hash", "sha1"] { limit = 256 }
+            else if stack.count == 3, stack[1] == "hash", profile.digest(for: stack[2]) != nil { limit = 256 }
             else { limit = 64 * 1024 }
             let added = string.utf8.count
             guard added <= limit - textBytes else { reject(parser, .unsupportedEvidence); return }
@@ -247,9 +274,8 @@ enum ClassicMHLReader {
                 item?.size = size
             case ["hashlist", "hash", "lastmodificationdate"]:
                 item?.lastModificationDate = date(value)
-            case ["hashlist", "hash", "md5"], ["hashlist", "hash", "sha1"]:
-                let algorithm: SavedChecksumCheck.Algorithm = name == "md5" ? .md5 : .sha1
-                let length = name == "md5" ? 32 : 40
+            case ["hashlist", "hash", name] where profile.digest(for: name) != nil:
+                guard let (algorithm, length) = profile.digest(for: name) else { reject(parser); return }
                 guard value.count == length, value.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
                     reject(parser); return
                 }

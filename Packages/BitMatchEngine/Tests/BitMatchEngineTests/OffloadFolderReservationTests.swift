@@ -213,3 +213,158 @@ final class OffloadFolderReservationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: backups[1].appendingPathComponent("A001/clip.mov")), Data("another writer".utf8))
     }
 }
+
+#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+extension OffloadFolderReservationTests {
+    func testSourceConcernSurvivesCancellationAndIsNeverAttachedToAnotherAttempt() throws {
+        let first: UUID
+        do {
+            let journal = TransferJournal(fileURL: journalURL)
+            first = try enqueue(journal)
+            let operation = UUID()
+            try journal.markRunning(id: first, operationID: operation, reserveOutputFolders: true)
+            let settings = try XCTUnwrap(journal.records.first?.runCameraSettings)
+            let bound = journal.reviewingSource(settings, id: first, operationID: operation)
+            let review = try XCTUnwrap(bound.reviewSource)
+            let encoded = try JSONEncoder().encode(bound)
+            XCTAssertNil(try JSONDecoder().decode(CameraLabelSettings.self, from: encoded).reviewSource)
+            XCTAssertNil(try review(CardSource.enumerateSource(base: card)))
+            try Data().write(to: card.appendingPathComponent("A001.MXF"))
+            let files = try CardSource.enumerateSource(base: card)
+            let stale = journal.reviewingSource(settings, id: first, operationID: UUID())
+            XCTAssertThrowsError(try stale.reviewSource?(files))
+            XCTAssertNil(journal.records.first?.sourceMediaConcern)
+            let concern = try XCTUnwrap(review(files))
+            XCTAssertTrue(concern.contains("1 empty recording"))
+            XCTAssertTrue(concern.contains("A001.MXF"))
+            XCTAssertFalse(concern.contains(card.path))
+            try journal.cancel(id: first)
+            XCTAssertThrowsError(try review(files))
+        }
+        let journal = TransferJournal(fileURL: journalURL)
+        let saved = try XCTUnwrap(journal.records.first)
+        XCTAssertEqual(saved.state, .cancelled)
+        XCTAssertTrue(saved.summary.contains("A001.MXF"))
+        XCTAssertNotNil(saved.sourceMediaConcern)
+        let next = try journal.requeue(id: first)
+        let child = try XCTUnwrap(journal.records.first(where: { $0.id == next }))
+        XCTAssertTrue(SourceFaultLineage.assess(for: child, in: journal.records).preventsSafeToEraseClaim)
+    }
+
+    func testMatchingBackupsOfAnEmptyRecordingDoNotClearTheSource() async throws {
+        try Data().write(to: card.appendingPathComponent("sound.wav"))
+        let journal = TransferJournal(fileURL: journalURL)
+        let id = try enqueue(journal)
+        let operation = UUID()
+        try journal.markRunning(id: id, operationID: operation, reserveOutputFolders: true)
+        let settings = try XCTUnwrap(journal.records.first?.runCameraSettings)
+        let copy = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared)
+            .performFileOperation(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+                                  settings: journal.reviewingSource(settings, id: id, operationID: operation),
+                                  progressCallback: { _ in }, onFileResult: nil)
+        XCTAssertEqual(copy.results.count, 4)
+        XCTAssertTrue(copy.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        XCTAssertTrue(copy.sourceMediaConcern?.contains("sound.wav") == true)
+        XCTAssertNil(copy.liveEvidence)
+        try journal.recordPlan(id: id, fileCounts: [2, 2])
+        try journal.finish(id: id, results: TransferCompletion.rows(from: copy), summary: "Matching bytes", hadIssues: false)
+        let record = try XCTUnwrap(journal.records.first)
+        XCTAssertEqual(record.state, .issues)
+        XCTAssertFalse(TransferJournal.permitsExpectedExclusionQueueContinuation(record))
+        XCTAssertTrue(record.summary.contains("sound.wav"))
+    }
+
+    private func reviewedComponents(_ layout: ProductionFolderPreview.Layout) throws -> [String] {
+        let preview = try ProductionFolderPreview(production: "Cafe\u{301}", day: 3, department: .camera("A_CAM"),
+                                                  roll: "A017", layout: layout)
+        return try preview.reviewedProjectComponents(for: backups.map { _ in .init(id: UUID(), plannedRoots: []) })
+    }
+
+    /// Plant: render against the current preset at start or discard a project's reservation on retry.
+    func testProductionFolderIsFrozenThroughRelaunchAndProjectRetry() throws {
+        let projectID = UUID(), cardID = UUID()
+        let reviewed = try reviewedComponents(.unitFirst)
+        var draft = CameraLabelSettings(destinationPathComponents: reviewed)
+        let original: UUID
+        do {
+            let journal = TransferJournal(fileURL: journalURL)
+            original = try journal.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+                cameraSettings: draft, reportSettings: ReportPrefs(), projectID: projectID, projectCardID: cardID)
+            try journal.markRunning(id: original, reserveOutputFolders: true)
+        }
+        draft.destinationPathComponents = try reviewedComponents(.dayFirst)
+        XCTAssertNotEqual(draft.destinationPathComponents, reviewed)
+        let queued: LocalTransferRecord, retry: UUID
+        do {
+            let journal = TransferJournal(fileURL: journalURL)
+            queued = try XCTUnwrap(journal.records.first { $0.id == original })
+            let components = try XCTUnwrap(queued.cameraSettings.destinationPathComponents)
+            XCTAssertEqual(components.map { Data($0.utf8) }, reviewed.map { Data($0.utf8) })
+            XCTAssertEqual(queued.state, .interrupted)
+            let before = try XCTUnwrap(journal.records.first { $0.id == original }?.outputReservation)
+            XCTAssertEqual(before.components.map { Data($0.utf8) }, reviewed.map { Data($0.utf8) })
+            // Project rows use a new attempt with projectRetryID, not ordinary requeue.
+            retry = try journal.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+                cameraSettings: queued.cameraSettings, reportSettings: ReportPrefs(), projectID: projectID, projectCardID: cardID,
+                retryingProject: try XCTUnwrap(journal.records.first?.projectRetry(in: journal.records)))
+            try journal.markRunning(id: retry, reserveOutputFolders: true, projectRetryID: original)
+            let after = try XCTUnwrap(journal.records.first { $0.id == retry }?.outputReservation)
+            XCTAssertEqual(after.directories.count, backups.count)
+            XCTAssertEqual(after.directories, before.directories)
+            XCTAssertEqual(after.components.map { Data($0.utf8) }, reviewed.map { Data($0.utf8) })
+            try journal.interrupt(id: retry, summary: "Second interruption")
+
+        }
+        // The second backup still has the same visible path but a different
+        // directory identity. A retry must not adopt the replacement.
+        let leaf = backups[1].appendingPathComponent(reviewed.joined(separator: "/"))
+        try fm.moveItem(at: leaf, to: backups[1].appendingPathComponent("previous"))
+        try fm.createDirectory(at: leaf, withIntermediateDirectories: false)
+        let restarted = TransferJournal(fileURL: journalURL)
+        let next = try restarted.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+            cameraSettings: queued.cameraSettings, reportSettings: ReportPrefs(), projectID: projectID, projectCardID: cardID,
+            retryingProject: try XCTUnwrap(restarted.records.first?.projectRetry(in: restarted.records)))
+        XCTAssertThrowsError(try restarted.markRunning(id: next, reserveOutputFolders: true, projectRetryID: retry))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: leaf.path), [])
+        XCTAssertFalse(fm.fileExists(atPath: leaf.path + "-02"))
+    }
+
+    /// A second writer can win between preflight and the actual mkdir.
+    /// Leave earlier empty leaves alone and never adopt or delete the winner.
+    func testProductionFolderCollisionDuringReservationStopsWithoutRenaming() throws {
+        let reviewed = try reviewedComponents(.dayFirst)
+        let settings = CameraLabelSettings(destinationPathComponents: reviewed)
+        let roots = backups.map { $0.appendingPathComponent(reviewed.joined(separator: "/")) }
+        let winner = roots[1].appendingPathComponent("clip.mov")
+        XCTAssertThrowsError(try OffloadFolderReservation.reserve(source: card, destinations: backups,
+                                                                  settings: settings, exact: true) { components in
+            XCTAssertEqual(components, reviewed)
+            try fm.createDirectory(at: roots[1], withIntermediateDirectories: false)
+            try Data("another writer".utf8).write(to: winner)
+        })
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: roots[0].path), [])
+        XCTAssertEqual(try Data(contentsOf: winner), Data("another writer".utf8))
+        for root in roots { XCTAssertFalse(fm.fileExists(atPath: root.path + "-02")) }
+    }
+
+    /// Plant: fall back to the ordinary '-02' suffix when the second backup is occupied.
+    func testProductionFolderTakenAfterReviewStopsBothBackups() throws {
+        let reviewed = try reviewedComponents(.dayFirst)
+        let journal = TransferJournal(fileURL: journalURL)
+        let id = try journal.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(destinationPathComponents: reviewed),
+            reportSettings: ReportPrefs(), projectID: UUID(), projectCardID: UUID())
+        let roots = backups.map { $0.appendingPathComponent(reviewed.joined(separator: "/")) }
+        try fm.createDirectory(at: roots[1], withIntermediateDirectories: true)
+        let existing = roots[1].appendingPathComponent("clip.mov")
+        try Data("another camera".utf8).write(to: existing)
+        XCTAssertThrowsError(try journal.markRunning(id: id, reserveOutputFolders: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("A017"))
+        }
+        XCTAssertEqual(try Data(contentsOf: existing), Data("another camera".utf8))
+        XCTAssertFalse(fm.fileExists(atPath: roots[0].path))
+        for root in roots { XCTAssertFalse(fm.fileExists(atPath: root.path + "-02")) }
+        XCTAssertNil(journal.records.first?.outputReservation)
+    }
+}
+#endif

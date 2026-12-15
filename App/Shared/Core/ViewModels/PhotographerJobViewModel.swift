@@ -84,6 +84,9 @@ final class PhotographerJobViewModel: ObservableObject {
     private let remoteBackupCoordinator: any ProjectRemoteCoordinator
     private var preparedSourcePath: String?
     private var currentSourcePath: String?
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    var preparedRoll: ProductionRollDraft? { preparedSetupSignature?.productionRoll }
+    #endif
     private var preparedSetupSignature: PhotographerSetupSignature?
     private var currentSetupSignature: PhotographerSetupSignature?
     private var sourcePreparationInvalidated = false
@@ -198,7 +201,8 @@ final class PhotographerJobViewModel: ObservableObject {
         photographerName: String,
         cameraName: String,
         sourceDisplayName: String? = nil,
-        analysis: CardAnalysis
+        analysis: CardAnalysis,
+        draftSignature: PhotographerSetupSignature? = nil
     ) throws {
         guard var job = activeJob else {
             throw PhotographerJobViewModelError.noActiveJob
@@ -231,16 +235,32 @@ final class PhotographerJobViewModel: ObservableObject {
             rendered = RenderedFolderRecipe(components: pendingCard.renderedRelativePath
                 .split(separator: "/", omittingEmptySubsequences: false).map(String.init))
         } else {
-            rendered = try FolderRecipeRenderer.render(
-                job.recipe,
-                context: FolderRecipeContext(
-                    eventDate: job.eventDate,
-                    jobName: job.jobName,
-                    photographer: photographer.name,
-                    camera: cameraName,
-                    cardNumber: cardNumber
-                )
-            )
+            func ordinaryRoute() throws -> RenderedFolderRecipe {
+                try FolderRecipeRenderer.render(job.recipe, context: FolderRecipeContext(
+                    eventDate: job.eventDate, jobName: job.jobName, photographer: photographer.name,
+                    camera: cameraName, cardNumber: cardNumber))
+            }
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            if let roll = draftSignature?.productionRoll {
+                guard job.workflow == .videoDIT, draftSignature?.jobName == job.jobName,
+                      draftSignature?.cameraName == cameraName else { throw PhotographerJobViewModelError.invalidRoll }
+                let route: ProductionFolderPreview
+                let collision: Int?
+                do {
+                    route = try roll.preview(job: job.jobName, camera: cameraName)
+                    let planned = job.cardIngests.filter { $0.id != pendingCard?.id }.map {
+                        $0.renderedRelativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                    }
+                    collision = try route.firstConflict(in: planned)
+                } catch { throw PhotographerJobViewModelError.invalidRoll }
+                rendered = RenderedFolderRecipe(components: route.components)
+                if collision != nil { throw PhotographerJobViewModelError.duplicatePackageRoute(rendered.relativePath) }
+            } else {
+                rendered = try ordinaryRoute()
+            }
+            #else
+            rendered = try ordinaryRoute()
+            #endif
         }
         if job.cardIngests.contains(where: { card in
             card.id != pendingCard?.id
@@ -285,7 +305,7 @@ final class PhotographerJobViewModel: ObservableObject {
         renderedRecipe = rendered
         preliminaryAnalysis = analysis
         duplicateWarning = warning
-        let signature = PhotographerSetupSignature(
+        var signature = PhotographerSetupSignature(
             clientName: job.clientName,
             jobName: job.jobName,
             eventDate: job.eventDate,
@@ -294,6 +314,9 @@ final class PhotographerJobViewModel: ObservableObject {
             cardNumber: cardNumber,
             recipe: job.recipe
         )
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        signature.productionRoll = pendingProjectRetry == nil ? draftSignature?.productionRoll : nil
+        #endif
         currentSetupSignature = signature
         preparedSetupSignature = signature
     }
@@ -311,7 +334,7 @@ final class PhotographerJobViewModel: ObservableObject {
             photographerName: photographerName,
             cameraName: cameraName,
             sourceDisplayName: VolumeRoute.cardName(for: sourceURL),
-            analysis: analysis
+            analysis: analysis, draftSignature: setupSignature
         )
         preparedSourcePath = standardizedPath(sourceURL)
         let actualSignature = preparedSetupSignature ?? setupSignature
@@ -1597,12 +1620,18 @@ enum PhotographerJobViewModelError: LocalizedError, Equatable {
     case noActiveJob
     case staleRetry
     case changedRetrySource
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    case invalidRoll
+    #endif
     case noActiveCard
     case missingPreliminaryAnalysis
     case duplicatePackageRoute(String)
 
     var errorDescription: String? {
         switch self {
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        case .invalidRoll: return "Check the job, camera, roll and previous folder names. Use names that work on every backup drive."
+        #endif
         case .changedRetrySource: return "The source inventory no longer matches this project card. Check the original card or cancel setup and use a new card."
         case .staleRetry: return "Review the latest project attempt with the original card and backup folders."
         case .noActiveJob: return "Create or select a photographer job first."
