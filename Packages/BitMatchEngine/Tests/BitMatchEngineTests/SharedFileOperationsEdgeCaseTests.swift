@@ -4,6 +4,27 @@ import Testing
 
 struct SharedFileOperationsEdgeCaseTests {
 
+    @Test func pinnedReadbackKeepsEachFolderBeforeAMarkedName() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("bitmatch_marked_\(UUID().uuidString)")
+        let folder = "DCIM/\u{0301}roll"
+        let relative = folder + "/\u{0308}clip.mov"
+        try fm.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let bytes = Data("camera data".utf8)
+        try bytes.write(to: root.appendingPathComponent(relative))
+        let pinned = try PinnedDestinationDirectory.open(destination: root, rootComponents: [])
+        let file = try pinned.openExistingRegularFile(at: relative)
+        let identity = try #require(pinned.currentRegularFileIdentity(at: relative))
+        #expect(try VerifiedFileIdentity(file.snapshot()) == identity)
+        let handle = try file.readingHandle()
+        defer { try? handle.close() }
+        #expect(try handle.readToEnd() == bytes)
+        #expect(throws: (any Error).self) {
+            try pinned.openOrCreateDirectory(at: [folder])
+        }
+    }
+
     @Test func pinnedDestinationAcceptsTheSystemTemporaryDirectoryAlias() throws {
         let destination = FileManager.default.temporaryDirectory
             .appendingPathComponent("bitmatch_pinned_destination_\(UUID().uuidString)")

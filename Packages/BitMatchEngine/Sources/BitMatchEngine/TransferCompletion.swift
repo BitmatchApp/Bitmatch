@@ -120,12 +120,10 @@ public enum TransferCompletion: Sendable {
         let sourcePrefix = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
         var proven = Set<String>()
         for relative in provenPaths {
-            let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
-            guard !relative.hasPrefix("/"), !parts.isEmpty,
-                  parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-                  parts.last.map({ $0.utf8.elementsEqual(".DS_Store".utf8) }) == true else { return false }
+            guard let name = PathContainment.validatedRelativeComponents(relative)?.last,
+                  name.utf8.elementsEqual(".DS_Store".utf8) else { return false }
             let path = PathContainment.comparablePath(sourcePrefix + relative)
-            guard path.hasPrefix(sourcePrefix), manifest.contains(path),
+            guard PathContainment.relativePath(path, under: sourcePath) == relative, manifest.contains(path),
                   proven.insert(path).inserted else { return false }
         }
         let components = SafetyValidator.destinationRootComponents(source: source, settings: settings)
@@ -148,9 +146,8 @@ public enum TransferCompletion: Sendable {
             let path = savedRowSource == nil
                 ? folders.canonicalPath(URL(fileURLWithPath: row.path, isDirectory: false))
                 : PathContainment.comparablePath(row.path)
-            guard proven.contains(path), path.hasPrefix(sourcePrefix),
+            guard proven.contains(path), let relative = PathContainment.relativePath(path, under: sourcePath),
                   let destinationPath = row.destinationPath else { return false }
-            let relative = String(path.dropFirst(sourcePrefix.count))
             let destination = PathContainment.comparablePath(destinationPath)
             let matching = roots.indices.filter { destination == roots[$0] + "/" + relative }
             guard matching.count == 1, let index = matching.first,
@@ -253,9 +250,8 @@ public enum TransferCompletion: Sendable {
         // A file's place on a backup is the backup root plus its own path
         // inside the card, so each result is checked against exactly that.
         let sourcePath = canonicalPath(source)
-        let sourcePrefix = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
         func relativeToSource(_ path: String) -> String? {
-            path.hasPrefix(sourcePrefix) ? String(path.dropFirst(sourcePrefix.count)) : nil
+            PathContainment.relativePath(path, under: sourcePath)
         }
         let expectedRelativePaths = Set(expectedPaths.compactMap(relativeToSource))
         var rootsByIndex: [Int: Int] = [:]
@@ -274,22 +270,20 @@ public enum TransferCompletion: Sendable {
             // whole components ("/Volumes/T7/" never matches "/Volumes/T70")
             // replaces isAncestor, which would resolve them again.
             let rootPath = canonicalPath(root)
-            let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-            let indices = entries.indices.filter {
-                guard let destination = canonicalDestinations[$0] else { return false }
-                return destination.hasPrefix(rootPrefix)
-            }
-            assignedIndices.formUnion(indices)
-            for index in indices { rootsByIndex[index, default: 0] += 1 }
+            var indices: [Int] = []
             // A row counts for this backup only when its source is in the
             // manifest and its copy sits at the matching path under the root.
             var matchedCounts: [String: Int] = [:]
             var unexpectedCount = 0
-            for index in indices {
+            for index in entries.indices {
                 guard let destinationPath = canonicalDestinations[index],
-                      expectedPaths.contains(canonicalSources[index]),
+                      let output = PathContainment.relativePath(destinationPath, under: rootPath) else { continue }
+                indices.append(index)
+                assignedIndices.insert(index)
+                rootsByIndex[index, default: 0] += 1
+                guard expectedPaths.contains(canonicalSources[index]),
                       let relativeSource = relativeToSource(canonicalSources[index]),
-                      String(destinationPath.dropFirst(rootPrefix.count)) == relativeSource else {
+                      output == relativeSource else {
                     unexpectedCount += 1
                     continue
                 }
@@ -305,10 +299,9 @@ public enum TransferCompletion: Sendable {
             if !missingPaths.isEmpty {
                 for index in notVerifiedEntries.indices {
                     guard let destinationPath = notVerifiedDestinations[index],
-                          destinationPath.hasPrefix(rootPrefix),
                           let relativeSource = relativeToSource(notVerifiedSources[index]),
                           missingPaths.contains(relativeSource),
-                          String(destinationPath.dropFirst(rootPrefix.count)) == relativeSource else { continue }
+                          PathContainment.relativePath(destinationPath, under: rootPath) == relativeSource else { continue }
                     notVerifiedReasons[relativeSource, default: []].append(notVerifiedEntries[index].failureReason)
                 }
             }

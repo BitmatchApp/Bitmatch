@@ -477,7 +477,8 @@ struct ClassicMHLCheckTests {
     /// missing digest as a usable subset of the inventory.
     @Test(arguments: ["truncated", "empty", "missing-file", "missing-size", "negative-size", "fractional-size",
         "overflow-size", "invalid-md5", "invalid-sha1", "no-digest", "duplicate-file", "duplicate-size",
-        "conflicting-digest", "conflicting-size", "conflicting-modification-date", "absolute", "traversal", "dot", "double-slash", "backslash"])
+        "conflicting-digest", "conflicting-size", "conflicting-modification-date", "absolute", "traversal", "dot", "double-slash", "backslash",
+        "marked-parent", "marked-backslash"])
     func malformedClassicEvidenceFailsClosed(kind: String) async throws {
         let fixture = try ClassicFixture(files: [("clip.mov", Data("original".utf8))])
         defer { fixture.remove() }
@@ -505,7 +506,8 @@ struct ClassicMHLCheckTests {
             changed = classicXML(entries: [one, one.replacingOccurrences(of: "2026-10-20T00:00:00Z", with: "2026-10-21T00:00:00Z")])
         default:
             let paths = ["absolute": "/clip.mov", "traversal": "../clip.mov", "dot": "./clip.mov",
-                "double-slash": "Camera//clip.mov", "backslash": "Camera\\clip.mov"]
+                "double-slash": "Camera//clip.mov", "backslash": "Camera\\clip.mov",
+                "marked-parent": "../\u{0301}clip.mov", "marked-backslash": "Camera\\\u{0301}clip.mov"]
             changed = valid.replacingOccurrences(of: "<file>clip.mov</file>", with: "<file>\(try #require(paths[kind]))</file>")
         }
         #expect(changed != valid)

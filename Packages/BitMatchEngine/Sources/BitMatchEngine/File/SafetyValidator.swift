@@ -432,8 +432,7 @@ public final class SafetyValidator {
         var seen: [String: String] = [:]
 
         for relativePath in relativePaths {
-            let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
-            if components.contains(where: { $0 == "." || $0 == ".." || $0.isEmpty }) {
+            guard PathContainment.validatedRelativeComponents(relativePath) != nil else {
                 throw FileOperationError.unsafeOperation("Source contains an unsafe relative path: \(relativePath)")
             }
 

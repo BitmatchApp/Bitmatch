@@ -92,6 +92,18 @@ struct TransferCompletionVerdictTests {
         #expect(verdict([verified], mhl: true) == .init(success: true, message: "All files copied and verified; ASC MHL handoff records saved"))
     }
 
+    @Test func markedFilenameRequiresExactlyOneResultPerBackup() {
+        let clip = source.appendingPathComponent("\u{0301}take.mov")
+        let a = row(clip, at: shuttleA)
+        let b = row(clip, at: shuttleB)
+        let other = row(clip, at: URL(fileURLWithPath: "/backups/Shuttle B2"))
+        let backups = [shuttleA, shuttleB]
+        #expect(verdict([a, b], sourceFiles: [clip], destinations: backups).success)
+        for rows in [[a], [a, a], [a, b, b], [a, other]] {
+            #expect(!verdict(rows, sourceFiles: [clip], destinations: backups).success)
+        }
+    }
+
     @Test func everyFileReusedAndVerifiedRecordsThatNothingWasCopied() {
         let reused = row(fileA, at: shuttleA, wasReused: true)
 

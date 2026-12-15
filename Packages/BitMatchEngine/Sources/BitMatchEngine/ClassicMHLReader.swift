@@ -333,10 +333,8 @@ enum ClassicMHLReader {
         }
 
         private static func safePath(_ path: String) -> Bool {
-            guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\\"),
-                  !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
-            return path.split(separator: "/", omittingEmptySubsequences: false)
-                .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+            PathContainment.validatedRelativeComponents(path) != nil && !path.utf8.contains(0x5C)
+                && !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         }
 
         private func date(_ text: String) -> Date? {

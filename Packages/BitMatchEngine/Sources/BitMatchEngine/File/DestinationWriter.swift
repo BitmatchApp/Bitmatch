@@ -249,7 +249,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// directory or following a substituted symlink. Coverage uses this to
     /// compare the current file with the inode that supplied readback bytes.
     func currentRegularFileIdentity(at relativePath: String) throws -> VerifiedFileIdentity? {
-        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = PathContainment.splitComponents(relativePath)
         guard !components.isEmpty else { return nil }
         for component in components { try Self.validate(component: component) }
 
@@ -313,7 +313,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// mismatch on a file this attempt wrote — never for a read error and
     /// never for a reused pre-existing file.
     public func markFailedReadbackOutput(at relativePath: String, expectedIdentity: VerifiedFileIdentity) throws -> FailedReadbackMarkOutcome {
-        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = PathContainment.splitComponents(relativePath)
         guard let leaf = components.last, !leaf.isEmpty else { return .missing }
         for component in components { try Self.validate(component: component) }
         let markedLeaf = leaf + ".bitmatch-failed"
@@ -396,7 +396,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
 
     /// Read-only traversal: a recheck must never recreate a missing ancestor.
     func openExistingRegularFile(at relativePath: String) throws -> PinnedDestinationFile {
-        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = PathContainment.splitComponents(relativePath)
         guard let name = components.last else { throw Self.posixError("Missing destination name") }
         for component in components { try Self.validate(component: component) }
         var currentFD = Darwin.dup(directoryFD)
@@ -684,7 +684,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         guard !component.isEmpty,
               component != ".",
               component != "..",
-              !component.contains("/"), !component.utf8.contains(0) else {
+              !component.utf8.contains(0x2F), !component.utf8.contains(0) else {
             throw FileOperationError.unsafeOperation("Invalid destination path component")
         }
     }
@@ -1811,12 +1811,7 @@ public final class DestinationWriter {
     #endif
 
     private static func safeRelativeComponents(_ relativePath: String) -> [String]? {
-        let components = relativePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        guard !components.isEmpty,
-              components.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains("\0") }) else {
-            return nil
-        }
-        return components
+        PathContainment.validatedRelativeComponents(relativePath)
     }
 
     private static func closeFileHandle(_ handle: FileHandle, context: String) {

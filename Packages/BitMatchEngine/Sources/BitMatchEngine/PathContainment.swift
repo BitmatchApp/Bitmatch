@@ -15,7 +15,7 @@ public enum PathContainment: Sendable {
     public static func comparableComponents(_ path: String) -> [String] {
         var components: [String] = []
 
-        if !path.hasPrefix("/") {
+        if path.utf8.first != 0x2F {
             appendLexicalComponents(FileManager.default.currentDirectoryPath, to: &components)
         }
         appendLexicalComponents(path, to: &components)
@@ -31,14 +31,50 @@ public enum PathContainment: Sendable {
         return ["/"] + components
     }
 
+    // A filename may begin with a combining mark. Swift then treats the
+    // slash and the mark as a single Character, but the filesystem doesn't.
+    static func splitComponents(_ path: String) -> [String] {
+        path.utf8.split(separator: 0x2F, omittingEmptySubsequences: false).map {
+            String(decoding: $0, as: UTF8.self)
+        }
+    }
+
+    static func validatedRelativeComponents(_ path: String) -> [String]? {
+        guard !path.isEmpty, !path.utf8.contains(0) else { return nil }
+        let parts = splitComponents(path)
+        guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        return parts
+    }
+
+    /// Inputs already have comparable directory spellings and no trailing
+    /// slash except at the filesystem root. Preserve the child's exact bytes.
+    static func relativePath(_ path: String, under root: String) -> String? {
+        guard !root.isEmpty else { return nil }
+        let parent = root == "/" ? "" : root
+        let suffix: Substring.UTF8View
+        if path.utf8.starts(with: parent.utf8) {
+            suffix = path.utf8.dropFirst(parent.utf8.count)
+        } else {
+            // The filesystem may return a canonically equivalent spelling
+            // with a different byte count. Match that parent before slicing.
+            let prefix = path.prefix(parent.count)
+            guard prefix == parent else { return nil }
+            suffix = path[prefix.endIndex...].utf8
+        }
+        guard suffix.first == 0x2F else { return nil }
+        let name = suffix.dropFirst()
+        guard !name.isEmpty, name.first != 0x2F else { return nil }
+        return String(decoding: name, as: UTF8.self)
+    }
+
     private static func appendLexicalComponents(_ path: String, to components: inout [String]) {
-        for component in path.split(separator: "/", omittingEmptySubsequences: true) {
-            if component == "." { continue }
-            if component == ".." {
+        for component in path.utf8.split(separator: 0x2F) {
+            if component.elementsEqual(".".utf8) { continue }
+            if component.elementsEqual("..".utf8) {
                 if !components.isEmpty { components.removeLast() }
                 continue
             }
-            components.append(String(component))
+            components.append(String(decoding: component, as: UTF8.self))
         }
     }
 

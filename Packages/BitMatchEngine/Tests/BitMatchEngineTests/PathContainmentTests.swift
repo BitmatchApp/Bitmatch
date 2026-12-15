@@ -56,6 +56,28 @@ struct PathContainmentTests {
         #expect(!PathContainment.isSamePath("/literal/Case", "/literal/case"))
     }
 
+    @Test(arguments: ["\u{0301}", "\u{0308}", "\u{200D}", "\u{FE0F}"])
+    func separatorSurvivesLeadingMark(_ mark: String) {
+        let name = mark + "take.mov"
+        let card = "/Volumes/A001"
+        #expect(PathContainment.comparableComponents("/" + name) == ["/", name])
+        #expect(PathContainment.isStrictlyWithin(card + "/" + name, root: card))
+        #expect(!PathContainment.isWithin(card + "B/" + name, root: card))
+        #expect(PathContainment.comparablePath(card + "/" + name + "/../b") == card + "/b")
+        #expect(PathContainment.comparablePath(card + "/.." + mark) == card + "/.." + mark)
+        #expect(PathContainment.relativePath("/" + name, under: "/") == name)
+        #expect(PathContainment.relativePath(card + "/" + name, under: card) == name)
+        #expect(PathContainment.relativePath(card + "B/" + name, under: card) == nil)
+    }
+
+    @Test func directoryBoundaryRequiresAnActualSlash() {
+        #expect(PathContainment.relativePath("/a\r\n/x", under: "/a\r") == nil)
+        #expect(PathContainment.relativePath("/a//x", under: "/a") == nil)
+        #expect(PathContainment.relativePath("/a/", under: "/a") == nil)
+        #expect(PathContainment.relativePath("/", under: "/") == nil)
+        #expect(PathContainment.relativePath("/A/clip", under: "/a") == nil)
+    }
+
     @Test func componentsNotPrefixes() {
         #expect(PathContainment.isWithin("/Volumes/T7/Card", root: "/Volumes/T7"))
         #expect(!PathContainment.isWithin("/Volumes/T70/Card", root: "/Volumes/T7"))

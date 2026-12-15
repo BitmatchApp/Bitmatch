@@ -1228,10 +1228,7 @@ public struct SavedChecksumCheck: Sendable {
     }
 
     private static func safeRecordedPath(_ path: String) -> String? {
-        guard !path.hasPrefix("/"), !path.contains("\0") else { return nil }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !path.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
-        return path
+        PathContainment.validatedRelativeComponents(path) != nil ? path : nil
     }
 
     private static func isReservedEvidence(_ path: String) -> Bool {
@@ -1420,21 +1417,27 @@ extension SavedChecksumCheck {
         for line in text.split(maxSplits: 100_000, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
             try Task.checkCancellation()
             guard line.utf8.count <= 16_384, entries.count < 100_000 else { throw CheckError.invalidList }
+            // The list is valid UTF-8. Parse its ASCII delimiters as bytes so
+            // a leading combining mark stays with the filename, not the delimiter.
+            let bytes = line.utf8
             let value: String
-            var path: String
-            if line.hasPrefix(prefix), let marker = line.range(of: ") = ", options: .backwards),
-               marker.lowerBound >= line.index(line.startIndex, offsetBy: prefix.count) {
-                value = String(line[marker.upperBound...])
-                path = String(line[..<marker.lowerBound].dropFirst(prefix.count))
+            var name: Substring.UTF8View
+            if bytes.starts(with: prefix.utf8) {
+                let suffixLength = ") = ".utf8.count + width
+                guard bytes.count > prefix.utf8.count + suffixLength,
+                      bytes.suffix(suffixLength).starts(with: ") = ".utf8) else { throw CheckError.invalidList }
+                value = String(decoding: bytes.suffix(width), as: UTF8.self)
+                name = bytes.dropFirst(prefix.utf8.count).dropLast(suffixLength)
             } else {
-                value = String(line.prefix(width))
-                let tail = line.dropFirst(width)
-                guard tail.hasPrefix("  ") || tail.hasPrefix(" *") else { throw CheckError.invalidList }
-                path = String(tail.dropFirst(2))
+                let tail = bytes.dropFirst(width)
+                guard tail.starts(with: "  ".utf8) || tail.starts(with: " *".utf8) else { throw CheckError.invalidList }
+                value = String(decoding: bytes.prefix(width), as: UTF8.self)
+                name = tail.dropFirst(2)
             }
-            if path.hasPrefix("./") { path.removeFirst(2) }
+            if name.starts(with: "./".utf8) { name = name.dropFirst(2) }
+            let path = String(decoding: name, as: UTF8.self)
             guard Self.isValid(value, for: algorithm), Self.safeRecordedPath(path) != nil,
-                  !path.contains("\\"), !path.contains(":"), !path.contains("\r"),
+                  !name.contains(0x5C), !name.contains(0x3A), !name.contains(0x0D),
                   path != ownPath, entries[path] == nil else { throw CheckError.invalidList }
             entries[path] = ExpectedFile(relativePath: path, checksum: value.lowercased(),
                                          algorithm: algorithm, record: record)
