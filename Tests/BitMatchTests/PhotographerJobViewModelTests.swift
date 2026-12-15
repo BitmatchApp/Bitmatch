@@ -1154,6 +1154,39 @@ struct PhotographerJobViewModelTests {
             workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography), recoveryRecords: [record])
         #expect(reopened.activeJob?.cardIngests.first == result)
         #expect(store.storedJobs.first?.cardIngests.first == result)
+
+        // The clock moved backwards between attempts. Check both startup with
+        // History available and reconciliation after the store has loaded.
+        func attempt(offset: TimeInterval) -> LocalTransferRecord {
+            LocalTransferRecord(id: UUID(), createdAt: record.createdAt.addingTimeInterval(offset),
+                source: record.source, destinations: record.destinations, verificationMode: .standard,
+                cameraSettings: .init(), reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        }
+        var previous = attempt(offset: 60)
+        previous.state = .failed
+        previous.failureReason = ResultFailureReason.outOfSpace.rawValue
+        var interruptedRetry = attempt(offset: -60)
+        interruptedRetry.state = .interrupted
+        for (history, expected) in [([record, previous], PhotographerLocalState.locallySafe),
+                                    ([interruptedRetry, record], .issues)] {
+            for delayed in [false, true] {
+                try store.save(job)
+                let model = PhotographerJobViewModel(store: store, now: { now },
+                    workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography),
+                    recoveryRecords: delayed ? [] : history)
+                if delayed { model.recoverIncompleteTransfers(history) }
+                let restored = try #require(model.activeJob?.cardIngests.first)
+                #expect(restored.localState == expected)
+                #expect(store.storedJobs.first?.cardIngests.first == restored)
+                if expected == .locallySafe {
+                    #expect(restored.provenance.confirmedFingerprint == "prepared-evidence")
+                    #expect(model.lastError == nil)
+                } else {
+                    #expect(restored.locallySafeAt == nil)
+                    #expect(restored.verifiedDestinationCount == 0)
+                }
+            }
+        }
     }
 
     @Test func recoveryDowngradesSafeCardWhenItsLatestTransferDidNotComplete() throws {

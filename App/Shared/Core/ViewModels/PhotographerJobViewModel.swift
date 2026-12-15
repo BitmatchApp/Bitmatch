@@ -1255,7 +1255,8 @@ final class PhotographerJobViewModel: ObservableObject {
     }
 
     /// Reconcile only cards with a known journal attempt. Older cards with no
-    /// journal entry keep their existing evidence.
+    /// journal entry keep their existing evidence. Use the journal's newest-first
+    /// order throughout recovery, even if the clock moved back between attempts.
     func recoverIncompleteTransfers(_ records: [LocalTransferRecord], historyAvailable: Bool = true) {
         recoveryTransferRecords = records
         recoveryHistoryAvailable = historyAvailable
@@ -1264,8 +1265,7 @@ final class PhotographerJobViewModel: ObservableObject {
         // current setup. Deferred stores are also checked in loadJobs().
         for job in jobs {
             for card in job.cardIngests {
-                let latest = records.filter { $0.projectID == job.id && $0.projectCardID == card.id }
-                    .max { $0.createdAt < $1.createdAt }
+                let latest = records.first { $0.projectID == job.id && $0.projectCardID == card.id }
                 let unsettled = unsettledCardsAtLoad[card.id] ?? card
                 if card.localState == .locallySafe && card.historySettled == false {
                     if let latest, settledProjectCard(card, in: job, record: latest, history: records) != nil {
@@ -1309,9 +1309,9 @@ final class PhotographerJobViewModel: ObservableObject {
                     let card = recovered.cardIngests[index]
                     if card.localState == .locallySafe && card.historySettled == false && recoveryHistoryAvailable != true { continue }
                     if [.notStarted, .copying, .verifying].contains(card.localState) { unsettledCardsAtLoad[card.id] = card }
-                    let latest = recoveryTransferRecords.filter {
+                    let latest = recoveryTransferRecords.first {
                         $0.projectID == recovered.id && $0.projectCardID == card.id
-                    }.max { $0.createdAt < $1.createdAt }
+                    }
                     if recoveryHistoryAvailable == true, let latest,
                        [.notStarted, .copying, .verifying].contains(card.localState),
                        settledProjectCard(card, in: job, record: latest, history: recoveryTransferRecords) != nil { continue }
