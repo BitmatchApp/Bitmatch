@@ -3263,6 +3263,27 @@ class SharedAppCoordinator: ObservableObject {
             let remaining = Set(copyVerifyExecutor.pendingPublishedReportPaths + recorded).subtracting(replaced)
             if !remaining.isEmpty { _ = withdrawPublishedReports(excluding: replaced, includeStaging: false) }
         }
+        func saveCancellation(_ summary: String) throws {
+            pendingProjectFinalization = nil
+            do {
+                try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows,
+                                           pendingWithdrawalReason: pendingWithdrawalReason,
+                                           pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
+            } catch {
+                // Cancellation may have reached History before flushing its
+                // directory failed. Do not settle reports twice or overwrite
+                // that decision with a new interruption on the next refresh.
+                guard transferJournal.storedRecord(id: recordID)?.state == .cancelled else { throw error }
+                queueIsRunning = false
+                let message = "Cancelled. Could not confirm the History save: \(error.localizedDescription)"
+                if runBelongsToQueueSession {
+                    pauseQueueAttempt(recordID: recordID, message: message)
+                } else {
+                    queueMessage = message
+                }
+            }
+            SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
+        }
         // The executor result is provisional. Keep background execution
         // through final evidence checks, publication and journal settlement.
         backgroundTaskService.beginOperation(estimatedFiles: config.estimatedFiles)
@@ -3276,8 +3297,7 @@ class SharedAppCoordinator: ObservableObject {
                 notePathMatchedReport()
                 withdrawReportsNotReplacedByWarning()
                 let summary = "Cancelled by user (\(cancellationOrigin.rawValue))." + (reportMatchedByPath ? " Destination identity unavailable; matched by path." : "")
-                try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
-                SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
+                try saveCancellation(summary)
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } else if case .completed(let info) = operationState {
                 // Settle reports while History still describes a running transfer.
@@ -3473,8 +3493,7 @@ class SharedAppCoordinator: ObservableObject {
                 if userCancelled {
                     let summary = ["Cancelled by user (\(cancellationOrigin.rawValue)).", reportFailure,
                                    reportMatchedByPath ? "Destination identity unavailable; matched by path." : nil].compactMap { $0 }.joined(separator: " ")
-                    try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
-                    SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
+                    try saveCancellation(summary)
                 } else {
                     let baseSummary = interrupted
                         ? "Transfer interrupted unexpectedly; partial results retained. Keep source media intact."

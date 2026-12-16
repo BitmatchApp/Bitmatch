@@ -639,7 +639,15 @@ final class LocalTransferJournal: ObservableObject {
 
     func fail(id: UUID, summary: String, reason: ResultFailureReason? = nil) throws {
         defer { refresh() }
-        try store.fail(id: id, summary: summary, reason: reason)
+        do {
+            try store.fail(id: id, summary: summary, reason: reason)
+        } catch {
+            // Admission can publish .running before reporting a flush error.
+            // If even the follow-up failure cannot be written, no executor
+            // will run to settle it. Retry when History can be saved again.
+            retainUnwrittenStop(id: id, summary: summary, reason: reason)
+            throw error
+        }
     }
 
     func removeQueued(id: UUID) throws {
@@ -884,12 +892,16 @@ final class LocalTransferJournal: ObservableObject {
         } catch {
             // A directory flush can fail after the terminal record was published.
             // Never replace a decision already present in the store.
-            if let stored = storedRecord(id: id), stored.state == .running {
-                retainInterruptedOverride(id: id, summary: summary, results: stored.results,
-                                          reason: cancelled ? nil : reason, pendingCancellation: cancelled)
-            }
+            retainUnwrittenStop(id: id, summary: summary, reason: cancelled ? nil : reason)
             throw error
         }
+    }
+
+    private func retainUnwrittenStop(id: UUID, summary: String, reason: ResultFailureReason?) {
+        guard let stored = storedRecord(id: id), stored.state == .running else { return }
+        retainInterruptedOverride(id: id, summary: summary, results: stored.results, reason: reason,
+                                  pendingWithdrawalReason: stored.withdrawalReason,
+                                  pendingWithdrawalPaths: stored.pendingWithdrawalPaths)
     }
 
     func retainInterruptedOverride(id: UUID, summary: String, results: [ResultRow],
