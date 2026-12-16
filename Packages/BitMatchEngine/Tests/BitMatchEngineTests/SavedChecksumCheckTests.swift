@@ -610,6 +610,155 @@ struct SavedChecksumCheckTests {
         #expect(result.newPaths == ["added.mov"])
     }
 
+    @Test(arguments: [false, true])
+    func newerSubsetCannotHideAnEarlierFailedClip(onlyFailure: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A.mov", text: "A", under: root)
+        let old = try writeReport(root: root, target: clip, checksum: sha256("A"), date: date(2026, 1, 1), suffix: "old")
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: old)) as? [String: Any])
+        var rows = try #require(object["results"] as? [[String: Any]])
+        if onlyFailure { rows.removeAll() }
+        rows.append(["target": root.appendingPathComponent("B.mov").path, "status": ResultOutcome.failed.statusText])
+        object["results"] = rows
+        try JSONSerialization.data(withJSONObject: object).write(to: old)
+        try writeReport(root: root, target: clip, checksum: sha256("A"), date: date(2026, 2, 1), suffix: "new")
+
+        let result = try await run(root)
+        #expect(result.matchingPaths == ["A.mov"])
+        #expect(result.hasIncompleteReport)
+        #expect(!result.isIntact)
+    }
+
+    @Test func relocatedReportCannotSilentlyFallThroughToANarrowerInventory() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("Original")
+        let moved = root.appendingPathComponent("Renamed")
+        let clip = try writeFile("A.mov", text: "A", under: original)
+        try writeReport(root: original, target: clip, checksum: sha256("A"), date: date(2026, 1, 1))
+        try writeFile("B.mov", text: "B", under: original)
+        try writeMHL(root: original, path: "B.mov", sha256: sha256("B"))
+        try FileManager.default.moveItem(at: original, to: moved)
+        try FileManager.default.removeItem(at: moved.appendingPathComponent("A.mov"))
+        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+            _ = try await makeChecker().discover(under: moved)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func supersedingFailureRequiresALaterCheckOfThatTarget(sameTime: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A.mov", text: "A", under: root)
+        let old = try writeReport(root: root, target: clip, checksum: sha256("A"), date: date(2026, 1, 1), suffix: "failed")
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: old)) as? [String: Any])
+        object["results"] = [["target": clip.path, "status": ResultOutcome.failed.statusText]]
+        try JSONSerialization.data(withJSONObject: object).write(to: old)
+        try writeReport(root: root, target: clip, checksum: sha256("A"),
+                        date: date(2026, 1, sameTime ? 1 : 2), suffix: "verified")
+
+        let result = try await run(root)
+        #expect(result.isIntact == !sameTime)
+        #expect(result.hasIncompleteReport == sameTime)
+    }
+
+    @Test func failedOnlyReportStillWarnsBesideAnASCInventory() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A.mov", text: "A", under: root)
+        let report = try writeReport(root: root, target: clip, checksum: sha256("A"), date: date(2026, 1, 1))
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any])
+        object["results"] = [["status": ResultOutcome.failed.statusText]]
+        try JSONSerialization.data(withJSONObject: object).write(to: report)
+        try writeMHL(root: root, path: "A.mov", sha256: sha256("A"))
+        let result = try await run(root)
+        #expect(result.matchingPaths == ["A.mov"])
+        #expect(result.hasIncompleteReport)
+        #expect(!result.isIntact)
+    }
+
+    @Test(arguments: [true, false])
+    func onlyDeclaredSecondaryBackupsCanBeOutsideCheck(declared: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drive = root.appendingPathComponent("Drive")
+        let clip = try writeFile("A.mov", text: "A", under: drive)
+        let report = try writeReport(root: drive, target: clip, checksum: sha256("A"), date: date(2026, 1, 1))
+        let other = root.appendingPathComponent("Drive 2")
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any])
+        var rows = try #require(object["results"] as? [[String: Any]])
+        object["destinations"] = [["path": drive.path], ["path": other.path]]
+        let secondary = declared ? other : root.appendingPathComponent("Drive 20")
+        rows.append(["target": secondary.appendingPathComponent("A.mov").path,
+                     "status": ResultOutcome.verified.statusText, "checksum": sha256("A")])
+        object["results"] = rows
+        try JSONSerialization.data(withJSONObject: object).write(to: report)
+        if declared {
+            let result = try await run(drive)
+            #expect(result.matchingPaths == ["A.mov"])
+            #expect(result.isIntact)
+        } else {
+            await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+                _ = try await makeChecker().discover(under: drive)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func renamedBackupChecksItsOriginalReportAndManifest(missing: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("Primary")
+        let moved = root.appendingPathComponent("Primary 1")
+        let file = try writeFile("DCIM/A.mov", text: "A", under: original)
+        let report = try writeReport(root: original, target: file, checksum: sha256("other"), date: date(2026, 1, 1))
+        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any])
+        object["destinations"] = [["path": original.path]]
+        try JSONSerialization.data(withJSONObject: object).write(to: report)
+        try "\(sha256("A"))  \(file.path)\n".write(to: report.deletingPathExtension().appendingPathExtension("sha-256.txt"),
+                                                    atomically: true, encoding: .utf8)
+        try writeFile("B.mov", text: "B", under: original)
+        try writeMHL(root: original, path: "B.mov", sha256: sha256("B"))
+        try FileManager.default.moveItem(at: original, to: moved)
+        if missing { try FileManager.default.removeItem(at: moved.appendingPathComponent("DCIM/A.mov")) }
+        // Even if another card takes the old name, Check must use the selected one.
+        try writeFile("DCIM/A.mov", text: "A", under: original)
+        let result = try await run(moved)
+        #expect(result.records.map(\.kind) == [.bitMatchReport])
+        #expect(result.isIntact == !missing)
+        #expect(result.missingPaths == (missing ? ["DCIM/A.mov"] : []))
+        #expect(result.matchingPaths == (missing ? [] : ["DCIM/A.mov"]))
+    }
+
+    @Test(arguments: ["absent", "recovered", "wrongFolder", "badDigest"])
+    func secondaryFailureNeedsItsOwnLaterVerification(retry: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let primary = root.appendingPathComponent("Primary")
+        let other = root.appendingPathComponent("Secondary")
+        let clip = try writeFile("clip.mov", text: "A", under: primary)
+        for day in 1...2 {
+            let report = try writeReport(root: primary, target: clip, checksum: sha256("A"),
+                                         date: date(2026, 1, day), suffix: String(day))
+            var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any])
+            object["destinations"] = [["path": primary.path], ["path": other.path]]
+            var rows = try #require(object["results"] as? [[String: Any]])
+            if day == 1 || retry != "absent" {
+                let path = day == 2 && retry == "wrongFolder" ? "B/clip.mov" : "A/clip.mov"
+                rows.append(["target": other.appendingPathComponent(path).path,
+                             "status": (day == 1 ? ResultOutcome.failed : .verified).statusText,
+                             "checksum": retry == "badDigest" ? "" : sha256("A")])
+            }
+            object["results"] = rows
+            try JSONSerialization.data(withJSONObject: object).write(to: report)
+        }
+        let result = try await run(primary)
+        #expect(result.matchingPaths == ["clip.mov"])
+        #expect(result.isIntact == (retry == "recovered"))
+        #expect(result.hasIncompleteReport == (retry != "recovered"))
+    }
+
     @Test func newestReportWinsForTheSamePath() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
