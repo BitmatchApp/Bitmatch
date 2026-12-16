@@ -4,6 +4,21 @@ import Testing
 @testable import BitMatchEngine
 
 struct SavedChecksumCheckTests {
+    @Test func markedNamesKeepReportAndStagingRules() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try writeFile("clip.mov", text: "recorded", under: root)
+        _ = try writeReport(root: root, target: file, checksum: sha256("recorded"), date: date(2026, 2, 1))
+        let extras = ["Reports/.unsettled-\u{0301}notes",
+                      "Reports/.bitmatch-staging-\u{0301}foreign/\u{0301}partial"]
+        for path in extras + ["Reports/\u{0301}inventory.txt", "ascmhl/\u{0301}notes.txt"] {
+            _ = try writeFile(path, text: "extra", under: root)
+        }
+        let result = try await run(root)
+        #expect(Set(result.newPaths) == Set(extras))
+        #expect(result.matchingPaths == ["clip.mov"])
+    }
+
     @Test func unrecordedAppleDoubleInReportsIsIgnored() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

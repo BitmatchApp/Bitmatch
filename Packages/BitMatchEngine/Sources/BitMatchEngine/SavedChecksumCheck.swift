@@ -351,12 +351,10 @@ public struct SavedChecksumCheck: Sendable {
             let recorded = discovery.expectedFiles[path] != nil
             let working = !recorded && workingEntries.isWorkingFile(path: path, root: root)
             let insideStaging = !recorded && workingEntries.isOwnedStagingDescendant(path: path, root: root)
-            let reserved = Self.isReservedEvidence(path)
-            let resemblesWorkingEntry = path.split(separator: "/").contains {
-                $0.hasPrefix(".unsettled-") || $0.hasPrefix(".bitmatch-staging-")
-            }
+            let parts = PathContainment.splitComponents(path)
             // Recorded entries always take precedence over extra-file policies.
-            if !recorded && ((discovery.classicEvidence.isEmpty && reserved && !resemblesWorkingEntry)
+            if !recorded && ((discovery.classicEvidence.isEmpty && Self.isReservedEvidence(parts)
+                              && !Self.resemblesWorkingEntry(parts))
                 || classicManifestURLs.contains(file.standardizedFileURL)
                 || (FolderComparer.isFinderMetadata(path) && !insideStaging) || working) { continue }
             #if canImport(Darwin)
@@ -520,7 +518,7 @@ public struct SavedChecksumCheck: Sendable {
         guard EvidenceReader.isBitMatchNamed(url.lastPathComponent),
               EvidenceReader.isReportFilename(url.lastPathComponent),
               let relative = try? RelativePathResolver(base: root).resolve(url) else { return false }
-        let parts = relative.split(separator: "/")
+        let parts = PathContainment.splitComponents(relative)
         return parts.count >= 2 && parts[parts.count - 2].caseInsensitiveCompare("Reports") == .orderedSame
     }
 
@@ -704,7 +702,7 @@ public struct SavedChecksumCheck: Sendable {
             try Task.checkCancellation()
             guard url.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame else { continue }
             let relative = try resolver.resolve(url)
-            guard !isReservedEvidence(relative) else { continue }
+            guard !isReservedEvidence(PathContainment.splitComponents(relative)) else { continue }
             if try isMHLMetadataCompanion(url) { continue }
             candidates.append(url.standardizedFileURL)
             guard candidates.count <= 1024 else { throw CheckError.unsupportedEvidence }
@@ -735,7 +733,12 @@ public struct SavedChecksumCheck: Sendable {
             // Use lexical manifest-relative paths. Resolving a named media
             // symlink here could silently check its target under another name.
             let manifestPath = try resolver.resolve(url)
-            let prefix = manifestPath.split(separator: "/").dropLast().joined(separator: "/")
+            // A leading combining mark in the filename can join the preceding
+            // slash in Swift. Losing that separator checks a different folder.
+            guard let parts = PathContainment.validatedRelativeComponents(manifestPath) else {
+                throw CheckError.unreadableEvidence
+            }
+            let prefix = parts.dropLast().joined(separator: "/")
             for file in snapshot.files {
                 try Task.checkCancellation()
                 let relative = prefix.isEmpty ? file.path : prefix + "/" + file.path
@@ -863,13 +866,15 @@ public struct SavedChecksumCheck: Sendable {
     private static func isMHLHistory(_ url: URL, under root: URL) -> Bool {
         guard url.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame,
               let relative = try? RelativePathResolver(base: root).resolve(url) else { return false }
-        return relative.split(separator: "/").contains { $0.caseInsensitiveCompare("ascmhl") == .orderedSame }
+        return PathContainment.splitComponents(relative).dropLast().contains {
+            $0.caseInsensitiveCompare("ascmhl") == .orderedSame
+        }
     }
 
     private static func isPublicationStatus(_ url: URL, under root: URL) -> Bool {
         guard url.lastPathComponent.caseInsensitiveCompare(ASCMHLGenerator.publicationStatusName) == .orderedSame,
               let relative = try? RelativePathResolver(base: root).resolve(url) else { return false }
-        let parts = relative.split(separator: "/")
+        let parts = PathContainment.splitComponents(relative)
         return parts.count >= 2 && parts[parts.count - 2].caseInsensitiveCompare("ascmhl") == .orderedSame
     }
 
@@ -1231,11 +1236,17 @@ public struct SavedChecksumCheck: Sendable {
         PathContainment.validatedRelativeComponents(path) != nil ? path : nil
     }
 
-    private static func isReservedEvidence(_ path: String) -> Bool {
-        let parts = path.split(separator: "/")
-        guard !parts.isEmpty else { return true }
-        return parts.contains { $0.caseInsensitiveCompare("Reports") == .orderedSame }
-            || parts.contains { $0.caseInsensitiveCompare("ascmhl") == .orderedSame }
+    private static func isReservedEvidence(_ parts: [String]) -> Bool {
+        guard let leaf = parts.last, !leaf.isEmpty else { return true }
+        return parts.contains {
+            $0.caseInsensitiveCompare("Reports") == .orderedSame || $0.caseInsensitiveCompare("ascmhl") == .orderedSame
+        }
+    }
+
+    private static func resemblesWorkingEntry(_ parts: [String]) -> Bool {
+        parts.contains {
+            $0.utf8.starts(with: ".unsettled-".utf8) || $0.utf8.starts(with: ".bitmatch-staging-".utf8)
+        }
     }
 
     private static func isValid(_ value: String, for algorithm: Algorithm) -> Bool {
@@ -1497,9 +1508,8 @@ extension SavedChecksumCheck {
         for (path, url) in actual where expected[path] == nil {
             try Task.checkCancellation()
             try await PauseGate.waitIfCurrentIsPaused()
-            guard !Self.isReservedEvidence(path),
-                  !path.split(separator: "/").contains(where: { $0.hasPrefix(".bitmatch-staging-") || $0.hasPrefix(".unsettled-") })
-            else { continue }
+            let parts = PathContainment.splitComponents(path)
+            guard !Self.isReservedEvidence(parts), !Self.resemblesWorkingEntry(parts) else { continue }
             do {
                 let file = try ClassicMHLFile(url: url)
                 let identity = file.identity
