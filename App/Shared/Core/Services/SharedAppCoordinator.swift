@@ -3656,9 +3656,8 @@ class SharedAppCoordinator: ObservableObject {
         transferJournal.retireCheck(id)
     }
 
-    /// The card's volume left the reader. Rows already ejected, or still
-    /// ejecting (the volume can vanish before the ejector returns), read
-    /// "Removed". The row itself stays until the user clears it.
+    /// The volume can disappear before the ejector returns. Remember that
+    /// observation, but only a successful eject can confirm it as "Removed".
     func markQueueSourceRemoved(volumeID: String) {
         for record in transferJournal.records where record.source.volumeID == volumeID
             || record.destinations.contains(where: { $0.volumeID == volumeID }) {
@@ -3673,7 +3672,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func liveVerdictHold(_ id: UUID) -> TransferOutcomePresentation.LiveHold? {
-        if ejectedQueueSourceIDs.contains(id) || removedQueueSourceIDs.contains(id) { return .ejected }
+        if ejectedQueueSourceIDs.contains(id) { return .ejected }
         if transferJournal.pendingChecks[id] != nil && canRecheckCard(id) { return .rechecking }
         return nil
     }
@@ -3722,7 +3721,12 @@ class SharedAppCoordinator: ObservableObject {
         // Claim the card before the first await so a second call arriving
         // during prepare is refused; every exit path clears the flag.
         ejectingQueueSourceIDs.insert(id)
-        defer { ejectingQueueSourceIDs.remove(id) }
+        defer {
+            // This also covers a disconnect during bookmark resolution or recheck,
+            // before the system eject request was even made.
+            if !ejectedQueueSourceIDs.contains(id) { removedQueueSourceIDs.remove(id) }
+            ejectingQueueSourceIDs.remove(id)
+        }
         let access: LocalTransferAccess
         do {
             access = try await transferJournal.prepareSourceForEjection(
@@ -3746,11 +3750,7 @@ class SharedAppCoordinator: ObservableObject {
               latest.revision == record.revision,
               TransferLibraryPresentation.safetyState(for: latest, in: transferJournal.records) == .safeToErase
         else { return changed }
-        let ejectError = await ejector(access.sourceURL)
-        if let error = ejectError {
-            removedQueueSourceIDs.remove(id)
-            return error
-        }
+        if let error = await ejector(access.sourceURL) { return error }
         markQueueSourceEjected(id)
         return nil
     }

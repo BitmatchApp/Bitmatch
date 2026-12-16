@@ -134,6 +134,14 @@ struct DriveUIResponsivenessTests {
     }
 
     @Test func recheckQueueAfterWaitingForTheEjectBookmark() async throws {
+        try await interruptEjectPreparation(removeSource: false)
+    }
+
+    @Test func removingTheCardDuringBookmarkResolutionIsNotASuccessfulEject() async throws {
+        try await interruptEjectPreparation(removeSource: true)
+    }
+
+    private func interruptEjectPreparation(removeSource: Bool) async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
         let journal = LocalTransferJournal(fileURL: folders.journalURL)
@@ -157,15 +165,29 @@ struct DriveUIResponsivenessTests {
         let calls = LockedProbeCount()
         let pending = Task { await coordinator.ejectQueueSource(id) { _ in calls.increment(); return nil } }
         try #require(await waitUntil { coordinator.ejectingQueueSourceIDs.contains(id) && worker.queuedCount > 0 })
-        let other = try journal.enqueue(sourceURL: folders.source, destinationURLs: [folders.secondary],
-            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
-        try journal.markRunning(id: other)
+        if removeSource {
+            let volumeID = try #require(journal.records.first { $0.id == id }?.source.volumeID)
+            coordinator.markQueueSourceRemoved(volumeID: volumeID)
+            #expect(coordinator.liveVerdictHold(id) == nil)
+        } else {
+            let other = try journal.enqueue(sourceURL: folders.source, destinationURLs: [folders.secondary],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            try journal.markRunning(id: other)
+        }
         gate.release()
         _ = try await blocker.value
         #expect(await pending.value != nil)
         #expect(calls.count == 0)
         #expect(!coordinator.ejectingQueueSourceIDs.contains(id))
         #expect(!coordinator.ejectedQueueSourceIDs.contains(id))
+        #expect(!coordinator.removedQueueSourceIDs.contains(id))
+        #expect(coordinator.liveVerdictHold(id) == nil)
+        if removeSource {
+            #expect(!coordinator.hasLiveCardCheck(id))
+            let row = try #require(coordinator.queuePresentation.rows.first { $0.id == id })
+            #expect(row.liveHold == nil)
+            #expect(row.safetyState == .needsAttention)
+        }
     }
 
     @Test func staleCachedIdentityCannotAuthorizeFinalEject() async throws {

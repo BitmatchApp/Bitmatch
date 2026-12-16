@@ -262,12 +262,31 @@ struct MainScreenQueueTests {
             await MainActor.run {
                 coordinator.markQueueSourceRemoved(volumeID: volumeID)
                 #expect(coordinator.removedQueueSourceIDs.contains(record.id))
+                #expect(coordinator.liveVerdictHold(record.id) == nil)
             }
             return "Busy"
         })
         #expect(error == "Busy")
         #expect(!coordinator.removedQueueSourceIDs.contains(record.id))
         #expect(!coordinator.ejectedQueueSourceIDs.contains(record.id))
+    }
+
+    @Test func removalDuringEjectOnlyBecomesNeutralAfterEjectSucceeds() async throws {
+        let (fixture, coordinator, record) = try await makeCoordinatorWithSafeMountedCard()
+        defer { fixture.folders.cleanup() }
+        let volumeID = try #require(record.source.volumeID)
+        let error = await coordinator.ejectQueueSource(record.id) { _ in
+            await MainActor.run {
+                coordinator.markQueueSourceRemoved(volumeID: volumeID)
+                #expect(coordinator.liveVerdictHold(record.id) == nil)
+                #expect(!coordinator.hasLiveCardCheck(record.id))
+            }
+            return nil
+        }
+        #expect(error == nil)
+        #expect(coordinator.removedQueueSourceIDs.contains(record.id))
+        #expect(coordinator.liveVerdictHold(record.id) == .ejected)
+        #expect(!coordinator.hasLiveCardCheck(record.id))
     }
 
     @Test func ejectMarksEjectingThenEjectedThenRemoved() async throws {
