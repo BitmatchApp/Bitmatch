@@ -595,6 +595,67 @@ struct TransferLibraryPresentationTests {
                                                      projectName: "", backupNames: ["RAID"]))
     }
 
+    @Test func clipSearchUsesTheRecordedCardAfterReconnect() {
+        var record = PresentationTestSupport.recordWithRows([
+            PresentationTestSupport.clipRow(path: "/Volumes/CARD 1/A/C001.MXF", destination: "SHUTTLE A"),
+            PresentationTestSupport.clipRow(path: "/Volumes/CARD 1/B/C001.MXF", destination: "SHUTTLE B", outcome: .failed)
+        ])
+        record.runSourceURL = URL(fileURLWithPath: "/Volumes/CARD 1")
+        let index = TransferLibraryPresentation.SearchIndex(records: [record])
+        #expect(index.match(for: record, search: "a/c001")?.clipLine == "C001.MXF on SHUTTLE A")
+        #expect(index.match(for: record, search: "b/c001")?.clipLine == "C001.MXF on SHUTTLE B (failed)")
+        #expect(index.match(for: record, search: "c001")?.clipLine == "C001.MXF on SHUTTLE A and 1 more clip")
+        #expect(index.match(for: record, search: "/Volumes/CARD") == nil)
+    }
+
+    @Test func clipSearchGroupsRelativeAndAbsoluteEvidenceForOneSourceFile() {
+        var record = PresentationTestSupport.recordWithRows([
+            PresentationTestSupport.clipRow(path: "/var/card/CLIPS/take.wav", destination: "SSD"),
+            PresentationTestSupport.clipRow(path: "CLIPS/take.wav", destination: "RAID", outcome: .failed)
+        ])
+        record.runSourceURL = URL(fileURLWithPath: "/private/var/card")
+        let index = TransferLibraryPresentation.SearchIndex(records: [record])
+        #expect(index.match(for: record, search: "clips/take")?.clipLine == "take.wav on SSD and RAID (failed)")
+    }
+
+    @Test func caseInsensitiveClipSearchDoesNotCombineDistinctSourceFiles() {
+        let record = PresentationTestSupport.recordWithRows([
+            PresentationTestSupport.clipRow(path: "CLIPS/Take.wav", destination: "SSD"),
+            PresentationTestSupport.clipRow(path: "CLIPS/Take.wav", destination: "RAID"),
+            PresentationTestSupport.clipRow(path: "CLIPS/TAKE.wav", destination: "SSD", outcome: .failed)
+        ])
+        let index = TransferLibraryPresentation.SearchIndex(records: [record])
+        #expect(index.match(for: record, search: "take")?.clipLine == "Take.wav on SSD and RAID and 1 more clip")
+    }
+
+    @Test func clipSearchKeepsMarkedFolderAcrossTemporaryPathAliases() {
+        var record = PresentationTestSupport.recordWithRows([
+            PresentationTestSupport.clipRow(path: "/var/card/\u{0301}Audio/take.wav", destination: "SSD")
+        ])
+        record.runSourceURL = URL(fileURLWithPath: "/private/var/card")
+        let index = TransferLibraryPresentation.SearchIndex(records: [record])
+        #expect(index.match(for: record, search: "Audio/take")?.clipLine == "take.wav on SSD")
+    }
+
+    @Test func searchMatchesBothUnicodeSpellingsWithoutCombiningTheirEvidence() {
+        let record = PresentationTestSupport.recordWithRows([
+            PresentationTestSupport.clipRow(path: "Day/Caf\u{00e9}.mov", destination: "SSD"),
+            PresentationTestSupport.clipRow(path: "Day/Cafe\u{0301}.mov", destination: "RAID", outcome: .failed)
+        ])
+        let index = TransferLibraryPresentation.SearchIndex(records: [record])
+        #expect(index.match(for: record, search: "café")?.clipLine == "Café.mov on SSD and 1 more clip")
+    }
+
+    @Test func unknownAbsolutePathsStayDistinctWithoutIndexingPrivateParentFolders() {
+        let record = PresentationTestSupport.recordWithRows([
+            PresentationTestSupport.clipRow(path: "/Volumes/OldCard/First/C001.MXF", destination: "SSD"),
+            PresentationTestSupport.clipRow(path: "/Volumes/OldCard/Second/C001.MXF", destination: "RAID")
+        ])
+        let index = TransferLibraryPresentation.SearchIndex(records: [record])
+        #expect(index.match(for: record, search: "OldCard/First") == nil)
+        #expect(index.match(for: record, search: "C001")?.clipLine == "C001.MXF on SSD and 1 more clip")
+    }
+
     @Test func clipSearchFindsExactFileName() {
         let record = PresentationTestSupport.recordWithRows([
             PresentationTestSupport.clipRow(path: "DCIM/A001C003.MXF", destination: "SHUTTLE A")

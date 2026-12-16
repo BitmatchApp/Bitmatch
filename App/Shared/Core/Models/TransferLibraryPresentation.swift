@@ -144,41 +144,51 @@ enum TransferLibraryPresentation {
                 let destinationNames = DestinationIdentityPresentation.nameMap(
                     for: record.resultDestinationURLs
                 )
-                var clips: [String: Clip] = [:]
-                var order: [String] = []
+                // Rows describe the card as it was during this attempt. A reconnect
+                // can move the bookmark, and two folders can contain the same clip name.
+                let source = ResultPathMatch.comparablePath((record.runSourceURL ?? record.source.url).path)
+                var positions: [Data: Int] = [:]
+                var clips: [Clip] = []
 
                 for row in record.results {
                     try checkCancellation()
                     onRowVisited?()
-                    let relativePath = Self.relativePath(row.path, under: record.source.url)
-                    let key = relativePath.lowercased()
+                    // Fold case only for the query. Files on a case-sensitive volume
+                    // can differ in case or Unicode spelling yet have separate outcomes.
+                    let absolute = row.path.utf8.first == 0x2F
+                    let path = absolute ? ResultPathMatch.comparablePath(row.path) : row.path
+                    let relative = absolute ? ResultPathMatch.relativePath(path, under: source) : path
+                    // Older rows may already be relative. Unmatched absolute paths
+                    // still distinguish clips, but only their filenames are searchable.
+                    let key = Data((relative ?? path).utf8)
+                    let position: Int
+                    if let existing = positions[key] {
+                        position = existing
+                    } else {
+                        let name = row.fileName
+                        position = clips.count
+                        positions[key] = position
+                        clips.append(Clip(
+                            name: name,
+                            lowercaseName: name.lowercased(),
+                            lowercaseRelativePath: (relative ?? name).lowercased(),
+                            destinationStates: [:],
+                            destinationOrder: []
+                        ))
+                    }
                     let destination = DestinationIdentityPresentation.resultDriveName(
                         for: row,
                         destinationNames: destinationNames
                     ) ?? "Destination"
                     let state = DestinationState(row, mode: record.verificationMode)
-                    if clips[key] == nil {
-                        clips[key] = Clip(
-                            name: row.fileName,
-                            lowercaseName: row.fileName.lowercased(),
-                            lowercaseRelativePath: key,
-                            destinationStates: [:],
-                            destinationOrder: []
-                        )
-                        order.append(key)
+                    if let previous = clips[position].destinationStates[destination] {
+                        if previous.rawValue >= state.rawValue { continue }
+                    } else {
+                        clips[position].destinationOrder.append(destination)
                     }
-                    if clips[key]?.destinationStates[destination] == nil {
-                        clips[key]?.destinationOrder.append(destination)
-                    }
-                    let existing = clips[key]?.destinationStates[destination] ?? .verified
-                    clips[key]?.destinationStates[destination] = existing.rawValue >= state.rawValue ? existing : state
+                    clips[position].destinationStates[destination] = state
                 }
-                var ordered: [Clip] = []
-                for key in order {
-                    try checkCancellation()
-                    if let clip = clips[key] { ordered.append(clip) }
-                }
-                indexed[record.id] = ordered
+                indexed[record.id] = clips
             }
             try checkCancellation()
             return indexed
@@ -248,20 +258,6 @@ enum TransferLibraryPresentation {
             else if remaining > 1 { line = "\(firstLine) and \(remaining) more clips" }
             else { line = firstLine }
             return SearchMatch(record: record, clipLine: line)
-        }
-
-        private static func relativePath(_ path: String, under source: URL) -> String {
-            let standardizedPath = (path as NSString).standardizingPath
-            guard standardizedPath.hasPrefix("/") else {
-                return standardizedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            }
-            let sourcePath = source.standardizedFileURL.path
-            if standardizedPath == sourcePath { return URL(fileURLWithPath: path).lastPathComponent }
-            let prefix = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
-            guard standardizedPath.hasPrefix(prefix) else {
-                return URL(fileURLWithPath: standardizedPath).lastPathComponent
-            }
-            return String(standardizedPath.dropFirst(prefix.count))
         }
 
         private static func naturalList(_ values: [String]) -> String {
