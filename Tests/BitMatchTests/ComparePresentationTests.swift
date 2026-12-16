@@ -27,6 +27,48 @@ struct ComparePresentationTests {
         onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 3, mismatchedCount: 0
     )
 
+    @Test func noFilesOrOnlyLinksCannotCompleteAsAVerifiedMatch() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        coordinator.currentMode = .compareFolders
+        coordinator.leftURL = folders.primary
+        coordinator.rightURL = folders.secondary
+        coordinator.verificationMode = .paranoid
+        await coordinator.compareFolders()
+        guard case .completed(let empty) = coordinator.operationState else {
+            Issue.record("Empty comparison did not complete")
+            return
+        }
+        #expect(!empty.success)
+        #expect(empty.message == "Nothing to compare")
+        #expect(coordinator.lastCompareStats?.comparedNothing == true)
+        #expect(ComparePresentation.make(coordinator: coordinator).verdict?.tone == .notVerified)
+
+        try FileManager.default.createSymbolicLink(
+            at: folders.secondary.appendingPathComponent("alias"), withDestinationURL: folders.source)
+        await coordinator.compareFolders()
+        guard case .completed(let links) = coordinator.operationState else {
+            Issue.record("Link comparison did not complete")
+            return
+        }
+        #expect(!links.success)
+        #expect(links.message.contains("1 link or special file"))
+        #expect(coordinator.lastCompareStats?.notComparedPaths == ["alias"])
+        #expect(ComparePresentation.make(coordinator: coordinator).verdict?.title == "Some entries couldn’t be compared")
+    }
+
+    @Test func savedChecksumFailureNamesTheSelectedKindOfCheck() {
+        let screen = ComparePresentation.make(
+            left: Self.loaded(Self.card), right: Self.emptySlot,
+            choice: .savedChecksums, savedAvailability: .found(fileCount: 1),
+            mode: .standard, isRunning: false, progress: nil, stats: nil, end: .failed(""))
+        #expect(screen.verdict?.detail == "BitMatch couldn’t check the saved checksums.")
+    }
+
     @Test func differencesNameBothDrivesEvenWhenTheRollAndFolderNamesMatch() {
         let check = ComparePresentation.make(
             left: Self.loaded(Self.card.appendingPathComponent("Roll A/DCIM", isDirectory: true)),

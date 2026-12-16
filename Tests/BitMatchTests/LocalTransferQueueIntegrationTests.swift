@@ -3030,7 +3030,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
 
         XCTAssertTrue(coordinator.queueSessionEnded)
         XCTAssertFalse(coordinator.queueIsRunning)
-        XCTAssertEqual(coordinator.queuePresentation.summaryTitle, "2 didn't verify")
+        XCTAssertEqual(coordinator.queuePresentation.summaryTitle, "2 didn't copy")
         XCTAssertTrue(coordinator.queuePresentation.showsQueueSummary)
         let persisted = try XCTUnwrap(journal.loadQueueSession())
         XCTAssertTrue(persisted.ended)

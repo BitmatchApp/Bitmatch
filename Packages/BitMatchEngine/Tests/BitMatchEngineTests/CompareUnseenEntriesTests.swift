@@ -90,4 +90,100 @@ final class CompareUnseenEntriesTests: XCTestCase {
         XCTAssertEqual(stats.notComparedPaths, ["link.mov"])
         XCTAssertFalse(stats.isClean)
     }
+
+    /// Mutate the file that really was compared first, independent of Set order.
+    private func compareWhileChangingFiles(
+        mode: VerificationMode = .standard,
+        change: @escaping @Sendable (URL, URL, String) throws -> Void
+    ) async throws -> CompareStats {
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        for folder in [folders.left, folders.right] {
+            for name in ["A.mov", "B.mov"] {
+                try Data("good".utf8).write(to: folder.appendingPathComponent(name))
+            }
+        }
+        let comparer = FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+        return try await comparer.compare(left: folders.left, right: folders.right, verificationMode: mode) { progress in
+            guard progress.filesProcessed == 1, let file = progress.currentFile else { return }
+            do { try change(folders.left, folders.right, file) }
+            catch { XCTFail("Mutation failed: \(error)") }
+        }
+    }
+
+    func testReplacingCheckedClipWithSameSizeDataPreventsAMatch() async throws {
+        for side in [0, 1] {
+            do {
+                _ = try await compareWhileChangingFiles { left, right, file in
+                    let checked = (side == 0 ? left : right).appendingPathComponent(file)
+                    try Data("oops".utf8).write(to: checked, options: .atomic)
+                }
+                XCTFail("The comparison missed a replaced clip on side \(side)")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
+            }
+        }
+    }
+
+    func testNewEntriesDuringComparePreventAMatch() async throws {
+        for mode in [VerificationMode.standard, .quick] {
+            do {
+                _ = try await compareWhileChangingFiles(mode: mode) { left, right, _ in
+                    if mode == .standard {
+                        try Data("another clip".utf8).write(to: left.appendingPathComponent("C.mov"))
+                    } else {
+                        try FileManager.default.createSymbolicLink(
+                            at: right.appendingPathComponent("link"), withDestinationURL: right.appendingPathComponent("B.mov"))
+                    }
+                }
+                XCTFail("The comparison missed an added entry in \(mode)")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
+            }
+        }
+    }
+
+    func testNewDestinationFinderMetadataDoesNotInvalidateComparison() async throws {
+        let stats = try await compareWhileChangingFiles { _, right, _ in
+            try Data().write(to: right.appendingPathComponent(".DS_Store"))
+        }
+        XCTAssertTrue(stats.isClean)
+        XCTAssertEqual(stats.commonCount, 2)
+    }
+
+    func testClipAppearingAfterEmptyScanDoesNotFinishAsEmpty() async throws {
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        let comparer = FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+        do {
+            _ = try await comparer.compare(left: folders.left, right: folders.right, verificationMode: .standard) { progress in
+                guard progress.overallProgress == 0 else { return }
+                do { try Data("clip".utf8).write(to: folders.left.appendingPathComponent("late.mov")) }
+                catch { XCTFail("Could not add clip: \(error)") }
+            }
+            XCTFail("An added clip must invalidate the initial empty scan")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
+        }
+    }
+
+    func testSeparateListingProviderStillRechecksSizes() async throws {
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        let access = FakeFileAccess(backing: LocalFileAccess())
+        let comparer = FolderComparer(fileAccess: access, checksum: ChecksumEngine.shared)
+        for folder in [folders.left, folders.right] {
+            try Data("ok".utf8).write(to: folder.appendingPathComponent("A.mov"))
+        }
+        do {
+            _ = try await comparer.compare(left: folders.left, right: folders.right, verificationMode: .quick) { progress in
+                guard progress.overallProgress == 0 else { return }
+                do { try Data("longer".utf8).write(to: folders.right.appendingPathComponent("A.mov")) }
+                catch { XCTFail("Could not update clip: \(error)") }
+            }
+            XCTFail("A new size must invalidate Quick comparison even without file identity")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
+        }
+    }
 }

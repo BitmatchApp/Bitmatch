@@ -4220,25 +4220,18 @@ class SharedAppCoordinator: ObservableObject {
             self.lastCompareStats = stats
             lastCompareEnd = .completed
             isOperationInProgress = false
-            let message: String
-            let verifiesContents = CompareCheckPlan.make(for: comparedMode).verifiesContents
-            if stats.isClean {
-                message = verifiesContents
-                    ? "Folders match"
-                    : "Sizes match, not verified"
-            } else {
-                var issues: [String] = []
-                if stats.mismatchedCount > 0 { issues.append("\(stats.mismatchedCount) mismatched") }
-                if stats.onlyInLeftCount > 0 { issues.append("\(stats.onlyInLeftCount) only in source") }
-                if stats.onlyInRightCount > 0 { issues.append("\(stats.onlyInRightCount) only in destination") }
-                message = "Comparison found differences: \(issues.joined(separator: ", "))"
-            }
-            // Success means verified (Promise 2): a size-only match is not
-            // one, or the Dock tile and anything else reading `success`
-            // would show it green.
+            // Only a content match over at least one file is verified.
+            // Use the screen's rules for empty, Quick and unsupported entries.
+            let outcome = CompareOutcome.completed(stats: stats, mode: comparedMode)
+            let verdict = CompareVerdictPresentation.make(
+                outcome, leftName: "source", rightName: "destination", mode: comparedMode, stats: stats
+            )
             stateService.completeOperation(
                 operationId: operationID,
-                info: OperationCompletionInfo(success: stats.isClean && verifiesContents, message: message)
+                info: OperationCompletionInfo(
+                    success: outcome == .match,
+                    message: outcome == .differ ? verdict.announcement : verdict.title
+                )
             )
             return
         } catch is CancellationError {

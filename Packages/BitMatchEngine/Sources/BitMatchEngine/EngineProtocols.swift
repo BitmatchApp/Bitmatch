@@ -10,6 +10,9 @@ public protocol FileAccess: Sendable {
     func startAccessing(url: URL) -> Bool
     func stopAccessing(url: URL)
     func getFileList(from folderURL: URL) async throws -> [URL]
+    /// Local providers can return regular files, their identities and special
+    /// entries in one walk. Other providers keep their separate listing APIs.
+    func comparisonInventory(from folderURL: URL) async throws -> CardSource.SourceEnumeration?
     /// Relative paths of the entries under a folder that are not regular
     /// files (links, pipes, devices). A comparison cannot vouch for them, so
     /// it must name them instead of dropping them.
@@ -22,6 +25,8 @@ public protocol FileAccess: Sendable {
 }
 
 public extension FileAccess {
+    func comparisonInventory(from folderURL: URL) async throws -> CardSource.SourceEnumeration? { nil }
+
     /// A file access that cannot see non-regular entries reports none.
     func getUnsupportedEntries(from folderURL: URL) async throws -> [String] { [] }
 }

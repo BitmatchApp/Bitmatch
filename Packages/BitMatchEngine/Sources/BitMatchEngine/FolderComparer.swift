@@ -63,52 +63,13 @@ public struct FolderComparer: Sendable {
             }
         }
 
-        SharedLogger.comparisonEvent(.comparePhase, run: run, phase: .listingSource)
-        let sourceFiles = try await fileAccess.getFileList(from: left)
-        try Task.checkCancellation()
-        SharedLogger.comparisonEvent(.comparePhase, run: run, phase: .listingDestination)
-        let destFiles = try await fileAccess.getFileList(from: right)
-        try Task.checkCancellation()
-        // Entries that are not regular files are never read. They are named
-        // in the result so a folder holding one cannot be certified.
-        let notCompared = Set(try await fileAccess.getUnsupportedEntries(from: left))
-            .union(try await fileAccess.getUnsupportedEntries(from: right))
-
-        let sourceMap = try buildFileMap(files: sourceFiles, base: left)
-        let destMap = try buildFileMap(files: destFiles, base: right)
-        try Task.checkCancellation()
-
-        let sourceSet = Set(sourceMap.keys)
-        let destSet = Set(destMap.keys)
-
-        // Finder metadata is asymmetric: macOS writes `.DS_Store`, `._`
-        // sidecars, and `Icon\r` into browsed folders on its own (notably on
-        // exFAT/FAT destinations), so a metadata file that exists ONLY on the
-        // destination side is view state, not a difference. A metadata file
-        // on the SOURCE side that was never copied is a real gap: the card
-        // held a `._` sidecar the backup does not have, and doubt fails
-        // closed. Files present on both sides are never content-compared.
-        let onlyInSource = sourceSet.subtracting(destSet)
-        var workingEntries = WorkingReportEntry(records: stagingRecords, markerRead: stagingMarkerRead)
-        var onlyInDest = destSet.subtracting(sourceSet).filter { path in
-            let insideStaging = workingEntries.isOwnedStagingDescendant(path: path, root: right)
-            guard !workingEntries.isWorkingFile(path: path, root: right),
-                  !Self.isFinderMetadata(path) && (insideStaging || !Self.isOffloadManifest(path)) else { return false }
-            #if canImport(Darwin)
-            if !insideStaging, let item = destMap[path], TransferStatusMarker.validatedStatus(at: item.url, relativePath: path) != nil {
-                return false
-            }
-            #endif
-            return true
-        }
-        let stagingEntries = try workingEntries.nonFileStagingEntries(files: destFiles, root: right)
-        onlyInDest.formUnion(stagingEntries.compactMap { path, isDirectory in
-            var sourceInfo = stat()
-            if isDirectory, lstat(left.appendingPathComponent(path).path, &sourceInfo) == 0,
-               (sourceInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) { return nil }
-            return path
-        })
-        let common = sourceSet.intersection(destSet).filter { !Self.isFinderMetadata($0) }
+        let original = try await inventory(left: left, right: right, run: run)
+        let common = original.common
+        let sourceMap = original.source
+        let destMap = original.destination
+        let onlyInSource = original.onlyInSource
+        let onlyInDest = original.onlyInDest
+        let notCompared = original.notCompared
 
         var mismatched: Set<String> = []
         // One plan for engine and screen: Paranoid is byte-by-byte plus SHA-256.
@@ -118,16 +79,17 @@ public struct FolderComparer: Sendable {
         SharedLogger.comparisonEvent(.comparePhase, run: run, phase: .checkingContents, checked: 0, total: totalCommon)
 
         await progress(OperationProgress(
-            overallProgress: totalCommon == 0 ? 1.0 : 0.0,
+            overallProgress: 0,
             currentFile: nil,
             filesProcessed: 0,
             totalFiles: totalCommon,
             currentStage: .verifying,
             speed: nil))
 
+        var lastFile: String?
         for key in common {
             try Task.checkCancellation()
-            guard let src = sourceMap[key], let dst = destMap[key] else { continue }
+            guard let src = sourceMap[key], let dst = destMap[key] else { throw FoldersChanged() }
 
             if src.size != dst.size {
                 mismatched.insert(key)
@@ -140,7 +102,10 @@ public struct FolderComparer: Sendable {
             if processedCommon == 1 || processedCommon % 1000 == 0 || processedCommon == totalCommon {
                 SharedLogger.comparisonEvent(.compareProgress, run: run, checked: processedCommon, total: totalCommon)
             }
-            let overall = totalCommon == 0 ? 1.0 : Double(processedCommon) / Double(totalCommon)
+            lastFile = key
+            // Publish 100% only once the final inventory check has finished.
+            if processedCommon == totalCommon { break }
+            let overall = Double(processedCommon) / Double(totalCommon)
             await progress(OperationProgress(
                 overallProgress: overall,
                 currentFile: key,
@@ -149,6 +114,17 @@ public struct FolderComparer: Sendable {
                 currentStage: .verifying,
                 speed: nil))
         }
+
+        // A second clip may take minutes to read. A match for the first clip
+        // is stale if either copy changed or a new clip arrived meanwhile.
+        if mismatched.isEmpty, original.hasSamePaths {
+            let current = try await inventory(left: left, right: right, run: nil)
+            guard try current.stillMatches(original) else { throw FoldersChanged() }
+        }
+        try Task.checkCancellation()
+        await progress(OperationProgress(
+            overallProgress: 1, currentFile: lastFile, filesProcessed: processedCommon,
+            totalFiles: totalCommon, currentStage: .verifying, speed: nil))
 
         let matched = common.subtracting(mismatched)
         try Task.checkCancellation()
@@ -216,24 +192,108 @@ public struct FolderComparer: Sendable {
         return name.hasSuffix(".mhl") || name.hasSuffix(".mhl.md5")
     }
 
-    private func buildFileMap(files: [URL], base: URL) throws -> [String: (url: URL, size: Int64)] {
-        var map: [String: (url: URL, size: Int64)] = [:]
-        map.reserveCapacity(files.count)
-        let resolver = RelativePathResolver(base: base)
-        for fileURL in files {
-            // Finder metadata stays in the map: `compare` applies the
-            // asymmetric rule (destination-only is ignored, source-only is a
-            // difference, present-on-both is never content-compared).
-            let key = try resolver.resolve(fileURL)
-            // Swift dictionary keys compare canonically equivalent Unicode
-            // spellings as equal. A provider can enumerate both independently.
-            guard map[key] == nil else {
-                throw FileOperationError.unsafeOperation("Multiple entries compare as the same filename: " + key)
-            }
-            let size = try fileAccess.getFileSize(for: fileURL)
-            map[key] = (fileURL, size)
+    private struct FoldersChanged: LocalizedError {
+        var errorDescription: String? {
+            "A folder changed during comparison. Wait for changes to finish and compare again."
         }
-        return map
+    }
+
+    private struct Inventory {
+        let source: [String: FileEntry]
+        let destination: [String: FileEntry]
+        let common: Set<String>
+        let onlyInSource: Set<String>
+        let onlyInDest: Set<String>
+        let notCompared: Set<String>
+
+        var hasSamePaths: Bool { onlyInSource.isEmpty && onlyInDest.isEmpty && notCompared.isEmpty }
+
+        func stillMatches(_ earlier: Self) throws -> Bool {
+            guard hasSamePaths, common == earlier.common else { return false }
+            for path in common {
+                try Task.checkCancellation()
+                guard unchanged(source[path], earlier.source[path]),
+                      unchanged(destination[path], earlier.destination[path]) else { return false }
+            }
+            return true
+        }
+
+        private func unchanged(_ current: FileEntry?, _ old: FileEntry?) -> Bool {
+            guard let current, let old else { return false }
+            return current.relativePath.utf8.elementsEqual(old.relativePath.utf8)
+                && current.size == old.size && current.identity == old.identity
+        }
+    }
+
+    private func inventory(left: URL, right: URL, run: UUID?) async throws -> Inventory {
+        if let run { SharedLogger.comparisonEvent(.comparePhase, run: run, phase: .listingSource) }
+        let (sourceMap, sourceUnsupported) = try await scan(left)
+        try Task.checkCancellation()
+        if let run { SharedLogger.comparisonEvent(.comparePhase, run: run, phase: .listingDestination) }
+        let (destMap, destUnsupported) = try await scan(right)
+        try Task.checkCancellation()
+        let notCompared = Set(sourceUnsupported).union(destUnsupported)
+
+        let sourceSet = Set(sourceMap.keys)
+        let destSet = Set(destMap.keys)
+
+        // Finder metadata is asymmetric: macOS writes `.DS_Store`, `._`
+        // sidecars, and `Icon\r` into browsed folders on its own (notably on
+        // exFAT/FAT destinations), so a metadata file that exists ONLY on the
+        // destination side is view state, not a difference. A metadata file
+        // on the SOURCE side that was never copied is a real gap: the card
+        // held a `._` sidecar the backup does not have, and doubt fails
+        // closed. Files present on both sides are never content-compared.
+        let onlyInSource = sourceSet.subtracting(destSet)
+        var workingEntries = WorkingReportEntry(records: stagingRecords, markerRead: stagingMarkerRead)
+        var onlyInDest = destSet.subtracting(sourceSet).filter { path in
+            let insideStaging = workingEntries.isOwnedStagingDescendant(path: path, root: right)
+            guard !workingEntries.isWorkingFile(path: path, root: right),
+                  !Self.isFinderMetadata(path) && (insideStaging || !Self.isOffloadManifest(path)) else { return false }
+            #if canImport(Darwin)
+            if !insideStaging, let item = destMap[path], TransferStatusMarker.validatedStatus(at: item.url, relativePath: path) != nil {
+                return false
+            }
+            #endif
+            return true
+        }
+        let stagingEntries = try workingEntries.nonFileStagingEntries(files: destMap.values.map(\.url), root: right)
+        onlyInDest.formUnion(stagingEntries.compactMap { path, isDirectory in
+            var sourceInfo = stat()
+            if isDirectory, lstat(left.appendingPathComponent(path).path, &sourceInfo) == 0,
+               (sourceInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) { return nil }
+            return path
+        })
+        let common = sourceSet.intersection(destSet).filter { !Self.isFinderMetadata($0) }
+
+        return Inventory(source: sourceMap, destination: destMap, common: common,
+                         onlyInSource: onlyInSource, onlyInDest: onlyInDest, notCompared: notCompared)
+    }
+
+    private func scan(_ base: URL) async throws -> ([String: FileEntry], [String]) {
+        let files: [FileEntry]
+        let unsupported: [String]
+        if let inventory = try await fileAccess.comparisonInventory(from: base) {
+            files = inventory.files
+            unsupported = inventory.unsupported.map(\.relativePath)
+        } else {
+            let resolver = RelativePathResolver(base: base)
+            files = try await fileAccess.getFileList(from: base).map { file in
+                try Task.checkCancellation()
+                return try FileEntry(url: file, relativePath: resolver.resolve(file), size: fileAccess.getFileSize(for: file))
+            }
+            unsupported = try await fileAccess.getUnsupportedEntries(from: base)
+        }
+        var map = [String: FileEntry]()
+        map.reserveCapacity(files.count)
+        for file in files {
+            try Task.checkCancellation()
+            // Different Unicode spellings can collapse to a single Swift key.
+            guard map.updateValue(file, forKey: file.relativePath) == nil else {
+                throw FileOperationError.unsafeOperation("Multiple entries compare as the same filename: " + file.relativePath)
+            }
+        }
+        return (map, unsupported)
     }
 }
 

@@ -294,7 +294,8 @@ struct QueueTally: Equatable, Sendable {
     var rechecking = 0
     var copiedNotVerified = 0
     var needsAttention = 0
-    var failed = 0
+    var copyFailures = 0
+    var verificationFailures = 0
     var interrupted = 0
     var notStarted = 0
 
@@ -304,7 +305,7 @@ struct QueueTally: Equatable, Sendable {
         append(safeToErase, singular: "safe to erase", plural: "safe to erase", to: &parts)
         appendSelectedTransfers(to: &parts)
         append(needsAttention + interrupted, singular: "to review", plural: "to review", to: &parts)
-        append(failed, singular: "didn't verify", plural: "didn't verify", to: &parts)
+        appendFailures(to: &parts)
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
         append(notStarted, singular: "queued", plural: "queued", to: &parts)
         return parts.joined(separator: " · ")
@@ -316,10 +317,15 @@ struct QueueTally: Equatable, Sendable {
         appendSelectedTransfers(to: &parts)
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
         append(needsAttention, singular: "to review", plural: "to review", to: &parts)
-        append(failed, singular: "didn't verify", plural: "didn't verify", to: &parts)
+        appendFailures(to: &parts)
         append(interrupted, singular: "interrupted", plural: "interrupted", to: &parts)
         append(notStarted, singular: "queued", plural: "queued", to: &parts)
         return parts.joined(separator: " · ")
+    }
+
+    private func appendFailures(to parts: inout [String]) {
+        append(copyFailures, singular: "didn't copy", plural: "didn't copy", to: &parts)
+        append(verificationFailures, singular: "didn't verify", plural: "didn't verify", to: &parts)
     }
 
     // Each row represents a transfer, even for a folder with many files.
@@ -469,7 +475,9 @@ struct QueueSessionPresentation: Equatable, Sendable {
             case .safeToErase: tally.safeToErase += 1
             case .copiedNotVerified: tally.copiedNotVerified += 1
             case .needsAttention: tally.needsAttention += 1
-            case .failed: tally.failed += 1
+            case .failed:
+                if row.failureStage == .verify { tally.verificationFailures += 1 }
+                else { tally.copyFailures += 1 }
             case .interrupted: tally.interrupted += 1
             case .waiting: tally.notStarted += 1
             case .preparing, .copying, .verifying, .finishing: break

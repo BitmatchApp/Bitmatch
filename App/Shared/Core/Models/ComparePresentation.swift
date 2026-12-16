@@ -198,10 +198,14 @@ enum CompareOutcome: Equatable, Sendable {
             return .failed(message)
         case .completed, nil:
             guard let stats else { return nil }
-            if !stats.isClean { return .differ }
-            if stats.comparedNothing { return .nothingCompared }
-            return CompareCheckPlan.make(for: mode).verifiesContents ? .match : .sizesMatchNotVerified
+            return completed(stats: stats, mode: mode)
         }
+    }
+
+    static func completed(stats: CompareStats, mode: VerificationMode) -> Self {
+        if !stats.isClean { return .differ }
+        if stats.comparedNothing { return .nothingCompared }
+        return CompareCheckPlan.make(for: mode).verifiesContents ? .match : .sizesMatchNotVerified
     }
 }
 
@@ -222,14 +226,15 @@ struct CompareVerdictPresentation: Equatable, Sendable {
     let tone: CompareTone
 
     /// Text for a VoiceOver announcement when the compare finishes.
-    var announcement: String { "\(title). \(detail)" }
+    var announcement: String { detail.isEmpty ? title : "\(title). \(detail)" }
 
     static func make(
         _ outcome: CompareOutcome,
         leftName: String,
         rightName: String,
         mode: VerificationMode,
-        stats: CompareStats?
+        stats: CompareStats?,
+        choice: CheckAgainstChoice = .anotherFolder
     ) -> Self {
         let plan = CompareCheckPlan.make(for: mode)
         switch outcome {
@@ -260,8 +265,12 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                     parts.append("\(count) \(count == 1 ? "link or special file" : "links or special files") that could not be compared")
                 }
             }
+            let onlyUnsupported = stats.map {
+                !$0.notComparedPaths.isEmpty && $0.mismatchedCount == 0 &&
+                    $0.onlyInLeftCount == 0 && $0.onlyInRightCount == 0
+            } ?? false
             return Self(
-                title: "Folders differ",
+                title: onlyUnsupported ? "Some entries couldn’t be compared" : "Folders differ",
                 detail: parts.isEmpty ? "The folders are not the same." : parts.joined(separator: ", ") + ".",
                 symbol: "xmark.octagon.fill",
                 tone: .differ
@@ -269,7 +278,7 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         case .nothingCompared:
             return Self(
                 title: "Nothing to compare",
-                detail: "Neither \(leftName) nor \(rightName) holds a file to compare, so there is nothing to confirm.",
+                detail: "No files were compared. Choose folders that contain the files you want to check.",
                 symbol: "exclamationmark.shield.fill",
                 tone: .notVerified
             )
@@ -281,9 +290,12 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 tone: .cancelled
             )
         case .failed(let message):
+            let fallback = choice == .savedChecksums
+                ? "BitMatch couldn’t check the saved checksums."
+                : "The folders could not be compared."
             return Self(
                 title: "Check failed",
-                detail: message.isEmpty ? "The folders could not be compared." : message,
+                detail: message.isEmpty ? fallback : message,
                 symbol: "exclamationmark.triangle.fill",
                 tone: .failed
             )
@@ -326,7 +338,7 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         if result.hasIncompleteReport {
             let warning = "The original report contains failed or unverified files. Keep the source."
             if result.changedPaths.isEmpty && result.missingPaths.isEmpty {
-                let extras = result.newPaths.isEmpty ? "" : " \(result.newPaths.count) new files outside the record."
+                let extras = result.newPaths.isEmpty ? "" : " \(result.newPaths.count) new \(result.newPaths.count == 1 ? "file" : "files") outside the record."
                 return Self(title: "Incomplete report · \(fileCount) \(fileWord) matched",
                             detail: warning + extras + scope,
                             symbol: "exclamationmark.triangle.fill", tone: .notVerified)
@@ -500,7 +512,7 @@ struct ComparePresentation: Equatable, Sendable {
     var verdict: CompareVerdictPresentation? {
         switch phase {
         case .finished(let outcome):
-            return CompareVerdictPresentation.make(outcome, leftName: leftName, rightName: rightName, mode: mode, stats: stats)
+            return CompareVerdictPresentation.make(outcome, leftName: leftName, rightName: rightName, mode: mode, stats: stats, choice: choice)
         case .savedFinished(let result):
             return CompareVerdictPresentation.makeSaved(result)
         case .setup, .running:

@@ -92,6 +92,10 @@ final class MacOSFileSystemService: FileSystemService, Sendable {
         try await local.getFileList(from: folderURL)
     }
 
+    func comparisonInventory(from folderURL: URL) async throws -> CardSource.SourceEnumeration? {
+        try await local.comparisonInventory(from: folderURL)
+    }
+
     func getUnsupportedEntries(from folderURL: URL) async throws -> [String] {
         try await local.getUnsupportedEntries(from: folderURL)
     }
