@@ -1234,22 +1234,52 @@ final class PhotographerJobViewModel: ObservableObject {
     private func settledProjectCard(
         _ card: CardIngest, in job: PhotographerJob, record: LocalTransferRecord, history: [LocalTransferRecord]
     ) -> CardIngest? {
-        guard record.endedAt != nil, record.projectID == job.id, record.projectCardID == card.id,
-              TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase,
-              let count = record.independentDestinationCount,
-              count >= job.requiredLocalCopyCount, count <= record.resultDestinationURLs.count else { return nil }
+        guard record.projectID == job.id, record.projectCardID == card.id, job.requiredLocalCopyCount > 0,
+              TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase else { return nil }
+        let alreadySettled = card.localState == .locallySafe && card.historySettled != false
+        let folders = record.resultDestinationURLs.count
+        // A missing disk count in legacy History can preserve an existing
+        // result. It can never establish or confirm a new one.
+        if let count = record.independentDestinationCount {
+            guard count >= job.requiredLocalCopyCount, count <= folders else { return nil }
+        } else if !alreadySettled {
+            return nil
+        }
+        let limit = record.independentDestinationCount ?? folders
+        if alreadySettled && record.projectCardSnapshot == nil {
+            // Older projects can also predate the stored copy count and digest.
+            // Keep their historical status unless the known counts conflict.
+            let verified = card.verifiedDestinationCount
+            if card.historySettled == nil && verified == 0 { return card }
+            return verified >= job.requiredLocalCopyCount && verified <= limit ? card : nil
+        }
+        guard record.endedAt != nil else { return nil }
         // Without a snapshot only an already-verified job can be confirmed.
         // Never synthesize project evidence from the number of folders.
         var saved = card
         if let snapshot = record.projectCardSnapshot {
             guard let prepared = try? JSONDecoder().decode(CardIngest.self, from: snapshot),
-                  prepared.id == card.id, prepared.renderedRelativePath == card.renderedRelativePath,
-                  prepared.provenance.preliminaryFingerprint == card.provenance.preliminaryFingerprint else { return nil }
+                  prepared.id == card.id,
+                  prepared.renderedRelativePath.utf8.elementsEqual(card.renderedRelativePath.utf8),
+                  prepared.provenance.preliminaryFingerprint == card.provenance.preliminaryFingerprint,
+                  prepared.fileCount == card.fileCount, prepared.totalBytes == card.totalBytes else { return nil }
+            if card.localState == .locallySafe {
+                // Only compare local proof. Remote progress and the settlement
+                // flag can change independently after the snapshot is written.
+                // The job store serializes dates at whole-second precision.
+                guard let storedAt = card.locallySafeAt, let preparedAt = prepared.locallySafeAt,
+                      storedAt.timeIntervalSince1970.rounded(.down) == preparedAt.timeIntervalSince1970.rounded(.down),
+                      card.provenance.confirmedFingerprint == prepared.provenance.confirmedFingerprint,
+                      card.verifiedDestinationCount == prepared.verifiedDestinationCount,
+                      card.skippedFinderMetadataPaths == prepared.skippedFinderMetadataPaths,
+                      card.countedSkippedFinderMetadataCount == prepared.countedSkippedFinderMetadataCount else { return nil }
+            }
             saved = prepared
         }
         guard saved.localState == .locallySafe, saved.locallySafeAt != nil,
+              saved.provenance.confirmedFingerprint?.isEmpty == false,
               saved.verifiedDestinationCount >= job.requiredLocalCopyCount,
-              saved.verifiedDestinationCount <= count else { return nil }
+              saved.verifiedDestinationCount <= limit else { return nil }
         if saved.historySettled == false { saved.historySettled = true }
         return saved
     }
@@ -1267,12 +1297,16 @@ final class PhotographerJobViewModel: ObservableObject {
             for card in job.cardIngests {
                 let latest = records.first { $0.projectID == job.id && $0.projectCardID == card.id }
                 let unsettled = unsettledCardsAtLoad[card.id] ?? card
-                if card.localState == .locallySafe && card.historySettled == false {
-                    if let latest, settledProjectCard(card, in: job, record: latest, history: records) != nil {
+                if card.localState == .locallySafe {
+                    guard let latest else {
+                        if card.historySettled == false { operationFailed(jobID: job.id, cardID: card.id) }
+                        continue
+                    }
+                    if settledProjectCard(card, in: job, record: latest, history: records) == nil {
+                        operationFailed(jobID: job.id, cardID: card.id)
+                    } else if card.historySettled == false {
                         do { try confirmHistorySettled(jobID: job.id, cardID: card.id) }
                         catch { lastError = error.localizedDescription }
-                    } else {
-                        operationFailed(jobID: job.id, cardID: card.id)
                     }
                     continue
                 }
@@ -1288,9 +1322,6 @@ final class PhotographerJobViewModel: ObservableObject {
                         try persistRunJobThrowing(recoveredJob)
                         if activeCardDraft?.id == card.id { activeCardDraft = recovered }
                     } catch { lastError = error.localizedDescription }
-                } else if [.locallySafe, .notStarted, .copying, .verifying].contains(card.localState), let latest,
-                          TransferLibraryPresentation.safetyState(for: latest, in: records) != .safeToErase {
-                    operationFailed(jobID: job.id, cardID: card.id)
                 }
             }
         }
@@ -1307,19 +1338,15 @@ final class PhotographerJobViewModel: ObservableObject {
 
                 for index in recovered.cardIngests.indices {
                     let card = recovered.cardIngests[index]
-                    if card.localState == .locallySafe && card.historySettled == false && recoveryHistoryAvailable != true { continue }
-                    if [.notStarted, .copying, .verifying].contains(card.localState) { unsettledCardsAtLoad[card.id] = card }
+                    // Reconcile saved results once in recoverIncompleteTransfers,
+                    // only when the journal has loaded successfully.
+                    guard [.notStarted, .copying, .verifying].contains(card.localState) else { continue }
+                    unsettledCardsAtLoad[card.id] = card
                     let latest = recoveryTransferRecords.first {
                         $0.projectID == recovered.id && $0.projectCardID == card.id
                     }
                     if recoveryHistoryAvailable == true, let latest,
-                       [.notStarted, .copying, .verifying].contains(card.localState),
                        settledProjectCard(card, in: job, record: latest, history: recoveryTransferRecords) != nil { continue }
-                    let interrupted = [PhotographerLocalState.notStarted, .copying, .verifying].contains(card.localState)
-                        || (card.localState == .locallySafe && latest.map {
-                            TransferLibraryPresentation.safetyState(for: $0, in: recoveryTransferRecords) != .safeToErase
-                        } == true)
-                    guard interrupted else { continue }
                     recovered.cardIngests[index].localState = .issues
                     recovered.cardIngests[index].locallySafeAt = nil
                     recovered.cardIngests[index].provenance.confirmedFingerprint = nil

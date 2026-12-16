@@ -1189,6 +1189,107 @@ struct PhotographerJobViewModelTests {
         }
     }
 
+    @Test func projectRelaunchChecksExistingEvidenceAgainstReadableHistory() throws {
+        let store = InMemoryPhotographerJobStore()
+        let model = preparedViewModel(store: store)
+        _ = model.beginIngest(destinationCount: 2)
+        try model.completeIngest(results: verifiedRows(destinationNames: ["Primary", "Secondary"]))
+        var job = try #require(model.activeJob)
+        let card = job.cardIngests[0]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folders = try recoveryLocations(in: root)
+        let journal = LocalTransferJournal(fileURL: root.appendingPathComponent("journal.json"))
+        try journal.enqueue(sourceURL: folders.source, destinationURLs: folders.backups, verificationMode: .standard,
+                            cameraSettings: .init(), reportSettings: .init(), projectID: job.id, projectCardID: card.id)
+        var record = try #require(journal.records.first)
+        record.state = .completed
+        record.endedAt = now
+        record.results = verifiedRows(destinationNames: ["Primary", "Secondary"])
+        record.runDestinationURLs = [URL(fileURLWithPath: "/primary"), URL(fileURLWithPath: "/secondary")]
+        record.plannedFileCounts = [1, 1]
+        record.independentDestinationCount = 2
+        record.projectCardSnapshot = try JSONEncoder().encode(card)
+        var single = record
+        single.independentDestinationCount = 1
+        var stale = record
+        var snapshot = card
+        snapshot.provenance.confirmedFingerprint = "another-ingest"
+        stale.projectCardSnapshot = try JSONEncoder().encode(snapshot)
+        var mismatch = record
+        var other = card
+        other.verifiedDestinationCount = 3
+        mismatch.projectCardSnapshot = try JSONEncoder().encode(other)
+        var differentRoute = record
+        other = card
+        other.renderedRelativePath += "-02"
+        differentRoute.projectCardSnapshot = try JSONEncoder().encode(other)
+        var wrongTime = record
+        other = card
+        other.locallySafeAt = now.addingTimeInterval(-60)
+        wrongTime.projectCardSnapshot = try JSONEncoder().encode(other)
+        var corrupt = record
+        corrupt.projectCardSnapshot = Data("bad snapshot".utf8)
+        var legacy = record
+        legacy.independentDestinationCount = nil
+        legacy.projectCardSnapshot = nil
+        var interrupted = record
+        interrupted.state = .interrupted
+
+        for settled: Bool? in [nil, true, false] {
+            job.cardIngests[0].historySettled = settled
+            for delayed in [false, true] {
+                for (candidate, shouldVerify) in [(single, false), (stale, false), (mismatch, false), (corrupt, false),
+                                                  (differentRoute, false), (wrongTime, false),
+                                                  (legacy, settled != false), (record, true)] {
+                    try store.save(job)
+                    let restored = PhotographerJobViewModel(store: store, now: { now },
+                        workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography),
+                        recoveryRecords: delayed ? [interrupted] : [candidate], historyAvailable: !delayed)
+                    if delayed {
+                        #expect(store.storedJobs.first?.cardIngests.first == job.cardIngests.first)
+                        restored.recoverIncompleteTransfers([candidate])
+                    }
+                    let result = try #require(restored.activeJob?.cardIngests.first)
+                    #expect(result.localState == (shouldVerify ? .locallySafe : .issues))
+                    #expect(result.verifiedDestinationCount == (shouldVerify ? 2 : 0))
+                    #expect(result.provenance.confirmedFingerprint == (shouldVerify ? card.provenance.confirmedFingerprint : nil))
+                    if shouldVerify { #expect(result.historySettled != false) }
+                    #expect(store.storedJobs.first?.cardIngests.first == result)
+                    let saves = store.saveCount
+                    restored.recoverIncompleteTransfers([candidate])
+                    #expect(store.saveCount == saves)
+                }
+            }
+        }
+
+        // History can arrive before the project store opens. Exercise the two
+        // real date encodings as well as a contradictory disk count.
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        for fraction in [0.4, 0.6, 0.999] {
+            job.cardIngests[0].locallySafeAt = now.addingTimeInterval(fraction)
+            job.cardIngests[0].historySettled = true
+            let stored = try decoder.decode(PhotographerJob.self, from: encoder.encode(job))
+            var prepared = job.cardIngests[0]
+            prepared.historySettled = nil
+            record.projectCardSnapshot = try JSONEncoder().encode(prepared)
+            for count in [1, 2] {
+                record.independentDestinationCount = count
+                let deferred = DeferredPhotographerJobStore(storedJobs: [stored])
+                let restored = PhotographerJobViewModel(store: deferred, now: { now },
+                    workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography))
+                restored.recoverIncompleteTransfers([record])
+                deferred.becomeAvailable()
+                let result = try #require(restored.activeJob?.cardIngests.first)
+                #expect(result.localState == (count == 2 ? .locallySafe : .issues))
+                #expect(deferred.storedJobs.first?.cardIngests.first == result)
+            }
+        }
+    }
+
     @Test func recoveryDowngradesSafeCardWhenItsLatestTransferDidNotComplete() throws {
         let store = InMemoryPhotographerJobStore()
         let original = preparedViewModel(store: store)
