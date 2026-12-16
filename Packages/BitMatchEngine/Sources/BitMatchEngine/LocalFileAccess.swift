@@ -1,9 +1,9 @@
 // LocalFileAccess.swift - File access for folders the process can already read.
 import Foundation
 
-/// `FileAccess` for local folders that need no security scope: the Mac app
-/// (not sandboxed) and the engine's own tests. iPad and iPhone use their own
-/// service, which opens security-scoped access for picked folders.
+/// Use for folders the host can already access, such as its temporary directory.
+/// This adapter opens no security scopes. The sandboxed Mac, iPad and iPhone
+/// apps supply their own services for user-selected folders.
 public struct LocalFileAccess: FileAccess, Sendable {
     public init() {}
 

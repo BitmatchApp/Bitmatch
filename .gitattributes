@@ -1,0 +1,6 @@
+# The release checks compare exact license bytes. Sparkle's upstream text
+# includes a trailing space on one line, which must survive patch application.
+/App/BitMatch/Sparkle-LICENSE.txt -text whitespace=-blank-at-eol
+/Packages/BitMatchEngine/LICENSE -text
+/Packages/BitMatchEngine/Sources/BitMatchEngine/BitMatch-LICENSE.txt -text
+/Packages/BitMatchEngine/Sources/BitMatchEngine/xxHash-LICENSE.txt -text

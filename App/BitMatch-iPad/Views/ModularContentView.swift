@@ -412,6 +412,11 @@ struct SettingsSheetView: View {
                 }
 
                 Section("Privacy and support") {
+                    NavigationLink {
+                        SoftwareLicensesView()
+                    } label: {
+                        Label("Software Licenses", systemImage: "doc.text")
+                    }
                     Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/PRIVACY.md")!) { Label("Privacy policy", systemImage: "hand.raised") }
                     Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!) { Label("BitMatch guide", systemImage: "book") }
                 }

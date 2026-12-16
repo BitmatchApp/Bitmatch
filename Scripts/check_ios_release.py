@@ -93,23 +93,48 @@ def check_app(app):
     return info
 
 
-def check_export(directory, archived):
+def same_plist(value, expected):
+    # Compare values across XML and binary encodings. A plain equality check
+    # would mistake a malformed [true, 2] device list for [1, 2].
+    return (plistlib.dumps(value, fmt=plistlib.FMT_BINARY)
+            == plistlib.dumps(expected, fmt=plistlib.FMT_BINARY))
+
+
+def ipa_app_prefix(names):
+    roots = {parts[1] for parts in (name.split("/", 2) for name in names)
+             if len(parts) == 3 and parts[0] == "Payload" and parts[1].endswith(".app")}
+    if len(roots) != 1:
+        raise ValueError("Expected one app in the IPA payload")
+    return f"Payload/{roots.pop()}/"
+
+
+def check_export(directory, archived, app):
     """Check the local IPA without unpacking, launching or signing it."""
     products = list(directory.glob("*.ipa"))
     if len(products) != 1 or products[0].is_symlink() or not products[0].is_file():
         raise ValueError(f"Expected one exported IPA in {directory}")
     with zipfile.ZipFile(products[0]) as package:
         names = package.namelist()
-        apps = [name for name in names if name.startswith("Payload/") and name.endswith(".app/Info.plist")
-                and name.count("/") == 2]
-        if len(apps) != 1:
-            raise ValueError("Expected one app in the IPA payload")
-        info = parse_plist(package.read(apps[0]), "IPA Info.plist")
+        prefix = ipa_app_prefix(names)
+
+        def exported_plist(filename):
+            member = prefix + filename
+            if names.count(member) != 1:
+                raise ValueError(f"Missing or ambiguous IPA {filename}")
+            return parse_plist(package.read(member), "IPA " + filename)
+
+        info = exported_plist("Info.plist")
         for key in ("CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion",
-                    "CFBundleExecutable", "DTPlatformName", "CFBundleSupportedPlatforms"):
-            if info.get(key) != archived[key]:
+                    "CFBundleExecutable", "CFBundlePackageType", "DTPlatformName",
+                    "CFBundleSupportedPlatforms", "UIDeviceFamily", "NSBonjourServices",
+                    "NSCameraUsageDescription", "NSLocalNetworkUsageDescription",
+                    "UIBackgroundModes", "BGTaskSchedulerPermittedIdentifiers"):
+            if key not in info or not same_plist(info[key], archived[key]):
                 raise ValueError(f"IPA {key} differs from the archive")
-        executable = apps[0].rsplit("/", 1)[0] + "/" + archived["CFBundleExecutable"]
+        privacy = "PrivacyInfo.xcprivacy"
+        if not same_plist(exported_plist(privacy), read_plist(app / privacy)):
+            raise ValueError(f"IPA {privacy} differs from the archive")
+        executable = prefix + archived["CFBundleExecutable"]
         if names.count(executable) != 1 or not package.getinfo(executable).file_size:
             raise ValueError("Missing or ambiguous executable in the IPA")
         if package.testzip() is not None:
@@ -124,7 +149,7 @@ if __name__ == "__main__":
     try:
         archived = check_app(args.app)
         if args.export_dir is not None:
-            check_export(args.export_dir, archived)
+            check_export(args.export_dir, archived, args.app)
     except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error) as error:
         parser.error(f"Cannot read the exported IPA. {error}")
     except (OSError, ValueError) as error:

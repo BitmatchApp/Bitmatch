@@ -32,6 +32,23 @@ class ReleaseEntryTests(unittest.TestCase):
         scripts.mkdir(parents=True)
         for name in (IOS, MAC, "check_ios_release.py", "mac_release_products.py"):
             shutil.copyfile(SCRIPTS / name, scripts / name)
+        # The notice verifier has its own app and IPA fixtures. Exercise its
+        # position in the release sequence without bundling real dependencies.
+        (scripts / "check_release_notices.py").write_text("""
+import os, sys
+from pathlib import Path
+_, kind, path = sys.argv
+if kind == "--sources":
+    assert path in ("mac", "ios")
+    kind += " " + path
+else:
+    assert kind in ("--mac-app", "--ios-app", "--ipa")
+    assert Path(path).is_file() if kind == "--ipa" else Path(path).is_dir()
+with open(os.environ["CALLS"], "a") as calls:
+    print("notices", kind, file=calls)
+if os.environ.get("BAD_NOTICES") == kind:
+    sys.exit(85)
+""")
         # The real image test mounts a disposable HFS+ volume separately.
         # The entry-point fixture checks the boundary with that builder.
         (scripts / "dmg").mkdir()
@@ -119,6 +136,13 @@ if fault in info:
     info[fault] = "wrong"
 with zipfile.ZipFile(ipa, "w") as package:
     package.writestr("Payload/BitMatch-iPad.app/Info.plist", plistlib.dumps(info))
+    if fault != "missing privacy":
+        manifest = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
+        if fault == "different privacy":
+            manifest["NSPrivacyAccessedAPITypes"][0]["NSPrivacyAccessedAPITypeReasons"] = ["C617.1"]
+        # Xcode may reserialize the file during export.
+        package.writestr("Payload/BitMatch-iPad.app/PrivacyInfo.xcprivacy",
+                         plistlib.dumps(manifest, fmt=plistlib.FMT_BINARY))
     if fault != "missing executable":
         package.writestr("Payload/BitMatch-iPad.app/BitMatch-iPad", b"fixture")
     if fault == "two apps":
@@ -254,6 +278,17 @@ fi
                 self.assertIn("IPA", result.stderr)
                 self.assertNotIn("Dry run complete", result.stdout)
 
+    def test_local_export_must_keep_privacy_and_operational_declarations(self):
+        for fault in ("missing privacy", "different privacy", "UIDeviceFamily",
+                      "NSBonjourServices", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription",
+                      "UIBackgroundModes", "BGTaskSchedulerPermittedIdentifiers"):
+            with self.subTest(fault=fault):
+                result = self.run_script(IOS, "--dry-run", IPA_FAULT=fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("IPA", result.stderr)
+                self.assertIn("PrivacyInfo.xcprivacy" if "privacy" in fault else fault, result.stderr)
+                self.assertNotIn("Dry run complete", result.stdout)
+
     def test_bad_device_build_stops_before_export(self):
         for key, value in (("CFBundleIdentifier", APP + ".CartTest"),
                            ("CFBundleSupportedPlatforms", ["iPhoneSimulator"]),
@@ -293,6 +328,21 @@ fi
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("PrivacyInfo.xcprivacy", result.stderr)
                 self.assertNotIn("xcodebuild -exportArchive", self.calls.read_text())
+
+    def test_missing_notices_stop_before_upload_or_notarization(self):
+        self.prepare_mac_release()
+        for script, args, option, forbidden in (
+                (MAC, ["1.2.3"], "--sources mac", "xcodebuild"),
+                (IOS, [], "--sources ios", "xcodebuild"),
+                (MAC, ["1.2.3"], "--mac-app", "xcrun"),
+                (IOS, [], "--ios-app", "xcodebuild -exportArchive"),
+                (IOS, ["--dry-run"], "--ipa", "Dry run complete")):
+            with self.subTest(option=option):
+                result = self.run_script(script, *args, BAD_NOTICES=option)
+                self.assertEqual(result.returncode, 85, result.stderr)
+                self.assertIn("notices " + option, self.calls.read_text())
+                self.assertNotIn(forbidden, self.calls.read_text() + result.stdout)
+        self.assertTrue(all(p.read_bytes() == data for p, data in self.old_mac.items()))
 
     def test_missing_privacy_manifest_stops_even_a_dry_run(self):
         (self.app / "PrivacyInfo.xcprivacy").unlink()

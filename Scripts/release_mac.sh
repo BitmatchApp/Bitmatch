@@ -58,6 +58,7 @@ if [[ "$SKIP_NOTARIZE" == 0 ]]; then
     exit 65
   fi
   SOURCE_REVISION=$(release_revision) || exit 65
+  /usr/bin/python3 -B "$ROOT_DIR/Scripts/check_release_notices.py" --sources mac
 fi
 # Check local packaging tools before spending time on an archive or notarization.
 DMG_PYTHON="$ROOT_DIR/.derived-data/dmg/bin/python3"
@@ -120,6 +121,7 @@ if [[ "$SKIP_NOTARIZE" == 0 ]]; then
     echo "Archive build $ARCHIVED_BUILD does not match Release build $EXPECTED_BUILD." >&2
     exit 65
   fi
+  /usr/bin/python3 -B "$ROOT_DIR/Scripts/check_release_notices.py" --mac-app "$APP_PATH"
   check_release_source
   printf '%s\n' "$SOURCE_REVISION" > "$ARCHIVE_PATH/BitMatch-source-revision.txt"
 fi

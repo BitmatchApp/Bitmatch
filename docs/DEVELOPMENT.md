@@ -14,6 +14,12 @@ Read [docs/THESIS.md](THESIS.md) for what BitMatch promises and the current plan
 - Both apps compile everything under `App/Shared/` and depend on the local package `Packages/BitMatchEngine`. Everything builds in Swift 6 language mode; keep it warning-free. `bash test.sh engine-test` runs the engine's own tests in seconds.
 - For an iPhone or iPad device build, set your development team in Signing & Capabilities.
 
+### Using the engine from another app
+
+[EngineClient](../Examples/EngineClient/Sources/EngineClient/EngineClient.swift) is a tiny Mac command-line client of the [local Swift package](../Packages/BitMatchEngine). Its [manifest](../Examples/EngineClient/Package.swift) depends only on the engine. From the repository root, run it with `swift run --package-path Examples/EngineClient --jobs 1 EngineClient`. The first run compiles the engine.
+
+The example checks that the package notices are available, creates its own disposable folders, writes one synthetic file and requests two verified copies. It repeats the transfer to check reuse, then changes the synthetic input without changing its length. Both existing backups must survive and the third run must report conflicts. The folders share one disk, so this tests API behavior only. A real host supplies file access for user-selected folders, retains the applicable [MIT](../Packages/BitMatchEngine/LICENSE) and [xxHash](../Packages/BitMatchEngine/Sources/BitMatchEngine/xxHash-LICENSE.txt) notices, and handles any live source checks before making a card-level claim.
+
 ## Where changes go
 
 Run project commands from the repository root. App code and configuration live under [App](../App). The four app test targets live under [Tests](../Tests). The Swift package keeps its own tests in [Packages/BitMatchEngine/Tests](../Packages/BitMatchEngine/Tests).
@@ -125,6 +131,20 @@ Debug builds of the Mac app have a **Developer** menu (`App/BitMatch/App/BitMatc
 - **Concurrency.** Do heavy file-system enumeration off the main actor and marshal results back. Do not iterate `NSDirectoryEnumerator` with `for in` inside async code; use `while let url = enumerator.nextObject() as? URL`. Do not call actor-isolated methods from nonisolated initializers.
 - **Logging.** Use `SharedLogger`. `AppLogger` (Mac) forwards to it.
 
+## Offline license checks
+
+`Scripts/check_release_notices.py` checks the source files before the release scripts start an archive, then checks the built resources before submission. The TestFlight dry run also checks the exported IPA. To repeat a check without building, signing or uploading anything, use the source revision for that build.
+
+```sh
+python3 -B Scripts/check_release_notices.py --sources mac
+python3 -B Scripts/check_release_notices.py --sources ios
+python3 -B Scripts/check_release_notices.py --mac-app "/path/to/BitMatch.app"
+python3 -B Scripts/check_release_notices.py --ios-app "/path/to/BitMatch-iPad.app"
+python3 -B Scripts/check_release_notices.py --ipa "/path/to/export/BitMatch-iPad.ipa"
+```
+
+The engine resource bundle carries `BitMatch-LICENSE.txt` and `xxHash-LICENSE.txt`. The Mac app also carries `Sparkle-LICENSE.txt`. The checker compares their bytes with reviewed digests and checks Sparkle’s package revision and embedded version. For dependency updates, compare the complete upstream terms at the new revision before updating the copied file and digest. Preserve upstream whitespace. Run `python3 -B -m unittest Scripts.test_release_notices` and check **Software Licenses** in Mac Help and mobile Settings with networking off. Older builds can lack these files. The checker only verifies the packaged texts.
+
 ## macOS release
 
 Prerequisites: a Developer ID Application certificate for the release team, a notarytool profile named `bitmatch-notary` (override with `NOTARY_PROFILE`), and a Sparkle EdDSA key in the login Keychain.
@@ -224,7 +244,7 @@ Use `/usr/bin/python3 -B Scripts/check_ios_release.py "/path/to/BitMatch-iPad.ap
 
 Each invocation prints its private release folder under `BUILD_DIR` (by default `/private/tmp/bitmatch-ios-release-<uid>`). The archive, logs, export options, DerivedData and export belong to that run. A later run leaves those files alone. Keep important archives and symbols outside temporary storage. Remove individual scratch runs when you no longer need them.
 
-A dry run also checks the exported IPA for ZIP integrity, one app, an executable and matching version, build, bundle ID and platform. To repeat that check, add `--export-dir "/path/to/run/export"` to the device checker above. This compares package contents with the archive. It does not authenticate the signer. Verify the [combined cart checklist](validation/remote-parashoot-cart.md) before shipping Remote and ParaShoot.
+A dry run also checks the exported IPA for ZIP integrity, one app, an executable and matching version, build, bundle ID and platform. It compares the exported app’s device families, pairing permissions, background transfer declarations and complete privacy manifest against the archive. XML and binary encodings of the same plist are accepted. To repeat the comparison, add `--export-dir "/path/to/run/export"` to the device checker above. This check does not authenticate the signer or inspect the build Apple delivers. Verify the [combined cart checklist](validation/remote-parashoot-cart.md) before shipping Remote and ParaShoot.
 
 ## Conventions
 

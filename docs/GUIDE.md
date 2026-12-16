@@ -259,11 +259,11 @@ Run the relevant tests locally before submitting changes. Shared-code changes ne
 
 **Will it work with my camera?** Probably. I personally shoot Sony, so that's the path I've beaten on. Detection for the other brands is in there, but that isn't the same as testing every camera. Open an issue if yours gives you trouble.
 
-**Does it work on iPad and iPhone?** Both are core targets. They use the Files app for folder access. Build from source for now, and keep the app open during transfers; remote uploads are a Mac task.
+**Does it work on iPad and iPhone?** Yes. [Join the TestFlight alpha](https://testflight.apple.com/join/eYvCADyn) on iOS or iPadOS 18.5 or later. For a local copy, select the card and backups through Files and keep BitMatch open. In [Remote](#use-an-ipad-or-iphone-as-a-mac-remote), the Mac runs the transfer. SFTP uploads are available on Mac.
 
 **Why open source?** So you can trust it. The code is here. Read it before you trust your footage to it.
 
-See the [MIT license](../LICENSE).
+**Where are the software licenses?** Open **Help → Software Licenses** on Mac or **Settings → Privacy and support → Software Licenses** on iPhone and iPad. Select a component to read its full notice offline. You can also read the [MIT license](../LICENSE) here.
 
 ## PDF clip previews and History
 

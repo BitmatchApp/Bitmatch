@@ -52,6 +52,7 @@ clean_revision() {
 }
 
 REVISION=$(clean_revision)
+/usr/bin/python3 -B "$ROOT/Scripts/check_release_notices.py" --sources ios
 # A dry run and an upload must never share instructions or products.
 # Keep the last archive, its symbols and any previous export intact.
 mkdir -p "$BUILD_DIR"
@@ -70,6 +71,7 @@ xcodebuild archive -project "$ROOT/BitMatch.xcodeproj" -scheme BitMatch-iPad -co
 
 APP="$ARCHIVE_PATH/Products/Applications/BitMatch-iPad.app"
 /usr/bin/python3 -B "$ROOT/Scripts/check_ios_release.py" "$APP"
+/usr/bin/python3 -B "$ROOT/Scripts/check_release_notices.py" --ios-app "$APP"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
 BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
@@ -111,6 +113,7 @@ xcodebuild -exportArchive -archivePath "$ARCHIVE_PATH" -exportOptionsPlist "$RUN
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
     /usr/bin/python3 -B "$ROOT/Scripts/check_ios_release.py" "$APP" --export-dir "$EXPORT_DIR"
+    /usr/bin/python3 -B "$ROOT/Scripts/check_release_notices.py" --ipa "$EXPORT_DIR"/*.ipa
     echo "==> Dry run complete. Local IPA in $EXPORT_DIR (not uploaded)"
 else
     echo "==> Uploaded $VERSION ($BUILD). TestFlight processing usually takes 5 to 30 minutes."

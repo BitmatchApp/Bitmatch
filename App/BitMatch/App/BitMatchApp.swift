@@ -40,6 +40,7 @@ extension View {
 @main
 struct BitMatchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var environment: MacAppEnvironment
     @StateObject private var updater: UpdaterController
     @StateObject private var welcomeGreeting: WelcomeGreeting
@@ -120,6 +121,9 @@ struct BitMatchApp: App {
             CommandGroup(replacing: .help) {
                 Button("Welcome to BitMatch") {
                     welcomeWindow.show()
+                }
+                Button("Software Licenses") {
+                    openWindow(id: "software-licenses")
                 }
                 Button("BitMatch on GitHub") {
                     NSWorkspace.shared.open(WelcomeGreeting.repositoryURL)
@@ -204,6 +208,12 @@ struct BitMatchApp: App {
             MacMenuBarStatusLabel(coordinator: environment.coordinator)
         }
         .menuBarExtraStyle(.window)
+
+        Window("Software Licenses", id: "software-licenses") {
+            SoftwareLicensesView()
+                .frame(minWidth: 360, minHeight: 300)
+        }
+        .defaultSize(width: 620, height: 600)
 
         Settings {
             PreferencesWindow(
