@@ -38,12 +38,10 @@ public enum TransferCompletion: Sendable {
         let filePath = ResultPathMatch.comparablePath(file.path)
         let root = roots
             .map { URL(fileURLWithPath: ResultPathMatch.comparablePath($0.path)) }
-            .filter { filePath == $0.path || filePath.hasPrefix($0.path + "/") }
+            .filter { filePath == $0.path || ResultPathMatch.relativePath(filePath, under: $0.path) != nil }
             .max { $0.path.count < $1.path.count }
         let comps = (root ?? file).pathComponents
-        if let volIndex = comps.firstIndex(of: "Volumes"), volIndex + 1 < comps.count {
-            return comps[volIndex + 1]
-        }
+        if comps.count >= 3, comps[1] == "Volumes" { return comps[2] }
         return root?.lastPathComponent ?? file.deletingLastPathComponent().lastPathComponent
     }
 
@@ -61,14 +59,14 @@ public enum TransferCompletion: Sendable {
             // paths, otherwise the folders above the named last component.
             let tails: [[String]] = group.map { index in
                 let comps = destinations[index].standardizedFileURL.pathComponents
-                if let volume = comps.firstIndex(of: "Volumes"), volume + 1 < comps.count, comps[volume + 1] == base {
-                    return Array(comps.dropFirst(volume + 2))
+                if comps.count >= 3, comps[1] == "Volumes", comps[2] == base {
+                    return Array(comps.dropFirst(3))
                 }
                 return Array(comps.dropFirst().dropLast())
             }
             let isVolume = group.map { index -> Bool in
                 let comps = destinations[index].standardizedFileURL.pathComponents
-                return comps.firstIndex(of: "Volumes").map { $0 + 1 < comps.count && comps[$0 + 1] == base } ?? false
+                return comps.count >= 3 && comps[1] == "Volumes" && comps[2] == base
             }
             let longest = tails.map(\.count).max() ?? 0
             for depth in 1...max(1, longest) {

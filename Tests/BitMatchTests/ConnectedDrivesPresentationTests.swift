@@ -173,6 +173,15 @@ struct ConnectedDrivesPresentationTests {
         #expect(rows.first { $0.displayName == "USB" }?.role == .backup)
     }
 
+    @Test func combiningMarkDoesNotHideAnExistingSelectionOnTheDrive() {
+        let drive = volume("SHUTTLE")
+        let folder = drive.url.appendingPathComponent("\u{0301}Audio")
+        #expect(SetupConnectedMenuPolicy.isSelected(volume: drive.url, destinationURLs: [folder]))
+        let rows = Presentation.make(volumes: [drive], sourceURL: folder, destinationURLs: [])
+        #expect(!rows.isEmpty)
+        #expect(SetupConnectedMenuPolicy.destinationRows(rows, sourceURL: folder, selectedURLs: []).isEmpty)
+    }
+
     @Test func setupDestinationMenuExcludesCardsSourceDriveAndSystemVolumes() {
         let source = URL(fileURLWithPath: "/Volumes/SOURCE DRIVE/Footage")
         let rows = Presentation.make(

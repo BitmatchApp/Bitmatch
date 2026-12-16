@@ -9,4 +9,10 @@ public enum ResultPathMatch: Sendable {
     public static func comparablePath(_ path: String) -> String {
         PathContainment.comparablePath(path)
     }
+
+    /// Both arguments are comparable paths. Keep the child's exact spelling
+    /// even when a leading combining mark shares a Character with the slash.
+    public static func relativePath(_ path: String, under root: String) -> String? {
+        PathContainment.relativePath(path, under: root)
+    }
 }

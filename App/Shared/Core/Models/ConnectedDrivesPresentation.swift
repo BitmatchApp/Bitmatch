@@ -94,7 +94,7 @@ nonisolated enum ConnectedDrivesPresentation {
         guard let selection else { return false }
         let path = volume.standardizedFileURL.path
         let selected = selection.standardizedFileURL.path
-        return selected == path || selected.hasPrefix(path + "/")
+        return PathContainment.isWithin(selected, root: path)
     }
 }
 
@@ -103,10 +103,8 @@ enum SetupConnectedMenuPolicy {
     /// any folder beneath it.
     static func isSelected(volume: URL, destinationURLs: [URL]) -> Bool {
         let volumePath = volume.standardizedFileURL.path
-        let prefix = volumePath.hasSuffix("/") ? volumePath : volumePath + "/"
         return destinationURLs.contains {
-            let path = $0.standardizedFileURL.path
-            return path == volumePath || path.hasPrefix(prefix)
+            PathContainment.isWithin($0.standardizedFileURL.path, root: volumePath)
         }
     }
 
@@ -127,7 +125,7 @@ enum SetupConnectedMenuPolicy {
             if selectedURLs.contains(where: { BackupTargetPolicy.canonicalPath($0) == rowPath }) { return true }
             guard let sourceURL else { return true }
             let sourcePath = BackupTargetPolicy.canonicalPath(sourceURL)
-            return sourcePath != rowPath && !sourcePath.hasPrefix(rowPath + "/")
+            return !PathContainment.isWithin(sourcePath, root: rowPath)
         }
     }
 }
