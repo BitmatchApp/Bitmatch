@@ -49,11 +49,19 @@ final class IOSFileSystemService: NSObject, FileSystemService, @unchecked Sendab
     }
     
     func getUnsupportedEntries(from folderURL: URL) async throws -> [String] {
+        try await inventory(from: folderURL).unsupported.map(\.relativePath)
+    }
+
+    func comparisonInventory(from folderURL: URL) async throws -> CardSource.SourceEnumeration? {
+        try await inventory(from: folderURL)
+    }
+
+    private func inventory(from folderURL: URL) async throws -> CardSource.SourceEnumeration {
         try await BoundedBlockingExecutor.transfer.performCancellable { check in
             let scoped = folderURL.startAccessingSecurityScopedResource()
             defer { if scoped { folderURL.stopAccessingSecurityScopedResource() } }
             return try CardSource.enumerateSource(base: folderURL, checkCancellation: check)
-        }.unsupported.map(\.relativePath)
+        }
     }
 
     func getFileList(from folderURL: URL) async throws -> [URL] {

@@ -18,7 +18,7 @@ struct CompareResultsView: View {
     /// Headline wording and tone come from the shared model, so Quick mode
     /// can only ever say "Sizes match, not verified" (amber), never green.
     private var verdict: CompareVerdictPresentation {
-        let outcome = CompareOutcome.resolve(stats: stats, end: .completed, mode: verificationMode) ?? .differ
+        let outcome = CompareOutcome.completed(stats: stats, mode: verificationMode)
         return CompareVerdictPresentation.make(
             outcome,
             leftName: leftName,
@@ -35,9 +35,11 @@ struct CompareResultsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             CompareVerdictHeader(verdict: verdict)
-            Text("\(stats.commonCount) \(verifiesContents ? "matching" : "same size") · \(verificationMode.rawValue) mode")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if !stats.comparedNothing {
+                Text("\(stats.commonCount) \(verifiesContents ? "matching" : "same size") · \(verificationMode.rawValue) mode")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if !stats.isClean {
                 Divider()
                 CheckPathGroup(

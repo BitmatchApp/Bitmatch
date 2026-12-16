@@ -18,15 +18,21 @@ public struct LocalFileAccess: FileAccess, Sendable {
     public func stopAccessing(url: URL) {}
 
     public func getFileList(from folderURL: URL) async throws -> [URL] {
-        try await BoundedBlockingExecutor.check.performCancellable { check in
-            try CardSource.enumerateRegularFiles(base: folderURL, checkCancellation: check)
-        }.map(\.url)
+        try await inventory(from: folderURL).files.map(\.url)
+    }
+
+    public func comparisonInventory(from folderURL: URL) async throws -> CardSource.SourceEnumeration? {
+        try await inventory(from: folderURL)
     }
 
     public func getUnsupportedEntries(from folderURL: URL) async throws -> [String] {
+        try await inventory(from: folderURL).unsupported.map(\.relativePath)
+    }
+
+    private func inventory(from folderURL: URL) async throws -> CardSource.SourceEnumeration {
         try await BoundedBlockingExecutor.check.performCancellable { check in
             try CardSource.enumerateSource(base: folderURL, checkCancellation: check)
-        }.unsupported.map(\.relativePath)
+        }
     }
 
     public func getFileSize(for url: URL) throws -> Int64 {
