@@ -173,6 +173,70 @@ struct PhotographerJobViewModelTests {
         #expect(store.saveCount == 2)
     }
 
+    @Test func retryAndVerificationPreserveLeadingCombiningMarksInPackageNames() throws {
+        let store = InMemoryPhotographerJobStore()
+        let model = makeViewModel(store: store)
+        model.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: eventDate)
+        let name = "\u{301}Mike"
+        func prepare() throws {
+            try model.prepareCard(photographerName: name, cameraName: "Sony A7 IV", analysis: analysis("preliminary"))
+        }
+        try prepare()
+        let recipe = try #require(model.renderedRecipe)
+        #expect(recipe.components.contains(name))
+        let job = try #require(model.activeJob)
+        let card = try #require(model.activeCard)
+        model.cancelIngest()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var row = LocalTransferRecord(id: UUID(), createdAt: now, source: try LocalTransferResource(url: root),
+            destinations: [], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(destinationPathComponents: recipe.components),
+            reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        row.state = .cancelled
+        let retry = try #require(row.projectRetry(in: [row]))
+        try model.prepareProjectCardForRetry(jobID: job.id, cardID: card.id, retry: retry)
+        #expect(model.renderedRecipe?.components == recipe.components)
+        try prepare()
+        #expect(model.renderedRecipe?.components == recipe.components)
+
+        _ = model.beginIngest(destinationCount: 2)
+        let rows = ["Primary", "Secondary"].map { (drive: String) in
+            ResultRow(path: "/card/A.ARW", status: "✅ Verified", size: 100, checksum: "abc",
+                      destination: drive, destinationPath: "/\(drive)/\(recipe.relativePath)/A.ARW")
+        }
+        try model.completeIngest(results: rows)
+        #expect(model.activeCard?.localState == .locallySafe)
+        #expect(model.activeCard?.verifiedDestinationCount == 2)
+    }
+
+    @Test func invalidStoredRouteCannotReopenACancelledProjectCard() throws {
+        let store = InMemoryPhotographerJobStore()
+        let model = preparedViewModel(store: store)
+        model.cancelIngest()
+        var job = try #require(model.activeJob)
+        let id = job.cardIngests[0].id
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var row = LocalTransferRecord(id: UUID(), createdAt: now, source: try LocalTransferResource(url: root),
+            destinations: [], verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(),
+            projectID: job.id, projectCardID: id)
+        row.state = .cancelled
+        let retry = try #require(row.projectRetry(in: [row]))
+        for path in ["/\u{301}abs", "Card/../\u{301}clip", "Card//\u{301}clip", "Card/\0bad"] {
+            job.cardIngests[0].renderedRelativePath = path
+            try store.save(job)
+            let restored = makeViewModel(store: store)
+            #expect(throws: PhotographerJobViewModelError.staleRetry) {
+                try restored.prepareProjectCardForRetry(jobID: job.id, cardID: id, retry: retry)
+            }
+            #expect(restored.pendingProjectRetry == nil)
+            #expect(store.storedJobs.first?.cardIngests.first?.localState == .cancelled)
+        }
+    }
+
     @Test func retryReusesTheOriginalPackageAndCannotFollowAnUnrelatedCard() throws {
         let model = preparedViewModel(store: InMemoryPhotographerJobStore())
         let job = try #require(model.activeJob)

@@ -631,7 +631,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         guard !expectedSet.isEmpty, originalPaths.count == originalSet.count,
               originalPaths.count == card.fileCount, originalPaths.count == context.analysis.fileCount,
               context.job.requiredLocalCopyCount > 0, !context.priorSourceFault,
-              let packageComponents = normalizedRelativePathComponents(card.renderedRelativePath),
+              let packageComponents = PathContainment.validatedRelativeComponents(card.renderedRelativePath),
               TransferCompletion.verifiedEvidenceAgrees(results) else { return nil }
 
         // One output cannot prove two source files. Compare the recorded
@@ -681,30 +681,13 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
     private static func destinationIdentity(
         for row: ResultRow, packageComponents: [String]
     ) -> (root: String, output: String)? {
-        guard let destinationPath = nonblank(row.destinationPath), destinationPath.hasPrefix("/") else { return nil }
+        guard let destinationPath = nonblank(row.destinationPath), destinationPath.utf8.first == 0x2F else { return nil }
         let pathComponents = PathContainment.comparableComponents(destinationPath)
         guard let packageStart = pathComponents.firstSubsequenceIndex(of: packageComponents) else { return nil }
         let packageEnd = packageStart + packageComponents.count
         guard packageEnd < pathComponents.count else { return nil }
         return (NSString.path(withComponents: Array(pathComponents[..<packageEnd])),
                 NSString.path(withComponents: pathComponents))
-    }
-
-    private static func normalizedRelativePathComponents(_ path: String) -> [String]? {
-        guard !path.hasPrefix("/") else { return nil }
-        var components: [String] = []
-        for rawComponent in path.split(separator: "/", omittingEmptySubsequences: false) {
-            switch rawComponent {
-            case "", ".":
-                continue
-            case "..":
-                guard !components.isEmpty else { return nil }
-                components.removeLast()
-            default:
-                components.append(String(rawComponent))
-            }
-        }
-        return components.isEmpty ? nil : components
     }
 
     private static func nonblank(_ value: String?) -> String? {

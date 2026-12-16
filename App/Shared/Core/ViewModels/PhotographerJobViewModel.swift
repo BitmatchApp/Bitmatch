@@ -232,8 +232,10 @@ final class PhotographerJobViewModel: ObservableObject {
                   !fingerprint.isEmpty, fingerprint == analysis.fingerprint else {
                 throw PhotographerJobViewModelError.changedRetrySource
             }
-            rendered = RenderedFolderRecipe(components: pendingCard.renderedRelativePath
-                .split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+            guard let components = PathContainment.validatedRelativeComponents(pendingCard.renderedRelativePath) else {
+                throw PhotographerJobViewModelError.staleRetry
+            }
+            rendered = RenderedFolderRecipe(components: components)
         } else {
             func ordinaryRoute() throws -> RenderedFolderRecipe {
                 try FolderRecipeRenderer.render(job.recipe, context: FolderRecipeContext(
@@ -248,8 +250,11 @@ final class PhotographerJobViewModel: ObservableObject {
                 let collision: Int?
                 do {
                     route = try roll.preview(job: job.jobName, camera: cameraName)
-                    let planned = job.cardIngests.filter { $0.id != pendingCard?.id }.map {
-                        $0.renderedRelativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                    let planned = try job.cardIngests.filter { $0.id != pendingCard?.id }.map { card in
+                        guard let path = PathContainment.validatedRelativeComponents(card.renderedRelativePath) else {
+                            throw PhotographerJobViewModelError.invalidRoll
+                        }
+                        return path
                     }
                     collision = try route.firstConflict(in: planned)
                 } catch { throw PhotographerJobViewModelError.invalidRoll }
@@ -1066,8 +1071,7 @@ final class PhotographerJobViewModel: ObservableObject {
             throw PhotographerJobViewModelError.noActiveCard
         }
         var card = job.cardIngests[index]
-        let components = card.renderedRelativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+        guard let components = PathContainment.validatedRelativeComponents(card.renderedRelativePath) else {
             throw PhotographerJobViewModelError.staleRetry
         }
         card.localState = .notStarted
@@ -1419,13 +1423,8 @@ final class PhotographerJobViewModel: ObservableObject {
     }
 
     private func portablePackageRoute(_ route: String) -> String {
-        route
-            .split(separator: "/", omittingEmptySubsequences: false)
-            .map { component in
-                String(component)
-                    .precomposedStringWithCanonicalMapping
-                    .lowercased(with: Locale(identifier: "en_US_POSIX"))
-            }
+        route.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+            .map { String($0).precomposedStringWithCanonicalMapping.lowercased(with: Locale(identifier: "en_US_POSIX")) }
             .joined(separator: "/")
     }
 

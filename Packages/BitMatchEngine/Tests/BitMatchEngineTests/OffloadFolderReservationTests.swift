@@ -21,6 +21,20 @@ final class OffloadFolderReservationTests: XCTestCase {
         if let root { try fm.removeItem(at: root) }
     }
 
+    func testReservationCannotHideASeparatorBeforeACombiningMark() throws {
+        var settings = CameraLabelSettings()
+        settings.outputReservation = OffloadFolderReservation(components: ["Job/\u{301}A"], directories: [])
+        XCTAssertThrowsError(try SafetyValidator.resolvedDestinationRootChecked(
+            source: card, destination: backups[0], settings: settings
+        )) { error in
+            guard case FileOperationError.unsafeOperation(let reason) = error else {
+                return XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertTrue(reason.contains("Invalid destination path component"))
+        }
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: backups[0].path).isEmpty)
+    }
+
     @discardableResult private func enqueue(_ journal: TransferJournal, card source: URL? = nil,
                                              project: UUID? = nil) throws -> UUID {
         try journal.enqueue(sourceURL: source ?? card, destinationURLs: backups, verificationMode: .standard,

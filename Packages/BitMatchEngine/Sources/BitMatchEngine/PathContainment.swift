@@ -39,7 +39,10 @@ public enum PathContainment: Sendable {
         }
     }
 
-    static func validatedRelativeComponents(_ path: String) -> [String]? {
+    /// Split on filesystem separators without changing the spelling of any folder.
+    /// Reject absolute paths, empty components, dot segments and embedded NULs.
+    /// This is a lexical check only. It does not resolve filesystem links.
+    public static func validatedRelativeComponents(_ path: String) -> [String]? {
         guard !path.isEmpty, !path.utf8.contains(0) else { return nil }
         let parts = splitComponents(path)
         guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }

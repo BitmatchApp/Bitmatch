@@ -39,6 +39,50 @@ struct PhotographerDestinationLayoutTests {
         #expect(base.destinationPathComponents == nil)
     }
 
+    @Test func separatorsBeforeCombiningMarksAreSanitizedIndividually() throws {
+        var settings = CameraLabelSettings()
+        settings.destinationPathComponents = ["Job/\u{301}A", "Mike\\\u{301}B", "Card-001"]
+        let root = try SafetyValidator.resolvedDestinationRootChecked(
+            source: source, destination: destination, settings: settings)
+        #expect(root.path == "/Volumes/SSD/Job_\u{301}A/Mike_\u{301}B/Card-001")
+        for raw in ["Job/\u{301}A", "Job\\\u{301}A", "Job%2F%CC%81A"] {
+            let label = CameraLabelSettings.sanitizePathComponent(raw)
+            #expect(label == "Job_\u{301}A")
+            #expect(CameraLabelSettings.sanitizePathComponent(label) == label)
+        }
+        #expect(CameraLabelSettings.sanitizePathComponent("%2e%2e%2f%ff") == "%2e%2e%2f%ff")
+    }
+
+    @Test func realProjectCopyPreservesCombiningMarksAcrossTwoBackupsAndRepeatVerification() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("BitMatch-Project-\(UUID())")
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("Source")
+        let backups = ["Primary", "Secondary"].map { root.appendingPathComponent($0) }
+        for folder in [source] + backups {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let name = "\u{301}A.mov"
+        let payload = Data("project clip".utf8)
+        let clip = source.appendingPathComponent(name)
+        try payload.write(to: clip)
+        let components = ["Job", "\u{301}Camera", "Card-001"]
+        let settings = CameraLabelSettings(destinationPathComponents: components)
+        let pipeline = TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared)
+        for repeated in [false, true] {
+            let operation = try await pipeline.performFileOperation(
+                sourceURL: source, destinationURLs: backups, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(operation.results.count == 2)
+            #expect(operation.results.allSatisfy { $0.outcome == .verified && $0.wasReused == repeated })
+            for dest in backups {
+                let output = (components + [name]).reduce(dest) { $0.appendingPathComponent($1) }
+                #expect(try Data(contentsOf: output) == payload)
+            }
+            #expect(try Data(contentsOf: clip) == payload)
+        }
+    }
+
     @Test func componentsAreSanitizedIndividually() throws {
         var settings = CameraLabelSettings()
         settings.destinationPathComponents = ["Smith/Wedding", "Mike\\Sony", "Card-001"]
@@ -61,6 +105,13 @@ struct PhotographerDestinationLayoutTests {
         "%252e%252e%252fCard-001",
         "..\\Card-001",
         "foo/../bar",
+        "../\u{301}clip",
+        "foo/../\u{301}clip",
+        "%2E%2E%2F\u{301}clip",
+        "%2E%2E%2F%CC%81clip",
+        "..\\\u{301}clip",
+        "../\u{200D}clip",
+        "../\u{FE0F}clip",
         "foo\\..\\bar"
     ])
     func traversalComponentsAreRejected(component: String) {
