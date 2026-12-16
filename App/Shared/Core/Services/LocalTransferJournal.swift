@@ -872,13 +872,37 @@ final class LocalTransferJournal: ObservableObject {
 
     func withdrawalRetryIsInFlight(id: UUID) -> Bool { withdrawalRetriesInFlight.contains(id) }
 
+    /// The journal is already running but the executor has not started. A failed
+    /// history write here cannot rely on the executor's normal settlement path.
+    func stopBeforeCopy(id: UUID, summary: String, cancelled: Bool, reason: ResultFailureReason? = nil) throws {
+        do {
+            if cancelled {
+                try cancel(id: id, summary: summary)
+            } else {
+                try interrupt(id: id, summary: summary, reason: reason)
+            }
+        } catch {
+            // A directory flush can fail after the terminal record was published.
+            // Never replace a decision already present in the store.
+            if let stored = storedRecord(id: id), stored.state == .running {
+                retainInterruptedOverride(id: id, summary: summary, results: stored.results,
+                                          reason: cancelled ? nil : reason, pendingCancellation: cancelled)
+            }
+            throw error
+        }
+    }
+
     func retainInterruptedOverride(id: UUID, summary: String, results: [ResultRow],
+                                   reason: ResultFailureReason? = nil,
                                    pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil,
                                    removedStagingPaths: [String] = [],
                                    pendingCancellation: Bool = false) {
         guard var record = records.first(where: { $0.id == id }) else { return }
         record.state = .interrupted
         record.summary = summary
+        if let reason, record.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault != true {
+            record.failureReason = reason.rawValue
+        }
         record.results = results
         record.endedAt = Date()
         record.expectedExclusionQueueQualification = nil

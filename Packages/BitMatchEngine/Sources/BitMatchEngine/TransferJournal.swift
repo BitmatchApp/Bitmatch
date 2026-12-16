@@ -1793,6 +1793,9 @@ public final class TransferJournal: Sendable {
             if (record.revision ?? 0) != expectedRevision { throw AdvancedOverride() }
             record.state = .interrupted
             record.summary = override.summary
+            // A per-file backup error cannot explain away a separate failure
+            // to read the card. Retry needs both pieces of evidence.
+            record.failureReason = override.failureReason ?? record.failureReason
             record.results = override.results
             record.endedAt = override.endedAt
             record.expectedExclusionQueueQualification = nil

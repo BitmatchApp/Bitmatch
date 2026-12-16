@@ -2971,9 +2971,17 @@ class SharedAppCoordinator: ObservableObject {
                 settings: context.cameraLabelSettings
             )
         } catch {
-            try? transferJournal.interrupt(id: recordID, summary: error.localizedDescription, reason: Self.taggedFailureReason(of: error))
+            let validationError = error
+            var message = validationError.localizedDescription
+            do {
+                try transferJournal.stopBeforeCopy(id: recordID, summary: message, cancelled: false,
+                                                   reason: Self.taggedFailureReason(of: validationError))
+            } catch {
+                message += " Could not save transfer results: \(error.localizedDescription)"
+                queueMessage = message
+            }
             if currentTransferBelongsToQueueSession {
-                pauseQueueAttempt(recordID: recordID, message: error.localizedDescription)
+                pauseQueueAttempt(recordID: recordID, message: message)
             } else {
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: false)
             }
@@ -2987,11 +2995,12 @@ class SharedAppCoordinator: ObservableObject {
             let belongsToQueueSession = currentTransferBelongsToQueueSession
             queueIsRunning = false
             do {
-                if startCancellationRequested {
-                    try transferJournal.cancel(id: recordID, summary: "Cancelled by user (\(cancellationOrigin.rawValue)).", results: [])
+                let cancelled = startCancellationRequested
+                let summary = cancelled ? "Cancelled by user (\(cancellationOrigin.rawValue))." : "Transfer interrupted before admission."
+                try transferJournal.stopBeforeCopy(id: recordID, summary: summary, cancelled: cancelled)
+                if cancelled {
                     SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
                 } else {
-                    try transferJournal.interrupt(id: recordID, summary: "Transfer interrupted before admission.", results: [])
                     SharedLogger.transferEvent(.journalInterrupted, run: startID)
                 }
                 handleAttemptTerminal(
@@ -3000,7 +3009,11 @@ class SharedAppCoordinator: ObservableObject {
                 )
             } catch {
                 let message = "Could not save transfer results: \(error.localizedDescription)"
-                queueMessage = message
+                if belongsToQueueSession {
+                    pauseQueueAttempt(recordID: recordID, message: message)
+                } else {
+                    queueMessage = message
+                }
                 operationState = .failed
             }
             return
@@ -3492,7 +3505,9 @@ class SharedAppCoordinator: ObservableObject {
             } catch {
                 let firstFailure = firstInterruptWriteFailure.map { "First interrupted-history write failed: \($0)." }
                 let message = (["Could not save transfer results: \(error.localizedDescription)", firstFailure, publicationFailure, reportFailure].compactMap { $0 }).joined(separator: " ")
-                transferJournal.retainInterruptedOverride(id: recordID, summary: "Transfer interrupted. " + message, results: runResults.rows,
+                let cause = interrupted ? "Transfer interrupted." : originalError.localizedDescription
+                transferJournal.retainInterruptedOverride(id: recordID, summary: cause + " " + message, results: runResults.rows,
+                                                         reason: userCancelled ? nil : Self.taggedFailureReason(of: originalError),
                                                          pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths,
                                                          removedStagingPaths: removedStagingPaths(),
                                                          pendingCancellation: userCancelled)

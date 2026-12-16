@@ -1764,6 +1764,41 @@ final class JournalStartupPersistenceTests: XCTestCase {
         try checkRequiredWriteFailure(state: .running, migrateRowID: true)
     }
 
+    func testInterruptedOverridePreservesCardReadFailureAlongsideBackupError() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let record = try fixture.record(state: .queued, rowCount: 0)
+        for url in [record.source.url] + record.destinations.map(\.url) {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        let id: UUID
+        do {
+            let journal = TransferJournal(fileURL: fixture.journal)
+            id = try journal.enqueue(sourceURL: record.source.url, destinationURLs: record.destinations.map(\.url),
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            try journal.markRunning(id: id)
+            var retained = try XCTUnwrap(journal.records.first)
+            retained.state = .interrupted
+            retained.summary = "Card read failed after a backup filled up"
+            retained.endedAt = Date()
+            retained.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+            retained.results = [ResultRow(path: "a.mov", status: ResultOutcome.failed.statusText,
+                size: 4, checksum: nil, destination: "backup", failureReason: ResultFailureReason.outOfSpace.rawValue)]
+            XCTAssertTrue(try journal.persistInterruptedOverride(retained, expectedRevision: retained.revision ?? 0))
+        }
+        let reopened = TransferJournal(fileURL: fixture.journal)
+        let prior = try XCTUnwrap(reopened.records.first)
+        XCTAssertEqual(prior.state, .interrupted)
+        XCTAssertEqual(prior.failureReason, ResultFailureReason.sourceReadFailed.rawValue)
+        XCTAssertEqual(prior.results.first?.failureReason, ResultFailureReason.outOfSpace.rawValue)
+        let retry = LocalTransferRecord(id: UUID(), createdAt: Date(), source: record.source,
+            destinations: record.destinations, verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init(), retryOf: id)
+        let assessment = SourceFaultLineage.assess(for: retry, in: reopened.records)
+        XCTAssertTrue(assessment.preventsSafeToEraseClaim)
+        XCTAssertEqual(assessment.faults.first?.attemptID, id)
+    }
+
     func testLateCancelCannotRewriteSettledEvidenceOrClearRetryWarnings() throws {
         for state in [LocalTransferState.failed, .interrupted, .issues, .cancelled, .completed] {
             let fixture = try Fixture()
