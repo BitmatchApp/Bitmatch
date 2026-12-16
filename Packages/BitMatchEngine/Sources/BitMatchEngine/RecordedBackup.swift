@@ -11,12 +11,18 @@ public struct RecordedBackupFile: Codable, Sendable, Equatable {
     public let sha256: String
 
     static func relative(_ path: String, under root: URL) -> String? {
-        guard path.hasPrefix("/"), !path.utf8.contains(0),
-              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        // Validate the original spelling before comparableComponents folds dot segments.
+        guard path.utf8.first == 0x2F,
+              PathContainment.validatedRelativeComponents(String(decoding: path.utf8.dropFirst(), as: UTF8.self)) != nil
+        else { return nil }
         let parts = PathContainment.comparableComponents(path)
         let prefix = PathContainment.comparableComponents(root.path)
         guard parts.count > prefix.count, parts.starts(with: prefix) else { return nil }
         return parts.dropFirst(prefix.count).joined(separator: "/")
+    }
+
+    static func matchesLayout(_ output: String, original: String) -> Bool {
+        output.utf8.elementsEqual(original.utf8) || PathContainment.hasRelativeSuffix(output, relative: original)
     }
 
     init?(row: ResultRow, source: URL, root: URL) {
@@ -25,7 +31,7 @@ public struct RecordedBackupFile: Codable, Sendable, Equatable {
               digest.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
               let original = Self.relative(row.path, under: source),
               let output = row.destinationPath.flatMap({ Self.relative($0, under: root) }),
-              output == original || output.hasSuffix("/" + original) else { return nil }
+              Self.matchesLayout(output, original: original) else { return nil }
         path = original
         backupPath = output
         size = row.size

@@ -52,6 +52,17 @@ struct RecordedFixture {
 }
 
 struct BackupRecoveryTests {
+    @Test func recoveryKeepsMarkedDirectoryAndFilenameSeparate() async throws {
+        let name = "Sound/\u{0301}Reel/\u{0301}clip.wav"
+        let f = try RecordedFixture(name: name)
+        defer { f.clean() }
+        let receipt = try await f.run()
+        #expect(receipt.isComplete)
+        #expect(try Data(contentsOf: receipt.destination.appendingPathComponent(name)) == Data("original".utf8))
+        #expect(try Data(contentsOf: f.donorFile) == Data("original".utf8))
+        #expect(try f.attempts().first?.isComplete == true)
+    }
+
     @Test func cardAbsentAndVerifiedDonor() async throws {
         let f = try RecordedFixture()
         defer { f.clean() }

@@ -46,6 +46,13 @@ public enum PathContainment: Sendable {
         return parts
     }
 
+    /// Match an already validated relative name after a directory separator.
+    /// Evidence must identify the recorded spelling, even across grapheme boundaries.
+    static func hasRelativeSuffix(_ path: String, relative: String) -> Bool {
+        let tail = path.utf8.suffix(relative.utf8.count + 1)
+        return tail.first == 0x2F && tail.dropFirst().elementsEqual(relative.utf8)
+    }
+
     /// Inputs already have comparable directory spellings and no trailing
     /// slash except at the filesystem root. Preserve the child's exact bytes.
     static func relativePath(_ path: String, under root: String) -> String? {
