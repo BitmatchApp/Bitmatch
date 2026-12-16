@@ -173,6 +173,103 @@ struct PhotographerJobViewModelTests {
         #expect(store.saveCount == 2)
     }
 
+    @Test func retryAndVerificationPreserveLeadingCombiningMarksInPackageNames() throws {
+        let store = InMemoryPhotographerJobStore()
+        let model = makeViewModel(store: store)
+        model.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: eventDate)
+        let name = "\u{301}Mike"
+        func prepare() throws {
+            try model.prepareCard(photographerName: name, cameraName: "Sony A7 IV", analysis: analysis("preliminary"))
+        }
+        try prepare()
+        let recipe = try #require(model.renderedRecipe)
+        #expect(recipe.components.contains(name))
+        let job = try #require(model.activeJob)
+        let card = try #require(model.activeCard)
+        model.cancelIngest()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var row = LocalTransferRecord(id: UUID(), createdAt: now, source: try LocalTransferResource(url: root),
+            destinations: [], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(destinationPathComponents: recipe.components),
+            reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        row.state = .cancelled
+        let retry = try #require(row.projectRetry(in: [row]))
+        try model.prepareProjectCardForRetry(jobID: job.id, cardID: card.id, retry: retry)
+        #expect(model.renderedRecipe?.components == recipe.components)
+        try prepare()
+        #expect(model.renderedRecipe?.components == recipe.components)
+
+        _ = model.beginIngest(destinationCount: 2)
+        let rows = ["Primary", "Secondary"].map { (drive: String) in
+            ResultRow(path: "/card/A.ARW", status: "✅ Verified", size: 100, checksum: "abc",
+                      destination: drive, destinationPath: "/\(drive)/\(recipe.relativePath)/A.ARW")
+        }
+        try model.completeIngest(results: rows)
+        #expect(model.activeCard?.localState == .locallySafe)
+        #expect(model.activeCard?.verifiedDestinationCount == 2)
+    }
+
+    @Test func invalidStoredRouteCannotReopenACancelledProjectCard() throws {
+        let store = InMemoryPhotographerJobStore()
+        let model = preparedViewModel(store: store)
+        model.cancelIngest()
+        var job = try #require(model.activeJob)
+        let id = job.cardIngests[0].id
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var row = LocalTransferRecord(id: UUID(), createdAt: now, source: try LocalTransferResource(url: root),
+            destinations: [], verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(),
+            projectID: job.id, projectCardID: id)
+        row.state = .cancelled
+        let retry = try #require(row.projectRetry(in: [row]))
+        for path in ["/\u{301}abs", "Card/../\u{301}clip", "Card//\u{301}clip", "Card/\0bad"] {
+            job.cardIngests[0].renderedRelativePath = path
+            try store.save(job)
+            let restored = makeViewModel(store: store)
+            #expect(throws: PhotographerJobViewModelError.staleRetry) {
+                try restored.prepareProjectCardForRetry(jobID: job.id, cardID: id, retry: retry)
+            }
+            #expect(restored.pendingProjectRetry == nil)
+            #expect(store.storedJobs.first?.cardIngests.first?.localState == .cancelled)
+        }
+    }
+
+    @Test func retryReusesTheOriginalPackageAndCannotFollowAnUnrelatedCard() throws {
+        let model = preparedViewModel(store: InMemoryPhotographerJobStore())
+        let job = try #require(model.activeJob)
+        let card = try #require(model.activeCard)
+        model.cancelIngest()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var row = LocalTransferRecord(id: UUID(), createdAt: now, source: try LocalTransferResource(url: root),
+            destinations: [], verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        row.state = .cancelled
+        let retry = try #require(row.projectRetry(in: [row]))
+        #expect(throws: PhotographerJobViewModelError.staleRetry) {
+            try model.prepareProjectCardForRetry(jobID: job.id, cardID: UUID(), retry: retry)
+        }
+        #expect(model.pendingProjectRetry == nil)
+        try model.prepareProjectCardForRetry(jobID: job.id, cardID: card.id, retry: retry)
+        #expect(throws: PhotographerJobViewModelError.staleRetry) {
+            try model.prepareCard(photographerName: "Mike", cameraName: "Camera B", analysis: analysis("changed"))
+        }
+        #expect(throws: PhotographerJobViewModelError.changedRetrySource) {
+            try model.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("new clips"))
+        }
+        #expect(model.activeCard?.provenance.preliminaryFingerprint == "preliminary")
+        try model.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("preliminary"))
+        #expect(model.renderedRecipe?.relativePath == card.renderedRelativePath)
+        #expect(model.activeCard?.id == card.id)
+        #expect(model.pendingProjectRetry?.id == row.id)
+        model.cancelIngest()
+        #expect(model.pendingProjectRetry == nil)
+    }
+
     @Test func preparedCardUsesHumanReadableDefaultSourceName() throws {
         let store = InMemoryPhotographerJobStore()
         let viewModel = makeViewModel(store: store)
@@ -1059,6 +1156,140 @@ struct PhotographerJobViewModelTests {
             workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography), recoveryRecords: [record])
         #expect(reopened.activeJob?.cardIngests.first == result)
         #expect(store.storedJobs.first?.cardIngests.first == result)
+
+        // The clock moved backwards between attempts. Check both startup with
+        // History available and reconciliation after the store has loaded.
+        func attempt(offset: TimeInterval) -> LocalTransferRecord {
+            LocalTransferRecord(id: UUID(), createdAt: record.createdAt.addingTimeInterval(offset),
+                source: record.source, destinations: record.destinations, verificationMode: .standard,
+                cameraSettings: .init(), reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        }
+        var previous = attempt(offset: 60)
+        previous.state = .failed
+        previous.failureReason = ResultFailureReason.outOfSpace.rawValue
+        var interruptedRetry = attempt(offset: -60)
+        interruptedRetry.state = .interrupted
+        for (history, expected) in [([record, previous], PhotographerLocalState.locallySafe),
+                                    ([interruptedRetry, record], .issues)] {
+            for delayed in [false, true] {
+                try store.save(job)
+                let model = PhotographerJobViewModel(store: store, now: { now },
+                    workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography),
+                    recoveryRecords: delayed ? [] : history)
+                if delayed { model.recoverIncompleteTransfers(history) }
+                let restored = try #require(model.activeJob?.cardIngests.first)
+                #expect(restored.localState == expected)
+                #expect(store.storedJobs.first?.cardIngests.first == restored)
+                if expected == .locallySafe {
+                    #expect(restored.provenance.confirmedFingerprint == "prepared-evidence")
+                    #expect(model.lastError == nil)
+                } else {
+                    #expect(restored.locallySafeAt == nil)
+                    #expect(restored.verifiedDestinationCount == 0)
+                }
+            }
+        }
+    }
+
+    @Test func projectRelaunchChecksExistingEvidenceAgainstReadableHistory() throws {
+        let store = InMemoryPhotographerJobStore()
+        let model = preparedViewModel(store: store)
+        _ = model.beginIngest(destinationCount: 2)
+        try model.completeIngest(results: verifiedRows(destinationNames: ["Primary", "Secondary"]))
+        var job = try #require(model.activeJob)
+        let card = job.cardIngests[0]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folders = try recoveryLocations(in: root)
+        let journal = LocalTransferJournal(fileURL: root.appendingPathComponent("journal.json"))
+        try journal.enqueue(sourceURL: folders.source, destinationURLs: folders.backups, verificationMode: .standard,
+                            cameraSettings: .init(), reportSettings: .init(), projectID: job.id, projectCardID: card.id)
+        var record = try #require(journal.records.first)
+        record.state = .completed
+        record.endedAt = now
+        record.results = verifiedRows(destinationNames: ["Primary", "Secondary"])
+        record.runDestinationURLs = [URL(fileURLWithPath: "/primary"), URL(fileURLWithPath: "/secondary")]
+        record.plannedFileCounts = [1, 1]
+        record.independentDestinationCount = 2
+        record.projectCardSnapshot = try JSONEncoder().encode(card)
+        var single = record
+        single.independentDestinationCount = 1
+        var stale = record
+        var snapshot = card
+        snapshot.provenance.confirmedFingerprint = "another-ingest"
+        stale.projectCardSnapshot = try JSONEncoder().encode(snapshot)
+        var mismatch = record
+        var other = card
+        other.verifiedDestinationCount = 3
+        mismatch.projectCardSnapshot = try JSONEncoder().encode(other)
+        var differentRoute = record
+        other = card
+        other.renderedRelativePath += "-02"
+        differentRoute.projectCardSnapshot = try JSONEncoder().encode(other)
+        var wrongTime = record
+        other = card
+        other.locallySafeAt = now.addingTimeInterval(-60)
+        wrongTime.projectCardSnapshot = try JSONEncoder().encode(other)
+        var corrupt = record
+        corrupt.projectCardSnapshot = Data("bad snapshot".utf8)
+        var legacy = record
+        legacy.independentDestinationCount = nil
+        legacy.projectCardSnapshot = nil
+        var interrupted = record
+        interrupted.state = .interrupted
+
+        for settled: Bool? in [nil, true, false] {
+            job.cardIngests[0].historySettled = settled
+            for delayed in [false, true] {
+                for (candidate, shouldVerify) in [(single, false), (stale, false), (mismatch, false), (corrupt, false),
+                                                  (differentRoute, false), (wrongTime, false),
+                                                  (legacy, settled != false), (record, true)] {
+                    try store.save(job)
+                    let restored = PhotographerJobViewModel(store: store, now: { now },
+                        workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography),
+                        recoveryRecords: delayed ? [interrupted] : [candidate], historyAvailable: !delayed)
+                    if delayed {
+                        #expect(store.storedJobs.first?.cardIngests.first == job.cardIngests.first)
+                        restored.recoverIncompleteTransfers([candidate])
+                    }
+                    let result = try #require(restored.activeJob?.cardIngests.first)
+                    #expect(result.localState == (shouldVerify ? .locallySafe : .issues))
+                    #expect(result.verifiedDestinationCount == (shouldVerify ? 2 : 0))
+                    #expect(result.provenance.confirmedFingerprint == (shouldVerify ? card.provenance.confirmedFingerprint : nil))
+                    if shouldVerify { #expect(result.historySettled != false) }
+                    #expect(store.storedJobs.first?.cardIngests.first == result)
+                    let saves = store.saveCount
+                    restored.recoverIncompleteTransfers([candidate])
+                    #expect(store.saveCount == saves)
+                }
+            }
+        }
+
+        // History can arrive before the project store opens. Exercise the two
+        // real date encodings as well as a contradictory disk count.
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        for fraction in [0.4, 0.6, 0.999] {
+            job.cardIngests[0].locallySafeAt = now.addingTimeInterval(fraction)
+            job.cardIngests[0].historySettled = true
+            let stored = try decoder.decode(PhotographerJob.self, from: encoder.encode(job))
+            var prepared = job.cardIngests[0]
+            prepared.historySettled = nil
+            record.projectCardSnapshot = try JSONEncoder().encode(prepared)
+            for count in [1, 2] {
+                record.independentDestinationCount = count
+                let deferred = DeferredPhotographerJobStore(storedJobs: [stored])
+                let restored = PhotographerJobViewModel(store: deferred, now: { now },
+                    workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography))
+                restored.recoverIncompleteTransfers([record])
+                deferred.becomeAvailable()
+                let result = try #require(restored.activeJob?.cardIngests.first)
+                #expect(result.localState == (count == 2 ? .locallySafe : .issues))
+                #expect(deferred.storedJobs.first?.cardIngests.first == result)
+            }
+        }
     }
 
     @Test func recoveryDowngradesSafeCardWhenItsLatestTransferDidNotComplete() throws {

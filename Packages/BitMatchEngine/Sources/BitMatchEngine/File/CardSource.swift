@@ -106,8 +106,8 @@ public struct RelativePathResolver: Sendable {
 
     public func resolve(_ item: URL) throws -> String {
         for candidate in [item.path, item.resolvingSymlinksKeepingCase().path] {
-            for basePath in basePaths where candidate.hasPrefix(basePath + "/") {
-                return String(candidate.dropFirst(basePath.count + 1))
+            for basePath in basePaths {
+                if let relative = PathContainment.relativePath(candidate, under: basePath) { return relative }
             }
         }
         throw NSError(

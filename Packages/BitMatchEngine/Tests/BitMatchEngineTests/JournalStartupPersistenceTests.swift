@@ -1764,11 +1764,94 @@ final class JournalStartupPersistenceTests: XCTestCase {
         try checkRequiredWriteFailure(state: .running, migrateRowID: true)
     }
 
+    func testInterruptedOverridePreservesCardReadFailureAlongsideBackupError() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let record = try fixture.record(state: .queued, rowCount: 0)
+        for url in [record.source.url] + record.destinations.map(\.url) {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        let id: UUID
+        do {
+            let journal = TransferJournal(fileURL: fixture.journal)
+            id = try journal.enqueue(sourceURL: record.source.url, destinationURLs: record.destinations.map(\.url),
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            try journal.markRunning(id: id)
+            var retained = try XCTUnwrap(journal.records.first)
+            retained.state = .interrupted
+            retained.summary = "Card read failed after a backup filled up"
+            retained.endedAt = Date()
+            retained.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+            retained.results = [ResultRow(path: "a.mov", status: ResultOutcome.failed.statusText,
+                size: 4, checksum: nil, destination: "backup", failureReason: ResultFailureReason.outOfSpace.rawValue)]
+            XCTAssertTrue(try journal.persistInterruptedOverride(retained, expectedRevision: retained.revision ?? 0))
+        }
+        let reopened = TransferJournal(fileURL: fixture.journal)
+        let prior = try XCTUnwrap(reopened.records.first)
+        XCTAssertEqual(prior.state, .interrupted)
+        XCTAssertEqual(prior.failureReason, ResultFailureReason.sourceReadFailed.rawValue)
+        XCTAssertEqual(prior.results.first?.failureReason, ResultFailureReason.outOfSpace.rawValue)
+        let retry = LocalTransferRecord(id: UUID(), createdAt: Date(), source: record.source,
+            destinations: record.destinations, verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init(), retryOf: id)
+        let assessment = SourceFaultLineage.assess(for: retry, in: reopened.records)
+        XCTAssertTrue(assessment.preventsSafeToEraseClaim)
+        XCTAssertEqual(assessment.faults.first?.attemptID, id)
+    }
+
+    func testLateCancelCannotRewriteSettledEvidenceOrClearRetryWarnings() throws {
+        for state in [LocalTransferState.failed, .interrupted, .issues, .cancelled, .completed] {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            let record = try fixture.record(state: state, rowCount: state == .interrupted ? 0 : 1)
+            try fixture.write([record])
+            let before = try fixture.snapshot()
+            let retry = LocalTransferRecord(id: UUID(), createdAt: Date(), source: record.source,
+                destinations: record.destinations, verificationMode: .standard,
+                cameraSettings: .init(), reportSettings: .init(), retryOf: record.id)
+            let prior = SourceFaultLineage.assess(for: retry, in: [record])
+            if state != .completed { XCTAssertTrue(prior.preventsSafeToEraseClaim, "\(state)") }
+
+            do {
+                let journal = TransferJournal(fileURL: fixture.journal)
+                XCTAssertThrowsError(try journal.cancel(id: record.id, results: []), "\(state)") { error in
+                    guard case LocalTransferJournalError.invalidState = error else {
+                        return XCTFail("Unexpected error for \(state): \(error)")
+                    }
+                }
+                XCTAssertNil(journal.persistenceError)
+                XCTAssertEqual(journal.records.first?.state, state)
+                XCTAssertEqual(try fixture.snapshot(), before, "\(state)")
+            }
+            let reopened = TransferJournal(fileURL: fixture.journal)
+            XCTAssertNil(reopened.persistenceError)
+            XCTAssertEqual(reopened.records.first?.results.map(\.id), record.results.map(\.id))
+            XCTAssertEqual(SourceFaultLineage.assess(for: retry, in: reopened.records), prior, "\(state)")
+        }
+    }
+
+    func testRunningTransferCanStillBeCancelledWithItsPartialResults() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let record = try fixture.record(state: .queued)
+        for url in [record.source.url] + record.destinations.map(\.url) {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        let journal = TransferJournal(fileURL: fixture.journal)
+        let id = try journal.enqueue(sourceURL: record.source.url,
+            destinationURLs: record.destinations.map(\.url), verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: id)
+        try journal.cancel(id: id, results: record.results)
+        XCTAssertEqual(journal.records.first?.state, .cancelled)
+        XCTAssertEqual(journal.records.first?.results.map(\.id), record.results.map(\.id))
+    }
+
     /// Plant: retain unconditional startup persistence for a current journal.
     func testCurrentReadOnlyHistoryLoadsButAnOrdinaryMutationStillFailsClosed() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        let record = try fixture.record(state: .issues)
+        let record = try fixture.record(state: .queued)
         try fixture.write([record])
         let before = try fixture.snapshot()
         try fixture.makeStoreReadOnly()
@@ -1776,9 +1859,9 @@ final class JournalStartupPersistenceTests: XCTestCase {
 
         let journal = TransferJournal(fileURL: fixture.journal)
         XCTAssertNil(journal.persistenceError)
-        XCTAssertEqual(journal.records.first?.state, .issues)
+        XCTAssertEqual(journal.records.first?.state, .queued)
         XCTAssertThrowsError(try journal.cancel(id: record.id, summary: "Owned test cancellation"))
-        XCTAssertEqual(journal.records.first?.state, .issues)
+        XCTAssertEqual(journal.records.first?.state, .queued)
         XCTAssertNotNil(journal.persistenceError)
         XCTAssertEqual(try fixture.snapshot(), before)
     }
@@ -1787,7 +1870,7 @@ final class JournalStartupPersistenceTests: XCTestCase {
     func testOrdinaryMutationStillPersistsAndSubsequentOpenDoesNotRewriteIt() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
-        let record = try fixture.record(state: .issues)
+        let record = try fixture.record(state: .queued)
         try fixture.write([record])
         let before = try fixture.snapshot()
         do {

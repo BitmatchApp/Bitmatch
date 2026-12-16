@@ -187,8 +187,8 @@ extension BackupRecoveryPlan {
 private extension RecordedBackupFile {
     func copy(from donor: PinnedDestinationDirectory, identity: VerifiedFileIdentity,
               to output: PinnedDestinationDirectory) throws -> VerifiedFileIdentity {
-        let components = path.split(separator: "/").map(String.init)
-        guard let name = components.last, output.logicalRootStillMatchesPinnedDirectory() else {
+        guard let components = PathContainment.validatedRelativeComponents(path),
+              let name = components.last, output.logicalRootStillMatchesPinnedDirectory() else {
             throw BackupRecoveryError.conflict
         }
         let parent = try output.openOrCreateDirectory(at: Array(components.dropLast()))

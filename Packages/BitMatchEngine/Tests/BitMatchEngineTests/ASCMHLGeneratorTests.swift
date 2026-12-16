@@ -475,11 +475,26 @@ final class ASCMHLGeneratorTests: XCTestCase {
 
     func testNestedHistoryAndUnsafePathsAreRejected() throws {
         let (root, file) = try fixture()
-        for path in ["../clip.txt", "/clip.txt", "a/../clip.txt", "ascmhl/clip.txt", "a\\clip.txt"] {
+        for path in ["../clip.txt", "/clip.txt", "a/../clip.txt", "ascmhl/clip.txt", "a\\clip.txt",
+                     "../\u{0301}clip.txt", "a\\\u{0301}clip.txt", "ascmhl/\u{0301}clip.txt"] {
             XCTAssertThrowsError(try ASCMHLGenerator.generateInitialHistory(destinationURL: root, files: [.init(relativePath: path, size: file.size, expectedSHA256: file.expectedSHA256)], startTime: Date(), toolVersion: "test"))
         }
         try FileManager.default.createDirectory(at: root.appendingPathComponent("nested/ascmhl"), withIntermediateDirectories: true)
         XCTAssertThrowsError(try ASCMHLGenerator.generateInitialHistory(destinationURL: root, files: [file], startTime: Date(), toolVersion: "test"))
+    }
+
+    func testInventoryPreservesMarkedNameUnderCameraFolder() throws {
+        let (root, file) = try fixture()
+        let relative = "DCIM/\u{0301}clip.txt"
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("DCIM"), withIntermediateDirectories: false)
+        try FileManager.default.moveItem(at: root.appendingPathComponent(file.relativePath),
+                                         to: root.appendingPathComponent(relative))
+        let manifest = try ASCMHLGenerator.generateInitialHistory(destinationURL: root,
+            files: [.init(relativePath: relative, size: file.size, expectedSHA256: file.expectedSHA256)],
+            startTime: Date(), toolVersion: "test")
+        let xml = try XMLDocument(contentsOf: manifest)
+        let recorded = try XCTUnwrap(xml.nodes(forXPath: "//*[local-name()='path']").first?.stringValue)
+        XCTAssertEqual(recorded, relative)
     }
 
     func testSymlinkAndDuplicatePathsAreRejected() throws {

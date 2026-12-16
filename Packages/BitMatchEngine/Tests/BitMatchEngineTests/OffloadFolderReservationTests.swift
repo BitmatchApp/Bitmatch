@@ -21,10 +21,103 @@ final class OffloadFolderReservationTests: XCTestCase {
         if let root { try fm.removeItem(at: root) }
     }
 
+    func testReservationCannotHideASeparatorBeforeACombiningMark() throws {
+        var settings = CameraLabelSettings()
+        settings.outputReservation = OffloadFolderReservation(components: ["Job/\u{301}A"], directories: [])
+        XCTAssertThrowsError(try SafetyValidator.resolvedDestinationRootChecked(
+            source: card, destination: backups[0], settings: settings
+        )) { error in
+            guard case FileOperationError.unsafeOperation(let reason) = error else {
+                return XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertTrue(reason.contains("Invalid destination path component"))
+        }
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: backups[0].path).isEmpty)
+    }
+
     @discardableResult private func enqueue(_ journal: TransferJournal, card source: URL? = nil,
                                              project: UUID? = nil) throws -> UUID {
         try journal.enqueue(sourceURL: source ?? card, destinationURLs: backups, verificationMode: .standard,
                             cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), projectID: project)
+    }
+
+    func testOnlyLatestExplicitProjectRetryCanAdoptTheSameBackupFolders() throws {
+        let job = UUID(), ingest = UUID()
+        let first: UUID, second: UUID, original: LocalTransferRecord
+        do {
+            let journal = TransferJournal(fileURL: journalURL)
+            let path = ["Cafe\u{301}", "A_017"]
+            func enqueue(_ retry: LocalTransferRecord.ProjectRetry? = nil, route: [String]? = nil,
+                         destinations: [URL]? = nil, source: URL? = nil, otherCard: UUID? = nil) throws -> UUID {
+                try journal.enqueue(sourceURL: source ?? card, destinationURLs: destinations ?? backups,
+                                    verificationMode: .standard, cameraSettings: CameraLabelSettings(destinationPathComponents: route ?? path),
+                                    reportSettings: ReportPrefs(), projectID: job, projectCardID: otherCard ?? ingest,
+                                    retryingProject: retry)
+            }
+            first = try enqueue()
+            XCTAssertNil(journal.records.first?.projectRetry(in: journal.records))
+            try journal.markRunning(id: first, reserveOutputFolders: true)
+            try journal.interrupt(id: first, summary: "Reader reset", reason: .sourceUnstable)
+            original = try XCTUnwrap(journal.records.first)
+            let claim = try XCTUnwrap(original.projectRetry(in: journal.records))
+            XCTAssertThrowsError(try enqueue())
+            XCTAssertThrowsError(try enqueue(claim, otherCard: UUID()))
+            XCTAssertThrowsError(try enqueue(claim, source: root))
+            XCTAssertThrowsError(try enqueue(claim, destinations: Array(backups.reversed())))
+            XCTAssertThrowsError(try enqueue(claim, route: ["Café", "A_017"]))
+            XCTAssertThrowsError(try enqueue(claim, route: [path[0], "A__017"]))
+            XCTAssertEqual(journal.records.count, 1)
+            second = try enqueue(claim)
+            XCTAssertThrowsError(try enqueue(claim))
+            XCTAssertNil(original.projectRetry(in: journal.records))
+            XCTAssertThrowsError(try journal.markRunning(id: second, reserveOutputFolders: true))
+            try journal.fail(id: second, summary: "Admission failed")
+        }
+        let third: UUID, failed: LocalTransferRecord
+        do {
+            let restored = TransferJournal(fileURL: journalURL)
+            failed = try XCTUnwrap(restored.records.first)
+            XCTAssertEqual(failed.retryOf, first)
+            XCTAssertEqual(failed.outputReservation?.directories, original.outputReservation?.directories)
+            third = try restored.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+                cameraSettings: original.cameraSettings, reportSettings: ReportPrefs(), projectID: job, projectCardID: ingest,
+                retryingProject: try XCTUnwrap(failed.projectRetry(in: restored.records)))
+        }
+        let restarted = TransferJournal(fileURL: journalURL)
+        XCTAssertEqual(restarted.records.first?.projectRetryRevision, failed.revision)
+        XCTAssertThrowsError(try restarted.markRunning(id: third, reserveOutputFolders: true, projectRetryID: first))
+        let stranded = try XCTUnwrap(restarted.records.first)
+        XCTAssertEqual(stranded.state, .interrupted)
+        XCTAssertEqual(stranded.retryOf, second)
+        let fourth = try restarted.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+            cameraSettings: original.cameraSettings, reportSettings: ReportPrefs(), projectID: job, projectCardID: ingest,
+            retryingProject: try XCTUnwrap(stranded.projectRetry(in: restarted.records)))
+        try restarted.markRunning(id: fourth, reserveOutputFolders: true, projectRetryID: third)
+        let running = try XCTUnwrap(restarted.records.first)
+        XCTAssertEqual(running.retryOf, third)
+        XCTAssertTrue(SourceFaultLineage.assess(for: running, in: restarted.records).preventsSafeToEraseClaim)
+    }
+
+    func testRelaunchBeforeFirstProjectReservationLeavesOrdinaryQueueAndRequiresFreshReview() throws {
+        let job = UUID(), ingest = UUID(), settings = CameraLabelSettings(destinationPathComponents: ["A017"])
+        let first: UUID, ordinary: UUID
+        do {
+            let journal = TransferJournal(fileURL: journalURL)
+            ordinary = try enqueue(journal)
+            first = try journal.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+                cameraSettings: settings, reportSettings: ReportPrefs(), projectID: job, projectCardID: ingest)
+        }
+        let journal = TransferJournal(fileURL: journalURL)
+        XCTAssertEqual(journal.records.first(where: { $0.id == ordinary })?.state, .queued)
+        let attempt = try XCTUnwrap(journal.records.first(where: { $0.id == first }))
+        XCTAssertEqual(attempt.state, .interrupted)
+        XCTAssertNil(attempt.outputReservation)
+        let retry = try journal.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+            cameraSettings: settings, reportSettings: ReportPrefs(), projectID: job, projectCardID: ingest,
+            retryingProject: try XCTUnwrap(attempt.projectRetry(in: journal.records)))
+        try fm.createDirectory(at: backups[0].appendingPathComponent("A017"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try journal.markRunning(id: retry, reserveOutputFolders: true, projectRetryID: first))
+        XCTAssertFalse(fm.fileExists(atPath: backups[0].appendingPathComponent("A017-02").path))
     }
 
     func testBothBackupsUseFirstSharedVacancyAndVerifyFootage() async throws {

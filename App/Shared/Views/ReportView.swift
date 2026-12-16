@@ -397,17 +397,7 @@ struct ReportView: View {
     }
 
     private func pdfDestination(for row: ResultRow) -> String {
-        if let path = row.destinationPath {
-            let comparable = ResultPathMatch.comparablePath(path)
-            let matches = s.destinations.enumerated().filter { _, root in
-                let root = ResultPathMatch.comparablePath(root)
-                return comparable == root || comparable.hasPrefix(root + "/")
-            }
-            if let match = matches.max(by: { $0.element.count < $1.element.count }) {
-                return "Backup \(match.offset + 1)"
-            }
-        }
-        return row.destination ?? "—"
+        ResultPresentation.reportDestination(for: row, destinations: s.destinations)
     }
 
     private var pdfManifestHeader: some View {
@@ -424,7 +414,7 @@ struct ReportView: View {
         let status = statusPresentation(for: row)
         let source = ResultPathMatch.comparablePath(s.source)
         let path = ResultPathMatch.comparablePath(row.path)
-        let display = path.hasPrefix(source + "/") ? String(path.dropFirst(source.count + 1)) : row.fileName
+        let display = ResultPathMatch.relativePath(path, under: source) ?? row.fileName
         let native = ReportPDFNativeRow.makeIfFits(
             fileName: display,
             destination: pdfDestination(for: row),
@@ -445,7 +435,7 @@ struct ReportView: View {
         let status = statusPresentation(for: row)
         let source = ResultPathMatch.comparablePath(s.source)
         let path = ResultPathMatch.comparablePath(row.path)
-        let display = path.hasPrefix(source + "/") ? String(path.dropFirst(source.count + 1)) : row.fileName
+        let display = ResultPathMatch.relativePath(path, under: source) ?? row.fileName
         return HStack(spacing: 8) {
             Text(pdfStatusGlyph(for: status.tone)).foregroundColor(status.color)
                 .font(.system(size: 10)).frame(width: 18, alignment: .leading)

@@ -31,6 +31,7 @@ final class PhotographerJobViewModel: ObservableObject {
     @Published var selectedPhotographerID: UUID?
     @Published var cameraName = ""
     @Published private(set) var activeCardDraft: CardIngest?
+    @Published private(set) var pendingProjectRetry: LocalTransferRecord.ProjectRetry?
     @Published private(set) var renderedRecipe: RenderedFolderRecipe?
     @Published private(set) var preliminaryAnalysis: CardAnalysis?
     @Published private(set) var duplicateWarning: DuplicateCardWarning?
@@ -176,6 +177,7 @@ final class PhotographerJobViewModel: ObservableObject {
         setupTask?.cancel()
         setupTask = nil
         isPreparing = false
+        pendingProjectRetry = nil
         activeCardDraft = nil
         renderedRecipe = nil
         preliminaryAnalysis = nil
@@ -213,16 +215,35 @@ final class PhotographerJobViewModel: ObservableObject {
         let pendingCard = pendingIndex.map { job.cardIngests[$0] }
         let cardNumber = pendingCard?.provenance.cardNumber
             ?? nextCardNumber(cameraName: cameraName, in: job)
-        let rendered = try FolderRecipeRenderer.render(
-            job.recipe,
-            context: FolderRecipeContext(
-                eventDate: job.eventDate,
-                jobName: job.jobName,
-                photographer: photographer.name,
-                camera: cameraName,
-                cardNumber: cardNumber
+        let rendered: RenderedFolderRecipe
+        if let retry = pendingProjectRetry, let pendingCard {
+            guard job.id == retry.jobID, pendingCard.id == retry.cardID,
+                  pendingCard.provenance.photographerID == photographer.id,
+                  pendingCard.provenance.cameraName == cameraName else {
+                throw PhotographerJobViewModelError.staleRetry
+            }
+            // Identity alone cannot distinguish a reused card. The preliminary
+            // inventory is a drift check, never proof of matching file bytes.
+            guard let fingerprint = pendingCard.provenance.preliminaryFingerprint,
+                  !fingerprint.isEmpty, fingerprint == analysis.fingerprint else {
+                throw PhotographerJobViewModelError.changedRetrySource
+            }
+            guard let components = PathContainment.validatedRelativeComponents(pendingCard.renderedRelativePath) else {
+                throw PhotographerJobViewModelError.staleRetry
+            }
+            rendered = RenderedFolderRecipe(components: components)
+        } else {
+            rendered = try FolderRecipeRenderer.render(
+                job.recipe,
+                context: FolderRecipeContext(
+                    eventDate: job.eventDate,
+                    jobName: job.jobName,
+                    photographer: photographer.name,
+                    camera: cameraName,
+                    cardNumber: cardNumber
+                )
             )
-        )
+        }
         if job.cardIngests.contains(where: { card in
             card.id != pendingCard?.id
                 && portablePackageRoute(card.renderedRelativePath)
@@ -261,6 +282,7 @@ final class PhotographerJobViewModel: ObservableObject {
         try persistThrowing(job)
         selectedPhotographerID = photographer.id
         self.cameraName = cameraName
+        if pendingCard == nil { pendingProjectRetry = nil }
         activeCardDraft = card
         renderedRecipe = rendered
         preliminaryAnalysis = analysis
@@ -399,7 +421,12 @@ final class PhotographerJobViewModel: ObservableObject {
         sourceURL: URL,
         setupSignature: PhotographerSetupSignature
     ) throws {
-        if var job = activeJob, activeCard?.localState == .notStarted {
+        if let retry = pendingProjectRetry, activeCard?.localState == .notStarted {
+            guard let job = activeJob, job.id == retry.jobID, activeCard?.id == retry.cardID,
+                  job.clientName == setupSignature.clientName, job.jobName == setupSignature.jobName,
+                  job.eventDate == setupSignature.eventDate, job.recipe == setupSignature.recipe,
+                  job.workflow == selectedWorkflow else { throw PhotographerJobViewModelError.staleRetry }
+        } else if var job = activeJob, activeCard?.localState == .notStarted {
             job.clientName = setupSignature.clientName
             job.jobName = setupSignature.jobName
             job.eventDate = setupSignature.eventDate
@@ -575,6 +602,9 @@ final class PhotographerJobViewModel: ObservableObject {
     }
 
     func operationFailed(jobID: UUID, cardID: UUID) {
+        if let retry = pendingProjectRetry, retry.jobID == jobID, retry.cardID == cardID {
+            consumeProjectRetry(retry)
+        }
         do {
             try transitionCardThrowing(jobID: jobID, cardID: cardID, to: .issues) { card in
                 card.locallySafeAt = nil
@@ -789,7 +819,15 @@ final class PhotographerJobViewModel: ObservableObject {
         cancelIngest(jobID: jobID, cardID: cardID)
     }
 
+    func consumeProjectRetry(_ claim: LocalTransferRecord.ProjectRetry) {
+        guard pendingProjectRetry?.id == claim.id else { return }
+        pendingProjectRetry = nil
+    }
+
     func cancelIngest(jobID: UUID, cardID: UUID) {
+        if let retry = pendingProjectRetry, retry.jobID == jobID, retry.cardID == cardID {
+            consumeProjectRetry(retry)
+        }
         transitionCard(jobID: jobID, cardID: cardID, to: .cancelled) { card in
             card.locallySafeAt = nil
             card.provenance.confirmedFingerprint = nil
@@ -997,14 +1035,19 @@ final class PhotographerJobViewModel: ObservableObject {
     /// Reopens the exact project card behind a failed transfer row. The old
     /// journal attempt keeps its evidence; setup re-analyzes the source before
     /// this card can start another attempt.
-    func prepareProjectCardForRetry(jobID: UUID, cardID: UUID) throws {
+    func prepareProjectCardForRetry(jobID: UUID, cardID: UUID, retry: LocalTransferRecord.ProjectRetry) throws {
+        guard !isPreparing, retry.jobID == jobID, retry.cardID == cardID else { throw PhotographerJobViewModelError.staleRetry }
         guard var job = jobForRun(jobID),
               let index = job.cardIngests.firstIndex(where: { $0.id == cardID }),
               job.cardIngests[index].localState == .issues
-                || job.cardIngests[index].localState == .cancelled else {
+                || job.cardIngests[index].localState == .cancelled
+                || job.cardIngests[index].localState == .notStarted else {
             throw PhotographerJobViewModelError.noActiveCard
         }
         var card = job.cardIngests[index]
+        guard let components = PathContainment.validatedRelativeComponents(card.renderedRelativePath) else {
+            throw PhotographerJobViewModelError.staleRetry
+        }
         card.localState = .notStarted
         card.startedAt = nil
         card.locallySafeAt = nil
@@ -1018,10 +1061,9 @@ final class PhotographerJobViewModel: ObservableObject {
         draftRecipe = job.recipe
         selectedPhotographerID = card.provenance.photographerID
         cameraName = card.provenance.cameraName
+        pendingProjectRetry = retry
         activeCardDraft = card
-        renderedRecipe = RenderedFolderRecipe(
-            components: card.renderedRelativePath.split(separator: "/").map(String.init)
-        )
+        renderedRecipe = RenderedFolderRecipe(components: components)
         preliminaryAnalysis = nil
         duplicateWarning = nil
         preparedSourcePath = nil
@@ -1139,6 +1181,7 @@ final class PhotographerJobViewModel: ObservableObject {
         activeJob = job
         selectedWorkflow = job.workflow
         draftRecipe = job.recipe
+        pendingProjectRetry = nil
         activeCardDraft = nil
         renderedRecipe = nil
         preliminaryAnalysis = nil
@@ -1169,28 +1212,59 @@ final class PhotographerJobViewModel: ObservableObject {
     private func settledProjectCard(
         _ card: CardIngest, in job: PhotographerJob, record: LocalTransferRecord, history: [LocalTransferRecord]
     ) -> CardIngest? {
-        guard record.endedAt != nil, record.projectID == job.id, record.projectCardID == card.id,
-              TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase,
-              let count = record.independentDestinationCount,
-              count >= job.requiredLocalCopyCount, count <= record.resultDestinationURLs.count else { return nil }
+        guard record.projectID == job.id, record.projectCardID == card.id, job.requiredLocalCopyCount > 0,
+              TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase else { return nil }
+        let alreadySettled = card.localState == .locallySafe && card.historySettled != false
+        let folders = record.resultDestinationURLs.count
+        // A missing disk count in legacy History can preserve an existing
+        // result. It can never establish or confirm a new one.
+        if let count = record.independentDestinationCount {
+            guard count >= job.requiredLocalCopyCount, count <= folders else { return nil }
+        } else if !alreadySettled {
+            return nil
+        }
+        let limit = record.independentDestinationCount ?? folders
+        if alreadySettled && record.projectCardSnapshot == nil {
+            // Older projects can also predate the stored copy count and digest.
+            // Keep their historical status unless the known counts conflict.
+            let verified = card.verifiedDestinationCount
+            if card.historySettled == nil && verified == 0 { return card }
+            return verified >= job.requiredLocalCopyCount && verified <= limit ? card : nil
+        }
+        guard record.endedAt != nil else { return nil }
         // Without a snapshot only an already-verified job can be confirmed.
         // Never synthesize project evidence from the number of folders.
         var saved = card
         if let snapshot = record.projectCardSnapshot {
             guard let prepared = try? JSONDecoder().decode(CardIngest.self, from: snapshot),
-                  prepared.id == card.id, prepared.renderedRelativePath == card.renderedRelativePath,
-                  prepared.provenance.preliminaryFingerprint == card.provenance.preliminaryFingerprint else { return nil }
+                  prepared.id == card.id,
+                  prepared.renderedRelativePath.utf8.elementsEqual(card.renderedRelativePath.utf8),
+                  prepared.provenance.preliminaryFingerprint == card.provenance.preliminaryFingerprint,
+                  prepared.fileCount == card.fileCount, prepared.totalBytes == card.totalBytes else { return nil }
+            if card.localState == .locallySafe {
+                // Only compare local proof. Remote progress and the settlement
+                // flag can change independently after the snapshot is written.
+                // The job store serializes dates at whole-second precision.
+                guard let storedAt = card.locallySafeAt, let preparedAt = prepared.locallySafeAt,
+                      storedAt.timeIntervalSince1970.rounded(.down) == preparedAt.timeIntervalSince1970.rounded(.down),
+                      card.provenance.confirmedFingerprint == prepared.provenance.confirmedFingerprint,
+                      card.verifiedDestinationCount == prepared.verifiedDestinationCount,
+                      card.skippedFinderMetadataPaths == prepared.skippedFinderMetadataPaths,
+                      card.countedSkippedFinderMetadataCount == prepared.countedSkippedFinderMetadataCount else { return nil }
+            }
             saved = prepared
         }
         guard saved.localState == .locallySafe, saved.locallySafeAt != nil,
+              saved.provenance.confirmedFingerprint?.isEmpty == false,
               saved.verifiedDestinationCount >= job.requiredLocalCopyCount,
-              saved.verifiedDestinationCount <= count else { return nil }
+              saved.verifiedDestinationCount <= limit else { return nil }
         if saved.historySettled == false { saved.historySettled = true }
         return saved
     }
 
     /// Reconcile only cards with a known journal attempt. Older cards with no
-    /// journal entry keep their existing evidence.
+    /// journal entry keep their existing evidence. Use the journal's newest-first
+    /// order throughout recovery, even if the clock moved back between attempts.
     func recoverIncompleteTransfers(_ records: [LocalTransferRecord], historyAvailable: Bool = true) {
         recoveryTransferRecords = records
         recoveryHistoryAvailable = historyAvailable
@@ -1199,15 +1273,18 @@ final class PhotographerJobViewModel: ObservableObject {
         // current setup. Deferred stores are also checked in loadJobs().
         for job in jobs {
             for card in job.cardIngests {
-                let latest = records.filter { $0.projectID == job.id && $0.projectCardID == card.id }
-                    .max { $0.createdAt < $1.createdAt }
+                let latest = records.first { $0.projectID == job.id && $0.projectCardID == card.id }
                 let unsettled = unsettledCardsAtLoad[card.id] ?? card
-                if card.localState == .locallySafe && card.historySettled == false {
-                    if let latest, settledProjectCard(card, in: job, record: latest, history: records) != nil {
+                if card.localState == .locallySafe {
+                    guard let latest else {
+                        if card.historySettled == false { operationFailed(jobID: job.id, cardID: card.id) }
+                        continue
+                    }
+                    if settledProjectCard(card, in: job, record: latest, history: records) == nil {
+                        operationFailed(jobID: job.id, cardID: card.id)
+                    } else if card.historySettled == false {
                         do { try confirmHistorySettled(jobID: job.id, cardID: card.id) }
                         catch { lastError = error.localizedDescription }
-                    } else {
-                        operationFailed(jobID: job.id, cardID: card.id)
                     }
                     continue
                 }
@@ -1223,9 +1300,6 @@ final class PhotographerJobViewModel: ObservableObject {
                         try persistRunJobThrowing(recoveredJob)
                         if activeCardDraft?.id == card.id { activeCardDraft = recovered }
                     } catch { lastError = error.localizedDescription }
-                } else if [.locallySafe, .notStarted, .copying, .verifying].contains(card.localState), let latest,
-                          TransferLibraryPresentation.safetyState(for: latest, in: records) != .safeToErase {
-                    operationFailed(jobID: job.id, cardID: card.id)
                 }
             }
         }
@@ -1242,19 +1316,15 @@ final class PhotographerJobViewModel: ObservableObject {
 
                 for index in recovered.cardIngests.indices {
                     let card = recovered.cardIngests[index]
-                    if card.localState == .locallySafe && card.historySettled == false && recoveryHistoryAvailable != true { continue }
-                    if [.notStarted, .copying, .verifying].contains(card.localState) { unsettledCardsAtLoad[card.id] = card }
-                    let latest = recoveryTransferRecords.filter {
+                    // Reconcile saved results once in recoverIncompleteTransfers,
+                    // only when the journal has loaded successfully.
+                    guard [.notStarted, .copying, .verifying].contains(card.localState) else { continue }
+                    unsettledCardsAtLoad[card.id] = card
+                    let latest = recoveryTransferRecords.first {
                         $0.projectID == recovered.id && $0.projectCardID == card.id
-                    }.max { $0.createdAt < $1.createdAt }
+                    }
                     if recoveryHistoryAvailable == true, let latest,
-                       [.notStarted, .copying, .verifying].contains(card.localState),
                        settledProjectCard(card, in: job, record: latest, history: recoveryTransferRecords) != nil { continue }
-                    let interrupted = [PhotographerLocalState.notStarted, .copying, .verifying].contains(card.localState)
-                        || (card.localState == .locallySafe && latest.map {
-                            TransferLibraryPresentation.safetyState(for: $0, in: recoveryTransferRecords) != .safeToErase
-                        } == true)
-                    guard interrupted else { continue }
                     recovered.cardIngests[index].localState = .issues
                     recovered.cardIngests[index].locallySafeAt = nil
                     recovered.cardIngests[index].provenance.confirmedFingerprint = nil
@@ -1327,13 +1397,8 @@ final class PhotographerJobViewModel: ObservableObject {
     }
 
     private func portablePackageRoute(_ route: String) -> String {
-        route
-            .split(separator: "/", omittingEmptySubsequences: false)
-            .map { component in
-                String(component)
-                    .precomposedStringWithCanonicalMapping
-                    .lowercased(with: Locale(identifier: "en_US_POSIX"))
-            }
+        route.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+            .map { String($0).precomposedStringWithCanonicalMapping.lowercased(with: Locale(identifier: "en_US_POSIX")) }
             .joined(separator: "/")
     }
 
@@ -1520,6 +1585,7 @@ final class PhotographerJobViewModel: ObservableObject {
     private func clearCardPreparation() {
         selectedPhotographerID = nil
         cameraName = ""
+        pendingProjectRetry = nil
         activeCardDraft = nil
         renderedRecipe = nil
         preliminaryAnalysis = nil
@@ -1552,12 +1618,16 @@ final class PhotographerJobViewModel: ObservableObject {
 
 enum PhotographerJobViewModelError: LocalizedError, Equatable {
     case noActiveJob
+    case staleRetry
+    case changedRetrySource
     case noActiveCard
     case missingPreliminaryAnalysis
     case duplicatePackageRoute(String)
 
     var errorDescription: String? {
         switch self {
+        case .changedRetrySource: return "The source inventory no longer matches this project card. Check the original card or cancel setup and use a new card."
+        case .staleRetry: return "Review the latest project attempt with the original card and backup folders."
         case .noActiveJob: return "Create or select a photographer job first."
         case .noActiveCard: return "Prepare a photographer card before completing ingest."
         case .missingPreliminaryAnalysis: return "Card analysis is required before completing ingest."

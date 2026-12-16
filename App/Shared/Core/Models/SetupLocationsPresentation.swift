@@ -13,10 +13,7 @@ nonisolated enum DestinationIdentityPresentation {
     }
 
     static func title(for url: URL, reportedVolumeName: String?) -> String {
-        let components = url.standardizedFileURL.pathComponents
-        if let volumes = components.firstIndex(of: "Volumes"), volumes + 1 < components.count {
-            return components[volumes + 1]
-        }
+        if let volume = DestinationVolumeLabel.mountedVolumeName(for: url) { return volume }
         if let name = reportedVolumeName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !name.isEmpty {
             return name
@@ -48,7 +45,7 @@ nonisolated enum DestinationIdentityPresentation {
             return row.destination
         }
         let matched = destinationNames.keys.filter { root in
-            return destinationPath == root || destinationPath.hasPrefix(root + "/")
+            return destinationPath == root || ResultPathMatch.relativePath(destinationPath, under: root) != nil
         }.max(by: { $0.count < $1.count })
         return matched.flatMap { destinationNames[$0] } ?? row.destination
     }
@@ -250,8 +247,8 @@ struct SetupLocationsPresentation: Equatable {
 
     private static func destinationFolderPath(for url: URL, driveName: String) -> String? {
         let components = url.standardizedFileURL.pathComponents
-        if let volumes = components.firstIndex(of: "Volumes"), volumes + 1 < components.count {
-            let route = components.dropFirst(volumes + 1)
+        if components.count >= 3, components[1] == "Volumes" {
+            let route = components.dropFirst(2)
             guard route.count > 1 else { return nil }
             return route.joined(separator: " › ")
         }

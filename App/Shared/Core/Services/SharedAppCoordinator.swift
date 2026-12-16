@@ -241,7 +241,6 @@ class SharedAppCoordinator: ObservableObject {
     /// `cameraLabelSettings` and cleared when that run starts. A prepared
     /// project card puts its job's folder recipe here, so the recipe never
     /// becomes the saved label.
-    private var projectRetryRecordID: UUID?
     var projectRunCameraSettings: CameraLabelSettings?
     /// Saved across launches with the Mac's keys (decision: iPad and iPhone
     /// remember report settings too). A queued transfer's replay uses its
@@ -2292,17 +2291,30 @@ class SharedAppCoordinator: ObservableObject {
             && (isReplayingQueuedTransfer || queueIsRunning || queueSessionRecordIDs.count >= 2)
     }
 
+    private func projectRetryIsIdle(except requestID: UUID? = nil) -> Bool {
+        !isOperationInProgress && !inspectingBackup && !queueIsRunning && !isProcessingQueue
+            && activeStartID == nil && pendingStart == nil && pendingRetryIDs.allSatisfy { $0 == requestID }
+            && editingSetupTransferID == nil && !isPreparingSelection
+            && !photographerJobViewModel.isPreparing && !photographerJobViewModel.hasPreparedIngestAwaitingStart
+            && currentMode == .copyAndVerify
+    }
+
     func retryTransfer(_ id: UUID, generateASCMHL: Bool? = nil) {
         guard !inspectingBackup else { return }
         do {
             if let record = transferJournal.records.first(where: { $0.id == id }),
                let projectID = record.projectID,
                let projectCardID = record.projectCardID {
+                guard projectRetryIsIdle(except: id) else {
+                    queueMessage = "Finish or cancel the current setup or transfer before retrying this project card."
+                    return
+                }
+                guard let retry = record.projectRetry(in: transferJournal.records) else {
+                    throw PhotographerJobViewModelError.staleRetry
+                }
                 try photographerJobViewModel.prepareProjectCardForRetry(
-                    jobID: projectID,
-                    cardID: projectCardID
+                    jobID: projectID, cardID: projectCardID, retry: retry
                 )
-                projectRetryRecordID = record.id
                 usesProjectWorkflow = true
                 isReplayingQueuedTransfer = true
                 defer { isReplayingQueuedTransfer = false }
@@ -2829,8 +2841,13 @@ class SharedAppCoordinator: ObservableObject {
         // Commit the immutable selection before copying. Failed persistence must
         // never leave a transfer running without a recoverable record.
         let context: TransferRunContext
+        let projectRetry = initialContext.projectCardID == nil ? nil : photographerJobViewModel.pendingProjectRetry
         var admittingID = initialContext.journalRecordID
         do {
+            if let projectRetry, initialContext.journalRecordID != nil
+                || projectRetry.jobID != initialContext.projectID || projectRetry.cardID != initialContext.projectCardID {
+                throw PhotographerJobViewModelError.staleRetry
+            }
             let recordID: UUID
             if let existingID = initialContext.journalRecordID {
                 recordID = existingID
@@ -2849,16 +2866,18 @@ class SharedAppCoordinator: ObservableObject {
                     reportSettings: initialContext.reportSettings,
                     generateASCMHL: initialContext.generateASCMHL,
                     projectID: initialContext.projectID, projectCardID: initialContext.projectCardID,
+                    retryingProject: projectRetry,
                     using: driveAccessWorker, jobKey: driveJobNamespace + ".start-commit"
                 )
             }
             admittingID = recordID
-            let retryID = initialContext.projectCardID == nil ? nil : projectRetryRecordID
-            if initialContext.projectCardID != nil { projectRetryRecordID = nil }
+            // Admission already superseded the parent. If reservation fails,
+            // the catch below fails this child. Review it to try again.
+            if let projectRetry { photographerJobViewModel.consumeProjectRetry(projectRetry) }
             let admitted = try await transferJournal.reserveAndStart(
                 id: recordID, independentDestinationCount: initialContext.independentDestinationCount,
                 source: sourceURL, destinations: destinationURLs, sessionIDs: Set(queueSessionRecordIDs),
-                operationID: startID, projectRetryID: retryID, using: driveAccessWorker, jobKey: driveJobNamespace + ".reserve-output"
+                operationID: startID, projectRetryID: projectRetry?.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".reserve-output"
             )
             context = initialContext.recording(in: recordID, settings: admitted.runCameraSettings)
             if let components = admitted.outputReservation?.components,
@@ -2913,9 +2932,17 @@ class SharedAppCoordinator: ObservableObject {
                 settings: context.cameraLabelSettings
             )
         } catch {
-            try? transferJournal.interrupt(id: recordID, summary: error.localizedDescription, reason: Self.taggedFailureReason(of: error))
+            let validationError = error
+            var message = validationError.localizedDescription
+            do {
+                try transferJournal.stopBeforeCopy(id: recordID, summary: message, cancelled: false,
+                                                   reason: Self.taggedFailureReason(of: validationError))
+            } catch {
+                message += " Could not save transfer results: \(error.localizedDescription)"
+                queueMessage = message
+            }
             if currentTransferBelongsToQueueSession {
-                pauseQueueAttempt(recordID: recordID, message: error.localizedDescription)
+                pauseQueueAttempt(recordID: recordID, message: message)
             } else {
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: false)
             }
@@ -2929,11 +2956,12 @@ class SharedAppCoordinator: ObservableObject {
             let belongsToQueueSession = currentTransferBelongsToQueueSession
             queueIsRunning = false
             do {
-                if startCancellationRequested {
-                    try transferJournal.cancel(id: recordID, summary: "Cancelled by user (\(cancellationOrigin.rawValue)).", results: [])
+                let cancelled = startCancellationRequested
+                let summary = cancelled ? "Cancelled by user (\(cancellationOrigin.rawValue))." : "Transfer interrupted before admission."
+                try transferJournal.stopBeforeCopy(id: recordID, summary: summary, cancelled: cancelled)
+                if cancelled {
                     SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
                 } else {
-                    try transferJournal.interrupt(id: recordID, summary: "Transfer interrupted before admission.", results: [])
                     SharedLogger.transferEvent(.journalInterrupted, run: startID)
                 }
                 handleAttemptTerminal(
@@ -2942,7 +2970,11 @@ class SharedAppCoordinator: ObservableObject {
                 )
             } catch {
                 let message = "Could not save transfer results: \(error.localizedDescription)"
-                queueMessage = message
+                if belongsToQueueSession {
+                    pauseQueueAttempt(recordID: recordID, message: message)
+                } else {
+                    queueMessage = message
+                }
                 operationState = .failed
             }
             return
@@ -3187,6 +3219,27 @@ class SharedAppCoordinator: ObservableObject {
             let remaining = Set(copyVerifyExecutor.pendingPublishedReportPaths + recorded).subtracting(replaced)
             if !remaining.isEmpty { _ = withdrawPublishedReports(excluding: replaced, includeStaging: false) }
         }
+        func saveCancellation(_ summary: String) throws {
+            pendingProjectFinalization = nil
+            do {
+                try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows,
+                                           pendingWithdrawalReason: pendingWithdrawalReason,
+                                           pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
+            } catch {
+                // Cancellation may have reached History before flushing its
+                // directory failed. Do not settle reports twice or overwrite
+                // that decision with a new interruption on the next refresh.
+                guard transferJournal.storedRecord(id: recordID)?.state == .cancelled else { throw error }
+                queueIsRunning = false
+                let message = "Cancelled. Could not confirm the History save: \(error.localizedDescription)"
+                if runBelongsToQueueSession {
+                    pauseQueueAttempt(recordID: recordID, message: message)
+                } else {
+                    queueMessage = message
+                }
+            }
+            SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
+        }
         // The executor result is provisional. Keep background execution
         // through final evidence checks, publication and journal settlement.
         backgroundTaskService.beginOperation(estimatedFiles: config.estimatedFiles)
@@ -3200,8 +3253,7 @@ class SharedAppCoordinator: ObservableObject {
                 notePathMatchedReport()
                 withdrawReportsNotReplacedByWarning()
                 let summary = "Cancelled by user (\(cancellationOrigin.rawValue))." + (reportMatchedByPath ? " Destination identity unavailable; matched by path." : "")
-                try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
-                SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
+                try saveCancellation(summary)
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } else if case .completed(let info) = operationState {
                 // Settle reports while History still describes a running transfer.
@@ -3397,8 +3449,7 @@ class SharedAppCoordinator: ObservableObject {
                 if userCancelled {
                     let summary = ["Cancelled by user (\(cancellationOrigin.rawValue)).", reportFailure,
                                    reportMatchedByPath ? "Destination identity unavailable; matched by path." : nil].compactMap { $0 }.joined(separator: " ")
-                    try transferJournal.cancel(id: recordID, summary: summary, results: runResults.rows, pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths, removedStagingPaths: removedStagingPaths())
-                    SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
+                    try saveCancellation(summary)
                 } else {
                     let baseSummary = interrupted
                         ? "Transfer interrupted unexpectedly; partial results retained. Keep source media intact."
@@ -3429,7 +3480,9 @@ class SharedAppCoordinator: ObservableObject {
             } catch {
                 let firstFailure = firstInterruptWriteFailure.map { "First interrupted-history write failed: \($0)." }
                 let message = (["Could not save transfer results: \(error.localizedDescription)", firstFailure, publicationFailure, reportFailure].compactMap { $0 }).joined(separator: " ")
-                transferJournal.retainInterruptedOverride(id: recordID, summary: "Transfer interrupted. " + message, results: runResults.rows,
+                let cause = interrupted ? "Transfer interrupted." : originalError.localizedDescription
+                transferJournal.retainInterruptedOverride(id: recordID, summary: cause + " " + message, results: runResults.rows,
+                                                         reason: userCancelled ? nil : Self.taggedFailureReason(of: originalError),
                                                          pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths,
                                                          removedStagingPaths: removedStagingPaths(),
                                                          pendingCancellation: userCancelled)
@@ -3593,9 +3646,8 @@ class SharedAppCoordinator: ObservableObject {
         transferJournal.retireCheck(id)
     }
 
-    /// The card's volume left the reader. Rows already ejected, or still
-    /// ejecting (the volume can vanish before the ejector returns), read
-    /// "Removed". The row itself stays until the user clears it.
+    /// The volume can disappear before the ejector returns. Remember that
+    /// observation, but only a successful eject can confirm it as "Removed".
     func markQueueSourceRemoved(volumeID: String) {
         for record in transferJournal.records where record.source.volumeID == volumeID
             || record.destinations.contains(where: { $0.volumeID == volumeID }) {
@@ -3610,7 +3662,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func liveVerdictHold(_ id: UUID) -> TransferOutcomePresentation.LiveHold? {
-        if ejectedQueueSourceIDs.contains(id) || removedQueueSourceIDs.contains(id) { return .ejected }
+        if ejectedQueueSourceIDs.contains(id) { return .ejected }
         if transferJournal.pendingChecks[id] != nil && canRecheckCard(id) { return .rechecking }
         return nil
     }
@@ -3659,7 +3711,12 @@ class SharedAppCoordinator: ObservableObject {
         // Claim the card before the first await so a second call arriving
         // during prepare is refused; every exit path clears the flag.
         ejectingQueueSourceIDs.insert(id)
-        defer { ejectingQueueSourceIDs.remove(id) }
+        defer {
+            // This also covers a disconnect during bookmark resolution or recheck,
+            // before the system eject request was even made.
+            if !ejectedQueueSourceIDs.contains(id) { removedQueueSourceIDs.remove(id) }
+            ejectingQueueSourceIDs.remove(id)
+        }
         let access: LocalTransferAccess
         do {
             access = try await transferJournal.prepareSourceForEjection(
@@ -3683,11 +3740,7 @@ class SharedAppCoordinator: ObservableObject {
               latest.revision == record.revision,
               TransferLibraryPresentation.safetyState(for: latest, in: transferJournal.records) == .safeToErase
         else { return changed }
-        let ejectError = await ejector(access.sourceURL)
-        if let error = ejectError {
-            removedQueueSourceIDs.remove(id)
-            return error
-        }
+        if let error = await ejector(access.sourceURL) { return error }
         markQueueSourceEjected(id)
         return nil
     }

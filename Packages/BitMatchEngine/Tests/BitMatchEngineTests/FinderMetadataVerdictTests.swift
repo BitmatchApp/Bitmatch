@@ -111,6 +111,35 @@ struct FinderMetadataVerdictTests {
         #expect(plural.message == "All files copied and verified; 2 Finder view files (.DS_Store) skipped")
     }
 
+    @Test(arguments: ["K", "Café"])
+    func skipProofNeedsTheRecordedSpellingOnBothBackups(folder: String) throws {
+        // Foundation can decompose Café when creating a file URL. Use the same
+        // spelling as enumeration, then alter just one field of the record.
+        let file = source.appendingPathComponent(folder + "/.DS_Store")
+        let path = try RelativePathResolver(base: source).resolve(file)
+        let composed = path.precomposedStringWithCanonicalMapping
+        let lookalike = folder == "K" ? "\u{212A}/.DS_Store" :
+            (path.utf8.elementsEqual(composed.utf8) ? path.decomposedStringWithCanonicalMapping : composed)
+        #expect(path == lookalike && !path.utf8.elementsEqual(lookalike.utf8))
+        let files = [clipA, clipB, file]
+        func skip(_ destination: URL, from name: String, to output: String) -> ResultRow {
+            ResultRow(path: source.path + "/" + name,
+                      status: ResultOutcome.skippedFinderMetadata.statusText, size: 1,
+                      checksum: nil, destination: destination.lastPathComponent,
+                      destinationPath: destination.path + "/source/" + output)
+        }
+        let first = clipRows + [skip(shuttleA, from: path, to: path)]
+        let rows = first + [skip(shuttleB, from: path, to: path)]
+        #expect(proven(rows, [path], sourceFiles: files))
+        #expect(!proven(rows, [lookalike], sourceFiles: files))
+        if folder == "K" {
+            #expect(!proven(rows, [path], sourceFiles: files + [source.appendingPathComponent(lookalike)]))
+        }
+        #expect(!proven(first + [skip(shuttleB, from: lookalike, to: path)], [path], sourceFiles: files))
+        #expect(!proven(first + [skip(shuttleB, from: path, to: lookalike)], [path], sourceFiles: files))
+        #expect(!verdict(rows, proven: [lookalike], sourceFiles: files).success)
+    }
+
     @Test func unprovenSkipSummaryDoesNotClaimFinderContent() {
         let rows = clipRows + [skipped(at: shuttleA), skipped(at: shuttleB)]
         let summary = TransferCompletion.finderMetadataSkipSummary(results: rows, skipsProven: false)

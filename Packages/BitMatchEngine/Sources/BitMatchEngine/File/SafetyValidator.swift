@@ -282,7 +282,7 @@ public final class SafetyValidator {
         var firstSymbolicLink: URL?
         for (index, component) in components.enumerated() {
             guard !containsTraversalComponent(component),
-                  settings.outputReservation == nil || (!component.isEmpty && !component.contains("/") && !component.utf8.contains(0)) else {
+                  settings.outputReservation == nil || (!component.isEmpty && !component.utf8.contains(0x2F) && !component.utf8.contains(0)) else {
                 throw FileOperationError.unsafeOperation(
                     "Invalid destination path component at index \(index)"
                 )
@@ -331,11 +331,11 @@ public final class SafetyValidator {
             iterations += 1
         }
 
-        return decoded
-            .replacingOccurrences(of: "\\", with: "/")
-            .split(separator: "/", omittingEmptySubsequences: false)
+        // A combining mark can join a separator into a single Swift Character.
+        return decoded.utf8
+            .split(whereSeparator: { $0 == 0x2F || $0 == 0x5C })
             .contains { segment in
-                let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmed = String(decoding: segment, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed == "." || trimmed == ".."
             }
     }
@@ -432,8 +432,7 @@ public final class SafetyValidator {
         var seen: [String: String] = [:]
 
         for relativePath in relativePaths {
-            let components = relativePath.split(separator: "/", omittingEmptySubsequences: false)
-            if components.contains(where: { $0 == "." || $0 == ".." || $0.isEmpty }) {
+            guard PathContainment.validatedRelativeComponents(relativePath) != nil else {
                 throw FileOperationError.unsafeOperation("Source contains an unsafe relative path: \(relativePath)")
             }
 

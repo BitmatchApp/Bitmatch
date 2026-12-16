@@ -51,12 +51,39 @@ struct LooseChecksumTests {
         }
     }
 
+    @Test(arguments: ["sha256", "md5"])
+    func systemChecksumNamesKeepTheirExactBytes(ext: String) async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let list = root.appendingPathComponent("crew." + ext)
+        let digest = (ext == "sha256" ? sha : md5).uppercased()
+        // shasum text, binary and BSD tagged forms. Every delimiter
+        // immediately precedes a combining mark in at least one record.
+        let names = ["\u{0301}first.mov", "\u{0301}second.wav", "\u{0301}roll (1) = 2.mxf",
+                     "\u{0301}last.mov", "A\u{030A} take.wav "]
+        let lines = ["\(digest)  \(names[0])", "\(digest) *\(names[1])",
+                     "\(ext.uppercased()) (\(names[2])) = \(digest)",
+                     "\(digest)  ./\(names[3])", "\(digest)  \(names[4])"]
+        for name in names { try Data("abc".utf8).write(to: root.appendingPathComponent(name)) }
+        try Data(("\u{feff}" + lines.joined(separator: "\r\n")).utf8).write(to: list)
+        let found = try await checker.discoverList(list, under: root)
+        for name in names {
+            let stored = try #require(found.expectedFiles[name])
+            #expect(stored.relativePath.utf8.elementsEqual(name.utf8))
+        }
+        let result = try await checker.check(found) { _ in }
+        #expect(result.isIntact && Set(result.matchingPaths) == Set(names))
+    }
+
     @Test func rejectsMalformedOrUnsafeLists() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let list = root.appendingPathComponent("crew.md5")
         for bad in ["", "bad", "\(md5)  Clip", "\(md5)  clip", "\(md5)  ../file", "\(md5)  a//b",
-                    "\(md5)  /file", "\(md5)  crew.md5", "\(md5)  a\\b", "\(sha)  extra", "\(md5)  \0"] {
+                    "\(md5)  /file", "\(md5)  crew.md5", "\(md5)  a\\b", "\(sha)  extra", "\(md5)  \0",
+                    "\(md5)  /\u{0301}file", "\(md5)  ../\u{0301}file", "\(md5)  x/\u{0301}dir/..",
+                    "\(md5)  a:\u{0301}b", "\(md5)  a\\\u{0301}b",
+                    "\(md5)  Å.mov\n\(md5)  A\u{030A}.mov"] {
             let text = bad.isEmpty ? "" : "\(md5)  clip\n" + bad
             try Data(text.utf8).write(to: list)
             await #expect(throws: SavedChecksumCheck.CheckError.invalidList) {

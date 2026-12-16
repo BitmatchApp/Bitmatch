@@ -67,10 +67,11 @@ public struct CameraLabelSettings: Codable, Sendable {
             $0.value >= 32 && $0.value != 0x7F
         })
 
-        // Step 3: Replace path separators with underscores
-        let separatorsReplaced = controlCharsRemoved
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\\", with: "_")
+        // Step 3: Replace separators even when a following mark joins them
+        // into one Swift Character. Keep the mark and all other scalars intact.
+        let separatorsReplaced = String(decoding: controlCharsRemoved.utf8.map {
+            $0 == 0x2F || $0 == 0x5C ? 0x5F : $0
+        }, as: UTF8.self)
 
         // Step 4: Split into components, filter out traversal attempts, rejoin
         let validComponents = separatorsReplaced

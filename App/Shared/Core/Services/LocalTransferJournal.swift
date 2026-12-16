@@ -378,6 +378,7 @@ final class LocalTransferJournal: ObservableObject {
         estimatedSourceBytes: Int64? = nil,
         projectID: UUID? = nil,
         projectCardID: UUID? = nil,
+        retryingProject: LocalTransferRecord.ProjectRetry? = nil,
         using worker: DriveAccessWorker,
         jobKey: String
     ) async throws -> UUID {
@@ -400,7 +401,8 @@ final class LocalTransferJournal: ObservableObject {
                     generateASCMHL: generateASCMHL,
                     projectID: projectID,
                     projectCardID: projectCardID,
-                    estimatedSourceBytes: estimatedSourceBytes
+                    estimatedSourceBytes: estimatedSourceBytes,
+                    retryingProject: retryingProject
                 )
             }
         }
@@ -631,7 +633,15 @@ final class LocalTransferJournal: ObservableObject {
 
     func fail(id: UUID, summary: String, reason: ResultFailureReason? = nil) throws {
         defer { refresh() }
-        try store.fail(id: id, summary: summary, reason: reason)
+        do {
+            try store.fail(id: id, summary: summary, reason: reason)
+        } catch {
+            // Admission can publish .running before reporting a flush error.
+            // If even the follow-up failure cannot be written, no executor
+            // will run to settle it. Retry when History can be saved again.
+            retainUnwrittenStop(id: id, summary: summary, reason: reason)
+            throw error
+        }
     }
 
     func removeQueued(id: UUID) throws {
@@ -864,13 +874,41 @@ final class LocalTransferJournal: ObservableObject {
 
     func withdrawalRetryIsInFlight(id: UUID) -> Bool { withdrawalRetriesInFlight.contains(id) }
 
+    /// The journal is already running but the executor has not started. A failed
+    /// history write here cannot rely on the executor's normal settlement path.
+    func stopBeforeCopy(id: UUID, summary: String, cancelled: Bool, reason: ResultFailureReason? = nil) throws {
+        do {
+            if cancelled {
+                try cancel(id: id, summary: summary)
+            } else {
+                try interrupt(id: id, summary: summary, reason: reason)
+            }
+        } catch {
+            // A directory flush can fail after the terminal record was published.
+            // Never replace a decision already present in the store.
+            retainUnwrittenStop(id: id, summary: summary, reason: cancelled ? nil : reason)
+            throw error
+        }
+    }
+
+    private func retainUnwrittenStop(id: UUID, summary: String, reason: ResultFailureReason?) {
+        guard let stored = storedRecord(id: id), stored.state == .running else { return }
+        retainInterruptedOverride(id: id, summary: summary, results: stored.results, reason: reason,
+                                  pendingWithdrawalReason: stored.withdrawalReason,
+                                  pendingWithdrawalPaths: stored.pendingWithdrawalPaths)
+    }
+
     func retainInterruptedOverride(id: UUID, summary: String, results: [ResultRow],
+                                   reason: ResultFailureReason? = nil,
                                    pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil,
                                    removedStagingPaths: [String] = [],
                                    pendingCancellation: Bool = false) {
         guard var record = records.first(where: { $0.id == id }) else { return }
         record.state = .interrupted
         record.summary = summary
+        if let reason, record.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault != true {
+            record.failureReason = reason.rawValue
+        }
         record.results = results
         record.endedAt = Date()
         record.expectedExclusionQueueQualification = nil

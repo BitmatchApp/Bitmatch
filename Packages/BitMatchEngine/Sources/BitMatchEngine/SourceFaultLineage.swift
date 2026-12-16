@@ -1,6 +1,6 @@
 import Foundation
 
-/// Cross-attempt source-health facts derived from explicit retry lineage.
+/// Source-health evidence across transfer attempts.
 ///
 /// A successful retry proves its own backup, not that the card is healthy.
 /// If any earlier attempt linked by `retryOf` recorded a source fault, that
@@ -8,7 +8,8 @@ import Foundation
 /// traversed: a missing predecessor, a cycle, or a chain longer than the
 /// bound stops the walk, and what was found up to that point is all that is
 /// claimed — a broken chain is unknown territory, never proof that no
-/// earlier fault exists.
+/// earlier fault exists. For legacy project retries, unlinked evidence can
+/// also make the history incomplete, but cannot establish a predecessor.
 public enum SourceFaultLineage {
     /// One earlier attempt's recorded source faults.
     public struct PriorFault: Equatable, Sendable {
@@ -99,8 +100,8 @@ public enum SourceFaultLineage {
     /// Callers deciding safe-to-erase wording must use this, not a Boolean:
     /// `lineageIncomplete` means the chain could not be fully walked
     /// (missing predecessor, cycle, link limit, or a predecessor whose
-    /// failure is unclassified), so absence of a found fault is not
-    /// evidence the card read reliably before.
+    /// failure is unclassified), or earlier project evidence is unlinked.
+    /// In either case we cannot establish that the card read reliably before.
     public enum Assessment: Equatable, Sendable {
         /// The whole chain was walked and no predecessor faulted.
         case noFaultObserved
@@ -122,6 +123,8 @@ public enum SourceFaultLineage {
         public var preventsSafeToEraseClaim: Bool { self != .noFaultObserved }
     }
 
+    /// Pass the full journal in its stored order (newest first). When assessing
+    /// a new attempt before insertion, all supplied records precede it.
     public static func assess(
         for record: LocalTransferRecord,
         in records: [LocalTransferRecord]
@@ -150,6 +153,19 @@ public enum SourceFaultLineage {
         }
         let ordered = Array(faults.reversed())
         guard chainCompleted, !unclassifiedPredecessorFound else { return .lineageIncomplete(ordered) }
+        // Through 0.3.2 a project retry could reuse the same ingest without
+        // recording retryOf. An unlinked warning makes the history incomplete.
+        // Only explicit links can attribute a fault to a particular predecessor.
+        if let job = record.projectID, let card = record.projectCardID {
+            let start = records.firstIndex { $0.id == record.id }
+                .map { records.index(after: $0) } ?? records.startIndex
+            for earlier in records[start...] where earlier.projectID == job && earlier.projectCardID == card
+                && !visited.contains(earlier.id) {
+                if !sourceFaultReasons(in: earlier).isEmpty || predecessorIsUnclassified(earlier) {
+                    return .lineageIncomplete(ordered)
+                }
+            }
+        }
         return ordered.isEmpty ? .noFaultObserved : .priorFaultFound(ordered)
     }
 }

@@ -84,7 +84,7 @@ public struct SavedChecksumCheck: Sendable {
     public struct Discovery: Equatable, Sendable {
         public let root: URL
         public let expectedFiles: [String: ExpectedFile]
-        public let records: [Record]
+        public fileprivate(set) var records: [Record]
         public let publicationStatuses: [URL]
         var chainEvidence: [ASCMHLChainValidator.Snapshot] = []
         var classicEvidence: [ClassicMHLReader.Snapshot] = []
@@ -222,13 +222,17 @@ public struct SavedChecksumCheck: Sendable {
         let reports = files.filter { Self.isBitMatchReport($0, under: canonicalRoot) }
         var reportEntries: [ExpectedFile] = []
         var reportEvidence = ReportEvidence()
+        var coverage = ReportCoverage()
         for reportURL in reports {
             try Task.checkCancellation()
-            reportEntries.append(contentsOf: try Self.readReport(reportURL, root: canonicalRoot, evidence: &reportEvidence))
+            reportEntries.append(contentsOf: try Self.readReport(
+                reportURL, root: canonicalRoot, evidence: &reportEvidence, coverage: &coverage
+            ))
         }
         if !reportEntries.isEmpty {
             var discovery = Self.makeDiscovery(root: canonicalRoot, entries: reportEntries, publicationStatuses: statuses)
             discovery.reportEvidence = reportEvidence
+            try coverage.includeWarnings(in: &discovery)
             return discovery
         }
 
@@ -255,6 +259,7 @@ public struct SavedChecksumCheck: Sendable {
             guard histories.isEmpty, chains.isEmpty else { throw CheckError.notFound }
             var discovery = try Self.discoverClassic(in: files, under: canonicalRoot, publicationStatuses: statuses)
             discovery.reportEvidence = reportEvidence
+            try coverage.includeWarnings(in: &discovery)
             return discovery
         }
         // A history may add algorithms in later generations, and a nested
@@ -281,6 +286,7 @@ public struct SavedChecksumCheck: Sendable {
         }
         var discovery = Self.makeDiscovery(root: canonicalRoot, entries: mhlEntries, publicationStatuses: statuses)
         discovery.reportEvidence = reportEvidence
+        try coverage.includeWarnings(in: &discovery)
         discovery.chainEvidence = chains
         discovery.ascEvidence = ascEvidence
         return discovery
@@ -323,12 +329,10 @@ public struct SavedChecksumCheck: Sendable {
             let recorded = discovery.expectedFiles[path] != nil
             let working = !recorded && workingEntries.isWorkingFile(path: path, root: root)
             let insideStaging = !recorded && workingEntries.isOwnedStagingDescendant(path: path, root: root)
-            let reserved = Self.isReservedEvidence(path)
-            let resemblesWorkingEntry = path.split(separator: "/").contains {
-                $0.hasPrefix(".unsettled-") || $0.hasPrefix(".bitmatch-staging-")
-            }
+            let parts = PathContainment.splitComponents(path)
             // Recorded entries always take precedence over extra-file policies.
-            if !recorded && ((discovery.classicEvidence.isEmpty && reserved && !resemblesWorkingEntry)
+            if !recorded && ((discovery.classicEvidence.isEmpty && Self.isReservedEvidence(parts)
+                              && !Self.resemblesWorkingEntry(parts))
                 || classicManifestURLs.contains(file.standardizedFileURL)
                 || (FolderComparer.isFinderMetadata(path) && !insideStaging) || working) { continue }
             #if canImport(Darwin)
@@ -433,7 +437,7 @@ public struct SavedChecksumCheck: Sendable {
             newPaths: newPaths,
             possibleMoves: moves,
             records: discovery.classicEvidence.isEmpty
-                ? discovery.records.filter { used.contains($0.url) } : discovery.records,
+                ? discovery.records.filter { $0.incompleteReport || used.contains($0.url) } : discovery.records,
             validatedHistoryDirectories: discovery.chainEvidence.map(\.directory),
             recordedAlgorithms: Set(expected.values.lazy.flatMap(\.requiredDigests).map(\.algorithm))
                 .sorted { $0.rawValue < $1.rawValue }
@@ -458,7 +462,10 @@ public struct SavedChecksumCheck: Sendable {
         let timestamp: Date
         let mode: String?
         let verification: Verification?
+        let destinations: [Destination]?
         let results: [Item]
+
+        struct Destination: Decodable { let path: String }
 
         struct Verification: Decodable { let algorithm: String? }
         struct Item: Decodable {
@@ -492,11 +499,85 @@ public struct SavedChecksumCheck: Sendable {
         guard EvidenceReader.isBitMatchNamed(url.lastPathComponent),
               EvidenceReader.isReportFilename(url.lastPathComponent),
               let relative = try? RelativePathResolver(base: root).resolve(url) else { return false }
-        let parts = relative.split(separator: "/")
+        let parts = PathContainment.splitComponents(relative)
         return parts.count >= 2 && parts[parts.count - 2].caseInsensitiveCompare("Reports") == .orderedSame
     }
 
-    private static func readReport(_ url: URL, root: URL, evidence: inout ReportEvidence) throws -> [ExpectedFile] {
+    private enum ReportTarget {
+        case local(String)
+        case otherBackup(Data)
+    }
+
+    /// Copy reports live in the first destination's Reports directory and
+    /// describe every backup. Rebase only its recorded root after a move.
+    /// Never invent a destination from a volume name or a filename alone.
+    private struct ReportPaths {
+        let root: String
+        let folder: String
+        let destinations: [String]
+
+        init(report: URL, root: URL, payload: ReportPayload) throws {
+            self.root = PathContainment.comparablePath(root.path)
+            let parent = report.deletingLastPathComponent().deletingLastPathComponent()
+            folder = PathContainment.comparablePath(parent.resolvingSymlinksKeepingCase().path)
+            guard PathContainment.isWithin(folder, root: self.root) else { throw CheckError.unreadableEvidence }
+            destinations = try (payload.destinations ?? []).map {
+                guard $0.path.utf8.first == 0x2F else { throw CheckError.unreadableEvidence }
+                return PathContainment.comparablePath($0.path)
+            }
+        }
+
+        func target(_ path: String) -> ReportTarget? {
+            guard path.utf8.first == 0x2F, !path.utf8.contains(0) else { return nil }
+            let absolute = PathContainment.comparablePath(path)
+            // A copied report may already be on one of the listed drives.
+            // In that case its original primary must not be rebased onto it.
+            if let primary = destinations.first, !destinations.contains(folder),
+               let tail = PathContainment.relativePath(absolute, under: primary) {
+                let moved = folder == "/" ? "/" + tail : folder + "/" + tail
+                return PathContainment.relativePath(moved, under: root).map(ReportTarget.local)
+            }
+            if let relative = PathContainment.relativePath(absolute, under: root) { return .local(relative) }
+            guard destinations.contains(where: { PathContainment.relativePath(absolute, under: $0) != nil }) else {
+                return nil
+            }
+            return .otherBackup(Data(absolute.utf8))
+        }
+    }
+
+    // Newest-digest selection alone loses a failure when the only matching
+    // files from an older report also occur in a newer, narrower report.
+    private struct ReportCoverage {
+        var incomplete: [(record: Record, failures: [ReportTarget?])] = []
+        var otherVerifications: [Data: Date] = [:]
+
+        func includeWarnings(in discovery: inout Discovery) throws {
+            guard !incomplete.isEmpty else { return }
+            let contributing = Set(discovery.records.map(\.url))
+            for report in incomplete where !contributing.contains(report.record.url) {
+                try Task.checkCancellation()
+                let covered = try report.failures.allSatisfy { target in
+                    try Task.checkCancellation()
+                    switch target {
+                    case .local(let path):
+                        guard let file = discovery.expectedFiles[path],
+                              file.relativePath.utf8.elementsEqual(path.utf8),
+                              file.record.kind == .bitMatchReport else { return false }
+                        return file.record.date > report.record.date
+                    case .otherBackup(let key):
+                        guard let verified = otherVerifications[key] else { return false }
+                        return verified > report.record.date
+                    case nil:
+                        return false
+                    }
+                }
+                if !covered { discovery.records.append(report.record) }
+            }
+        }
+    }
+
+    private static func readReport(_ url: URL, root: URL, evidence: inout ReportEvidence,
+                                   coverage: inout ReportCoverage) throws -> [ExpectedFile] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let data = try boundedEvidenceData(url)
@@ -506,22 +587,37 @@ public struct SavedChecksumCheck: Sendable {
         }
         guard payload.mode == nil || payload.mode == "copy-and-verify" else { return [] }
         let algorithm = reportAlgorithm(payload.verification?.algorithm)
-        var incomplete = false
+        let mapping = try ReportPaths(report: url, root: root, payload: payload)
+        var failedPaths: [ReportTarget?] = []
         for item in payload.results {
             try Task.checkCancellation()
             try item.validateRetry()
             switch ResultOutcome(statusText: item.status) {
             case .verified, .excludedAppleDouble, .skippedFinderMetadata: break
-            default: incomplete = true
+            default:
+                failedPaths.append(item.target.flatMap(mapping.target))
             }
         }
-        let record = Record(url: url, date: payload.timestamp, kind: .bitMatchReport, incompleteReport: incomplete)
+        let record = Record(url: url, date: payload.timestamp, kind: .bitMatchReport, incompleteReport: !failedPaths.isEmpty)
+        if record.incompleteReport { coverage.incomplete.append((record, failedPaths)) }
         let hasVerifiedFile = payload.results.contains { ResultRow.isVerifiedStatus($0.status) }
-        let manifest = try readAdjacentManifest(for: url, root: root, hasVerifiedFile: hasVerifiedFile, evidence: &evidence)
+        let manifest = try readAdjacentManifest(for: url, mapping: mapping, hasVerifiedFile: hasVerifiedFile, evidence: &evidence)
         var paths = Set<String>()
         return try payload.results.compactMap { item in
-            guard ResultRow.isVerifiedStatus(item.status), let target = item.target,
-                  let relative = relativePath(target, root: root) else { return nil }
+            guard ResultRow.isVerifiedStatus(item.status) else { return nil }
+            guard let target = item.target.flatMap(mapping.target) else { throw CheckError.unreadableEvidence }
+            let relative: String
+            switch target {
+            case .local(let path):
+                relative = path
+            case .otherBackup(let key):
+                // Evidence for a sibling can resolve its own earlier warning.
+                // Do not read the sibling or count it as checked here.
+                if let algorithm, let digest = item.checksum, isValid(digest, for: algorithm) {
+                    coverage.otherVerifications[key] = max(coverage.otherVerifications[key] ?? .distantPast, record.date)
+                }
+                return nil
+            }
             let manifestValue = manifest[relative]
             let value = manifestValue?.checksum ?? item.checksum
             let selectedAlgorithm = manifestValue?.algorithm ?? algorithm
@@ -597,7 +693,7 @@ public struct SavedChecksumCheck: Sendable {
         }
     }
 
-    private static func readAdjacentManifest(for report: URL, root: URL, hasVerifiedFile: Bool,
+    private static func readAdjacentManifest(for report: URL, mapping: ReportPaths, hasVerifiedFile: Bool,
                                              evidence: inout ReportEvidence) throws -> [String: (checksum: String, algorithm: Algorithm)] {
         let base = report.deletingPathExtension()
         let choices: [(String, Algorithm)] = [("sha-256.txt", .sha256), ("md5.txt", .md5), ("xxh64.txt", .xxh64)]
@@ -625,7 +721,7 @@ public struct SavedChecksumCheck: Sendable {
                 }
                 guard isValid(checksum, for: algorithm), !path.isEmpty else { throw CheckError.unreadableEvidence }
                 recordCount += 1
-                if let relative = relativePath(path, root: root) {
+                if case .local(let relative) = mapping.target(path) {
                     if let previous = values[relative], previous.0 != checksum.lowercased() {
                         throw CheckError.unreadableEvidence
                     }
@@ -676,7 +772,7 @@ public struct SavedChecksumCheck: Sendable {
             try Task.checkCancellation()
             guard url.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame else { continue }
             let relative = try resolver.resolve(url)
-            guard !isReservedEvidence(relative) else { continue }
+            guard !isReservedEvidence(PathContainment.splitComponents(relative)) else { continue }
             if try isMHLMetadataCompanion(url) { continue }
             candidates.append(url.standardizedFileURL)
             guard candidates.count <= 1024 else { throw CheckError.unsupportedEvidence }
@@ -707,7 +803,12 @@ public struct SavedChecksumCheck: Sendable {
             // Use lexical manifest-relative paths. Resolving a named media
             // symlink here could silently check its target under another name.
             let manifestPath = try resolver.resolve(url)
-            let prefix = manifestPath.split(separator: "/").dropLast().joined(separator: "/")
+            // A leading combining mark in the filename can join the preceding
+            // slash in Swift. Losing that separator checks a different folder.
+            guard let parts = PathContainment.validatedRelativeComponents(manifestPath) else {
+                throw CheckError.unreadableEvidence
+            }
+            let prefix = parts.dropLast().joined(separator: "/")
             for file in snapshot.files {
                 try Task.checkCancellation()
                 let relative = prefix.isEmpty ? file.path : prefix + "/" + file.path
@@ -835,13 +936,15 @@ public struct SavedChecksumCheck: Sendable {
     private static func isMHLHistory(_ url: URL, under root: URL) -> Bool {
         guard url.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame,
               let relative = try? RelativePathResolver(base: root).resolve(url) else { return false }
-        return relative.split(separator: "/").contains { $0.caseInsensitiveCompare("ascmhl") == .orderedSame }
+        return PathContainment.splitComponents(relative).dropLast().contains {
+            $0.caseInsensitiveCompare("ascmhl") == .orderedSame
+        }
     }
 
     private static func isPublicationStatus(_ url: URL, under root: URL) -> Bool {
         guard url.lastPathComponent.caseInsensitiveCompare(ASCMHLGenerator.publicationStatusName) == .orderedSame,
               let relative = try? RelativePathResolver(base: root).resolve(url) else { return false }
-        let parts = relative.split(separator: "/")
+        let parts = PathContainment.splitComponents(relative)
         return parts.count >= 2 && parts[parts.count - 2].caseInsensitiveCompare("ascmhl") == .orderedSame
     }
 
@@ -1200,17 +1303,20 @@ public struct SavedChecksumCheck: Sendable {
     }
 
     private static func safeRecordedPath(_ path: String) -> String? {
-        guard !path.hasPrefix("/"), !path.contains("\0") else { return nil }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !path.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
-        return path
+        PathContainment.validatedRelativeComponents(path) != nil ? path : nil
     }
 
-    private static func isReservedEvidence(_ path: String) -> Bool {
-        let parts = path.split(separator: "/")
-        guard !parts.isEmpty else { return true }
-        return parts.contains { $0.caseInsensitiveCompare("Reports") == .orderedSame }
-            || parts.contains { $0.caseInsensitiveCompare("ascmhl") == .orderedSame }
+    private static func isReservedEvidence(_ parts: [String]) -> Bool {
+        guard let leaf = parts.last, !leaf.isEmpty else { return true }
+        return parts.contains {
+            $0.caseInsensitiveCompare("Reports") == .orderedSame || $0.caseInsensitiveCompare("ascmhl") == .orderedSame
+        }
+    }
+
+    private static func resemblesWorkingEntry(_ parts: [String]) -> Bool {
+        parts.contains {
+            $0.utf8.starts(with: ".unsettled-".utf8) || $0.utf8.starts(with: ".bitmatch-staging-".utf8)
+        }
     }
 
     private static func isValid(_ value: String, for algorithm: Algorithm) -> Bool {
@@ -1392,21 +1498,27 @@ extension SavedChecksumCheck {
         for line in text.split(maxSplits: 100_000, whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
             try Task.checkCancellation()
             guard line.utf8.count <= 16_384, entries.count < 100_000 else { throw CheckError.invalidList }
+            // The list is valid UTF-8. Parse its ASCII delimiters as bytes so
+            // a leading combining mark stays with the filename, not the delimiter.
+            let bytes = line.utf8
             let value: String
-            var path: String
-            if line.hasPrefix(prefix), let marker = line.range(of: ") = ", options: .backwards),
-               marker.lowerBound >= line.index(line.startIndex, offsetBy: prefix.count) {
-                value = String(line[marker.upperBound...])
-                path = String(line[..<marker.lowerBound].dropFirst(prefix.count))
+            var name: Substring.UTF8View
+            if bytes.starts(with: prefix.utf8) {
+                let suffixLength = ") = ".utf8.count + width
+                guard bytes.count > prefix.utf8.count + suffixLength,
+                      bytes.suffix(suffixLength).starts(with: ") = ".utf8) else { throw CheckError.invalidList }
+                value = String(decoding: bytes.suffix(width), as: UTF8.self)
+                name = bytes.dropFirst(prefix.utf8.count).dropLast(suffixLength)
             } else {
-                value = String(line.prefix(width))
-                let tail = line.dropFirst(width)
-                guard tail.hasPrefix("  ") || tail.hasPrefix(" *") else { throw CheckError.invalidList }
-                path = String(tail.dropFirst(2))
+                let tail = bytes.dropFirst(width)
+                guard tail.starts(with: "  ".utf8) || tail.starts(with: " *".utf8) else { throw CheckError.invalidList }
+                value = String(decoding: bytes.prefix(width), as: UTF8.self)
+                name = tail.dropFirst(2)
             }
-            if path.hasPrefix("./") { path.removeFirst(2) }
+            if name.starts(with: "./".utf8) { name = name.dropFirst(2) }
+            let path = String(decoding: name, as: UTF8.self)
             guard Self.isValid(value, for: algorithm), Self.safeRecordedPath(path) != nil,
-                  !path.contains("\\"), !path.contains(":"), !path.contains("\r"),
+                  !name.contains(0x5C), !name.contains(0x3A), !name.contains(0x0D),
                   path != ownPath, entries[path] == nil else { throw CheckError.invalidList }
             entries[path] = ExpectedFile(relativePath: path, checksum: value.lowercased(),
                                          algorithm: algorithm, record: record)
@@ -1466,9 +1578,8 @@ extension SavedChecksumCheck {
         for (path, url) in actual where expected[path] == nil {
             try Task.checkCancellation()
             try await PauseGate.waitIfCurrentIsPaused()
-            guard !Self.isReservedEvidence(path),
-                  !path.split(separator: "/").contains(where: { $0.hasPrefix(".bitmatch-staging-") || $0.hasPrefix(".unsettled-") })
-            else { continue }
+            let parts = PathContainment.splitComponents(path)
+            guard !Self.isReservedEvidence(parts), !Self.resemblesWorkingEntry(parts) else { continue }
             do {
                 let file = try ClassicMHLFile(url: url)
                 let identity = file.identity

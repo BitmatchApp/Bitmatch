@@ -62,6 +62,67 @@ struct SourceFaultLineageTests {
             == .priorFaultFound([.init(attemptID: first.id, reasons: [ResultFailureReason.sourceReadFailed.rawValue])]))
     }
 
+    @Test func legacyProjectRetryCannotHideAnEarlierReadFailure() throws {
+        let first = try record(state: .failed)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let job = UUID(), card = UUID()
+        // Use the same resources and timestamp throughout. The journal's order
+        // and project IDs distinguish attempts, even after a clock adjustment.
+        func attempt(_ failure: ResultFailureReason?, retryOf: UUID? = nil) -> LocalTransferRecord {
+            var row = LocalTransferRecord(
+                id: UUID(), createdAt: first.createdAt, source: first.source, destinations: first.destinations,
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: ReportPrefs(),
+                projectID: job, projectCardID: card, retryOf: retryOf)
+            row.state = failure == nil ? .completed : .failed
+            row.failureReason = failure?.rawValue
+            row.results = failure == nil ? [successRow()] : []
+            return row
+        }
+        let fault = attempt(.sourceReadFailed)
+        let legacy = attempt(.outOfSpace) // 0.3.2 did not link project retries.
+        let retry = attempt(nil, retryOf: legacy.id)
+        let direct = attempt(nil)
+        #expect(SourceFaultLineage.assess(for: direct, in: [direct, fault]) == .lineageIncomplete([]))
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, legacy, fault]) == .lineageIncomplete([]))
+        #expect(SourceFaultLineage.assess(for: retry, in: [legacy, fault]) == .lineageIncomplete([]))
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, legacy]) == .noFaultObserved)
+        #expect(SourceFaultLineage.assess(for: direct, in: [fault, direct, legacy]) == .noFaultObserved)
+        let linked = attempt(nil, retryOf: fault.id)
+        let explicit = SourceFaultLineage.PriorFault(attemptID: fault.id, reasons: ["sourceReadFailed"])
+        #expect(SourceFaultLineage.assess(for: linked, in: [linked, fault]) == .priorFaultFound([explicit]))
+        #expect(SourceFaultLineage.assess(for: linked, in: [linked, fault, attempt(.sourceUnstable)])
+            == .lineageIncomplete([explicit]))
+    }
+
+    @Test func legacyHoldRequiresTheSameProjectCardAndUnresolvedEvidence() throws {
+        let base = try record()
+        defer { try? FileManager.default.removeItem(at: base.source.url.deletingLastPathComponent()) }
+        let job = UUID(), card = UUID()
+        func attempt(_ jobID: UUID?, _ cardID: UUID?) -> LocalTransferRecord {
+            LocalTransferRecord(
+                id: UUID(), createdAt: base.createdAt, source: base.source, destinations: base.destinations,
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: ReportPrefs(),
+                projectID: jobID, projectCardID: cardID)
+        }
+        let current = attempt(job, card)
+        var prior = attempt(job, card)
+        prior.state = .interrupted
+        #expect(SourceFaultLineage.assess(for: current, in: [current, prior]) == .lineageIncomplete([]))
+        prior.state = .issues
+        prior.results = [faultRow(.sourceUnstable)]
+        #expect(SourceFaultLineage.assess(for: current, in: [current, prior]) == .lineageIncomplete([]))
+        for other in [attempt(UUID(), card), attempt(job, UUID()), attempt(nil, card), attempt(job, nil), base] {
+            #expect(SourceFaultLineage.assess(for: other, in: [other, prior]) == .noFaultObserved)
+        }
+        prior.results = [faultRow(.outOfSpace)]
+        #expect(SourceFaultLineage.assess(for: current, in: [current, prior]) == .noFaultObserved)
+        prior.results = []
+        for state in [LocalTransferState.queued, .running, .cancelled] {
+            prior.state = state
+            #expect(SourceFaultLineage.assess(for: current, in: [current, prior]) == .noFaultObserved)
+        }
+    }
+
     @Test func faultsTraverseMultipleLinksOldestFirst() throws {
         let first = try record(rows: [faultRow(.sourceUnstable)])
         let second = try record(retryOf: first.id, rows: [faultRow(.sourceReadFailed)])

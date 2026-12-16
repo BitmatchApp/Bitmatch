@@ -60,8 +60,10 @@ public struct PortableBackup: Codable, Sendable {
         let sourcePaths = files.map(\.path) + omittedPaths
         let outputs = files.map(\.backupPath)
         for path in sourcePaths + outputs {
-            guard path.utf8.count <= 4096, !path.utf8.contains(0), !path.hasPrefix("/"),
-                  path.split(separator: "/").count <= 255 else { throw BackupRecoveryError.evidence }
+            // Count filesystem separators, including those adjacent to combining marks.
+            guard path.utf8.count <= 4096, !path.utf8.contains(0), path.utf8.first != 0x2F,
+                  path.utf8.count(where: { $0 == 0x2F }) < 255
+            else { throw BackupRecoveryError.evidence }
         }
         try SafetyValidator.validatePortableRelativePaths(sourcePaths)
         try SafetyValidator.validatePortableRelativePaths(outputs)
@@ -71,7 +73,7 @@ public struct PortableBackup: Codable, Sendable {
             let (sum, overflow) = total.addingReportingOverflow(file.size)
             guard !overflow, file.size >= 0, file.sha256.utf8.count == 64,
                   file.sha256.allSatisfy({ $0.isASCII && $0.isHexDigit }),
-                  file.backupPath == file.path || file.backupPath.hasSuffix("/" + file.path)
+                  RecordedBackupFile.matchesLayout(file.backupPath, original: file.path)
             else { throw BackupRecoveryError.evidence }
             total = sum
         }

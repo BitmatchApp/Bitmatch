@@ -192,10 +192,9 @@ public enum ASCMHLGenerator: Sendable {
         for file in files.sorted(by: { $0.relativePath < $1.relativePath }) {
             try Task.checkCancellation()
             let path = file.relativePath
-            let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-            guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\\"),
+            guard let parts = PathContainment.validatedRelativeComponents(path), !path.utf8.contains(0x5C),
                   !path.unicodeScalars.contains(where: { $0.value < 32 }),
-                  parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != "ascmhl" }) else {
+                  parts.allSatisfy({ $0.lowercased() != "ascmhl" }) else {
                 throw GenerationError.invalidPath(path)
             }
             guard paths.insert(path).inserted else { throw GenerationError.duplicatePath(path) }
@@ -206,15 +205,15 @@ public enum ASCMHLGenerator: Sendable {
             var url = root
             var actualParts: [String] = []
             for part in parts {
-                url.appendPathComponent(String(part))
+                url.appendPathComponent(part)
                 let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .nameKey])
-                actualParts.append(values.name ?? String(part))
+                actualParts.append(values.name ?? part)
                 guard values.isSymbolicLink != true else { throw GenerationError.unsupportedFile(path) }
             }
             let before = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
             guard before.isRegularFile == true else { throw GenerationError.unsupportedFile(path) }
             guard Int64(before.fileSize ?? -1) == file.size else { throw GenerationError.changedFile(path) }
-            let fileFD = try openFile(parts: parts.map(String.init), rootFD: rootFD)
+            let fileFD = try openFile(parts: parts, rootFD: rootFD)
             var readIdentity = stat()
             guard fstat(fileFD, &readIdentity) == 0 else {
                 close(fileFD)

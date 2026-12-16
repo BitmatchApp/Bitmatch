@@ -3,6 +3,49 @@ import Testing
 @testable import BitMatchEngine
 
 struct PortableBackupTests {
+    @Test func validateRecordedSpellingBeforeFoldingPaths() {
+        let root = URL(fileURLWithPath: "/tmp/Card", isDirectory: true)
+        let name = "\u{0301}clip.mov"
+        #expect(RecordedBackupFile.relative("/private/tmp/Card/" + name, under: root) == name)
+        for prefix in ["./", "Reel/../", "/", "Reel//"] {
+            #expect(RecordedBackupFile.relative("/tmp/Card/" + prefix + name, under: root) == nil)
+        }
+        #expect(RecordedBackupFile.relative("/tmp/Card/" + name + "/", under: root) == nil)
+    }
+
+    @Test func importedReceiptCountsRealComponentsAndChecksTheEntireSuffix() throws {
+        let f = try RecordedFixture(name: "K/clip.wav")
+        defer { f.clean() }
+        var record = f.record
+        record.endedAt = Date()
+        let receipt = try PortableBackup(record: record, index: 0)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let json = String(decoding: try encoder.encode(receipt), as: UTF8.self)
+        func imported(_ prefix: String, name: String = "K/clip.wav") throws -> PortableBackup {
+            let modified = json.replacingOccurrences(of: "Card/K/clip.wav", with: prefix + name)
+            let changed = try JSONDecoder().decode(PortableBackup.self, from: Data(modified.utf8))
+            #expect(changed.files.first?.path == "K/clip.wav")
+            #expect(changed.files.first?.backupPath.utf8.elementsEqual((prefix + name).utf8) == true)
+            return changed
+        }
+        let atLimit = String(repeating: "\u{0301}a/", count: 253)
+        #expect(try imported(atLimit).validate() == 8)
+        #expect(try imported("Card\u{0600}/").validate() == 8)
+        for prefix in ["", "Card/"] {
+            let alias = try imported(prefix, name: "\u{212A}/clip.wav")
+            #expect(throws: BackupRecoveryError.self) { try alias.validate() }
+        }
+        for prefix in ["Card/" + atLimit, "/\u{0301}Card/", "Not"] {
+            let invalid = try imported(prefix)
+            #expect(throws: BackupRecoveryError.self) { try invalid.validate() }
+        }
+        for prefix in ["Card/../\u{0301}Reel/", "Card//"] {
+            let invalid = try imported(prefix)
+            #expect(throws: FileOperationError.self) { try invalid.validate() }
+        }
+    }
+
     @Test func oversizedInventoriesAreIdentifiedBeforePublication() throws {
         let f = try RecordedFixture()
         defer { f.clean() }

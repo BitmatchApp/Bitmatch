@@ -49,6 +49,63 @@ struct ResultDestinationLabelTests {
         #expect(ResultPresentation.destinationDriveName(for: nested) == "Backup")
     }
 
+    @Test func ordinaryFoldersNamedVolumesDoNotRenameTheBackup() {
+        let folder = URL(fileURLWithPath: "/Users/crew/Volumes/Project/Backup")
+        #expect(DestinationIdentityPresentation.title(for: folder) == "Backup")
+        #expect(TransferCompletion.destinationLabel(for: folder.appendingPathComponent("clip.mov"),
+                                                    roots: [folder]) == "Backup")
+    }
+
+    @Test func leadingCombiningMarkKeepsFilesWithTheirActualBackup() {
+        let roots = ["/private/var/jobs/A", "/var/jobs/B"].map { URL(fileURLWithPath: $0) }
+        let rows = ["A", "B"].map { name in
+            ResultRow(path: "/card/\u{0301}Audio/take.wav", status: ResultOutcome.verified.statusText,
+                size: 12, checksum: "abc", destination: "Audio",
+                destinationPath: "/var/jobs/\(name)/\u{0301}Audio/take.wav")
+        }
+        let summaries = DestinationResultSummary.make(rows: rows, destinations: roots)
+        #expect(summaries.map { $0.rows.map(\.id) } == rows.map { [$0.id] })
+        #expect(ResultPresentation.reportDestination(for: rows[1], destinations: roots.map(\.path)) == "Backup 2")
+        let names = ["/var/jobs/A": "Primary", "/var/jobs/B": "Shuttle"]
+        #expect(DestinationIdentityPresentation.resultDriveName(for: rows[1], destinationNames: names) == "Shuttle")
+        #expect(ResultPresentation.destinationDriveName(for: rows[0], destinationRoots: roots,
+                                                       destinationNames: ["Primary", "Shuttle"]) == "Primary")
+        let output = URL(fileURLWithPath: "/var/jobs/A/\u{0301}Audio/take.wav")
+        #expect(TransferCompletion.destinationLabel(for: output, roots: roots) == "A")
+    }
+
+    @Test func leadingCombiningMarkCannotHideAnAmbiguousBackupRoot() {
+        let roots = ["/var/jobs/A", "/var/jobs/A/\u{0301}Audio", "/var/jobs/A2"].map { URL(fileURLWithPath: $0) }
+        let row = ResultRow(path: "/card/take.wav", status: ResultOutcome.verified.statusText,
+            size: 12, checksum: "abc", destination: "Audio",
+            destinationPath: "/var/jobs/A/\u{0301}Audio/take.wav")
+        let summaries = DestinationResultSummary.make(rows: [row], destinations: roots)
+        #expect(summaries.count == 4)
+        #expect(summaries.prefix(3).allSatisfy { $0.rows.isEmpty })
+        #expect(summaries.last?.title == "Unassigned · Audio")
+        #expect(ResultPresentation.reportDestination(for: row, destinations: roots.map(\.path)) == "Unassigned")
+    }
+
+    @Test func pdfKeepsExactMatchesButNeverGuessesBetweenDuplicateDestinations() {
+        let row = ResultRow(path: "/card/take.wav", status: ResultOutcome.verified.statusText,
+            size: 12, checksum: "abc", destination: "Audio", destinationPath: "/private/var/Audio/take.wav")
+        let outputs = ["/var/Audio2", "/var/Audio/take.wav"]
+        #expect(ResultPresentation.reportDestination(for: row, destinations: outputs) == "Backup 2")
+        let duplicate = ["/var/Audio", "/private/var/Audio"]
+        #expect(ResultPresentation.reportDestination(for: row, destinations: duplicate) == "Unassigned")
+    }
+
+    @Test func relativeSpellingSurvivesEquivalentBackupNamesAndRejectsSiblings() {
+        let folder = "/jobs/Caf\u{00E9}"
+        let child = "\u{0301}Audio/take.wav"
+        let path = "/jobs/Cafe\u{0301}/" + child
+        let relative = ResultPathMatch.relativePath(path, under: folder)
+        #expect(relative?.utf8.elementsEqual(child.utf8) == true)
+        #expect(ResultPathMatch.relativePath("/" + child, under: "/") == child)
+        #expect(ResultPathMatch.relativePath(folder + "2/" + child, under: folder) == nil)
+        #expect(ResultPathMatch.relativePath(folder, under: folder) == nil)
+    }
+
     @Test func precomputedLabelsCoverInternalAndSecurityScopedLocations() {
         let internalFolder = URL(fileURLWithPath: "/Users/mike/Backups/Project", isDirectory: true)
         let securityScopedFolder = URL(fileURLWithPath: "/private/restricted/Client Backup", isDirectory: true)

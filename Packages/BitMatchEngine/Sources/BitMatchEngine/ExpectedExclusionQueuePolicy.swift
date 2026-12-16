@@ -82,7 +82,6 @@ public extension TransferCompletion {
               !reviewed.isEmpty,
               Set(reviewed).count == reviewed.count else { return false }
         let sourcePath = PathContainment.comparablePath(source.path)
-        let sourcePrefix = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
         guard let excluded = excludedSourcePaths(source: source, reviewedRelativePaths: reviewed) else { return false }
         let components = SafetyValidator.destinationRootComponents(source: rootSource ?? source, settings: settings)
         let roots = destinations.map {
@@ -102,10 +101,8 @@ public extension TransferCompletion {
         var excludedByDestination = Array(repeating: Set<String>(), count: roots.count)
         for row in rows {
             let path = PathContainment.comparablePath(row.path)
-            guard path.hasPrefix(sourcePrefix),
+            guard let relative = PathContainment.relativePath(path, under: sourcePath),
                   let destinationPath = row.destinationPath else { return false }
-            let relative = String(path.dropFirst(sourcePrefix.count))
-            guard !relative.isEmpty else { return false }
             let destination = PathContainment.comparablePath(destinationPath)
             let matching = roots.indices.filter { destination == roots[$0] + "/" + relative }
             guard matching.count == 1, let index = matching.first else { return false }
@@ -136,12 +133,10 @@ public extension TransferCompletion {
         let prefix = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
         var excluded = Set<String>()
         for relative in reviewedRelativePaths {
-            let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
-            guard !relative.hasPrefix("/"), !parts.isEmpty,
-                  parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-                  parts.last?.hasPrefix("._") == true else { return nil }
+            guard PathContainment.validatedRelativeComponents(relative)?.last?.hasPrefix("._") == true else { return nil }
             let path = PathContainment.comparablePath(prefix + relative)
-            guard path.hasPrefix(prefix), excluded.insert(path).inserted else { return nil }
+            guard PathContainment.relativePath(path, under: sourcePath) == relative,
+                  excluded.insert(path).inserted else { return nil }
         }
         return excluded
     }

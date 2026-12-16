@@ -380,4 +380,15 @@ final class CardSourceTests: XCTestCase {
         XCTAssertThrowsError(try resolver.resolve(URL(fileURLWithPath: "/Volumes/CARD2/DCIM/A.ARW")))
         XCTAssertThrowsError(try resolver.resolve(URL(fileURLWithPath: "/Volumes/OTHER/A.ARW")))
     }
+
+    func testResolverPreservesCombiningMarksAcrossTheFolderBoundary() throws {
+        let base = URL(fileURLWithPath: "/Volumes/Café", isDirectory: true)
+        let resolver = RelativePathResolver(base: base)
+        let name = "\u{0301}take.wav"
+        let item = URL(fileURLWithPath: "/Volumes/Cafe\u{0301}/" + name)
+        XCTAssertEqual(Array(try resolver.resolve(item).utf8), Array(name.utf8))
+        XCTAssertThrowsError(try resolver.resolve(base))
+        XCTAssertThrowsError(try resolver.resolve(URL(fileURLWithPath: "/Volumes/Café2/" + name)))
+        XCTAssertThrowsError(try resolver.resolve(URL(fileURLWithPath: "/Volumes/Café\u{0301}/" + name)))
+    }
 }

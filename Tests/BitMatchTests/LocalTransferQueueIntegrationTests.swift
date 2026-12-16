@@ -386,6 +386,160 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNil(saved.first { $0.id == id }?.pendingWithdrawalPaths)
         XCTAssertTrue(saved.first { $0.id == id }?.summary.contains("withdrawn") == true)
     }
+    func testEarlyStopBeforeWritingHistoryIsRetriedWithoutRunningAnotherCopy() throws {
+        for cancelled in [false, true] {
+            let f = try QueueFixture(); defer { f.cleanup() }
+            let id: UUID
+            do {
+                let journal = LocalTransferJournal(fileURL: f.journalURL,
+                    beforeCancel: { _ in throw NSError(domain: "Cancel", code: 1) },
+                    beforeInterrupt: { _ in throw NSError(domain: "Interrupt", code: 1) })
+                id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+                    verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+                try journal.markRunning(id: id)
+                let summary = cancelled ? "Cancelled by user" : "Backup rejected"
+                XCTAssertThrowsError(try journal.stopBeforeCopy(id: id, summary: summary,
+                    cancelled: cancelled, reason: cancelled ? nil : .backupRefused))
+                XCTAssertEqual(journal.storedRecord(id: id)?.state, .running)
+                XCTAssertTrue(journal.hasStoredRunningRecord)
+                XCTAssertEqual(journal.records.first?.state, .interrupted)
+                XCTAssertTrue(journal.records.first?.summary.contains(summary) == true)
+                journal.historyAppeared()
+                XCTAssertFalse(journal.hasStoredRunningRecord)
+                XCTAssertEqual(journal.storedRecord(id: id)?.state, .interrupted)
+            }
+            let saved = try XCTUnwrap(TransferJournal(fileURL: f.journalURL).records.first)
+            XCTAssertEqual(saved.id, id)
+            XCTAssertEqual(saved.state, .interrupted)
+            XCTAssertEqual(saved.failureReason, cancelled ? nil : ResultFailureReason.backupRefused.rawValue)
+        }
+    }
+
+    func testFailedAdmissionWithTwoWriteErrorsDoesNotStayRunning() throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let gate = JournalFlushGate()
+        let journal = LocalTransferJournal(fileURL: f.journalURL, afterJournalRename: {
+            if gate.shouldFail { throw NSError(domain: "Flush", code: 1) }
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+        gate.setFailure(true)
+        XCTAssertThrowsError(try journal.markRunning(id: id))
+        XCTAssertTrue(journal.hasStoredRunningRecord)
+        gate.setFailure(false)
+
+        // Block only the fixture's next atomic replacement, before rename.
+        let saved = f.root.appendingPathComponent("held-history.json")
+        try FileManager.default.moveItem(at: f.journalURL, to: saved)
+        try FileManager.default.createDirectory(at: f.journalURL, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try journal.fail(id: id, summary: "Admission failed", reason: .sourceReadFailed))
+        XCTAssertEqual(journal.records.first?.state, .interrupted)
+        XCTAssertTrue(journal.hasStoredRunningRecord)
+        try FileManager.default.removeItem(at: f.journalURL)
+        try FileManager.default.moveItem(at: saved, to: f.journalURL)
+
+        journal.historyAppeared()
+        XCTAssertFalse(journal.hasStoredRunningRecord)
+        let records = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        XCTAssertEqual(records.first?.state, .interrupted)
+        XCTAssertEqual(records.first?.failureReason, ResultFailureReason.sourceReadFailed.rawValue)
+    }
+
+    func testCancelledCopySurvivesFlushFailureAfterJournalRename() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let gate = JournalFlushGate()
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeCancel: { _ in
+            gate.setFailure(true)
+        }, afterJournalRename: {
+            if gate.shouldFail { throw NSError(domain: "Flush", code: 1) }
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(),
+            reportSettings: .init(makeReport: true), generateASCMHL: false)
+        weak var activeCoordinator: SharedAppCoordinator?
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults,
+            beforeFinalReportSettlement: { activeCoordinator?.cancelOperation() })
+        activeCoordinator = coordinator
+        coordinator.startQueue()
+        let stopped = await waitUntil(timeout: .seconds(30)) {
+            gate.shouldFail && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(stopped)
+        XCTAssertFalse(coordinator.queueIsRunning)
+        XCTAssertNotNil(journal.persistenceError)
+        let published = try XCTUnwrap(journal.storedRecord(id: id))
+        XCTAssertEqual(published.state, .cancelled)
+        XCTAssertFalse(published.results.isEmpty)
+        gate.setFailure(false)
+        journal.historyAppeared()
+        let saved = try JSONDecoder().decode([LocalTransferRecord].self, from: Data(contentsOf: f.journalURL))
+        let restored = try XCTUnwrap(saved.first { $0.id == id })
+        XCTAssertEqual(restored.state, .cancelled)
+        XCTAssertEqual(restored.revision, published.revision)
+        XCTAssertEqual(restored.results.count, published.results.count)
+        XCTAssertEqual(restored.pendingWithdrawalPaths, published.pendingWithdrawalPaths)
+        let retryID = try journal.requeue(id: id)
+        let retry = try XCTUnwrap(journal.storedRecord(id: retryID))
+        XCTAssertEqual(SourceFaultLineage.assess(for: retry, in: journal.records), .noFaultObserved)
+    }
+
+    func testEarlyStopAfterPublicationDoesNotReplaceTheStoredDecision() throws {
+        for cancelled in [false, true] {
+            let f = try QueueFixture(); defer { f.cleanup() }
+            let gate = JournalFlushGate()
+            let journal = LocalTransferJournal(fileURL: f.journalURL, afterJournalRename: {
+                if gate.shouldFail { throw NSError(domain: "Flush", code: 1) }
+            })
+            let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+            try journal.markRunning(id: id)
+            gate.setFailure(true)
+            XCTAssertThrowsError(try journal.stopBeforeCopy(id: id, summary: "Stopped", cancelled: cancelled))
+            let state: LocalTransferState = cancelled ? .cancelled : .interrupted
+            let revision = journal.storedRecord(id: id)?.revision
+            XCTAssertEqual(journal.storedRecord(id: id)?.state, state)
+            gate.setFailure(false)
+            journal.historyAppeared()
+            XCTAssertEqual(journal.records.first?.state, state)
+            XCTAssertEqual(journal.storedRecord(id: id)?.revision, revision)
+        }
+    }
+
+    func testEarlyStopCannotReplaceASettledFailure() throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+        try journal.markRunning(id: id)
+        try journal.fail(id: id, summary: "Read failed", reason: .sourceReadFailed)
+        XCTAssertThrowsError(try journal.stopBeforeCopy(id: id, summary: "Cancelled", cancelled: true))
+        journal.historyAppeared()
+        XCTAssertEqual(journal.records.first?.state, .failed)
+        XCTAssertEqual(journal.records.first?.failureReason, ResultFailureReason.sourceReadFailed.rawValue)
+        XCTAssertEqual(journal.records.first?.summary, "Read failed")
+    }
+
+    func testFailedInterruptionWritesRetainTheOriginalSourceFaultOnForeground() throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeInterrupt: { _ in
+            throw NSError(domain: "Interrupt", code: 1)
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false))
+        try journal.markRunning(id: id)
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try journal.interrupt(id: id, summary: "Read failed", reason: .sourceUnstable))
+        }
+        journal.retainInterruptedOverride(id: id, summary: "Read failed", results: [], reason: .sourceUnstable)
+        XCTAssertEqual(journal.records.first?.failureReason, ResultFailureReason.sourceUnstable.rawValue)
+        journal.applicationWillEnterForeground()
+        XCTAssertEqual(journal.storedRecord(id: id)?.state, .interrupted)
+        XCTAssertEqual(journal.storedRecord(id: id)?.failureReason, ResultFailureReason.sourceUnstable.rawValue)
+    }
+
     func testHistoryPersistsInterruptedOverrideWithoutPendingReports() throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)

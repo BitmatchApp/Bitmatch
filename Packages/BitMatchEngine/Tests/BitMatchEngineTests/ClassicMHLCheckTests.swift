@@ -11,6 +11,57 @@ import Darwin
 struct ClassicMHLCheckTests {
     private let checker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
 
+    @Test func markedMediaAtRootChecksWithClassicAndASCInventories() async throws {
+        let name = "\u{0301}clip.mov"
+        let bytes = Data("original".utf8)
+        let fixture = try ClassicFixture(files: [(name, bytes)])
+        defer { fixture.remove() }
+        try FileManager.default.moveItem(at: fixture.manifest, to: fixture.media.appendingPathComponent("\u{0301}root.mhl"))
+        let classic = try await run(fixture.media)
+        #expect(classic.matchingPaths == [name])
+        #expect(classic.isIntact)
+
+        let history = fixture.media.appendingPathComponent("ascmhl")
+        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: false)
+        let xml = """
+        <hashlist xmlns="urn:ASC:MHL:v2.0" version="2.0"><creatorinfo><creationdate>2026-10-20T00:00:00Z</creationdate></creatorinfo>
+        <hashes><hash><path>\(name)</path><sha256>\(sha256(bytes))</sha256></hash></hashes></hashlist>
+        """
+        try Data(xml.utf8).write(to: history.appendingPathComponent("0001_history.mhl"))
+        let asc = try await run(fixture.media)
+        #expect(asc.records.first?.kind == .ascMHL)
+        #expect(asc.matchingPaths == [name])
+        #expect(asc.isIntact)
+    }
+
+    /// The good root clip must never stand in for the clip next to the manifest.
+    @Test(arguments: ["\u{0301}", "\u{200D}", "\u{FE0F}"])
+    func markedManifestKeepsItsParentFolder(mark: String) async throws {
+        let fixture = try ClassicFixture(files: [("clip.mov", Data("shoot-A".utf8))])
+        defer { fixture.remove() }
+        let reel = fixture.media.appendingPathComponent("Reel")
+        try FileManager.default.createDirectory(at: reel, withIntermediateDirectories: false)
+        try FileManager.default.moveItem(at: fixture.manifest, to: reel.appendingPathComponent(mark + "inventory.mhl"))
+        let clip = reel.appendingPathComponent("clip.mov")
+        try Data("shoot-B".utf8).write(to: clip)
+        let before = try fixture.snapshot()
+        let result = try await run(fixture.media)
+        #expect(!result.isIntact)
+        #expect(result.changedPaths == ["Reel/clip.mov"])
+        #expect(result.matchingPaths.isEmpty)
+        #expect(result.newPaths == ["clip.mov"])
+        #expect(try fixture.snapshot() == before)
+
+        try FileManager.default.removeItem(at: clip)
+        let missing = try await run(fixture.media)
+        #expect(!missing.isIntact)
+        #expect(missing.missingPaths == ["Reel/clip.mov"])
+        try fixture.files[0].1.write(to: clip)
+        let restored = try await run(fixture.media)
+        #expect(restored.isIntact)
+        #expect(restored.matchingPaths == ["Reel/clip.mov"])
+    }
+
     /// Plant: accept only the primary MD5 instead of every recorded digest.
     @Test(arguments: ["md5", "sha1"])
     func eitherRecordedDigestMismatchPreventsAnIntactResult(algorithm: String) async throws {
@@ -420,8 +471,8 @@ struct ClassicMHLCheckTests {
     }
 
     /// Plant: fall back to classic content evidence after ASC parsing fails.
-    @Test(arguments: ["valid", "sha1", "damaged", "unsupported"])
-    func ascEvidenceKeepsPrecedenceOverStandaloneClassic(kind: String) async throws {
+    @Test(arguments: ["valid", "sha1", "damaged", "unsupported"], ["0001_history.mhl", "\u{0301}history.mhl"])
+    func ascEvidenceKeepsPrecedenceOverStandaloneClassic(kind: String, name: String) async throws {
         let fixture = try ClassicFixture(files: [("clip.mov", Data("original".utf8))])
         defer { fixture.remove() }
         let history = fixture.media.appendingPathComponent("ascmhl")
@@ -436,7 +487,7 @@ struct ClassicMHLCheckTests {
             <hashes><hash><path>clip.mov</path><\(algorithm)>\(hash)</\(algorithm)></hash></hashes></hashlist>
             """
         }
-        try Data(asc.utf8).write(to: history.appendingPathComponent("0001_history.mhl"))
+        try Data(asc.utf8).write(to: history.appendingPathComponent(name))
         let before = try fixture.snapshot()
         if kind == "valid" || kind == "sha1" {
             let discovery = try await checker.discover(under: fixture.media)
@@ -477,7 +528,8 @@ struct ClassicMHLCheckTests {
     /// missing digest as a usable subset of the inventory.
     @Test(arguments: ["truncated", "empty", "missing-file", "missing-size", "negative-size", "fractional-size",
         "overflow-size", "invalid-md5", "invalid-sha1", "no-digest", "duplicate-file", "duplicate-size",
-        "conflicting-digest", "conflicting-size", "conflicting-modification-date", "absolute", "traversal", "dot", "double-slash", "backslash"])
+        "conflicting-digest", "conflicting-size", "conflicting-modification-date", "absolute", "traversal", "dot", "double-slash", "backslash",
+        "marked-parent", "marked-backslash"])
     func malformedClassicEvidenceFailsClosed(kind: String) async throws {
         let fixture = try ClassicFixture(files: [("clip.mov", Data("original".utf8))])
         defer { fixture.remove() }
@@ -505,7 +557,8 @@ struct ClassicMHLCheckTests {
             changed = classicXML(entries: [one, one.replacingOccurrences(of: "2026-10-20T00:00:00Z", with: "2026-10-21T00:00:00Z")])
         default:
             let paths = ["absolute": "/clip.mov", "traversal": "../clip.mov", "dot": "./clip.mov",
-                "double-slash": "Camera//clip.mov", "backslash": "Camera\\clip.mov"]
+                "double-slash": "Camera//clip.mov", "backslash": "Camera\\clip.mov",
+                "marked-parent": "../\u{0301}clip.mov", "marked-backslash": "Camera\\\u{0301}clip.mov"]
             changed = valid.replacingOccurrences(of: "<file>clip.mov</file>", with: "<file>\(try #require(paths[kind]))</file>")
         }
         #expect(changed != valid)

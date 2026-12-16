@@ -18,6 +18,14 @@ final class SourceFilenameAmbiguityTests: XCTestCase {
         assertUnsafe(["clip.mov", "clip.mov"])
     }
 
+    func testLeadingMarkDoesNotHideAnEmptyOrRelativeComponent() {
+        let name = "\u{0301}clip.mov"
+        XCTAssertNoThrow(try SafetyValidator.validatePortableRelativePaths([name, "DCIM/" + name, ".." + name]))
+        for prefix in ["/", "./", "../", "DCIM//", "DCIM/./", "DCIM/../", "DCIM/\0"] {
+            assertUnsafe([prefix + name])
+        }
+    }
+
     func testAsciiCaseAliasesAreRefusedInEitherOrder() {
         for paths in [["clip.mov", "CLIP.mov"], ["CLIP.mov", "clip.mov"]] {
             assertUnsafe(paths)

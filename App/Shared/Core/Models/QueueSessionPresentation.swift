@@ -706,9 +706,8 @@ struct QueueSessionPresentation: Equatable, Sendable {
             sourceFileCount: uniqueFiles.count,
             sourceBytes: sourceBytes,
             verificationMode: record.verificationMode,
-            canRetry: TransferLibraryPresentation.actions(for: record, history: history).retry || (
-                record.projectID != nil && record.projectCardID != nil && record.state.canRetry
-            ),
+            canRetry: TransferLibraryPresentation.actions(for: record, history: history).retry
+                || record.projectRetry(in: history) != nil,
             canExport: true,
             sourceName: record.title,
             completionReason: displayedReason,

@@ -323,7 +323,7 @@ enum ResultPresentation {
                 .map { (index: $0.offset, path: ResultPathMatch.comparablePath($0.element.path)) }
                 .sorted { $0.path.count > $1.path.count }
             if let match = indexedRoots.first(where: {
-                comparablePath == $0.path || comparablePath.hasPrefix($0.path + "/")
+                comparablePath == $0.path || ResultPathMatch.relativePath(comparablePath, under: $0.path) != nil
             }) {
                 if destinationNames.indices.contains(match.index), !destinationNames[match.index].isEmpty {
                     return destinationNames[match.index]
@@ -332,6 +332,22 @@ enum ResultPresentation {
             }
         }
         return row.destination.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// A PDF backup number attributes a file to one specific destination.
+    /// Overlapping or repeated roots cannot establish that association.
+    static func reportDestination(for row: ResultRow, destinations: [String]) -> String {
+        guard let output = row.destinationPath, output.utf8.first == 0x2F else { return row.destination ?? "—" }
+        let path = ResultPathMatch.comparablePath(output)
+        var match: Int?
+        for (index, root) in destinations.enumerated() where !root.isEmpty {
+            let comparable = ResultPathMatch.comparablePath(root)
+            guard path == comparable || ResultPathMatch.relativePath(path, under: comparable) != nil else { continue }
+            guard match == nil else { return "Unassigned" }
+            match = index
+        }
+        guard let match else { return row.destination ?? "—" }
+        return "Backup \(match + 1)"
     }
 
     static func mediaRows(
@@ -506,14 +522,12 @@ struct DestinationResultSummary: Identifiable {
         let occurrences = Dictionary(grouping: roots.indices, by: { roots[$0] })
         let titles = destinations.map(TransferOutcomePresentation.destinationLabel)
         let drives = destinations.map(TransferOutcomePresentation.destinationDriveName)
-        let prefixes = occurrences.compactMap { root, indices in
-            indices.first.map { (index: $0, prefix: root == "/" ? root : root + "/") }
-        }
+        let distinctIndices = occurrences.values.compactMap(\.first)
         func owner(of path: String) -> Int? {
             var owner: Int?
-            for item in prefixes where path != roots[item.index] && path.hasPrefix(item.prefix) {
+            for index in distinctIndices where ResultPathMatch.relativePath(path, under: roots[index]) != nil {
                 guard owner == nil else { return nil }
-                owner = item.index
+                owner = index
             }
             return owner
         }
@@ -539,7 +553,7 @@ struct DestinationResultSummary: Identifiable {
                     firstCopy[row.path] = index
                 }
             }
-            if let output = row.destinationPath, output.hasPrefix("/") {
+            if let output = row.destinationPath, output.utf8.first == 0x2F {
                 let path = resolved(output)
                 if let owner = owner(of: path) {
                     assigned[owner].append(row)
