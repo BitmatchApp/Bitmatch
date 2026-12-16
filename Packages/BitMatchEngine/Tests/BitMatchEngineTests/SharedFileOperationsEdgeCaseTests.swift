@@ -15,7 +15,8 @@ struct SharedFileOperationsEdgeCaseTests {
         try bytes.write(to: root.appendingPathComponent(relative))
         let pinned = try PinnedDestinationDirectory.open(destination: root, rootComponents: [])
         let file = try pinned.openExistingRegularFile(at: relative)
-        let identity = try #require(pinned.currentRegularFileIdentity(at: relative))
+        let current = try pinned.currentRegularFileIdentity(at: relative)
+        let identity = try #require(current)
         #expect(try VerifiedFileIdentity(file.snapshot()) == identity)
         let handle = try file.readingHandle()
         defer { try? handle.close() }
