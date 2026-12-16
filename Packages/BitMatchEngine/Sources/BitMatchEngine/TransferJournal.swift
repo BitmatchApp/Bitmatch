@@ -2866,7 +2866,10 @@ public final class TransferJournal: Sendable {
 
     public func cancel(id: UUID, summary: String = "Cancelled", results: [ResultRow]? = nil, pendingWithdrawalReason: String? = nil, pendingWithdrawalPaths: [String]? = nil, removedStagingPaths: [String] = []) throws {
         try update(id: id) { record in
-            guard record.state != .completed else { throw LocalTransferJournalError.invalidState }
+            // A late or repeated cancellation must not replace the evidence a retry inherits.
+            guard record.state == .queued || record.state == .running else {
+                throw LocalTransferJournalError.invalidState
+            }
             record.state = .cancelled
             Self.setPendingWithdrawal(&record, reason: pendingWithdrawalReason, paths: pendingWithdrawalPaths, removedStagingPaths: removedStagingPaths)
             record.expectedExclusionQueueQualification = nil
