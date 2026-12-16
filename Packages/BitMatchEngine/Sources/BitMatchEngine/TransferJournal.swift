@@ -2736,34 +2736,37 @@ public final class TransferJournal: Sendable {
     /// the recorded run source when no single folder fits.
     private static func rowSourceURL(_ record: LocalTransferRecord) -> URL {
         let proven = (record.skippedFinderMetadataPaths ?? []) + (record.cameraSettings.excludedAppleDoublePaths ?? [])
+        let fallback = record.runSourceURL ?? record.source.url
+        guard let first = proven.first else { return fallback }
         let candidateRows = record.results.filter {
             $0.isSkippedFinderMetadata || (!$0.isSuccessStatus && ($0.path as NSString).lastPathComponent == ".DS_Store")
                 || ResultOutcome(statusText: $0.status) == .excludedAppleDouble
         }
-        let rowPaths = Set(candidateRows.map(\.path))
-        var candidates = Set<String>()
-        for path in rowPaths {
-            for relative in proven where path.hasSuffix("/" + relative) {
-                candidates.insert(String(path.dropLast(relative.count + 1)))
-            }
+        // Every possible root must have a row for the first proven path.
+        // Compare the recorded bytes so a leading mark cannot absorb the slash
+        // and a canonically equivalent filename cannot stand in for this one.
+        let suffix = Data(("/" + first).utf8)
+        let rowPaths = Set(candidateRows.map { Data($0.path.utf8) })
+        let candidates = rowPaths.compactMap { path -> String? in
+            guard path.count > suffix.count, path.suffix(suffix.count) == suffix else { return nil }
+            return String(decoding: path.dropLast(suffix.count), as: UTF8.self)
         }
         let fitting = candidates.filter { folder in
-            !folder.isEmpty
-                && proven.allSatisfy { rowPaths.contains(folder + "/" + $0) }
+            proven.allSatisfy { rowPaths.contains(Data((folder + "/" + $0).utf8)) }
                 && record.results.allSatisfy { PathContainment.isStrictlyWithin($0.path, root: folder) }
         }
-        guard fitting.count == 1, let folder = fitting.first else { return record.runSourceURL ?? record.source.url }
+        guard fitting.count == 1, let folder = fitting.first else { return fallback }
         return URL(fileURLWithPath: folder, isDirectory: true)
     }
 
     /// Rows at a proven path that the final gate failed (the file stopped
     /// being a Finder view file mid-run). Skipped at Start, they were never
     /// in the saved plan.
-    private static func isFailedProvenSkip(_ row: ResultRow, source: URL, proven: Set<String>) -> Bool {
+    private static func isFailedProvenSkip(_ row: ResultRow, source: URL, proven: Set<Data>) -> Bool {
         guard !row.isSuccessStatus, !row.isOmittedBySelection,
-              (row.path as NSString).lastPathComponent == ".DS_Store" else { return false }
-        let prefix = source.path.hasSuffix("/") ? source.path : source.path + "/"
-        return row.path.hasPrefix(prefix) && proven.contains(String(row.path.dropFirst(prefix.count)))
+              let relative = PathContainment.relativePath(row.path, under: source.path),
+              PathContainment.validatedRelativeComponents(relative)?.last == ".DS_Store" else { return false }
+        return proven.contains(Data(relative.utf8))
     }
 
     /// Most recent proof that this exact manifest completed with verified
@@ -2796,7 +2799,7 @@ public final class TransferJournal: Sendable {
     /// selected-file plan look short or long.
     /// Rows that were selected at Start, excluding a skip later failed by the gate.
     public static func plannedRows(_ record: LocalTransferRecord) -> [ResultRow] {
-        let proven = Set(record.skippedFinderMetadataPaths ?? [])
+        let proven = Set((record.skippedFinderMetadataPaths ?? []).map { Data($0.utf8) })
         let source = rowSourceURL(record)
         return record.results.filter {
             $0.isInSelectedPlan && !(!proven.isEmpty && isFailedProvenSkip($0, source: source, proven: proven))

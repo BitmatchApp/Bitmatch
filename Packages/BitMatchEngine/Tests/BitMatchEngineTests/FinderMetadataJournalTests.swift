@@ -182,7 +182,8 @@ import Testing
         #expect(TransferJournal.permitsExpectedExclusionQueueContinuation(record))
     }
 
-    @Test func savedProofUsesRunSourceNameAndWorksOffline() throws {
+    @Test(arguments: [".DS_Store", "\u{0301}Reel/.DS_Store"])
+    func savedProofUsesRunSourceNameAndWorksOffline(skip: String) throws {
         let f = try Fixture(); defer { f.cleanup() }
         let runSource = f.root.appendingPathComponent("TodayCard", isDirectory: true)
         // The journal only accepts a directory, not a symlink as the selected
@@ -195,15 +196,15 @@ import Testing
         try journal!.markRunning(id: id, sourceURL: runSource)
         try journal!.recordPlan(id: id, fileCounts: [1, 1])
         let rows = f.destinations.flatMap { destination in
-            ["A001.mov", ".DS_Store"].map { name in
+            ["A001.mov", skip].map { name in
                 ResultRow(path: f.source.appendingPathComponent(name).path,
-                          status: name == ".DS_Store" ? ResultOutcome.skippedFinderMetadata.statusText : ResultOutcome.verified.statusText,
-                          size: 4, checksum: name == ".DS_Store" ? nil : "fixture", destination: destination.lastPathComponent,
+                          status: name == skip ? ResultOutcome.skippedFinderMetadata.statusText : ResultOutcome.verified.statusText,
+                          size: 4, checksum: name == skip ? nil : "fixture", destination: destination.lastPathComponent,
                           destinationPath: destination.appendingPathComponent("TodayCard/" + name).path)
             }
         }
         try journal!.finish(id: id, results: rows, summary: "verified", hadIssues: false,
-                           sourceFingerprint: "card", skippedFinderMetadataPaths: [".DS_Store"])
+                           sourceFingerprint: "card", skippedFinderMetadataPaths: [skip])
         let record = try #require(journal!.records.first)
         #expect(record.state == .completed)
         #expect(record.runSourceURL == runSource)
@@ -215,6 +216,16 @@ import Testing
         let reloaded = try #require(TransferJournal(fileURL: f.journalURL).records.first)
         #expect(reloaded.runSourceURL == runSource)
         #expect(TransferJournal.finderMetadataSkipsProven(reloaded))
+    }
+
+    @Test func equivalentSpellingCannotSupplyAnotherFilesSkipProof() throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        let journal = TransferJournal(fileURL: f.journalURL)
+        let rows = f.destinations.flatMap { [f.verified("A001.mov", on: $0), f.skipped("K/.DS_Store", on: $0)] }
+        var record = try f.finish(journal, rows: rows, proven: ["K/.DS_Store"], fingerprint: "spelling")
+        #expect(TransferJournal.finderMetadataSkipsProven(record))
+        record.skippedFinderMetadataPaths = ["\u{212A}/.DS_Store"]
+        #expect(!TransferJournal.finderMetadataSkipsProven(record))
     }
 
     @Test func aRecordWithProvenSkipsMatchesAsVerified() throws {
@@ -391,14 +402,15 @@ import Testing
     /// fails at the final gate. It was never in the saved plan, so the
     /// record keeps the verdict's words ("the card changed"), not a
     /// generic "results are incomplete".
-    @Test func aGateFailedSkipKeepsTheVerdictsSummary() throws {
+    @Test(arguments: [".DS_Store", "\u{0301}Reel/.DS_Store", "K/.DS_Store"])
+    func aGateFailedSkipKeepsTheVerdictsSummary(skip: String) throws {
         let f = try Fixture(); defer { f.cleanup() }
         let journal = TransferJournal(fileURL: f.journalURL)
         let rows = f.destinations.flatMap { destination -> [ResultRow] in
             [f.verified("A001.mov", on: destination),
-             ResultRow(path: f.source.appendingPathComponent(".DS_Store").path, status: ResultOutcome.failed.statusText,
+             ResultRow(path: f.source.appendingPathComponent(skip).path, status: ResultOutcome.failed.statusText,
                        size: 6148, checksum: nil, destination: destination.lastPathComponent,
-                       destinationPath: f.output(".DS_Store", on: destination),
+                       destinationPath: f.output(skip, on: destination),
                        failureReason: ResultFailureReason.sourceUnstable.rawValue)]
         }
         let id = try journal.enqueue(sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
@@ -408,11 +420,16 @@ import Testing
         try journal.recordPlan(id: id, fileCounts: [1, 1])
         let verdict = "2 files failed; the card changed or could not be read consistently. Keep the card"
         try journal.finish(id: id, results: rows, summary: verdict, hadIssues: true,
-                           sourceFingerprint: "changed", skippedFinderMetadataPaths: [".DS_Store"])
+                           sourceFingerprint: "changed", skippedFinderMetadataPaths: [skip])
         let record = try #require(journal.records.first { $0.id == id })
         #expect(record.state == .issues)
         #expect(record.summary == verdict)
         #expect(!TransferJournal.finderMetadataSkipsProven(record))
+        #expect(TransferJournal.plannedRows(record).count == 2)
+        var unproven = record
+        unproven.skippedFinderMetadataPaths = ["\u{212A}/.DS_Store"]
+        // Even the canonically equivalent Kelvin sign must not excuse a different recorded path.
+        #expect(TransferJournal.plannedRows(unproven).count == 4)
     }
 
     /// The saved-record queue check asks the proof even when no skipped row

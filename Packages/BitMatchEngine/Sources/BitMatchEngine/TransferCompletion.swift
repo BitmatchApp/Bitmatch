@@ -113,18 +113,22 @@ public enum TransferCompletion: Sendable {
         guard !destinations.isEmpty, let sourceFiles else { return false }
         // Only `.DS_Store` entries can be proven, so only they are resolved.
         var folders = CanonicalFolders()
-        let manifest = Set(sourceFiles.filter { $0.lastPathComponent == ".DS_Store" }.map {
-            savedRowSource == nil ? folders.canonicalPath($0) : PathContainment.comparablePath($0.path)
-        })
         let sourcePath = savedRowSource.map { PathContainment.comparablePath($0.path) } ?? canonicalPath(source)
-        let sourcePrefix = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
+        // Allow equivalent spellings of the card root. Below it, keep Swift's
+        // canonical duplicate check AND require the recorded bytes to agree.
+        var manifest = Set<String>()
+        for file in sourceFiles where file.lastPathComponent == ".DS_Store" {
+            let path = savedRowSource == nil ? folders.canonicalPath(file) : PathContainment.comparablePath(file.path)
+            guard let relative = PathContainment.relativePath(path, under: sourcePath) else { continue }
+            let entry = manifest.insert(relative)
+            guard entry.inserted || entry.memberAfterInsert.utf8.elementsEqual(relative.utf8) else { return false }
+        }
         var proven = Set<String>()
         for relative in provenPaths {
             guard let name = PathContainment.validatedRelativeComponents(relative)?.last,
-                  name.utf8.elementsEqual(".DS_Store".utf8) else { return false }
-            let path = PathContainment.comparablePath(sourcePrefix + relative)
-            guard PathContainment.relativePath(path, under: sourcePath) == relative, manifest.contains(path),
-                  proven.insert(path).inserted else { return false }
+                  name.utf8.elementsEqual(".DS_Store".utf8),
+                  let index = manifest.firstIndex(of: relative), manifest[index].utf8.elementsEqual(relative.utf8),
+                  proven.insert(relative).inserted else { return false }
         }
         let components = SafetyValidator.destinationRootComponents(source: source, settings: settings)
         let roots = destinations.map {
@@ -146,12 +150,18 @@ public enum TransferCompletion: Sendable {
             let path = savedRowSource == nil
                 ? folders.canonicalPath(URL(fileURLWithPath: row.path, isDirectory: false))
                 : PathContainment.comparablePath(row.path)
-            guard proven.contains(path), let relative = PathContainment.relativePath(path, under: sourcePath),
+            // File URL construction can decompose a name. Also compare the
+            // row as recorded so URL conversion cannot repair a mismatch.
+            guard let relative = PathContainment.relativePath(path, under: sourcePath),
+                  PathContainment.hasRelativeSuffix(row.path, relative: relative),
+                  let proof = proven.firstIndex(of: relative), proven[proof].utf8.elementsEqual(relative.utf8),
                   let destinationPath = row.destinationPath else { return false }
             let destination = PathContainment.comparablePath(destinationPath)
-            let matching = roots.indices.filter { destination == roots[$0] + "/" + relative }
+            let matching = roots.indices.filter {
+                PathContainment.relativePath(destination, under: roots[$0])?.utf8.elementsEqual(relative.utf8) == true
+            }
             guard matching.count == 1, let index = matching.first,
-                  skippedByDestination[index].insert(path).inserted else { return false }
+                  skippedByDestination[index].insert(relative).inserted else { return false }
         }
         return skippedByDestination.allSatisfy { $0 == proven }
     }
@@ -163,11 +173,13 @@ public enum TransferCompletion: Sendable {
     public static func skippedAtStartSourcePaths(_ operation: FileOperation) -> Set<String> {
         guard let proven = operation.skippedFinderMetadataPaths, !proven.isEmpty else { return [] }
         let sourcePath = canonicalPath(operation.sourceURL)
-        let prefix = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
-        let paths = Set(proven.map { PathContainment.comparablePath(prefix + $0) })
+        let paths = Set(proven.map { Data($0.utf8) })
         return Set(operation.results.lazy
             .filter { $0.sourceURL.lastPathComponent == ".DS_Store" && !$0.excludedAppleDouble }
-            .filter { paths.contains(canonicalPath($0.sourceURL)) }
+            .filter {
+                guard let relative = PathContainment.relativePath(canonicalPath($0.sourceURL), under: sourcePath) else { return false }
+                return paths.contains(Data(relative.utf8))
+            }
             .map(\.sourceURL.path))
     }
 
@@ -346,20 +358,20 @@ public enum TransferCompletion: Sendable {
     /// the card manifest refuses symlinked files and copies are written as
     /// regular files, so the file name is appended as is.
     private struct CanonicalFolders {
-        private var resolved: [String: String] = [:]
+        private var resolved: [String: (spelling: String, path: String)] = [:]
 
         /// The folder's comparable form is cached too: making a path
         /// comparable standardizes it, which checks the disk.
         mutating func canonicalPath(_ url: URL) -> String {
             let folder = url.deletingLastPathComponent().path
             let comparableFolder: String
-            if let cached = resolved[folder] {
-                comparableFolder = cached
+            if let cached = resolved[folder], cached.spelling.utf8.elementsEqual(folder.utf8) {
+                comparableFolder = cached.path
             } else {
                 comparableFolder = ResultPathMatch.comparablePath(
                     URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksKeepingCase().path
                 )
-                resolved[folder] = comparableFolder
+                resolved[folder] = (folder, comparableFolder)
             }
             let name = url.lastPathComponent
             return comparableFolder.hasSuffix("/") ? comparableFolder + name : comparableFolder + "/" + name
