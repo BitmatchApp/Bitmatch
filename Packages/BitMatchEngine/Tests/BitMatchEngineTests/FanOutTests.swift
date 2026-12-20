@@ -8,6 +8,179 @@ import Darwin
 @testable import BitMatchEngine
 
 struct FanOutTests {
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    @Test func windowTracksMeasuredSkewButNeverExceedsItsMemoryLimit() throws {
+        var window = AdaptiveWriteWindow()
+        for _ in 0..<20 { window.observe(seconds: [0.1, 0.4, 0.5], lostLane: false) }
+        #expect(window.depth == 4)
+        let data = Data(repeating: 0x47, count: AdaptiveWriteWindow.chunkLimit)
+        #expect(throws: (any Error).self) { try window.take(data + Data([0]), last: false, lanes: 2) }
+        #expect(window.isDrained)
+        for _ in 0..<3 { #expect(try window.take(data, last: false, lanes: 2) == nil) }
+        let full = try window.take(data, last: false, lanes: 2)
+        #expect(full?.reduce(0) { $0 + $1.count } == AdaptiveWriteWindow.byteLimit)
+        window.observe(seconds: [0.11, 0.12], lostLane: false)
+        #expect(window.depth == 3)
+        #expect(try window.take(data, last: false, lanes: 1)?.count == 1)
+        window.observe(seconds: [0.01, 0.24], lostLane: true)
+        #expect(window.depth == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func adaptiveDrivesPreserveOrderAndDrainFailedLanes(direct: Bool) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "window")
+            defer { f.cleanup() }
+            let third = f.root.appendingPathComponent("THIRD")
+            try FileManager.default.createDirectory(at: third, withIntermediateDirectories: false)
+            let backups = f.destinations + [third]
+            let clip = "DCIM/clip.mxf"
+            var bytes = Data()
+            for n in 1...5 { bytes.append(Data(repeating: UInt8(n), count: AdaptiveWriteWindow.chunkLimit)) }
+            bytes.append(Data([9, 10, 11]))
+            try f.write(bytes, to: clip)
+            let samples = Mutex<[AdaptiveWriteWindow.Sample]>([])
+            let reads = Mutex(0)
+            let sequence = Mutex([Int: [Int]]())
+            var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, data in
+                reads.withLock { $0 += data.count }
+                return data
+            }, beforeWrite: { lane, _, chunk in
+                sequence.withLock { $0[lane, default: []].append(chunk) }
+                if lane == 1 && chunk == 0 {
+                    // A fast target must progress before the slow one finishes.
+                    // Bound the wait so a regression fails instead of deadlocking.
+                    for _ in 0..<250 {
+                        if sequence.withLock({ $0[0]?.contains(1) == true }) { return }
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    Issue.record("Fast drive did not write its second chunk independently")
+                }
+                if lane == 1 && chunk == 1 { throw POSIXError(.ENOTCONN) }
+            }, forceDirectFinalPublication: { _ in direct })
+            hooks.experimentalWindow = { sample in samples.withLock { $0.append(sample) } }
+            let result = try await f.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: f.source, destinationURLs: backups, verificationMode: .standard,
+                settings: .init(), progressCallback: { _ in }, onFileResult: nil)
+            let windows = samples.withLock { $0 }
+            #expect(windows.first?.chunks == 2)
+            #expect(windows.first?.destinations == 3)
+            #expect(windows.dropFirst().first?.chunks == 1)
+            #expect(windows.allSatisfy { $0.bytes <= AdaptiveWriteWindow.byteLimit })
+            #expect(windows.flatMap { Array($0.firstIndex..<($0.firstIndex + $0.chunks)) } == Array(0..<6))
+            #expect(reads.withLock { $0 } == bytes.count)
+            #expect(sequence.withLock { $0[1] } == [0, 1])
+            let dropped = SafetyValidator.resolvedDestinationRoot(
+                source: f.source, destination: backups[1], settings: .init())
+            let partial = dropped.appendingPathComponent(clip)
+            if direct {
+                let files = try FileManager.default.contentsOfDirectory(at: dropped, includingPropertiesForKeys: nil)
+                let marker = try #require(files.first { TransferStatusMarker.hasExactName($0.lastPathComponent) })
+                #expect(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent) == .incomplete)
+                #expect(try Data(contentsOf: partial) == bytes.prefix(AdaptiveWriteWindow.chunkLimit))
+            } else {
+                #expect(!FileManager.default.fileExists(atPath: partial.path))
+            }
+            #expect(result.results.filter { $0.success && $0.verificationResult?.isValid == true }.count == 2)
+            #expect(result.results.filter { !$0.success }.count == 1)
+            for index in [0, 2] {
+                #expect(sequence.withLock { $0[index] } == Array(0..<6))
+                let root = SafetyValidator.resolvedDestinationRoot(
+                    source: f.source, destination: backups[index], settings: .init())
+                let output = try Data(contentsOf: root.appendingPathComponent(clip))
+                #expect(SHA256.hash(data: output) == SHA256.hash(data: bytes))
+            }
+            #expect(try Data(contentsOf: f.source.appendingPathComponent(clip)) == bytes)
+        }
+    }
+
+    @Test func cancellingTheTaskDuringAWindowStopsBothLanesAfterOneWrite() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "window-task-cancel")
+            defer { f.cleanup() }
+            let block = AdaptiveWriteWindow.chunkLimit
+            try f.write(Data(repeating: 0x57, count: block * 2 + 91), to: "clip.mxf")
+            let outputs = try f.destinations.enumerated().map { index, url in
+                DestinationWriter.FanOutDestination(index: index,
+                    root: try PinnedDestinationDirectory.open(destination: url, rootComponents: [],
+                        createMissing: false, forceDirectFinalPublication: true))
+            }
+            let parked = Mutex(Set<Int>())
+            let bytes = Mutex([Int: Int]())
+            let chunks = Mutex([Int: [Int]]())
+            let work = Task {
+                var hooks = DestinationWriter.FanOutHooks(beforeWrite: { index, _, chunk in
+                    chunks.withLock { $0[index, default: []].append(chunk) }
+                    if chunk == 1 {
+                        parked.withLock { _ = $0.insert(index) }
+                        // Even a hook which swallows cancellation cannot allow
+                        // a syscall on the second chunk.
+                        try? await Task.sleep(for: .seconds(30))
+                    }
+                })
+                hooks.experimentalWindow = { _ in }
+                try await DestinationWriter.copyAllSafelyFanOut(
+                    from: f.source, toPinnedRoots: outputs, verificationMode: .standard,
+                    workers: 1, checksumService: ChecksumEngine.shared,
+                    preEnumeratedFiles: [f.source.appendingPathComponent("clip.mxf")],
+                    hooks: hooks, onIOBytes: { lane, _, phase, count, _, _ in
+                        if case .writing = phase { bytes.withLock { $0[lane, default: 0] += count } }
+                    },
+                    onProgress: { _, _, _, _ in Issue.record("Cancelled file was published") },
+                    onError: { _, _, _ in Issue.record("Cancellation became a drive error") })
+            }
+            for _ in 0..<1000 {
+                if parked.withLock({ $0.count == 2 }) || Task.isCancelled { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            work.cancel()
+            do {
+                try await work.value
+                Issue.record("Expected cancellation")
+            } catch is CancellationError {}
+            #expect(parked.withLock { $0 } == Set([0, 1]))
+            for index in [0, 1] {
+                #expect(chunks.withLock { $0[index] } == [0, 1])
+                #expect(bytes.withLock { $0[index] } == block)
+                let url = f.destinations[index].appendingPathComponent("clip.mxf")
+                #expect(try Data(contentsOf: url).count == block)
+            }
+        }
+    }
+
+    @Test func cancellationInsideWindowDrainsWritersAndPreservesIncompleteMarkers() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "window-cancel")
+            defer { f.cleanup() }
+            try f.write(Data(repeating: 0x3C, count: 2 * AdaptiveWriteWindow.chunkLimit + 1), to: "clip.mxf")
+            // This is a lane throwing, distinct from parent Task cancellation.
+            // Its sibling can finish this window, but no later one may start.
+            var hooks = DestinationWriter.FanOutHooks(beforeWrite: { lane, _, chunk in
+                if lane == 0 && chunk == 1 { throw CancellationError() }
+            }, forceDirectFinalPublication: { _ in true })
+            hooks.experimentalWindow = { _ in }
+            do {
+                _ = try await f.pipeline(hooks: hooks).performFileOperation(
+                    sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                    settings: .init(), progressCallback: { _ in }, onFileResult: nil)
+                Issue.record("Expected cancellation to propagate")
+            } catch is CancellationError {}
+            for (lane, backup) in f.destinations.enumerated() {
+                let root = SafetyValidator.resolvedDestinationRoot(source: f.source, destination: backup, settings: .init())
+                let partial = try Data(contentsOf: root.appendingPathComponent("clip.mxf"))
+                let expected = (lane == 0 ? 1 : 2) * AdaptiveWriteWindow.chunkLimit
+                #expect(partial == Data(repeating: 0x3C, count: expected))
+                let statuses = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    .filter { TransferStatusMarker.hasExactName($0.lastPathComponent) }
+                #expect(statuses.count == 1)
+                for url in statuses {
+                    #expect(TransferStatusMarker.validatedStatus(at: url, relativePath: url.lastPathComponent) == .incomplete)
+                }
+            }
+        }
+    }
+    #endif
+
     #if canImport(Darwin)
     @Test func negativeDeviceNumberPreservesIdentityWithoutTrapping() {
         var info = stat()
@@ -18,6 +191,38 @@ struct FanOutTests {
         #expect(VerifiedFileIdentity(info).device != identity.device)
     }
     #endif
+
+    @Test func cancellationDoesNotDiscardAConcurrentDriveErrorOrLeaveTemps() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "cancel-with-drive-error")
+            defer { f.cleanup() }
+            try f.write(Data([3, 4]), to: "clip.mov")
+            let outputs = try f.destinations.enumerated().map { offset, url in
+                DestinationWriter.FanOutDestination(index: offset,
+                    root: try PinnedDestinationDirectory.open(destination: url, rootComponents: [], createMissing: false))
+            }
+            let failed = Mutex([Int]())
+            do {
+                try await DestinationWriter.copyAllSafelyFanOut(
+                    from: f.source, toPinnedRoots: outputs, verificationMode: .standard,
+                    workers: 1, checksumService: ChecksumEngine.shared,
+                    preEnumeratedFiles: [f.source.appendingPathComponent("clip.mov")],
+                    hooks: .init(beforeWrite: { index, _, _ in
+                        if index == 0 { throw CancellationError() }
+                        try await Task.sleep(for: .milliseconds(40))
+                        throw POSIXError(.EIO)
+                    }),
+                    onProgress: { _, _, _, _ in Issue.record("Published after cancellation") },
+                    onError: { index, _, _ in failed.withLock { $0.append(index) } })
+                Issue.record("Expected cancellation")
+            } catch is CancellationError {}
+            #expect(failed.withLock { $0 } == [1])
+            for url in f.destinations {
+                let contents = try FileManager.default.contentsOfDirectory(atPath: url.path)
+                #expect(contents.isEmpty)
+            }
+        }
+    }
 
     @Test func threeBackupsShareOneReadAndOnlyTheFailedDriveNeedsNewWrites() async throws {
         try await FileOperationsTestLock.shared.run {

@@ -824,6 +824,10 @@ public final class DestinationWriter {
     /// and production passes none; tests use these to hold a verifier in
     /// flight deterministically.
     public struct FanOutHooks: Sendable {
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        // Internal test opt-in. The normal path still reads one chunk at a time.
+        var experimentalWindow: AdaptiveWriteWindow.Observer?
+        #endif
         // Tests must use ordinary errors for destination faults. A
         // CancellationError always means the whole operation was cancelled.
         public var beforeSourceOpen: (@Sendable (URL) throws -> Void)?
@@ -1354,6 +1358,9 @@ public final class DestinationWriter {
             let chunkSize = 4 * 1024 * 1024
             var bytesRead: Int64 = 0
             var chunkIndex = 0
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            var window = AdaptiveWriteWindow()
+            #endif
             var sourceHasher = MultiDigestHasher(
                 algorithms: verificationMode == .quick || verificationMode == .thorough
                     ? []
@@ -1381,9 +1388,26 @@ public final class DestinationWriter {
                     }
                 }
                 sourceHasher.update(data)
-                let chunkData = data
                 let filesForChunk = active
+                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                let batch: [Data]
+                if let observe = hooks?.experimentalWindow {
+                    guard let ready = try window.take(data, last: bytesRead == sourceSize, lanes: active.count) else {
+                        chunkIndex += 1
+                        continue
+                    }
+                    batch = ready
+                    observe(.init(firstIndex: chunkIndex + 1 - ready.count, chunks: ready.count,
+                                  bytes: ready.reduce(0) { $0 + $1.count }, destinations: active.count))
+                } else {
+                    batch = [data]
+                }
+                let timings = Mutex<[Double]>([])
+                let firstIndex = chunkIndex + 1 - batch.count
+                #else
+                let chunkData = data
                 let currentChunkIndex = chunkIndex
+                #endif
 
                 let results = await withTaskGroup(
                     of: FanOutWriteResult.self,
@@ -1392,25 +1416,42 @@ public final class DestinationWriter {
                     for file in filesForChunk {
                         writes.addTask {
                             do {
-                                try Task.checkCancellation()
-                                if let pauseCheck { try await pauseCheck() }
-                                try await hooks?.beforeWrite?(
-                                    file.destination.index,
-                                    file.destination.root.logicalRootURL,
-                                    currentChunkIndex
-                                )
-                                // A marker read on every 4 MiB chunk would
-                                // add thousands of small disk reads to one
-                                // long clip. Check at entry and every 256 MiB;
-                                // final coverage validates it again.
-                                if file.directFinal && currentChunkIndex.isMultiple(of: 64) {
-                                    try file.destination.root.requireIncompletePublicationStatus()
-                                }
-                                try file.destination.measure(bytes: chunkData.count) {
-                                    try writeAll(chunkData, to: file.temporaryFD) { count, seconds, ended in
-                                        onIOBytes?(file.destination.index, relativePath, .writing, count, seconds, ended)
+                                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                                var elapsed: TimeInterval = 0
+                                #endif
+                                func writeChunk(_ chunkData: Data, _ currentChunkIndex: Int) async throws {
+                                    try Task.checkCancellation()
+                                    if let pauseCheck { try await pauseCheck() }
+                                    try await hooks?.beforeWrite?(
+                                        file.destination.index,
+                                        file.destination.root.logicalRootURL,
+                                        currentChunkIndex
+                                    )
+                                    try Task.checkCancellation()
+                                    // A marker read on every 4 MiB chunk would
+                                    // add thousands of small disk reads to one
+                                    // long clip. Check at entry and every 256 MiB;
+                                    // final coverage validates it again.
+                                    if file.directFinal && currentChunkIndex.isMultiple(of: 64) {
+                                        try file.destination.root.requireIncompletePublicationStatus()
+                                    }
+                                    try file.destination.measure(bytes: chunkData.count) {
+                                        try writeAll(chunkData, to: file.temporaryFD) { count, seconds, ended in
+                                            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                                            elapsed += seconds
+                                            #endif
+                                            onIOBytes?(file.destination.index, relativePath, .writing, count, seconds, ended)
+                                        }
                                     }
                                 }
+                                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                                for (offset, part) in batch.enumerated() {
+                                    try await writeChunk(part, firstIndex + offset)
+                                }
+                                if hooks?.experimentalWindow != nil { timings.withLock { $0.append(elapsed) } }
+                                #else
+                                try await writeChunk(chunkData, currentChunkIndex)
+                                #endif
                                 return FanOutWriteResult(file: file, error: nil)
                             } catch {
                                 return FanOutWriteResult(file: file, error: error)
@@ -1423,9 +1464,15 @@ public final class DestinationWriter {
                 }
 
                 var survivors: [FanOutTemporaryFile] = []
+                var sawCancellation = false
                 for result in results {
                     if let error = result.error {
-                        if error is CancellationError { throw CancellationError() }
+                        // One cancelled lane must not erase a sibling's drive
+                        // error just because it happened to finish first.
+                        if error is CancellationError {
+                            sawCancellation = true
+                            continue
+                        }
                         if Self.isOutOfSpace(error) {
                             spaceExhausted.pause(result.file.destination.index)
                         }
@@ -1435,11 +1482,21 @@ public final class DestinationWriter {
                         survivors.append(result.file)
                     }
                 }
+                // The outer cancellation handler closes every active file.
+                if sawCancellation { throw CancellationError() }
+                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                if hooks?.experimentalWindow != nil {
+                    window.observe(seconds: timings.withLock { $0 }, lostLane: survivors.count != active.count)
+                }
+                #endif
                 active = survivors
                 chunkIndex += 1
                 if active.isEmpty { break }
             }
 
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            guard window.isDrained else { throw sourceChangedError() }
+            #endif
             if !active.isEmpty {
                 let trailingData = try readSource(sourceHandle, upToCount: 1)
                 let finalSourceAttributes: [FileAttributeKey: Any]
