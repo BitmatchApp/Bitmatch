@@ -10,7 +10,7 @@ package="$ROOT/Packages/BitMatchEngine"
 cache="${BITMATCH_TRIAL_BUILD:-$package/.build/offload-lab}"
 args=(--package-path "$package" --scratch-path "$cache" --build-system native --jobs 1
       --disable-automatic-resolution -Xswiftc -j1 -Xswiftc -gnone -Xswiftc -DBITMATCH_EXPERIMENTAL_DIT)
-filter='FanOutTests|ReconnectPublicationTests|DirectFinalPublicationTests|InterruptedCopyTrialTests|TransferSimulationTests|PreparedJournalResourceTests|CardCoverageTests|ReconnectIdentityTests|ASCMHLGeneratorTests|MixedVolumeCopyTests|TransferPipelineTests|SourceFaultLineageTests'
+filter='SchedulerTests|FanOutTests|ReconnectPublicationTests|DirectFinalPublicationTests|InterruptedCopyTrialTests|TransferSimulationTests|PreparedJournalResourceTests|CardCoverageTests|ReconnectIdentityTests|ASCMHLGeneratorTests|MixedVolumeCopyTests|TransferPipelineTests|SourceFaultLineageTests'
 BITMATCH_RECONNECT_IMAGES=1 xcrun swift test "${args[@]}" --no-parallel --filter "$filter" 2>&1 | tee "$EVIDENCE/debug.log"
 python3 - "$EVIDENCE/debug.log" <<'PY'
 from pathlib import Path
@@ -23,7 +23,13 @@ for test in ('testThreeFilesystemsAndOneLostBackup',
              'testRestartAndBothRecoveryPlansMatchOriginalAcrossUnalignedBoundary'):
     if not re.search(rf"Test Case .*{test}\]' passed", log):
         raise SystemExit('Missing passing XCTest ' + test)
-for test in ('cancellingTheTaskDuringAWindowStopsBothLanesAfterOneWrite',
+for test in ('missingPrimaryProofStopsEveryLaneForOnlyThatFile',
+             'corruptOrReplacedDonorNeverPublishesDownstream',
+             'cardMakesProgressWhenEveryDonorStalls',
+             'cancelWithEveryCopyPermitOccupied',
+             'cancellationInPrefetch',
+             'lateCollisionOnLastLaneCannotRewriteSiblingResult',
+             'cancellingTheTaskDuringAWindowStopsBothLanesAfterOneWrite',
              'cancellationInsideWindowDrainsWritersAndPreservesIncompleteMarkers',
              'adaptiveDrivesPreserveOrderAndDrainFailedLanes',
              'cancellationDoesNotDiscardAConcurrentDriveErrorOrLeaveTemps',
@@ -38,11 +44,11 @@ PY
 # Positive control. Prove the local nm and pattern can see each definition
 # in the corresponding flagged build before trusting a negative result.
 scan() {
-    xcrun nm -U "$1"/BitMatchEngine.build/*.o | awk '/ [A-Za-z] _/ && /DestinationWriter|AdaptiveWriteWindow|InterruptedCopyTrial|inspectHandoff|experimentalWindow/ {print $NF}'
+    xcrun nm -U "$1"/BitMatchEngine.build/*.o | awk '/ [A-Za-z] _/ && /DestinationWriter|AdaptiveWriteWindow|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab/ {print $NF}'
 }
 debug_bin=$(xcrun swift build "${args[@]}" --show-bin-path)
 scan "$debug_bin" > "$EVIDENCE/debug-symbols.txt"
-for name in DestinationWriter AdaptiveWriteWindow InterruptedCopyTrial inspectHandoff experimentalWindow; do
+for name in DestinationWriter AdaptiveWriteWindow InterruptedCopyTrial inspectHandoff experimentalWindow RelayTicket readAheadLab cascadeLab; do
     grep -q "$name" "$EVIDENCE/debug-symbols.txt" || { echo "Missing Debug control $name" >&2; exit 1; }
 done
 
@@ -52,7 +58,7 @@ xcrun swift build "${args[@]}" -c release -Xswiftc -Onone --target BitMatchEngin
 bin=$(xcrun swift build "${args[@]}" -c release -Xswiftc -Onone --show-bin-path)
 scan "$bin" > "$EVIDENCE/symbols.txt"
 grep -q DestinationWriter "$EVIDENCE/symbols.txt" || { echo 'No writer symbols found' >&2; exit 1; }
-if grep -E 'AdaptiveWriteWindow|InterruptedCopyTrial|inspectHandoff|experimentalWindow' "$EVIDENCE/symbols.txt"; then
+if grep -E 'AdaptiveWriteWindow|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab' "$EVIDENCE/symbols.txt"; then
     echo 'Experimental code visible without DEBUG' >&2
     exit 1
 fi

@@ -1257,6 +1257,47 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 emitProgress(.copying, nil, await ledger.snapshot(), Date(), nil)
             }
 
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            var configured = fanOutHooks
+            if configured?.cascadeLab == true {
+                guard shouldPipelineVerify, operation.verificationMode == .standard, destinationCount == 3,
+                      let primary = pinnedByIndex[0], pinnedByIndex.count == 3 else {
+                    throw FileOperationError.unsafeOperation("Invalid experimental relay setup.")
+                }
+                configured?.primaryReadback = { path in
+                    try Task.checkCancellation()
+                    // A copy failure already has a terminal result. A tentative
+                    // copy without read evidence must never keep its success bit.
+                    guard let copied = await ledger.result(relativePath: path, destination: 0),
+                          copied.success else { return nil }
+                    guard !copied.wasReused, self.fanOutHooks?.omitRelayEvidence?(path) != true,
+                          let original = await sourceReadEvidence.evidence(for: path),
+                          let sha = original.digests.sha256?.lowercased(), sha.utf8.count == 64,
+                          let source = manifestURLByRelativePath[path], let size = manifestSizeByRelativePath[path],
+                          copied.fileSize == size, original.identity.size == size else {
+                        let failure = FileOperationResult(sourceURL: copied.sourceURL,
+                            destinationURL: copied.destinationURL, success: false,
+                            error: FileOperationError.unsafeOperation("Missing relay evidence. Keep the original."),
+                            fileSize: copied.fileSize, verificationResult: nil, processingTime: 0)
+                        await ledger.recordVerifyFailure(failure, relativePath: path, destination: 0)
+                        await onFileResult?(failure)
+                        return nil
+                    }
+                    let job = VerifyJob(source: source, destination: copied.destinationURL, relativePath: path,
+                        fileSize: size, destinationIndex: 0, pinnedRoot: primary,
+                        sourceReadEvidence: original, ordinal: fileOrdinals[path] ?? 0)
+                    try await verifyLimiter.withPermit { try await verify(job) }
+                    guard let verified = await ledger.result(relativePath: path, destination: 0),
+                          verified.success, verified.recopyOutcome == nil, verified.failedOutputMarking == nil,
+                          let proof = verified.verificationResult, proof.isValid, proof.fileSize == size,
+                          proof.sourceChecksum.lowercased() == sha, proof.destinationChecksum.lowercased() == sha,
+                          let identity = proof.destinationReadIdentity, identity.size == size else { return nil }
+                    return .init(path: path, identity: identity, sha: sha)
+                }
+            }
+            #else
+            let configured = fanOutHooks
+            #endif
             try await DestinationWriter.copyAllSafelyFanOut(
                 from: operation.sourceURL,
                 toPinnedRoots: fanOutDestinations,
@@ -1266,7 +1307,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 preEnumeratedFiles: sourceFileURLs,
                 attemptID: operation.id,
                 pauseCheck: { try await pauseGate.wait() },
-                hooks: fanOutHooks,
+                hooks: configured,
                 onIOBytes: onIOBytes,
                 onSourceReadEvidence: { relativePath, evidence in
                     await sourceReadEvidence.record(evidence, for: relativePath)
@@ -1300,7 +1341,11 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     }
                     await onFileResult?(copyResult)
 
-                    if shouldPipelineVerify {
+                    var enqueue = shouldPipelineVerify
+                    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    if self.fanOutHooks?.cascadeLab == true && destIndex == 0 { enqueue = false }
+                    #endif
+                    if enqueue {
                         submitVerify(VerifyJob(
                             source: srcURL, destination: dstURL, relativePath: relativePath,
                             fileSize: max(0, fileSize), destinationIndex: destIndex,

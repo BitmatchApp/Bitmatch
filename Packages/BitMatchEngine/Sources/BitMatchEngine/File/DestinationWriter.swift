@@ -827,6 +827,12 @@ public final class DestinationWriter {
         #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
         // Internal test opt-in. The normal path still reads one chunk at a time.
         var experimentalWindow: AdaptiveWriteWindow.Observer?
+        var cascadeLab = false
+        var omitRelayEvidence: (@Sendable (String) -> Bool)?
+        var slotLab: (@Sendable (String, Int) -> Void)?
+        var primaryReadback: (@Sendable (String) async throws -> RelayTicket?)?
+        var donor: (RelayTicket, PinnedDestinationFile, PinnedDestinationDirectory)?
+        var readAheadLab = false
         #endif
         // Tests must use ordinary errors for destination faults. A
         // CancellationError always means the whole operation was cancelled.
@@ -951,6 +957,136 @@ public final class DestinationWriter {
         )
     }
 
+
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    // Isolated synthetic lab only. A ticket is valid for this call and the
+    // pinned root that received the copy. It never carries the payload itself.
+    struct RelayTicket: Sendable {
+        let path: String
+        let identity: VerifiedFileIdentity
+        let sha: String
+    }
+
+    private static func relayFiles(
+        source: URL, files: [URL], paths: [String], prepared: [FanOutDestination],
+        workers: Int, checksumService: any ChecksumService,
+        pause: (@Sendable () async throws -> Void)?, hooks: FanOutHooks,
+        meter: IOByteCallback?,
+        evidence: @escaping @Sendable (String, SourceReadEvidence) async -> Void,
+        progress: @escaping @Sendable (Int, String, Int64, Bool) async -> Void,
+        failure: @escaping @Sendable (Int, String, Error) async -> Void
+    ) async throws {
+        guard let primary = prepared.first, primary.index == 0, prepared.count == 3,
+              !primary.root.usesDirectFinalPublication, let readback = hooks.primaryReadback,
+              !paths.isEmpty, paths.count == files.count, Set(paths).count == paths.count,
+              !files.contains(where: { $0.lastPathComponent.hasPrefix("._") }) else {
+            throw FileOperationError.unsafeOperation("Unsupported relay lab layout.")
+        }
+        let others = Array(prepared.dropFirst())
+        let full = SpacePauseTracker()
+        let (queue, send) = AsyncStream<RelayTicket>.makeStream(bufferingPolicy: .bufferingOldest(files.count))
+        let limit = max(1, workers)
+        // There can be at most "limit" card copies plus donor copies in flight
+        // in total, not per stage. The primary releases its copy permit before
+        // joining the verifier, so a freed slot can start a verified donor.
+        let slots = VerifyConcurrencyLimiter(limit: limit)
+        // Lab variant. Leave one slot available to finish reading the card
+        // while there are still producers. All workers still share one cap.
+        // The producers take this extra permit before publishing any ticket.
+        // Releasing it wakes the next donor even if all other donors are stalled.
+        // With one worker the global pool already serializes everything.
+        let donorGate = VerifyConcurrencyLimiter(limit: max(2, limit))
+        let cursor = ManifestCursor(files)
+        let resolver = RelativePathResolver(base: source)
+        let failed = FileOperationError.unsafeOperation("Primary proof unavailable. Keep the card.")
+        let secondary: @Sendable (RelayTicket) async throws -> Void = { ticket in
+            try Task.checkCancellation()
+            try await pause?()
+            do {
+                let root = primary.root
+                guard let parts = safeRelativeComponents(ticket.path), root.logicalRootStillMatchesPinnedDirectory(),
+                      try root.currentRegularFileIdentity(at: ticket.path) == ticket.identity else { throw failed }
+                let donor = try root.openRegularFile(at: parts)
+                guard try VerifiedFileIdentity(donor.snapshot()) == ticket.identity else { throw failed }
+                var relayHooks = hooks
+                relayHooks.donor = (ticket, donor, root)
+                let ticketHooks = relayHooks
+                try await slots.withPermit {
+                    hooks.slotLab?("donor", 1)
+                    defer { hooks.slotLab?("donor", -1) }
+                    try await copyFileFanOut(from: root.logicalRootURL.appendingPathComponent(ticket.path),
+                        relativePath: ticket.path, components: parts, destinations: others, allowReuse: false,
+                        verificationMode: .standard, checksumService: checksumService, pauseCheck: pause,
+                        hooks: ticketHooks, onIOBytes: { index, name, phase, count, time, end in
+                            // The donor is a second read, not more card progress.
+                            if index >= 0 { meter?(index, name, phase, count, time, end) }
+                        }, onSourceReadEvidence: { _, _ in }, onProgress: progress, onError: failure,
+                        spaceExhausted: full)
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                for target in others { await failure(target.index, ticket.path, error) }
+            }
+        }
+        try await withThrowingTaskGroup(of: Void.self) { stages in
+            stages.addTask {
+                defer { send.finish() }
+                try await donorGate.withPermit {
+                    try await withThrowingTaskGroup(of: Void.self) { producers in
+                        for _ in 0..<limit {
+                            producers.addTask {
+                                while let file = cursor.next() {
+                                    try Task.checkCancellation()
+                                    try await pause?()
+                                    let path = try resolver.resolve(file)
+                                    guard let parts = safeRelativeComponents(path),
+                                          PathContainment.isWithin(file.resolvingSymlinksKeepingCase().path,
+                                              root: source.resolvingSymlinksKeepingCase().path) else { throw failed }
+                                    try await slots.withPermit {
+                                        hooks.slotLab?("card", 1)
+                                        defer { hooks.slotLab?("card", -1) }
+                                        try await copyFileFanOut(from: file, relativePath: path, components: parts,
+                                            destinations: [primary], allowReuse: false,
+                                            verificationMode: .standard, checksumService: checksumService, pauseCheck: pause,
+                                            hooks: hooks, onIOBytes: meter, onSourceReadEvidence: evidence,
+                                            onProgress: progress, onError: failure, spaceExhausted: full)
+                                    }
+                                    guard let ticket = try await readback(path), ticket.path.utf8.elementsEqual(path.utf8) else {
+                                        for target in others { await failure(target.index, path, failed) }
+                                        continue
+                                    }
+                                    try Task.checkCancellation()
+                                    guard case .enqueued = send.yield(ticket) else {
+                                        try Task.checkCancellation()
+                                        throw failed
+                                    }
+                                }
+                            }
+                        }
+                        try await producers.waitForAll()
+                    }
+                }
+            }
+            stages.addTask {
+                try await withThrowingTaskGroup(of: Void.self) { consumers in
+                    var count = 0
+                    for await ticket in queue {
+                        try Task.checkCancellation()
+                        if count == limit { try await consumers.next(); count -= 1 }
+                        consumers.addTask {
+                            try await donorGate.withPermit { try await secondary(ticket) }
+                        }
+                        count += 1
+                    }
+                    try await consumers.waitForAll()
+                    try Task.checkCancellation()
+                }
+            }
+            while let _ = try await stages.next() {}
+        }
+    }
+    #endif
+
     static func copyAllSafelyFanOut(
         from src: URL,
         toPinnedRoots destinations: [FanOutDestination],
@@ -996,6 +1132,17 @@ public final class DestinationWriter {
                 await onError(destination.index, path, error)
             }
         }
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        if let hooks, hooks.cascadeLab {
+            guard verificationMode == .standard, prepared.count == destinations.count else {
+                throw FileOperationError.unsafeOperation("Unsupported relay configuration.")
+            }
+            try await relayFiles(source: src, files: preEnumeratedFiles, paths: sourcePaths, prepared: prepared,
+                workers: workers, checksumService: checksumService, pause: pauseCheck, hooks: hooks,
+                meter: onIOBytes, evidence: onSourceReadEvidence, progress: onProgress, failure: onError)
+            return
+        }
+        #endif
         let activeDestinations = prepared
         let spaceExhausted = SpacePauseTracker()
 
@@ -1327,7 +1474,17 @@ public final class DestinationWriter {
         let sourceHandle: FileHandle
         do {
             try hooks?.beforeSourceOpen?(source)
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            if let (ticket, pinned, _) = hooks?.donor {
+                guard ticket.identity == (try VerifiedFileIdentity(pinned.snapshot())),
+                      ticket.identity.size == sourceSize else { throw sourceChangedError() }
+                sourceHandle = try pinned.readingHandle()
+            } else {
+                sourceHandle = try uncachedSourceHandle(for: source)
+            }
+            #else
             sourceHandle = try uncachedSourceHandle(for: source)
+            #endif
             hooks?.sourceDidOpen?(source)
         } catch is CancellationError {
             for file in active { file.cleanup() }
@@ -1360,16 +1517,61 @@ public final class DestinationWriter {
             var chunkIndex = 0
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             var window = AdaptiveWriteWindow()
+            var prefetched: Data?
+            // One outstanding read. The structured child must join before the
+            // descriptor can be inspected at EOF, closed, or used to read again.
+            @Sendable func nextRead(_ amount: Int) async throws -> Data? {
+                guard amount > 0 else { return nil }
+                try Task.checkCancellation()
+                let part = try readSource(sourceHandle, upToCount: amount)
+                guard !part.isEmpty, part.count <= amount else {
+                    recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true, currentSourceIdentityPresent: false)
+                    throw sourceChangedError()
+                }
+                onIOBytes?(-1, relativePath, .sourceReading, part.count, 0, ProcessInfo.processInfo.systemUptime)
+                let transformed = try await hooks?.sourceDidRead?(source, part) ?? part
+                guard transformed.count == part.count else {
+                    recordSourceStabilityFailure(.copyReadLengthMismatch, sourceIdentityPresent: true, currentSourceIdentityPresent: true)
+                    throw sourceChangedError()
+                }
+                return transformed
+            }
             #endif
             var sourceHasher = MultiDigestHasher(
                 algorithms: verificationMode == .quick || verificationMode == .thorough
                     ? []
                     : verificationMode.checksumTypes + [.md5]
             )
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            guard hooks?.readAheadLab != true || hooks?.experimentalWindow == nil else {
+                throw FileOperationError.unsafeOperation("Choose one buffer policy.")
+            }
+            #endif
             while bytesRead < sourceSize {
                 try Task.checkCancellation()
                 if let pauseCheck { try await pauseCheck() }
                 let requested = min(chunkSize, Int(sourceSize - bytesRead))
+                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                let data: Data
+                if let part = prefetched {
+                    data = part
+                    prefetched = nil
+                } else {
+                    guard let part = try await nextRead(requested) else { throw sourceChangedError() }
+                    data = part
+                }
+                bytesRead += Int64(data.count)
+                let remaining = Int(sourceSize - bytesRead)
+                let requestAhead = hooks?.readAheadLab == true ? min(remaining, chunkSize) : 0
+                // An async let is scoped to this chunk. Even on cancellation or
+                // loss of every destination, the descriptor cannot outlive its reader.
+                async let upcoming: Data? = {
+                    guard requestAhead > 0 else { return nil }
+                    try Task.checkCancellation()
+                    try await pauseCheck?()
+                    return try await nextRead(requestAhead)
+                }()
+                #else
                 var data = try readSource(sourceHandle, upToCount: requested)
                 guard !data.isEmpty else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true,
@@ -1387,6 +1589,7 @@ public final class DestinationWriter {
                         throw sourceChangedError()
                     }
                 }
+                #endif
                 sourceHasher.update(data)
                 let filesForChunk = active
                 #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
@@ -1492,6 +1695,12 @@ public final class DestinationWriter {
                 active = survivors
                 chunkIndex += 1
                 if active.isEmpty { break }
+                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                if requestAhead > 0 {
+                    guard let part = try await upcoming else { throw sourceChangedError() }
+                    prefetched = part
+                }
+                #endif
             }
 
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
@@ -1574,13 +1783,20 @@ public final class DestinationWriter {
                         )
                     )
                 } else if verificationMode != .quick {
-                    await onSourceReadEvidence(
-                        relativePath,
-                        SourceReadEvidence(
-                            digests: sourceHasher.finalize(),
-                            identity: verifiedIdentity(from: finalSourceStat)
-                        )
-                    )
+                    let hash = sourceHasher.finalize()
+                    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    if let (ticket, pinned, root) = hooks?.donor {
+                        guard hash.sha256?.lowercased() == ticket.sha, sourceSize == ticket.identity.size,
+                              VerifiedFileIdentity(initialSourceStat) == ticket.identity,
+                              VerifiedFileIdentity(finalSourceStat) == ticket.identity,
+                              try VerifiedFileIdentity(pinned.snapshot()) == ticket.identity,
+                              root.logicalRootStillMatchesPinnedDirectory(),
+                              try root.currentRegularFileIdentity(at: relativePath) == ticket.identity
+                        else { throw FileOperationError.unsafeOperation("Relay donor changed. Keep the original.") }
+                    }
+                    #endif
+                    await onSourceReadEvidence(relativePath, SourceReadEvidence(
+                        digests: hash, identity: verifiedIdentity(from: finalSourceStat)))
                 }
             }
         } catch is CancellationError {
@@ -1640,6 +1856,9 @@ public final class DestinationWriter {
                     }
                 } catch {
                     let failure = error as NSError
+                    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    if hooks?.cascadeLab == true { throw error }
+                    #endif
                     guard verificationMode != .quick,
                           failure.domain == NSPOSIXErrorDomain, failure.code == Int(EEXIST) else { throw error }
                     // A matching file may appear after the initial exists check
