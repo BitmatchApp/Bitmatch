@@ -4,6 +4,42 @@ import Testing
 import BitMatchEngine
 
 struct TransferRecoverySummaryTests {
+    @MainActor @Test func inspectionIsBoundToTheReviewedHistoryAndOneBackup() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("Card")
+        let backups = ["Drive A", "Drive B"].map { root.appendingPathComponent($0) }
+        for url in [source] + backups { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        var record = LocalTransferRecord(id: UUID(), createdAt: Date(), source: try LocalTransferResource(url: source),
+            destinations: try backups.map(LocalTransferResource.init(url:)), verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        record.state = .completed
+        record.revision = 3
+        record.plannedFileCounts = [1, 1]
+        record.results = backups.map { backup in
+            ResultRow(path: source.appendingPathComponent("clip.mov").path, status: ResultOutcome.verified.statusText,
+                      size: 128, checksum: String(repeating: "a", count: 64), destination: backup.lastPathComponent,
+                      destinationPath: backup.appendingPathComponent("Card/clip.mov").path)
+        }
+        let tool = BackupHistoryTool(record: record, sound: false)
+        #expect(tool.isCurrent(in: [record]))
+        #expect(!tool.isCurrent(in: []))
+        #expect(!tool.isCurrent(in: [record, record]))
+        var changed = record
+        changed.revision = 4
+        #expect(!tool.isCurrent(in: [changed]))
+        changed.revision = 3
+        changed.state = .interrupted
+        #expect(!tool.isCurrent(in: [changed]))
+        let plan = try BackupRecoveryPlan(record: record, index: 1)
+        let message = BackupInspectionPresentation.checked(plan)
+        #expect(message.contains("Backup 2"))
+        #expect(message.contains("1 recorded file ("))
+        #expect(message.contains("SHA-256") && message.contains("saved transfer"))
+        #expect(message.contains("original card wasn’t checked") && !message.contains("safe to erase"))
+        #expect(BackupInspectionPresentation.fileCount(2) == "2 recorded files")
+    }
+
     @Test func recoveryAdviceIsBoundToUnambiguousFailedBackups() {
         func summary(reason: ResultFailureReason?, marking: String? = nil, success: Bool = false) -> DestinationResultSummary {
             let row = ResultRow(path: "DCIM/clip.mov",

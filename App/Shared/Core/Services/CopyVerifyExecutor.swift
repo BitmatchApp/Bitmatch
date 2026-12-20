@@ -54,6 +54,7 @@ struct CopyVerifyConfig {
     /// report and the project card may describe this run's backups as
     /// verified, but never call the card safe.
     let priorSourceFaultPreventsSafeClaim: Bool
+    let priorMediaConcern: String?
     /// Automatic reports stay cautious until the coordinator has saved History.
     let deferReportSafetyUntilHistory: Bool
 
@@ -72,6 +73,7 @@ struct CopyVerifyConfig {
         fanOutHooks: DestinationWriter.FanOutHooks? = nil,
         expectedExclusionQueueIdentity: ExpectedExclusionQueueQualification? = nil,
         priorSourceFaultPreventsSafeClaim: Bool = false,
+        priorMediaConcern: String? = nil,
         deferReportSafetyUntilHistory: Bool = false,
         reportJobID: UUID? = nil,
         recordReportPaths: (@Sendable ([String]) throws -> Void)? = nil,
@@ -85,7 +87,8 @@ struct CopyVerifyConfig {
         self.recordIntendedReportFacts = recordIntendedReportFacts
         self.recordPublishedReportPaths = recordPublishedReportPaths
         self.initialPublicationRecord = initialPublicationRecord
-        self.priorSourceFaultPreventsSafeClaim = priorSourceFaultPreventsSafeClaim
+        self.priorMediaConcern = priorMediaConcern
+        self.priorSourceFaultPreventsSafeClaim = priorSourceFaultPreventsSafeClaim || priorMediaConcern != nil
         self.deferReportSafetyUntilHistory = deferReportSafetyUntilHistory
         self.sourceURL = sourceURL
         self.destinationURLs = destinationURLs
@@ -571,7 +574,7 @@ final class CopyVerifyExecutor {
                 results: allResults,
                 config: config,
                 photographerContext: config.deferReportSafetyUntilHistory ? Self.cautiousReportContext(photographerLifecycle.context) : photographerLifecycle.context,
-                handoffSummary: handoffIssues.isEmpty ? nil : handoffIssues.joined(separator: "; "),
+                handoffSummary: manifestIssues.isEmpty ? nil : manifestIssues.joined(separator: "; "),
                 safetyState: config.deferReportSafetyUntilHistory ? .needsAttention : preReportSafetyState,
                 verifiedSelection: config.deferReportSafetyUntilHistory ? nil : selection,
                 phaseDurations: phaseDurations,
@@ -583,7 +586,7 @@ final class CopyVerifyExecutor {
             if config.deferReportSafetyUntilHistory, reportIssue == nil {
                 pendingReport = PendingReport(operation: operation, results: allResults, config: config,
                     photographerContext: photographerLifecycle.context,
-                    handoffSummary: handoffIssues.isEmpty ? nil : handoffIssues.joined(separator: "; "),
+                    handoffSummary: manifestIssues.isEmpty ? nil : manifestIssues.joined(separator: "; "),
                     safetyState: preReportSafetyState,
                     verifiedSelection: selection,
                     phaseDurations: phaseDurations, verdictMessage: preReportVerdict.message,
@@ -783,6 +786,12 @@ final class CopyVerifyExecutor {
 
     // MARK: - Report Generation
 
+    // Manifest failures and recording problems both hold the card. Only
+    // the former belong under ASC MHL, even on a regenerated report.
+    nonisolated static func reviewNotes(media: String?, manifest: String?) -> [String] {
+        [media, manifest.map { "ASC MHL: " + $0 }].compactMap { $0 }
+    }
+
     /// Runs the requested automatic report export. Returns nil on success or a
     /// human-readable failure carried into the completion message, the journal
     /// record, and the queue decision — never a silent alert.
@@ -852,7 +861,14 @@ final class CopyVerifyExecutor {
            !reportSettings.notes.contains(TransferCompletion.finderMetadataSkipMismatch) {
             reportSettings.notes += "\n\(TransferCompletion.finderMetadataSkipMismatch)."
         }
-        if let handoffSummary { reportSettings.notes += "\nASC MHL: \(handoffSummary)" }
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        let recordingWarning = operation.sourceMediaConcern ?? config.priorMediaConcern
+        #else
+        let recordingWarning = config.priorMediaConcern
+        #endif
+        for note in Self.reviewNotes(media: recordingWarning, manifest: handoffSummary) {
+            reportSettings.notes += "\n" + note
+        }
         let reportResults = results
         let reportOperation = operation
         let reportContext = photographerContext

@@ -42,8 +42,8 @@ struct ImportedBackupView: View {
                         Button("Cancel", role: .cancel) { worker?.cancel() }
                     }
                 }
-                if let problem { Section { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) } }
-                if let note { Section { Text(note) } }
+                if let problem { Section { BackupReviewWarning(message: problem) } }
+                if let note { Section { Text(verbatim: note).textSelection(.enabled) } }
                 if let index {
                     if index.rejected > 0 {
                         Section { Text("\(index.rejected) saved records couldn’t be read. Reimport their backup folders.") }
@@ -74,13 +74,13 @@ struct ImportedBackupView: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             defer { recovering = nil }
             guard worker == nil else { return }
+            note = nil
+            problem = nil
             do {
                 let url = try result.get()
                 #if os(macOS) && DEBUG
                 if let recovering {
                     status = "Checking the destination…"
-                    note = nil
-                    problem = nil
                     worker = Task {
                         defer { worker = nil }
                         do {
@@ -107,7 +107,7 @@ struct ImportedBackupView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { review in
-            Text("Check \(review.item.fileCount) recorded files from \(review.item.folder) against the imported receipt and copy them under \(review.destination.url.path). Confirm the receipt’s origin. The original card won’t be checked.")
+            Text("Check \(BackupInspectionPresentation.fileCount(review.item.fileCount)) from backup \(review.item.index + 1) in \(review.item.folder) against receipt \(review.item.id.prefix(10)) and copy them under \(review.destination.url.path). Confirm the receipt’s origin. The original card won’t be checked.")
         }
         #endif
     }
@@ -118,7 +118,7 @@ struct ImportedBackupView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(item.folder) · Backup \(item.index + 1)").font(.headline)
                 Text(item.finished, format: .dateTime).foregroundStyle(.secondary)
-                Text(item.fileCount == 1 ? "1 recorded file · SHA-256" : "\(item.fileCount) recorded files · SHA-256")
+                Text("\(BackupInspectionPresentation.fileCount(item.fileCount)) · SHA-256")
                 Text(item.firstFile).font(.caption).textSelection(.enabled)
                 if item.hadIssues { Text("The transfer had issues or was a retry. Keep all copies.").foregroundStyle(.orange) }
                 if item.omittedCount > 0 { Text("\(item.omittedCount) paths outside the recorded selection") }
@@ -154,13 +154,14 @@ struct ImportedBackupView: View {
     }
 
     private func run(_ request: Request) {
-        guard worker == nil, coordinator.beginBackupInspection() else {
+        guard worker == nil else { return }
+        note = nil
+        problem = nil
+        guard coordinator.beginBackupInspection() else {
             problem = "Finish the current operation first."
             return
         }
         let file = journal
-        note = nil
-        problem = nil
         status = "Reading backup records…"
         worker = Task {
             defer { coordinator.endBackupInspection(); worker = nil }
@@ -182,14 +183,10 @@ struct ImportedBackupView: View {
                     let summary = result.added == 1 ? "1 receipt read." : "\(result.added) receipts read."
                     return result.rejected > 0 ? summary + " \(result.rejected) unreadable." : summary
                 case .check(let item):
-                    try item.plan().check { update("Checking", $0, $1) }
-                    return "All recorded files in \(item.folder), backup \(item.index + 1), match the imported receipt. Keep the original card."
+                    let plan = try item.plan()
+                    try plan.check { update("Checking", $0, $1) }
+                    return BackupInspectionPresentation.checked(plan, imported: item)
                 case .recover(let item, let target):
-                    let latest = try ImportedBackup.load(journal: file)
-                    guard !latest.conflicts.contains(item.transferID),
-                          latest.items.contains(where: { $0.id == item.id && $0.transferID == item.transferID }) else {
-                        throw BackupRecoveryError.evidence
-                    }
                     let attempts = ImportedBackup.directory(journal: file).appendingPathComponent("attempts.json")
                     let receipt = try await item.plan().recover(to: target, journal: attempts) { phase, count, total in
                         switch phase {
@@ -198,7 +195,7 @@ struct ImportedBackupView: View {
                         case .publishing: update("Checking final files", count, total)
                         }
                     }
-                    return "Recovered from backup using the imported receipt. Checked the recorded files in \(receipt.destination.lastPathComponent). Keep the original card."
+                    return try BackupInspectionPresentation.recovered(receipt)
                 }
             }
             do { note = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }

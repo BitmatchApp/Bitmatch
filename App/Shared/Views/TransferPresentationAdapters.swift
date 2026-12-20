@@ -68,6 +68,7 @@ extension TransferOutcomePresentation {
             ?? SourceFaultLineage.Assessment.noFaultObserved
         let priorSourceFault = !lineageAssessment.faults.isEmpty
         let lineageIncomplete = lineageAssessment.preventsSafeToEraseClaim && !priorSourceFault
+        let concern = record.flatMap { SourceFaultLineage.mediaConcern(for: $0, in: history) }
         // The lineage wording says "this backup verified"; only say it when
         // this record's own evidence would have called the card safe.
         let thisBackupVerified = record.map { TransferLibraryPresentation.safetyStateIgnoringLineage(for: $0) == .safeToErase } ?? false
@@ -98,7 +99,7 @@ extension TransferOutcomePresentation {
                 : priorSourceFault && thisBackupVerified
                     ? "An earlier attempt could not read this card reliably. This backup verified, but do not erase the card."
                     : lineageIncomplete && thisBackupVerified
-                        ? "The record of earlier attempts is incomplete. This backup verified, but do not erase the card."
+                        ? concern ?? "The record of earlier attempts is incomplete. This backup verified, but do not erase the card."
                         : record.map { recordedCompletionReason(for: $0) }
                             ?? (coordinator.operationState == .failed ? coordinator.queueMessage : nil),
             independentDestinationCount: record?.independentDestinationCount,
@@ -107,7 +108,8 @@ extension TransferOutcomePresentation {
             } ?? false,
             folderOnly: record.map(CardFolderScope.isSubfolder) == true,
             priorSourceFault: priorSourceFault,
-            lineageIncomplete: lineageIncomplete
+            lineageIncomplete: lineageIncomplete,
+            mediaConcern: concern
         )
         guard let record, !coordinator.hasLiveCardCheck(record.id) else { return presentation }
         return presentation.withholdingLiveClaim(coordinator.liveVerdictHold(record.id))

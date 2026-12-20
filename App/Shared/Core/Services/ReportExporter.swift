@@ -238,7 +238,7 @@ enum ReportExporter {
         // whether or not a skipped row is left.
         let skipMismatch = record.summary.contains(TransferCompletion.finderMetadataSkipMismatch)
         let notes = [EvidenceWriter.normalizedNotes(record.reportSettings.notes),
-            safetyState == .safeToErase ? record.summary : nil,
+            safetyState == .safeToErase ? record.summary : SourceFaultLineage.mediaConcern(for: record, in: history),
             skipMismatch ? TransferCompletion.finderMetadataSkipMismatch + "." : nil,
             "Regenerated from saved history. No new verification was performed. Recorded results only.",
             record.startedAt == nil || record.endedAt == nil ? "Some original transfer timing is unavailable." : nil].compactMap { $0 }.joined(separator: "\n")

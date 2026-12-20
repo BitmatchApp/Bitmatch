@@ -236,6 +236,29 @@ struct RemoteSnapshotBuilder {
     /// A saved success sentence can outlive its evidence or be superseded
     /// by an earlier source fault. Never relay it after a downgrade.
     private static func historicalSummary(_ record: LocalTransferRecord, verified: Bool, history: [LocalTransferRecord]) -> String {
+        // The paired screen needs the hold, not the recording filenames.
+        if SourceFaultLineage.mediaConcern(for: record, in: history) != nil {
+            // A saved summary may name a recording or repeat a stale success.
+            // Use only classified reasons to explain a new failure remotely.
+            let advice = "Keep the card. Review the source recordings and transfer details in Mac History."
+            guard record.state != .completed, !record.state.showsInQueue else { return advice }
+            let reason = record.failureReason.flatMap(ResultFailureReason.init(rawValue:))
+                ?? record.results.lazy.filter { !$0.isSuccessStatus }.compactMap {
+                    $0.failureReason.flatMap(ResultFailureReason.init(rawValue:))
+                }.first
+            if let reason { return reason.backupLead("A backup") + ". " + advice }
+            if record.results.contains(where: { ResultOutcome(statusText: $0.status) == .checksumMismatch }) {
+                return "Checksum mismatch. " + advice
+            }
+            switch record.state {
+            case .issues where record.results.contains(where: { !$0.isSuccessStatus && !$0.isOmittedBySelection }):
+                return "Some files failed to copy or verify. " + advice
+            case .failed: return "Transfer failed. " + advice
+            case .interrupted: return "Transfer interrupted. " + advice
+            case .cancelled: return "Transfer cancelled. " + advice
+            default: return advice
+            }
+        }
         if verified { return "Verified at transfer" }
         if TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history) {
             return "Selected files verified. Keep the card."

@@ -2,10 +2,53 @@ import SwiftUI
 import BitMatchEngine
 import UniformTypeIdentifiers
 
+/// Keep the text legible in light appearance and the symbol recognizable
+/// without relying on color alone.
+struct BackupReviewWarning: View {
+    let message: String
+
+    var body: some View {
+        Label {
+            Text(verbatim: message).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+    }
+}
+
 struct BackupHistoryTool: Identifiable {
     let record: LocalTransferRecord
     let sound: Bool
     var id: UUID { record.id }
+
+    func isCurrent(in history: [LocalTransferRecord]) -> Bool {
+        guard let index = history.firstIndex(where: { $0.id == id }),
+              !history.dropFirst(index + 1).contains(where: { $0.id == id }) else { return false }
+        let latest = history[index]
+        return latest.revision == record.revision && latest.state == record.state
+    }
+}
+
+/// These messages describe a single inspection, never a new card verdict.
+enum BackupInspectionPresentation {
+    static func fileCount(_ count: Int) -> String {
+        count == 1 ? "1 recorded file" : "\(count) recorded files"
+    }
+
+    static func checked(_ plan: BackupRecoveryPlan, imported: ImportedBackup? = nil) -> String {
+        let source = imported.map { " · \($0.folder) · Receipt \($0.id.prefix(10))" } ?? ""
+        let reference = imported == nil ? "the saved transfer" : "the imported receipt"
+        let size = ByteCountFormatter.string(fromByteCount: plan.totalBytes, countStyle: .file)
+        return "Backup \(plan.index + 1)\(source)\n\(fileCount(plan.files.count)) (\(size)) matched the SHA-256 checksums in \(reference). The original card wasn’t checked. Keep it."
+    }
+
+    static func recovered(_ receipt: BackupRecoveryReceipt) throws -> String {
+        guard receipt.isComplete, receipt.copiedFromBackup == true, let reference = receipt.checkedAgainst else {
+            throw BackupRecoveryError.evidence
+        }
+        let evidence = reference == .importedReceipt ? "the imported receipt" : "the saved transfer"
+        return "Recovered \(fileCount(receipt.files.count)) from backup \(receipt.backupIndex + 1) and verified the new copy against \(evidence). The original card wasn’t checked. Keep it.\n\(receipt.destination.path)"
+    }
 }
 
 struct BackupHistoryView: View {
@@ -20,6 +63,7 @@ struct BackupHistoryView: View {
     private struct RecoveryReview {
         let index: Int
         let backup: URL
+        let count: Int
         let target: LocalTransferResource
     }
     @State private var recoveryReview: RecoveryReview?
@@ -36,12 +80,28 @@ struct BackupHistoryView: View {
 
     private var record: LocalTransferRecord { tool.record }
 
+    private func canUseRecord(for request: Request) -> Bool {
+        let store = coordinator.transferJournal
+        guard tool.isCurrent(in: store.records) else { return false }
+        if case .recover = request {
+            return store.historyAvailable && !store.repairingHistory && store.persistenceError == nil
+                && !record.hasPendingReportRecovery
+                && store.records.first(where: { $0.id == record.id })?.hasPendingReportRecovery == false
+        }
+        return true
+    }
+
+    private let changedRecord = "This transfer changed or History is unavailable. Close this window and review the latest attempt in History."
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     Text(record.title).font(.headline)
                     Text(record.createdAt, format: .dateTime).foregroundStyle(.secondary)
+                    if let concern = SourceFaultLineage.mediaConcern(for: record, in: coordinator.transferJournal.records) {
+                        BackupReviewWarning(message: concern)
+                    }
                 }
                 if tool.sound {
                     Section("Production sound") {
@@ -61,8 +121,8 @@ struct BackupHistoryView: View {
                         Button("Cancel", role: .cancel) { job?.cancel() }
                     }
                 }
-                if let message { Section { Label(message, systemImage: "checkmark.circle") } }
-                if let issue { Section { Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) } }
+                if let message { Section { Label(message, systemImage: "checkmark.circle").textSelection(.enabled) } }
+                if let issue { Section { BackupReviewWarning(message: issue) } }
                 if let historyIssue { Section { Text(historyIssue) } }
                 if !attempts.isEmpty {
                     Section("Recovery attempts") {
@@ -110,10 +170,10 @@ struct BackupHistoryView: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             guard job == nil else { return }
             target = nil
+            issue = nil
+            message = nil
             do {
                 let url = try result.get()
-                issue = nil
-                message = nil
                 progress = "Checking the destination…"
                 job = Task {
                     defer { job = nil }
@@ -162,25 +222,15 @@ struct BackupHistoryView: View {
             Button("Choose folder on a separate drive…") { picking = true }
             if let target {
                 Text(target.url.path).font(.caption).textSelection(.enabled)
-                if let selection, let counts = record.plannedFileCounts, counts.indices.contains(selection) {
-                    let count = counts[selection]
-                    Text(count == 1 ? "1 recorded file" : "\(count) recorded files")
-                        .font(.callout)
-                }
-                Button("Review recovery…") {
-                    guard let selection, record.destinations.indices.contains(selection) else { return }
-                    recoveryReview = .init(index: selection, backup: record.destinations[selection].url, target: target)
-                }
-                .disabled(selection == nil)
-                .confirmationDialog("Recover from this backup?", isPresented: Binding(
-                    get: { recoveryReview != nil }, set: { if !$0 { recoveryReview = nil } }
-                ), presenting: recoveryReview) { review in
-                    Button("Recover to a new folder") {
-                        start(.recover(review.index, review.target))
+                if let selection, record.destinations.indices.contains(selection),
+                   let counts = record.plannedFileCounts, counts.indices.contains(selection), counts[selection] > 0 {
+                    Text(BackupInspectionPresentation.fileCount(counts[selection])).font(.callout)
+                    Button("Review recovery…") {
+                        recoveryReview = .init(index: selection, backup: record.destinations[selection].url,
+                                               count: counts[selection], target: target)
                     }
-                    Button("Cancel", role: .cancel) {}
-                } message: { review in
-                    Text("Read backup \(review.index + 1) at \(review.backup.path) and create a new folder under \(review.target.url.path). Only recorded files are included. The original card won’t be checked.")
+                } else if selection != nil {
+                    Text("A complete file plan is required for recovery. Keep all copies.").foregroundStyle(.orange)
                 }
             }
         } header: {
@@ -189,6 +239,16 @@ struct BackupHistoryView: View {
             Text("BitMatch rechecks the backup, copies the recorded files into a new folder and reads them back. Interrupted copies stay on disk. Keep both drives connected.")
         }
         .disabled(job != nil)
+        .confirmationDialog("Recover from this backup?", isPresented: Binding(
+            get: { recoveryReview != nil }, set: { if !$0 { recoveryReview = nil } }
+        ), presenting: recoveryReview) { review in
+            Button("Recover to a new folder") {
+                start(.recover(review.index, review.target))
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { review in
+            Text("Copy \(BackupInspectionPresentation.fileCount(review.count)) from backup \(review.index + 1) at \(review.backup.path) into a new folder under \(review.target.url.path). The original card won’t be checked.")
+        }
         #elseif os(iOS)
         Section { Text("Recovery needs two separate drives. This device can check files, but it can’t confirm which physical drive holds each folder.") }
         #endif
@@ -198,20 +258,15 @@ struct BackupHistoryView: View {
         case check(Int), recover(Int, LocalTransferResource), sound
     }
 
+    private enum Inspection: Sendable {
+        case sound(Data), verified(String)
+    }
+
     private func start(_ request: Request) {
         guard job == nil else { return }
-        if case .recover(let index, _) = request {
-            guard record.destinations.indices.contains(index),
-                  !coordinator.transferJournal.repairingHistory, coordinator.transferJournal.persistenceError == nil,
-                  let latest = coordinator.transferJournal.records.first(where: { $0.id == record.id }),
-                  latest.revision == record.revision, latest.state == record.state,
-                  !latest.hasPendingReportRecovery, coordinator.transferJournal.historyAvailable else {
-                issue = "This transfer changed. Close this window and review the latest attempt in History."
-                return
-            }
-        }
         issue = nil
         message = nil
+        guard canUseRecord(for: request) else { issue = changedRecord; return }
         guard coordinator.beginBackupInspection() else { issue = "Finish the current operation first."; return }
         let record = record, journal = journal
         progress = "Reading the transfer record…"
@@ -220,7 +275,7 @@ struct BackupHistoryView: View {
             let (updates, sink) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let reader = Task { for await text in updates { progress = text } }
             defer { sink.finish(); reader.cancel() }
-            let worker = Task.detached(priority: .utility) { () throws -> Data? in
+            let worker = Task.detached(priority: .utility) { () throws -> Inspection in
                 let update: @Sendable (String, Int, Int) -> Void = { title, done, count in
                     if done == count || done % max(1, count / 1000) == 0 {
                         sink.yield("\(title) · \(done) of \(count) files")
@@ -228,26 +283,37 @@ struct BackupHistoryView: View {
                 }
                 switch request {
                 case .sound:
-                    return try ProductionSoundReport.csv(record: record) { update("Checking sound", $0, $1) }
+                    return .sound(try ProductionSoundReport.csv(record: record) { update("Checking sound", $0, $1) })
                 case .check(let index):
-                    try BackupRecoveryPlan(record: record, index: index).check { update("Checking", $0, $1) }
+                    let plan = try BackupRecoveryPlan(record: record, index: index)
+                    try plan.check { update("Checking", $0, $1) }
+                    return .verified(BackupInspectionPresentation.checked(plan))
                 case .recover(let index, let target):
                     let plan = try BackupRecoveryPlan(record: record, index: index)
-                    _ = try await plan.recover(to: target, journal: journal) { phase, done, count in
+                    let receipt = try await plan.recover(to: target, journal: journal) { phase, done, count in
                         switch phase {
                         case .checking: update("Checking backup", done, count)
                         case .copying: update("Copying and reading back", done, count)
                         case .publishing: update("Checking final files", done, count)
                         }
                     }
+                    return .verified(try BackupInspectionPresentation.recovered(receipt))
                 }
-                return nil
             }
             do {
-                let data = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-                if let data { try Task.checkCancellation(); export(data) }
-                else if case .check = request { message = "All recorded files matched their saved SHA-256 checksums." }
-                else { message = "New copy verified against the earlier record using a backup. Keep the original card." }
+                let result = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                let current = canUseRecord(for: request)
+                if !current { issue = changedRecord }
+                switch result {
+                case .sound(let data):
+                    try Task.checkCancellation()
+                    if current { export(data) }
+                case .verified(let detail):
+                    // A published folder and its receipt are durable even if
+                    // the original History entry changed during recovery.
+                    if case .recover = request { message = detail }
+                    else if current { message = detail }
+                }
             } catch is CancellationError { issue = "Cancelled. Keep all copies." }
             catch { issue = error.localizedDescription }
             if !tool.sound { await refresh() }

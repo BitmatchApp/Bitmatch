@@ -306,7 +306,7 @@ enum TransferLibraryPresentation {
         case .queued: return .waiting
         case .running: return .copying(progress: nil)
         case .completed, .issues:
-            guard !record.results.isEmpty else { return .needsAttention }
+            guard record.sourceMediaConcern == nil, !record.results.isEmpty else { return .needsAttention }
             if record.verificationMode == .quick {
                 // Quick journals are always `.issues`: that state alone does
                 // not distinguish a clean size-only copy from a failed report.
@@ -421,12 +421,24 @@ enum TransferLibraryPresentation {
         )
     }
 
+    /// A recording warning can coexist with an unreliable source read.
+    /// Keep both facts visible on a later completed attempt.
+    static func recordingReviewMessage(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> String? {
+        guard let concern = SourceFaultLineage.mediaConcern(for: record, in: records) else { return nil }
+        if record.state == .completed, !SourceFaultLineage.assess(for: record, in: records).faults.isEmpty {
+            return "An earlier attempt could not read this card reliably. " + concern
+        }
+        return concern
+    }
+
     /// Older successful summaries can outlive their proof. Keep operational
     /// failure details, but never repeat a completed attempt's original
     /// success message when an earlier source fault or incomplete plan wins.
     static func historyMessage(for record: LocalTransferRecord, in records: [LocalTransferRecord],
                                safety: CardSafetyState) -> String {
+        let concern = recordingReviewMessage(for: record, in: records)
         if record.state == .completed {
+            if let concern { return concern }
             if safety == .safeToErase {
                 let folders = record.destinations.map {
                     $0.displayName ?? DestinationIdentityPresentation.title(for: $0.url)
@@ -438,7 +450,9 @@ enum TransferLibraryPresentation {
             }
             return "The saved evidence can’t confirm a complete backup."
         }
-        return record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary
+        let summary = record.summary.components(separatedBy: " Reports on an unavailable backup").first ?? record.summary
+        if let concern, !summary.contains(concern) { return summary + " " + concern }
+        return summary
     }
 
     private static func hasCompleteEvidence(

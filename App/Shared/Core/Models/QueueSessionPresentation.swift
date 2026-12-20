@@ -676,7 +676,10 @@ struct QueueSessionPresentation: Equatable, Sendable {
         history: [LocalTransferRecord]
     ) -> TransferOutcomePresentation? {
         guard record.state != .queued, record.state != .running else { return nil }
-        let displayedReason = TransferOutcomePresentation.recordedCompletionReason(for: record)
+        let concern = SourceFaultLineage.mediaConcern(for: record, in: history)
+        let displayedReason = (record.state == .completed && concern != nil
+            ? TransferLibraryPresentation.recordingReviewMessage(for: record, in: history) : nil)
+            ?? TransferOutcomePresentation.recordedCompletionReason(for: record)
         let operationState: OperationState
         switch state {
         case .safeToErase:
@@ -723,13 +726,18 @@ struct QueueSessionPresentation: Equatable, Sendable {
             selectedFileVerificationQualified: TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history),
             folderOnly: CardFolderScope.isSubfolder(record),
             priorSourceFault: !lineage.faults.isEmpty,
-            lineageIncomplete: lineage.preventsSafeToEraseClaim && lineage.faults.isEmpty
+            lineageIncomplete: lineage.preventsSafeToEraseClaim && lineage.faults.isEmpty,
+            mediaConcern: concern
         )
     }
 
     private static func cause(for record: LocalTransferRecord, state: CardSafetyState, history: [LocalTransferRecord]) -> String? {
         guard state == .needsAttention || state == .failed || state == .interrupted else { return nil }
         if state == .needsAttention {
+            if record.state == .completed,
+               let concern = TransferLibraryPresentation.recordingReviewMessage(for: record, in: history) {
+                return concern
+            }
             // Downgraded by an earlier attempt, not by this one's rows.
             if TransferLibraryPresentation.safetyStateIgnoringLineage(for: record) == .safeToErase {
                 let assessment = SourceFaultLineage.assess(for: record, in: history)

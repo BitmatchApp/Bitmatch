@@ -189,7 +189,10 @@ private struct ProjectRetryReview: View {
                         Label("Earlier attempts had source read problems. Keep the card and check the reader.",
                               systemImage: "exclamationmark.triangle")
                     }
-                    if case .lineageIncomplete = lineage {
+                    if let concern = SourceFaultLineage.mediaConcern(for: record, in: coordinator.transferJournal.records),
+                       !record.summary.contains(concern) {
+                        BackupReviewWarning(message: concern)
+                    } else if case .lineageIncomplete = lineage, record.sourceMediaConcern == nil {
                         Text("Earlier verification is incomplete. Keep the original card.")
                     }
                 }

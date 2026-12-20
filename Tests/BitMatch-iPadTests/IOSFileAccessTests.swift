@@ -4,6 +4,51 @@ import Testing
 @testable import BitMatch_iPad
 
 struct IOSFileAccessTests {
+    /// Even a byte-for-byte match to an empty recording is only a match
+    /// against one backup. It must never erase the original warning.
+    @Test func importedEmptyRecordingMatchesWithoutClearingTheCard() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("A001", isDirectory: true)
+        let drive = root.appendingPathComponent("Shuttle", isDirectory: true)
+        let journal = root.appendingPathComponent("History.json")
+        let output = drive.appendingPathComponent("A001/clip.wav")
+        for folder in [source, output.deletingLastPathComponent()] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try Data().write(to: output)
+        var record = LocalTransferRecord(id: UUID(), createdAt: Date(), source: try LocalTransferResource(url: source),
+            destinations: [try LocalTransferResource(url: drive)], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        record.endedAt = Date()
+        record.state = .issues
+        record.plannedFileCounts = [1]
+        record.results = [ResultRow(path: source.appendingPathComponent("clip.wav").path,
+            status: ResultOutcome.verified.statusText, size: 0,
+            checksum: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            destination: "Shuttle", destinationPath: output.path)]
+        let warning = "1 empty recording on the source. Keep the card and check clip.wav."
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        json["sourceMediaConcern"] = warning
+        record = try JSONDecoder().decode(LocalTransferRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        try PortableBackup.publish(record: record, index: 0)
+        try FileManager.default.removeItem(at: source)
+        let result = try ImportedBackup.scan(drive, journal: journal)
+        #expect(result.added == 1 && result.rejected == 0)
+        let item = try #require(ImportedBackup.load(journal: journal).items.first)
+        #expect(item.hadIssues)
+        let plan = try item.plan()
+        try plan.check()
+        let message = BackupInspectionPresentation.checked(plan, imported: item)
+        #expect(message.contains("1 recorded file") && message.contains("imported receipt"))
+        #expect(message.contains("Shuttle") && message.contains(String(item.id.prefix(10))))
+        #expect(message.contains("original card wasn’t checked"))
+        #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
+        #expect(!FileManager.default.fileExists(atPath: journal.path))
+        try Data([1]).write(to: output)
+        #expect(throws: (any Error).self) { try plan.check() }
+    }
+
     /// Exercise the same Files adapter used by local Copy & Verify on
     /// iPhone and iPad. Force marker publication to model Files' lifs mount.
     /// These are disposable app-container files, not a USB or permission test.

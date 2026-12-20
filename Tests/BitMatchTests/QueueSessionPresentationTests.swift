@@ -5,6 +5,80 @@ import Testing
 import BitMatchEngine
 
 struct QueueSessionPresentationTests {
+    @MainActor @Test func recordingWarningSurvivesVerifiedRetryAcrossSurfaces() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        let warning = "1 empty recording on the source. Keep the card and check A001.wav."
+        func updated(_ record: LocalTransferRecord, key: String, value: String) throws -> LocalTransferRecord {
+            var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+            json[key] = value
+            return try JSONDecoder().decode(LocalTransferRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let old = try fixture.record(name: "A001", state: .issues, outcome: .verified, summary: warning)
+        let first = try updated(old, key: "sourceMediaConcern", value: warning)
+        let saved = try fixture.record(name: "A001", state: .completed, outcome: .verified, summary: "Safe to erase")
+        let retry = try updated(saved, key: "retryOf", value: first.id.uuidString)
+        let records = [retry, first]
+        #expect(TransferLibraryPresentation.safetyStateIgnoringLineage(for: retry) == .safeToErase)
+        #expect(TransferLibraryPresentation.safetyState(for: retry, in: records) == .needsAttention)
+        let history = TransferLibraryPresentation.historyMessage(for: retry, in: records, safety: .needsAttention)
+        #expect(history == "Earlier attempt — " + warning)
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #expect(ReturningCardCheck.Selection.warning(for: retry, in: records) == history)
+        for incomplete in [[retry], [retry, old, first]] {
+            let advice = ReturningCardCheck.Selection.warning(for: retry, in: incomplete)
+            #expect(advice?.contains("Keep the card") == true)
+            #expect(advice?.contains("A001.wav") == false)
+        }
+        #endif
+        let row = try #require(QueueSessionPresentation.completedRow(for: retry, in: records))
+        #expect(row.cause == history)
+        #expect(row.outcome?.advisoryLines.contains(history) == true)
+        #expect(row.copySummary.contains("A001.wav"))
+        #expect(!row.showsSafeHero)
+        for record in records {
+            let remote = RemoteSnapshotBuilder.row(record, history: records)
+            #expect(remote.summary.contains("Review the source recordings"))
+            #expect(!remote.summary.contains("A001.wav"))
+            #expect(!remote.summary.contains("Safe to erase"))
+        }
+        var unreadable = first
+        unreadable.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+        let both = [retry, unreadable]
+        let mixed = TransferLibraryPresentation.historyMessage(for: retry, in: both, safety: .needsAttention)
+        #expect(mixed.hasPrefix("An earlier attempt could not read") && mixed.contains(warning))
+        #expect(QueueSessionPresentation.completedRow(for: retry, in: both)?.cause == mixed)
+        var partial = first
+        partial.summary = "Review A001.wav"
+        let partialMessage = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+        #expect(!partialMessage.contains("A001.wav"))
+        #expect(partialMessage.contains("Keep the card"))
+        partial.state = .failed
+        partial.failureReason = ResultFailureReason.outOfSpace.rawValue
+        let failure = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+        #expect(failure.contains("ran out of space") && failure.contains("Keep the card"))
+        #expect(!failure.contains("A001.wav"))
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        let returning = ReturningCardCheck.Selection(source: partial.source, record: partial, generation: 1)
+        #expect(returning.attemptIssue?.contains("failed") == true)
+        #endif
+        partial.state = .issues
+        partial.failureReason = nil
+        for outcome in [ResultOutcome.checksumMismatch, .failed] {
+            partial.results = [ResultRow(path: "A001.wav", status: outcome.statusText, size: 1,
+                                         checksum: nil, destination: "Backup")]
+            let summary = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+            #expect(summary.contains(outcome == .checksumMismatch ? "Checksum mismatch" : "failed to copy or verify"))
+            #expect(summary.contains("Keep the card") && !summary.contains("A001.wav"))
+        }
+        // A stored warning must also override contradictory saved success.
+        let inconsistent = try updated(saved, key: "sourceMediaConcern", value: warning)
+        #expect(TransferLibraryPresentation.safetyState(for: inconsistent, in: [inconsistent]) == .needsAttention)
+        #expect(!TransferOutcomePresentation.hasVerifiedSelectedFiles(inconsistent, in: [inconsistent]))
+        #expect(CopyVerifyExecutor.reviewNotes(media: warning, manifest: nil) == [warning])
+        #expect(CopyVerifyExecutor.reviewNotes(media: history, manifest: "Missing chain") == [history, "ASC MHL: Missing chain"])
+    }
+
     @MainActor @Test func transferQueueKeepsCurrentNextAndLastWithoutChangingExecutionOrder() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }

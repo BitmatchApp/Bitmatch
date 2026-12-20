@@ -19,6 +19,26 @@ final class ReturningCardCheck: ObservableObject {
         let source: LocalTransferResource
         let record: LocalTransferRecord
         let generation: Int
+        var priorConcern: String? = nil
+
+        static func warning(for record: LocalTransferRecord, in history: [LocalTransferRecord]) -> String? {
+            if let concern = TransferLibraryPresentation.recordingReviewMessage(for: record, in: history) { return concern }
+            guard record.state == .completed,
+                  SourceFaultLineage.assess(for: record, in: history).preventsSafeToEraseClaim else { return nil }
+            return "An earlier attempt needs review in History. Keep the card."
+        }
+
+        // A recording warning and the transfer outcome are independent.
+        var attemptIssue: String? {
+            switch record.state {
+            case .failed: "The last transfer failed. Keep the card and review History."
+            case .cancelled: "The last transfer was cancelled. Keep the card."
+            case .interrupted: "The last transfer was interrupted. Keep the card."
+            case .issues: "The last transfer needs review in History. Keep the card."
+            case .completed, .queued, .running: nil
+            }
+        }
+
         var eligible: Bool {
             !record.hasPendingReportRecovery && record.verificationMode != .quick
                 && (record.state == .completed || record.state == .issues)
@@ -165,11 +185,10 @@ struct ReturningCardPanel: View {
                         }
                     }
                 }
-                if let warning = input.record.sourceMediaConcern {
-                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                } else if input.record.state != .completed {
-                    Text("The last transfer needs review in History. Keep the card.")
+                if let warning = input.record.sourceMediaConcern ?? input.priorConcern {
+                    BackupReviewWarning(message: warning)
                 }
+                if let issue = input.attemptIssue { Text(issue) }
                 if !input.eligible {
                     Text(input.record.verificationMode == .quick
                          ? "The last transfer used Quick. Use Standard or Paranoid to record checksums."

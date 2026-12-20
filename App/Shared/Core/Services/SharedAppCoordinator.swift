@@ -523,7 +523,8 @@ class SharedAppCoordinator: ObservableObject {
             return .noLocalMatch
         }
         guard !record.state.showsInQueue, !transferJournal.busySourceIDs.contains(record.id) else { return nil }
-        return .previous(.init(source: source, record: record, generation: coverageSourceGeneration))
+        return .previous(.init(source: source, record: record, generation: coverageSourceGeneration,
+                               priorConcern: ReturningCardCheck.Selection.warning(for: record, in: transferJournal.records)))
     }
     #endif
     private var selectedSourceIdentity: LocalTransferResource?
@@ -3138,6 +3139,9 @@ class SharedAppCoordinator: ObservableObject {
             fanOutHooks: demoFanOutHooks(for: context.journalRecordID),
             expectedExclusionQueueIdentity: expectedExclusionQueueIdentity,
             priorSourceFaultPreventsSafeClaim: lineagePreventsSafeClaim,
+            priorMediaConcern: transferJournal.records.first(where: { $0.id == recordID }).flatMap {
+                SourceFaultLineage.mediaConcern(for: $0, in: transferJournal.records)
+            },
             deferReportSafetyUntilHistory: true,
             reportJobID: recordID,
             recordReportPaths: transferJournal.reportPathRecorder(id: recordID),

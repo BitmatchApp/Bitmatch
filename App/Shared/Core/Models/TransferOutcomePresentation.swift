@@ -235,7 +235,8 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         selectedFileVerificationQualified: Bool = false,
         folderOnly: Bool = false,
         priorSourceFault: Bool = false,
-        lineageIncomplete: Bool = false
+        lineageIncomplete: Bool = false,
+        mediaConcern: String? = nil
     ) -> Self {
         // `sourceName` passes through raw: `CompletionVerdictPresentation`
         // owns the empty-name fallback and its "The card" / "the card"
@@ -270,7 +271,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         // A verified retry does not clear an earlier attempt's source
         // fault: the backup may be verified while the card stays unsafe
         // to erase. Only an otherwise safe verdict is downgraded.
-        let safetyState = (priorSourceFault || lineageIncomplete) && resolvedSafetyState == .safeToErase
+        let safetyState = (priorSourceFault || lineageIncomplete || mediaConcern != nil) && resolvedSafetyState == .safeToErase
             ? CardSafetyState.needsAttention : resolvedSafetyState
         let counts = OutcomeFileCounts.make(rows: rows, verificationMode: verificationMode, unconfirmed: unconfirmed)
         // History may contain a reversed clock or a finite interval outside
@@ -281,7 +282,7 @@ struct TransferOutcomePresentation: Equatable, Sendable {
         let selectedFilesVerified = selectedFileVerificationQualified
             && resolvedSafetyState == .needsAttention && verificationMode != nil && verificationMode != .quick
             && (counts.excluded > 0 || folderOnly) && counts.verified > 0
-            && !priorSourceFault && !lineageIncomplete
+            && !priorSourceFault && !lineageIncomplete && mediaConcern == nil
             && counts.needsAttention == 0 && counts.copiedNotVerified == 0
             && TransferCompletion.verifiedEvidenceAgrees(rows)
             && !hasErrors && !hasCriticalErrors && errorCount == 0 && warningCount == 0
@@ -364,9 +365,10 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             ),
             clipFailureLines: ResultPresentation.clipFailureDescriptions(rows),
             advisoryLines: [
+                mediaConcern,
                 priorSourceFault && resolvedSafetyState == .safeToErase
                     ? "An earlier attempt could not read this card reliably. This backup verified, but do not erase the card."
-                    : lineageIncomplete && resolvedSafetyState == .safeToErase
+                    : mediaConcern == nil && lineageIncomplete && resolvedSafetyState == .safeToErase
                         ? "The record of earlier attempts is incomplete, so BitMatch cannot confirm how this card read before. This backup verified, but do not erase the card."
                         : nil,
                 ResultPresentation.incompleteClipAdvisory(rows)

@@ -9,6 +9,14 @@ The app and engine require both a Debug build and the Swift compilation conditio
 - On Mac, open **Review retry** in Project media. Cancel once, then confirm. Verify setup loads the original project and backup folders, and that no transfer starts until the card is analyzed and Start is pressed. Check that the existing queue Retry action also rejects a stale attempt.
 - Add an empty recording to a disposable source. Check that matching backup bytes and the recording warning coexist. Cancel after enumeration, relaunch, and retry. No step may turn this into card clearance. Check a zero-byte sidecar on its own as a control.
 
+### Follow a recording warning through a retry
+
+On disposable media, copy a zero-byte WAV and check one backup in History. A checksum match only confirms the bytes that were recorded. The recording still needs review. Reopen History and retry using that attempt. If the retry has no new warning, the queue, History and saved PDF should identify the earlier attempt. If the retry fails on a backup, the current failure must remain visible alongside the recording warning.
+
+- Check the project retry review and the returning-card panel. A different card with the same name must not inherit the warning.
+- Check the paired screen. It should direct the operator to Mac History without repeating the recording filename.
+- Generate a report with ASC MHL disabled. A recording warning must not appear as an ASC MHL error.
+
 ## Returning cards
 
 In an experimental build, select a previously copied source. On Mac this also works when automatic card selection fills in an empty setup. On iPhone or iPad grant access through Files and keep BitMatch in the foreground. There is no separate command to run. Read the result for the selected folder only.
@@ -28,6 +36,12 @@ Try a disposable source with three clips and two backup folders. Add one take, c
 Use Mac Debug builds and disposable drives only. In History choose a complete recorded backup and a new parent on a separate physical drive. Review the exact locations and file count. Cancel once before confirmation and confirm that no output was created. Then recover with the card absent. Disconnect the donor before or during a second run. Retain partial work and check that the original transfer stays untouched.
 
 Repeat with an imported receipt. Reimport the identical receipt from a different folder before confirming and verify the older review is refused. A recovery export identifies a local transfer or imported receipt and records that bytes came from a backup. Older exports have unknown provenance. No recovery verifies the original card. Mobile can check recorded files but does not offer physical recovery.
+
+### Recheck the evidence
+
+- In History, check one backup with the original card disconnected. Confirm that the number of files, size and backup number describe only that backup. On a phone, repeat with large text. For an import, match the receipt identifier to the selected entry.
+- While a long check is reading files, remove the disposable cached receipt or import a conflicting receipt for the same transfer. The check must not report a match. Repeat during recovery before the destination is reserved and during final verification. Neither attempt should produce a completed recovery receipt.
+- After a successful recovery, compare the full output path with the new folder on disk. Choosing another destination must clear the previous success message. A change to History after publication must not hide the path or prompt another copy.
 
 ## Project retry safety in every build
 

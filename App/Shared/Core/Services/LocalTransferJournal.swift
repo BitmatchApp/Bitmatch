@@ -195,7 +195,11 @@ final class LocalTransferJournal: ObservableObject {
     private var completedQueueRows: [UUID: QueueSessionRow] = [:]
     /// The lineage each cached row was built with: a later change to an
     /// earlier attempt (pruned, retried) must rebuild the row.
-    private var completedQueueRowLineage: [UUID: SourceFaultLineage.Assessment] = [:]
+    private struct QueueLineage: Equatable {
+        let assessment: SourceFaultLineage.Assessment
+        let mediaConcern: String?
+    }
+    private var completedQueueRowLineage: [UUID: QueueLineage] = [:]
     private var interruptedOverrides: [UUID: LocalTransferRecord] = [:]
     private var persistencePending: Set<UUID> = []
     private var overrideRevisions: [UUID: UInt64] = [:]
@@ -335,7 +339,8 @@ final class LocalTransferJournal: ObservableObject {
                 completedQueueRowLineage.removeValue(forKey: id)
             }
             for record in admitted {
-                let lineage = SourceFaultLineage.assess(for: record, in: records)
+                let lineage = QueueLineage(assessment: SourceFaultLineage.assess(for: record, in: records),
+                                           mediaConcern: SourceFaultLineage.mediaConcern(for: record, in: records))
                 if completedQueueRows[record.id] != nil, completedQueueRowLineage[record.id] == lineage { continue }
                 completedQueueRows[record.id] = QueueSessionPresentation.completedRow(for: record, in: records)
                 completedQueueRowLineage[record.id] = lineage
