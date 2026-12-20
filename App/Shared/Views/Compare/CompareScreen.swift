@@ -16,7 +16,7 @@ struct CompareActions {
     var cancel: () -> Void
     var listName: String? = nil
     var selectList: ((URL?, URL) -> Void)? = nil
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     var classicSelected = false
     var selectClassic: ((URL) -> Void)?
     #endif
@@ -26,7 +26,7 @@ struct CompareActions {
         var actions = self
         actions.listName = coordinator.selectedChecksumList?.lastPathComponent
         actions.selectList = { coordinator.selectChecksumList($0, for: $1) }
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         actions.classicSelected = coordinator.checksumSource == .classicMHL
         actions.selectClassic = { coordinator.selectClassicMHL(for: $0) }
         #endif
@@ -51,6 +51,9 @@ struct CompareScreen: View {
     @State private var listRoot: URL?
     @State private var listError: String?
     @State private var width: CGFloat = 0
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    @ObservedObject private var experiments = ExperimentPreferences.shared
+    #endif
 
     private var layout: AdaptiveNavigationPresentation {
         AdaptiveNavigationPolicy.presentation(for: width)
@@ -191,14 +194,15 @@ struct CompareScreen: View {
         if !presentation.isRunning {
             VStack(alignment: .leading, spacing: 12) {
                 checkAgainstControl
-                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 if let root = presentation.left.url, let select = actions.selectClassic,
                    let reset = actions.selectList, actions.listName == nil {
                     if actions.classicSelected {
                         Label("Classic MHL · Experimental", systemImage: "doc.text.magnifyingglass")
                         Button("Return to automatic detection") { reset(nil, root) }
                             .disabled(!presentation.allowsEditing)
-                    } else if case .unreadable = presentation.savedAvailability {
+                    } else if experiments.enabled.contains(.classicMHL),
+                              case .unreadable = presentation.savedAvailability {
                         Button("Try classic MHL with XXH64BE (experimental)") { select(root) }
                             .disabled(!presentation.allowsEditing)
                     }

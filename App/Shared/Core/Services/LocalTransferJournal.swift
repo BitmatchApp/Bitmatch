@@ -149,7 +149,7 @@ final class LocalTransferJournal: ObservableObject {
 
     private let store: TransferJournal
 
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     func reviewingSource(_ settings: CameraLabelSettings, id: UUID, operationID: UUID) -> CameraLabelSettings {
         store.reviewingSource(settings, id: id, operationID: operationID)
     }

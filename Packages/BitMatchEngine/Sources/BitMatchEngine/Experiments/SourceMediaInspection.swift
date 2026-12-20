@@ -1,4 +1,4 @@
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 /// Advisory only. Piggyback on Setup's existing enumeration. The transfer
 /// does its own review and records any hold before the first write.
 public struct EmptyRecordingPreview: Sendable, Equatable {

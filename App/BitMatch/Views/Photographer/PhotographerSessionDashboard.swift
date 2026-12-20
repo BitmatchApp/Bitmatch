@@ -1,5 +1,5 @@
 import SwiftUI
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 import BitMatchEngine
 #endif
 
@@ -11,9 +11,10 @@ struct PhotographerSessionDashboard: View {
     let cancelRemoteBackup: (UUID) -> Void
     @AccessibilityFocusState private var accessibilityFocusedCardID: UUID?
     @FocusState private var keyboardFocusedCardID: UUID?
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     @EnvironmentObject private var coordinator: SharedAppCoordinator
     @State private var retryReview: LocalTransferRecord?
+    @ObservedObject private var experiments = ExperimentPreferences.shared
     #endif
 
     private var presentation: PhotographerSessionPresentation {
@@ -68,7 +69,10 @@ struct PhotographerSessionDashboard: View {
             )
             .accessibilityElement(children: .contain)
             .accessibilityLabel("\(presentation.title). \(presentation.requiredCopyTitle)")
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            .onChange(of: experiments.enabled.contains(.projectRetry)) { _, enabled in
+                if !enabled { retryReview = nil }
+            }
             .sheet(item: $retryReview) { record in
                 ProjectRetryReview(record: record, coordinator: coordinator)
             }
@@ -118,8 +122,9 @@ struct PhotographerSessionDashboard: View {
                             )
                     }
                 }
-                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-                if let record = coordinator.projectRetryCandidate(jobID: job.id, cardID: row.id) {
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                if experiments.enabled.contains(.projectRetry),
+                   let record = coordinator.projectRetryCandidate(jobID: job.id, cardID: row.id) {
                     Button("Review retry…") { retryReview = record }
                         .disabled(!coordinator.canReviewProjectRetry)
                         .accessibilityLabel("Review retry for \(row.cameraName), \(row.cardTitle)")
@@ -163,7 +168,7 @@ struct PhotographerSessionDashboard: View {
     }
 }
 
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 /// The operator reviews one captured attempt. The coordinator checks that
 /// exact ID and revision again on acceptance, before changing the draft.
 private struct ProjectRetryReview: View {
@@ -171,8 +176,10 @@ private struct ProjectRetryReview: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @Environment(\.dismiss) private var dismiss
 
+    @ObservedObject private var experiments = ExperimentPreferences.shared
+
     private var current: Bool {
-        guard let job = record.projectID, let card = record.projectCardID,
+        guard experiments.enabled.contains(.projectRetry), let job = record.projectID, let card = record.projectCardID,
               let latest = coordinator.projectRetryCandidate(jobID: job, cardID: card) else { return false }
         return latest.id == record.id && latest.revision == record.revision && coordinator.canReviewProjectRetry
     }

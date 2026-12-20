@@ -1,5 +1,5 @@
 import SwiftUI
-#if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
 import BitMatchEngine
 #endif
 
@@ -29,8 +29,9 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     @State private var customizeLayers = false
     @State private var presetName = ""
     @State private var didHydrate = false
-    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
     @State private var useProductionRoll = false
+    @ObservedObject private var experiments = ExperimentPreferences.shared
     @State private var roll = ProductionRollDraft()
     private var editingRoll: Bool {
         useProductionRoll && viewModel.selectedWorkflow == .videoDIT && viewModel.pendingProjectRetry == nil
@@ -78,7 +79,8 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
 
     @ViewBuilder
     private var rollFields: some View {
-        if viewModel.selectedWorkflow == .videoDIT {
+        // Keep an in-progress layout editable, even if new layouts are turned off.
+        if viewModel.selectedWorkflow == .videoDIT && (experiments.enabled.contains(.productionFolders) || editingRoll) {
             Toggle("Production folders (experimental)", isOn: $useProductionRoll)
             if editingRoll {
                 Picker("Department", selection: $roll.sound) {
@@ -120,7 +122,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             cardNumber: cardNumber,
             recipe: viewModel.draftRecipe
         )
-        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
         if editingRoll { signature.productionRoll = roll }
         #endif
         return signature
@@ -175,7 +177,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                 setupFields
                     .disabled(viewModel.isPreparing || viewModel.pendingProjectRetry != nil)
                 if viewModel.pendingProjectRetry == nil {
-                    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
                     rollFields.disabled(viewModel.isPreparing)
                     #else
                     layerDisclosure.disabled(viewModel.isPreparing)
@@ -184,7 +186,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                     Text("Retry uses the original card and backup folders.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
                 if editingRoll || viewModel.pendingProjectRetry != nil {
                     reviewedFolders
                 } else {
@@ -299,7 +301,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     }
 
     private var presetNameForHeader: String {
-        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
         if editingRoll { return roll.roll.isEmpty ? "Roll" : String(roll.roll.prefix(16)) }
         #endif
         if viewModel.pendingProjectRetry != nil { return "Retry" }
@@ -307,7 +309,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     }
 
     private var equipmentLabel: String {
-        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
         if editingRoll && roll.sound { return "Recorder" }
         #endif
         return "Camera"
@@ -470,7 +472,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
         if viewModel.pendingProjectRetry != nil, let original = viewModel.activeCard {
             return original.renderedRelativePath
         }
-        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
         if editingRoll {
             return rollPreview?.components.joined(separator: "/") ?? "Check job, equipment and roll names"
         }
@@ -479,7 +481,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     }
 
     private var canSetUp: Bool {
-        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
         if editingRoll && rollPreview == nil { return false }
         #endif
         return presentation.canSetUpCard
@@ -556,7 +558,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             if let state = viewModel.activeCard?.localState,
                state == .locallySafe || state == .issues || state == .cancelled {
                 Button("Set up next \(viewModel.selectedWorkflow.sourceUnitLabel.lowercased())") {
-                    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
                     roll.roll = ""
                     #endif
                     viewModel.resetForNextCard()
@@ -613,7 +615,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     private func hydrateOnce() {
         guard !didHydrate else { return }
         didHydrate = true
-        #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
         useProductionRoll = viewModel.preparedRoll != nil
         roll = viewModel.preparedRoll ?? ProductionRollDraft()
         #endif

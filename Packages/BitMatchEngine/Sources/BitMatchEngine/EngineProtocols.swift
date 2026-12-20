@@ -110,7 +110,7 @@ public struct FileOperation: Sendable {
     public let sourceFingerprint: String?
     /// Bound to this verification, never reconstructed from a History row.
     public internal(set) var liveEvidence: LiveTransferEvidence?
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     public internal(set) var sourceMediaConcern: String? = nil
     #endif
     public let verificationMode: VerificationMode

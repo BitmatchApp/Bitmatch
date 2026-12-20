@@ -271,7 +271,7 @@ class SharedAppCoordinator: ObservableObject {
     func beginBackupInspection() -> Bool {
         guard !inspectingBackup, !isOperationInProgress, !queueIsRunning, !isProcessingQueue,
               activeStartID == nil, pendingStart == nil, pendingRetryIDs.isEmpty else { return false }
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         returningCardCheck.stop()
         #endif
         inspectionID = UUID()
@@ -497,9 +497,25 @@ class SharedAppCoordinator: ObservableObject {
     }
     
     // MARK: - File Selection State
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     let returningCardCheck: ReturningCardCheck
     private var coverageSourceGeneration = 0
+
+    /// An optional invitation never takes precedence over a job or its recovery.
+    var canOfferExperiments: Bool {
+        guard currentMode == .copyAndVerify, sourceURL == nil, !usesProjectWorkflow,
+              !isModeSwitchLocked, !isProcessingQueue, !isPreparingSelection,
+              !isCommittingSelection, pendingRetryIDs.isEmpty,
+              activeStartID == nil, pendingStart == nil, editingSetupTransferID == nil,
+              ejectingQueueSourceIDs.isEmpty, !appleDoubleSelection.isReviewing,
+              !showsNotificationPermissionPrompt, !demoQueueAutoOpen,
+              transferJournal.historyAvailable, !transferJournal.repairingHistory,
+              transferJournal.persistenceError == nil, transferJournal.busySourceIDs.isEmpty,
+              queuePresentation.rows.isEmpty else { return false }
+        return !transferJournal.records.contains {
+            $0.state.showsInQueue || $0.state == .failed || $0.state == .interrupted || $0.hasPendingReportRecovery
+        }
+    }
 
     /// The same source selection drives auto-detection on Mac and Files on
     /// mobile. No discovery of unrelated volumes or automatic folder picking.
@@ -546,7 +562,7 @@ class SharedAppCoordinator: ObservableObject {
         didSet {
             if oldValue != sourceURL && !isLoadingSetupTransfer { endSetupTransferEdit() }
             selectedSourceIdentity = nil
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             returningCardCheck.stop()
             coverageSourceGeneration &+= 1
             #endif
@@ -1072,7 +1088,7 @@ class SharedAppCoordinator: ObservableObject {
         return nil
     }
 
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     func selectClassicMHL(for root: URL) {
         guard !isOperationInProgress, leftURL == root else { return }
         clearCompareOutcome()
@@ -1138,7 +1154,7 @@ class SharedAppCoordinator: ObservableObject {
     private func beginStartPreparation() -> StartPreparation? {
         guard pendingStart == nil, !inspectingBackup else { return nil }
         let preparation = StartPreparation()
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         returningCardCheck.stop()
         #endif
         pendingStart = preparation
@@ -1199,7 +1215,7 @@ class SharedAppCoordinator: ObservableObject {
         self.platformManager = platformManager
         let worker = driveAccessWorker ?? DriveAccessWorker(useBlockingThreads: true)
         self.driveAccessWorker = worker
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         // A background read of a large card must never reserve the
         // foreground worker's mount slot and block picking a folder.
         self.returningCardCheck = ReturningCardCheck(worker: DriveAccessWorker(
@@ -2070,7 +2086,7 @@ class SharedAppCoordinator: ObservableObject {
         queueSessionEnded = false
         queueStopWasRequested = false
         queueMessage = nil
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         returningCardCheck.stop()
         #endif
         queueIsRunning = true
@@ -2352,7 +2368,7 @@ class SharedAppCoordinator: ObservableObject {
             && (isReplayingQueuedTransfer || queueIsRunning || queueSessionRecordIDs.count >= 2)
     }
 
-    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
     /// A local project action only. Neither History nor Remote may enqueue a
     /// project card directly, and opening setup never starts a transfer.
     func projectRetryCandidate(jobID: UUID, cardID: UUID) -> LocalTransferRecord? {
@@ -2892,7 +2908,7 @@ class SharedAppCoordinator: ObservableObject {
         })
 
         let startID = UUID()
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         returningCardCheck.stop()
         #endif
         activeStartID = startID
@@ -3116,7 +3132,7 @@ class SharedAppCoordinator: ObservableObject {
         let lineagePreventsSafeClaim = transferJournal.records.first(where: { $0.id == recordID })
             .map { SourceFaultLineage.assess(for: $0, in: transferJournal.records).preventsSafeToEraseClaim } ?? false
         activeRunLineagePreventsSafeClaim = lineagePreventsSafeClaim
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let runSettings = transferJournal.reviewingSource(context.cameraLabelSettings, id: recordID, operationID: startID)
         #else
         let runSettings = context.cameraLabelSettings
@@ -3812,7 +3828,7 @@ class SharedAppCoordinator: ObservableObject {
         guard canRecheckCard(id) else { return changed }
         // Claim the card before the first await so a second call arriving
         // during prepare is refused; every exit path clears the flag.
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         returningCardCheck.stop()
         #endif
         ejectingQueueSourceIDs.insert(id)

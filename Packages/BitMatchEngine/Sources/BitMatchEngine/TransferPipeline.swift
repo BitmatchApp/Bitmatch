@@ -765,7 +765,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 return try CardSource.enumerateSource(base: sourceURL, checkCancellation: check)
             }
         }
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let sourceConcern = try operation.settings.reviewSource?(sourceEnumeration)
         try Task.checkCancellation()
         #endif
@@ -1926,7 +1926,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             settings: operation.settings,
             estimatedTotalBytes: operation.estimatedTotalBytes
         )
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         completed.sourceMediaConcern = sourceConcern
         let permitsLiveEvidence = sourceConcern == nil
         #else

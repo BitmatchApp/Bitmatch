@@ -35,9 +35,13 @@ struct ReturningCardTests {
         let first = ReturningCardCheck.Selection(source: record.source, record: record, generation: 1)
         check.start(first, automatic: true)
         #expect(check.key == first.key)
-        check.stop()
+        check.suspendForBackground()
         check.start(first, automatic: true)
         #expect(check.key == nil)
+        guard case .stale = check.phase else {
+            Issue.record("Returning to a suspended check must explicitly request a recheck.")
+            return
+        }
         check.start(first, automatic: true, reconnected: true)
         #expect(check.key == first.key)
         check.stopByUser()

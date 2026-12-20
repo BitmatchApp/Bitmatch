@@ -225,7 +225,7 @@ public struct SavedChecksumCheck: Sendable {
 
     #endif
 
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     /// Explicit opt-in only. Never substitute a report or an ASC history for
     /// the standalone inventories being evaluated in the experiment.
     public func discoverExperimentalClassicMHL(under root: URL) async throws -> Discovery {

@@ -1,4 +1,4 @@
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 import Foundation
 
 /// A read-only snapshot. It cannot become transfer evidence, a retry plan,

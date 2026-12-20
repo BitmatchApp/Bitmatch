@@ -506,7 +506,7 @@ final class CopyVerifyExecutor {
         try checkCancellation()
         let manifestIssues = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
         try checkCancellation()
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let handoffIssues = manifestIssues + [operation.sourceMediaConcern].compactMap { $0 }
         #else
         let handoffIssues = manifestIssues
@@ -861,7 +861,7 @@ final class CopyVerifyExecutor {
            !reportSettings.notes.contains(TransferCompletion.finderMetadataSkipMismatch) {
             reportSettings.notes += "\n\(TransferCompletion.finderMetadataSkipMismatch)."
         }
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let recordingWarning = operation.sourceMediaConcern ?? config.priorMediaConcern
         #else
         let recordingWarning = config.priorMediaConcern

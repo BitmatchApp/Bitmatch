@@ -292,7 +292,7 @@ struct CoordinatorSetupLocations: View {
             coordinator.selectionWorker.cancel(jobKey: sourceSelectionJobKey)
             coordinator.selectionWorker.cancel(jobKey: backupSelectionJobKey)
         }
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         if let info = coordinator.sourceFolderInfo, info.url == coordinator.sourceURL,
            !coordinator.isAnalysingSource, info.emptyRecordings.count > 0 {
             let preview = info.emptyRecordings

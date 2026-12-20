@@ -10,7 +10,7 @@ enum ClassicMHLReader {
     /// Keep recognition, text bounds and validation tied to one allowlist.
     enum Profile: Sendable {
         case standard
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         case includingXXH64BE
         #endif
 
@@ -18,7 +18,7 @@ enum ClassicMHLReader {
             switch tag {
             case "md5": return (.md5, 32)
             case "sha1": return (.sha1, 40)
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             // Classic 1.1 xxhash64 (without "be") has the opposite byte order.
             case "xxhash64be" where self == .includingXXH64BE: return (.xxh64, 16)
             #endif

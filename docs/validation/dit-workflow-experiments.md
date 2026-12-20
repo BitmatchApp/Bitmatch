@@ -1,8 +1,40 @@
 # DIT workflow experiments
 
-The app and engine require both a Debug build and the Swift compilation condition `BITMATCH_EXPERIMENTAL_DIT`. Enable it for the engine, app and relevant tests together. Neither Xcode nor the package enables it by default. The normal queue stays serial across cards. SSD relay and multi-card scheduling have no live file operations.
+## Choose a test build
+
+A normal build has no invitation or experimental settings. There are two ways to test this work locally. Pass the chosen Swift compilation conditions to the app and BitMatchEngine together. Neither is enabled in the project or distribution scripts.
+
+| Build | Swift conditions | What it includes |
+| --- | --- | --- |
+| Preview | `BITMATCH_OFFLOAD_PREVIEW` | The settings below, plus empty-recording checks. Can be built without Debug. |
+| Lab | `DEBUG` and `BITMATCH_EXPERIMENTAL_DIT` | The same controls and internal test entry points for [transfer experiments](experimental-offload.md). |
+
+For a local unsigned preview, use an empty DerivedData directory and the Release configuration. Repeat for `BitMatch-iPad` with destination `generic/platform=iOS` and pass `ios` to the checker. The object check expects an arm64 build with optimizations disabled. It checks feature inclusion and exclusion. An optimized signed build still needs a separate validation run.
+
+```sh
+derived=$(mktemp -d)
+xcodebuild -project BitMatch.xcodeproj -scheme BitMatch -configuration Release \
+    -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived" \
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BITMATCH_OFFLOAD_PREVIEW' \
+    SWIFT_COMPILATION_MODE=incremental SWIFT_OPTIMIZATION_LEVEL=-Onone \
+    CODE_SIGNING_ALLOWED=NO build
+Scripts/check-offload-preview.sh "$derived" mac preview
+```
+
+For the control build, omit the conditions override and use a fresh directory and `ordinary` in the last command. Use `lab` for a Debug build with the lab conditions. The app must see the engine's guarded APIs to compile. The checker also requires the empty-recording review and rejects lab writer symbols in either non-Debug build.
+
+## Invitation and settings
+
+1. Start with an idle returning installation. A Mac that has seen Welcome, or an iPhone or iPad with local History, should offer the sheet once. Fresh installs can use **Settings → Experimental features**. Check that a busy queue, a pending recovery and a returning Remote session each take priority.
+2. Leave all switches off. Dismiss with Done and relaunch. Reopen from Settings, edit and cancel. Nothing should be enabled. Try two windows with different edits. Saving in one must preserve pending edits in the other.
+3. Save one switch and relaunch. Preferences stay on the device and are separate for Debug and preview builds. Changing a setting never rewrites a prepared route or a pending retry. New setups use the new choices. An automatic card check stops when its switch turns off.
+4. Check phone, tablet and narrow windows at large text sizes. Verify that each switch and explanation is readable, the footer is reachable, and VoiceOver identifies each action. On Mac test Return and Escape.
+
+Empty recordings always get a warning in these test builds. There is no switch to suppress it or to override an erase decision. Mac project tools stay on the Mac, including when a mobile device is paired.
 
 ## What to try in an experimental build
+
+Enable the relevant switch in Settings before trying a workflow.
 
 - In Check, select a folder with a classic MHL inventory that ordinary discovery cannot read. Choose **Try classic MHL with XXH64BE**. Changing the folder or choosing automatic detection must discard the selection. Test on Mac, iPhone and iPad, including a same-folder reset while discovery is running.
 - On Mac, choose a Video / DIT project. Enable **Production folders** and set the department, roll, day and folder order. Confirm the preview matches the prepared path. Change one field after preparing, then confirm Start requires another review. Mobile projects still use Remote.
@@ -19,7 +51,7 @@ On disposable media, copy a zero-byte WAV and check one backup in History. A che
 
 ## Returning cards
 
-In an experimental build, select a previously copied source. On Mac this also works when automatic card selection fills in an empty setup. On iPhone or iPad grant access through Files and keep BitMatch in the foreground. There is no separate command to run. Read the result for the selected folder only.
+In an experimental build, select a previously copied source. On Mac this also works when automatic card selection fills in an empty setup. On iPhone or iPad grant access through Files and keep BitMatch in the foreground. Choose **Check backups** for a manual check. With **Check returning cards automatically** enabled, wait for the check to start on selection. Stop it and verify that changing focus does not restart it. Read the result for the selected folder only.
 
 - Recognition requires a volume UUID, folder identity and creation date. An unidentified folder gets a different message from an identified one with no local History match. Names, imported receipts and paths alone never identify a card.
 - Use the newest local attempt. A later failed or Quick attempt must never expose an earlier success. Unavailable, incomplete or inconsistent records cannot count as matches. Reconnect a recorded drive at its original path to compare it again.

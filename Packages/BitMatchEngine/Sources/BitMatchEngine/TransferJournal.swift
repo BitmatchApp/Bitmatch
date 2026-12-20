@@ -2265,7 +2265,7 @@ public final class TransferJournal: Sendable {
         }
     }
 
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     /// Bind to the exact live operation. The callback runs once after source
     /// enumeration, before starting any copy workers. A failed write stops it.
     public func reviewingSource(_ settings: CameraLabelSettings, id: UUID, operationID: UUID) -> CameraLabelSettings {

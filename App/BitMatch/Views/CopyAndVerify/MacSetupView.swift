@@ -58,7 +58,7 @@ struct MacSetupView: View {
                     retryRemoteBackup: remoteBackups.retryRemoteBackup,
                     cancelRemoteBackup: remoteBackups.cancelRemoteBackup
                 )
-                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 .environmentObject(coordinator)
                 #endif
             }

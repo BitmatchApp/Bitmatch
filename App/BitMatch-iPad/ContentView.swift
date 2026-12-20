@@ -53,6 +53,12 @@ struct ContentView: View {
     @State private var showingRemote = false
     @AppStorage("BitMatch.lastUsedRemote") private var lastUsedRemote = false
     @State private var checkedLaunch = false
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    @State private var showingExperiments = false
+    private var canInvite: Bool {
+        !showingRemote && !showingTransfers && !queueState.showingQueue && coordinator.canOfferExperiments
+    }
+    #endif
     private let restoresRemote: Bool
     @State private var showingTransfers = false
     private let initiallyExpandedQueueRows: Set<UUID>
@@ -104,6 +110,16 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showingRemote) {
             MobileRemoteView(session: remoteSession)
         }
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        .sheet(isPresented: $showingExperiments, onDismiss: {
+            // A swipe is a dismissal. An interruption by a job takes priority
+            // and leaves the invitation available on a future idle launch.
+            if canInvite { ExperimentPreferences.shared.markSeen() }
+        }) { ExperimentSheet() }
+        .onChange(of: showingExperiments && !canInvite) { _, busy in
+            if busy { showingExperiments = false }
+        }
+        #endif
         .onChange(of: remoteSession.saved) { _, pair in
             lastUsedRemote = showingRemote && pair != nil
         }
@@ -163,6 +179,12 @@ struct ContentView: View {
                 hasPair: { try !RemotePairStore.load().isEmpty }
             )
             if launch.shouldOpen() { openRemote() }
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            showingExperiments = ExperimentPreferences.shared.offerAtLaunch(
+                returning: !coordinator.transferJournal.records.isEmpty,
+                idle: !launch.wasUsingRemote && !launch.hasLocalWork && canInvite
+            )
+            #endif
         }
     }
 

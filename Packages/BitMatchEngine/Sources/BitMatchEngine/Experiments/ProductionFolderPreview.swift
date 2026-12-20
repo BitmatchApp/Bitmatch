@@ -1,4 +1,4 @@
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 import Foundation
 
 /// A proposed folder below a backup root. Never creates or reserves a directory.

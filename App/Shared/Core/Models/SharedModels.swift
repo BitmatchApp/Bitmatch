@@ -1,7 +1,7 @@
 // SharedModels.swift - Core shared models for both macOS and iPad
 import Foundation
 import SwiftUI
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 import BitMatchEngine
 #endif
 
@@ -88,7 +88,7 @@ struct EnhancedFolderInfo: Identifiable, Equatable {
     let largestFile: (name: String, size: Int64)?
     let oldestFileDate: Date?
     let newestFileDate: Date?
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     var emptyRecordings = EmptyRecordingPreview()
     #endif
     

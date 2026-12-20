@@ -113,9 +113,34 @@ struct MacMainView: View {
     @State private var menuCancelTarget: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    @State private var showingExperiments = false
+    private var canInvite: Bool {
+        !showingTransfers && !isEditingText && !confirmingTransferCancel && !errorHandler.showErrorAlert
+            && remoteBackups.hostTrustPrompt == nil && coordinator.canOfferExperiments
+    }
+    #endif
 
     var body: some View {
         configuredMainContentView
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            .task {
+                #if DEBUG
+                guard !MacUnitTestHost.isRunning() else { return }
+                #endif
+                let returning = UserDefaults.standard.bool(forKey: WelcomeGreeting.shownKey)
+                do { try await Task.sleep(for: WelcomeGreeting.launchDelay) } catch { return }
+                guard !Task.isCancelled, !returning || hostingWindow?.isKeyWindow == true else { return }
+                showingExperiments = ExperimentPreferences.shared.offerAtLaunch(
+                    returning: returning,
+                    idle: !returning || (hostingWindow?.attachedSheet == nil && canInvite)
+                )
+            }
+            .sheet(isPresented: $showingExperiments) { ExperimentSheet() }
+            .onChange(of: showingExperiments && !canInvite) { _, busy in
+                if busy { showingExperiments = false }
+            }
+        #endif
     }
     
     private var windowCommandsView: some View {

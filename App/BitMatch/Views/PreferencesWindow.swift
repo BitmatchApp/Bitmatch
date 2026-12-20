@@ -263,6 +263,9 @@ struct PreferencesWindow: View {
             }
 
             TransferSettingsSection(coordinator: coordinator)
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            ExperimentSettingsSection()
+            #endif
 
             Section("Updates") {
                 Toggle(

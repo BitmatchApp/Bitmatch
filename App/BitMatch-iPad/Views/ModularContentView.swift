@@ -303,6 +303,9 @@ struct SettingsSheetView: View {
                 }
 
                 TransferSettingsSection(coordinator: coordinator)
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                ExperimentSettingsSection()
+                #endif
 
                 Section(GeneralSettingsPresentation.notificationsSection) {
                     Toggle(GeneralSettingsPresentation.notifyAttention, isOn: $generalSettings.notifyWhenCardNeedsAttention)

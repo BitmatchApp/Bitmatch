@@ -84,7 +84,7 @@ final class PhotographerJobViewModel: ObservableObject {
     private let remoteBackupCoordinator: any ProjectRemoteCoordinator
     private var preparedSourcePath: String?
     private var currentSourcePath: String?
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     var preparedRoll: ProductionRollDraft? { preparedSetupSignature?.productionRoll }
     #endif
     private var preparedSetupSignature: PhotographerSetupSignature?
@@ -242,7 +242,7 @@ final class PhotographerJobViewModel: ObservableObject {
                     eventDate: job.eventDate, jobName: job.jobName, photographer: photographer.name,
                     camera: cameraName, cardNumber: cardNumber))
             }
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             if let roll = draftSignature?.productionRoll {
                 guard job.workflow == .videoDIT, let draftSignature,
                       draftSignature.jobName.utf8.elementsEqual(job.jobName.utf8),
@@ -320,7 +320,7 @@ final class PhotographerJobViewModel: ObservableObject {
             cardNumber: cardNumber,
             recipe: job.recipe
         )
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         signature.productionRoll = pendingProjectRetry == nil ? draftSignature?.productionRoll : nil
         #endif
         currentSetupSignature = signature
@@ -1647,7 +1647,7 @@ enum PhotographerJobViewModelError: LocalizedError, Equatable {
     case noActiveJob
     case staleRetry
     case changedRetrySource
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     case invalidRoll
     #endif
     case noActiveCard
@@ -1656,7 +1656,7 @@ enum PhotographerJobViewModelError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         case .invalidRoll: return "Check the job, camera, roll and previous folder names. Use names that work on every backup drive."
         #endif
         case .changedRetrySource: return "The source inventory no longer matches this project card. Check the original card or cancel setup and use a new card."

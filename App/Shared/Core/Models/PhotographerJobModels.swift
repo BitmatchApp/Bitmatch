@@ -229,7 +229,7 @@ struct CardIngest: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 struct ProductionRollDraft: Codable, Equatable, Sendable {
     var day = 1
     var sound = false
@@ -250,7 +250,7 @@ struct ProductionRollDraft: Codable, Equatable, Sendable {
 #endif
 
 struct PhotographerSetupSignature: Codable, Equatable, Sendable {
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     var productionRoll: ProductionRollDraft? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {

@@ -1,4 +1,4 @@
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 import SwiftUI
 import Combine
 import BitMatchEngine
@@ -56,8 +56,14 @@ final class ReturningCardCheck: ObservableObject {
     private let jobKey = UUID().uuidString
     private var lastAutomatic: Selection.Key?
     private var stoppedByUser: Selection.Key?
+    private(set) var isAutomatic = false
 
     init(worker: DriveAccessWorker) { self.worker = worker }
+
+    func suspendForBackground() {
+        guard key != nil else { return }
+        stop(.stale)
+    }
 
     func stopByUser() {
         stoppedByUser = key
@@ -75,6 +81,7 @@ final class ReturningCardCheck: ObservableObject {
         task = nil
         watcher = nil
         key = nil
+        isAutomatic = false
         phase = reason
     }
 
@@ -93,6 +100,7 @@ final class ReturningCardCheck: ObservableObject {
         stop(.recognized)
         let current = generation
         key = input.key
+        isAutomatic = automatic
         guard input.eligible else {
             phase = .unavailable
             return
@@ -159,8 +167,15 @@ final class ReturningCardCheck: ObservableObject {
 struct ReturningCardPanel: View {
     let input: ReturningCardCheck.Selection
     @ObservedObject var check: ReturningCardCheck
+    @ObservedObject private var experiments = ExperimentPreferences.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var reviewing = false
+    private struct Review: Identifiable {
+        let id = UUID()
+        let result: CardCoverage.Snapshot
+        let record: LocalTransferRecord
+    }
+
+    @State private var review: Review?
 
     private var selection: ReturningCardCheck.Selection? {
         scenePhase == .background ? nil : input
@@ -175,13 +190,13 @@ struct ReturningCardPanel: View {
                         .font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 4)
                     if input.eligible {
-                        switch check.phase {
-                        case .recognized, .checking:
+                        if check.key == input.key && checkInProgress {
                             Button("Stop") { check.stopByUser() }
                                 .accessibilityLabel("Stop checking backup coverage")
-                        default:
-                            Button("Recheck") { check.start(input, automatic: false) }
-                                .accessibilityLabel("Recheck backup coverage")
+                        } else {
+                            Button(check.key == input.key ? "Recheck" : "Check backups") {
+                                check.start(input, automatic: false)
+                            }.accessibilityLabel("Check backup coverage")
                         }
                     }
                 }
@@ -198,8 +213,8 @@ struct ReturningCardPanel: View {
                 } else {
                     switch check.phase {
                     case .busy: Text("Drives are busy. Recheck after other work finishes.")
-                    case .stopped: Text("No current result. Recheck when ready.")
-                    case .stale: Text("Previous check expired. Recheck to compare again.")
+                    case .stopped: Text("No current result. Choose Check backups when ready.")
+                    case .stale: Text("The previous check is no longer current. Choose Check backups to run it again.")
                     case .changed: Text("Files may have changed. Recheck when the card and backups are idle.")
                     case .unavailable: Text("Couldn’t finish checking. Make sure the card and backup folders are available and idle, then recheck.")
                     default: Text("Previous transfer found in History.")
@@ -212,12 +227,27 @@ struct ReturningCardPanel: View {
         .padding(12)
         .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.16)))
-        .onChange(of: input?.key, initial: true) { _, _ in
-            reviewing = false
-            if let input { check.start(input, automatic: true) }
-            else { check.stop() }
+        .sheet(item: $review) { captured in
+            differenceList(captured.result, record: captured.record)
         }
-        .onChange(of: check.key) { _, _ in reviewing = false }
+        .onChange(of: self.input.key, initial: true) { _, _ in
+            review = nil
+            if let input, experiments.enabled.contains(.returningCards) {
+                check.start(input, automatic: true)
+            } else {
+                check.stop(.recognized)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Returning to the app must never start a fresh full-card read.
+            if phase == .background { check.suspendForBackground() }
+        }
+        .onChange(of: experiments.enabled.contains(.returningCards)) { _, enabled in
+            if !enabled && check.isAutomatic { check.stop() }
+            if enabled, let input, check.key == nil {
+                check.start(input, automatic: true, reconnected: true)
+            }
+        }
         .onDisappear { check.stop() }
         #if os(macOS)
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willUnmountNotification)
@@ -229,13 +259,21 @@ struct ReturningCardPanel: View {
             check.stop(.stale)
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { event in
-            guard let input, let volume = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
+            guard experiments.enabled.contains(.returningCards),
+                  let input, let volume = event.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
                   input.record.destinations.contains(where: {
                       DriveAccessWorker.mountKey(for: $0.url) == volume.path
                   }) else { return }
             check.start(input, automatic: true, reconnected: true)
         }
         #endif
+    }
+
+    private var checkInProgress: Bool {
+        switch check.phase {
+        case .recognized, .checking: true
+        default: false
+        }
     }
 
     @ViewBuilder private func status(for record: LocalTransferRecord) -> some View {
@@ -299,10 +337,9 @@ struct ReturningCardPanel: View {
                 }
             }
             if !result.sourceDifferences.isEmpty || result.backups.contains(where: { !$0.differences.isEmpty }) {
-                Button("Review differences…") { reviewing = true }
-                    .sheet(isPresented: $reviewing) {
-                        differenceList(result, record: record)
-                    }
+                Button("Review differences…") {
+                    review = Review(result: result, record: record)
+                }
             }
             if result.skippedFinderFiles > 0 {
                 Text("Finder view files omitted · \(result.skippedFinderFiles)")
@@ -404,6 +441,12 @@ struct ReturningCardPanel: View {
     private func differenceList(_ result: CardCoverage.Snapshot, record: LocalTransferRecord) -> some View {
         NavigationStack {
             List {
+                Section {
+                    Label("Snapshot from \(result.checkedAt.formatted(date: .abbreviated, time: .standard))",
+                          systemImage: "clock")
+                    Text("Files may have changed. Recheck the card and backups for a current result.")
+                        .foregroundStyle(.secondary)
+                }
                 if let gaps = result.withoutMatch, !gaps.isEmpty {
                     Section("No confirmed match on checked backups") {
                         ForEach(gaps.indices, id: \.self) { index in
@@ -421,7 +464,7 @@ struct ReturningCardPanel: View {
             .navigationTitle("Backup differences")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { reviewing = false }
+                    Button("Done") { review = nil }
                 }
             }
         }

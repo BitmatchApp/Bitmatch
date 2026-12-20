@@ -322,12 +322,12 @@ final class FolderInfoService: ObservableObject {
             // or pipe cannot match the fingerprint of an earlier verified run.
             let enumeration = try CardSource.enumerateSource(base: url, checkCancellation: checkCancellation)
             let entries = enumeration.files
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             var preview = EmptyRecordingPreview()
             #endif
             for entry in entries {
                 try checkCancellation()
-                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 preview.observe(entry)
                 #endif
                 fileCount += 1
@@ -365,7 +365,7 @@ final class FolderInfoService: ObservableObject {
             )
             let fingerprint = SourceFingerprint.make(entries, unsupported: enumeration.unsupported)
             try checkCancellation()
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             var reviewed = info
             reviewed.emptyRecordings = preview
             return (reviewed, fingerprint)
