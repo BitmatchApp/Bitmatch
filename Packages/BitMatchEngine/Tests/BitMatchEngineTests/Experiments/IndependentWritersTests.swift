@@ -39,6 +39,31 @@ extension SchedulerTests {
         #expect(op.results.count == 3 && op.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
     }
 
+    @Test
+    func relayKeepsCompanionsOnCardAndVerifiesEveryCopy() async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        let companion = lab.source.appendingPathComponent("._1.mov")
+        let payload = Data("opaque sidecar".utf8)
+        try payload.write(to: companion, options: .withoutOverwriting)
+        let reads = Mutex([URL]())
+        var hooks = DestinationWriter.FanOutHooks()
+        hooks.cascadeLab = true
+        hooks.independentWritersLab = true
+        hooks.sourceDidRead = { url, data in
+            if url.lastPathComponent == companion.lastPathComponent {
+                reads.withLock { $0.append(url.standardizedFileURL) }
+            }
+            return data
+        }
+        let op = try await lab.execute(hooks)
+        #expect(reads.withLock { $0 } == [companion.standardizedFileURL])
+        #expect(op.results.count == 6 && op.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        for destination in lab.output {
+            #expect(try Data(contentsOf: destination.appendingPathComponent("CARD/._1.mov")) == payload)
+        }
+    }
+
     @Test(arguments: [2, 4, 8])
     func verifiedPrimaryFeedsEveryOtherBackup(count: Int) async throws {
         let lab = try Lab(length: 4_194_327, extra: max(0, count - 3))
@@ -75,6 +100,39 @@ extension SchedulerTests {
         #expect(op.results.count == 3)
         #expect(op.results.filter { $0.success && $0.verificationResult?.isValid == true }.count == 2)
         #expect(!FileManager.default.fileExists(atPath: lab.output[1].appendingPathComponent("CARD/1.mov").path))
+    }
+
+    @Test(arguments: [false, true])
+    func everyQueuedWriterFailsWithoutPublication(cascade: Bool) async throws {
+        let lab = try Lab(length: 5_000_000)
+        defer { lab.close() }
+        var hooks = DestinationWriter.FanOutHooks()
+        hooks.independentWritersLab = true
+        hooks.cascadeLab = cascade
+        hooks.beforeWrite = { lane, _, _ in
+            if !cascade || lane != 0 { throw POSIXError(.ENOTCONN) }
+        }
+        let op = try await lab.execute(hooks)
+        #expect(op.results.count == 3 && op.results.filter(\.success).count == (cascade ? 1 : 0))
+        for target in lab.output.dropFirst(cascade ? 1 : 0) {
+            #expect(!FileManager.default.fileExists(atPath: target.appendingPathComponent("CARD/1.mov").path))
+        }
+    }
+
+    @Test(arguments: [OffloadBuffering.adaptive, .readAhead])
+    func independentQueuesRejectCompetingPolicies(policy: OffloadBuffering) async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        let calls = Mutex(0)
+        var hooks = DestinationWriter.FanOutHooks()
+        hooks.independentWritersLab = true
+        hooks.buffering = policy
+        hooks.beforeWrite = { _, _, _ in calls.withLock { $0 += 1 } }
+        do {
+            let op = try await lab.execute(hooks)
+            #expect(!op.results.isEmpty && !op.results.contains(where: \.success))
+        } catch FileOperationError.unsafeOperation { }
+        #expect(calls.withLock { $0 } == 0)
     }
 
     @Test

@@ -1234,6 +1234,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 : .ordinary
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             let independent = fanOutHooks?.independentWritersLab == true
+            if let hooks = fanOutHooks, hooks.resumeLab != nil || hooks.checkpointLab != nil {
+                guard hooks.checkpointStrideLab > 0, !hooks.cascadeLab, !hooks.readAheadLab,
+                      hooks.experimentalWindow == nil, hooks.buffering == .ordinary, buffering == .ordinary,
+                      operation.verificationMode == .standard, hooks.resumeLab == nil || !independent else {
+                    throw FileOperationError.unsafeOperation("Invalid partial recovery setup.")
+                }
+            }
             if independent {
                 guard buffering == .ordinary, fanOutHooks?.buffering == .ordinary,
                       fanOutHooks?.experimentalWindow == nil, fanOutHooks?.readAheadLab == false,
@@ -1372,7 +1379,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
 
                     var enqueue = shouldPipelineVerify
                     #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-                    if self.fanOutHooks?.cascadeLab == true && destIndex == 0 { enqueue = false }
+                    if self.fanOutHooks?.cascadeLab == true, destIndex == 0,
+                       !srcURL.lastPathComponent.hasPrefix("._") { enqueue = false }
                     #endif
                     if enqueue {
                         submitVerify(VerifyJob(

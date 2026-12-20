@@ -35,7 +35,11 @@ final class MixedVolumeCopyTests: XCTestCase {
         let original = Data(repeating: 0x32, count: block) + Data(repeating: 0x76, count: block + 191)
         try original.write(to: media, options: .withoutOverwriting)
         let expected = SHA256.hash(data: original)
-        for pass in ["ordinary", "window", "drop"] {
+        let saved = Mutex<PartialCheckpoint?>(nil)
+        var interruptedRoot: URL?
+        for pass in ["ordinary", "window", "drop", "cascade", "queuedDrop", "resume"] {
+            let interrupted = pass == "drop" || pass == "queuedDrop"
+            let windowed = pass == "window" || pass == "drop"
             let backups = images.dropFirst().map { $0.mount.appendingPathComponent(pass) }
             for backup in backups { try fm.createDirectory(at: backup, withIntermediateDirectories: false) }
             let bytes = Mutex(0)
@@ -45,11 +49,29 @@ final class MixedVolumeCopyTests: XCTestCase {
                 return data
             }, beforeWrite: { index, _, chunk in
                 if index == 1 {
-                    if pass == "drop" && chunk == 1 { throw POSIXError(.ENOTCONN) }
+                    if interrupted && chunk == 1 { throw POSIXError(.ENOTCONN) }
                     try await Task.sleep(for: .milliseconds(12))
                 }
             })
-            if pass != "ordinary" {
+            if pass == "cascade" || pass == "queuedDrop" {
+                hooks.independentWritersLab = true
+                hooks.cascadeLab = pass == "cascade"
+            }
+            if pass == "queuedDrop" {
+                hooks.checkpointStrideLab = Int64(block)
+                hooks.checkpointLab = { index, ticket in
+                    if index == 1 { saved.withLock { $0 = ticket } }
+                }
+            }
+            if pass == "resume" {
+                let ticket = try XCTUnwrap(saved.withLock { $0 })
+                let old = try XCTUnwrap(interruptedRoot)
+                hooks.resumeLab = { path in
+                    guard path == ticket.path else { return nil }
+                    return (ticket, try .open(destination: old, rootComponents: [], createMissing: false))
+                }
+            }
+            if windowed {
                 hooks.experimentalWindow = { sample in
                     if sample.chunks > 1 { windowCount.withLock { $0 += 1 } }
                 }
@@ -60,13 +82,15 @@ final class MixedVolumeCopyTests: XCTestCase {
             let clips = operation.results.filter { $0.sourceURL.lastPathComponent == "clip.mov" }
             XCTAssertEqual(clips.count, 3)
             XCTAssertEqual(clips.filter { $0.success && $0.verificationResult?.isValid == true }.count,
-                           pass == "drop" ? 2 : 3)
-            XCTAssertEqual(bytes.withLock { $0 }, original.count, pass)
-            XCTAssertEqual(windowCount.withLock { $0 }, pass == "ordinary" ? 0 : 1)
+                           interrupted ? 2 : 3)
+            let expectedPayload = pass == "cascade" ? 2 * original.count : original.count - (pass == "resume" ? block : 0)
+            XCTAssertEqual(bytes.withLock { $0 }, expectedPayload, pass)
+            XCTAssertEqual(windowCount.withLock { $0 }, windowed ? 1 : 0)
             for (index, backup) in backups.enumerated() {
                 let root = SafetyValidator.resolvedDestinationRoot(source: source, destination: backup, settings: .init())
                 let data = try Data(contentsOf: root.appendingPathComponent("DCIM/001/clip.mov"))
-                let dropped = index == 1 && pass == "drop"
+                let dropped = index == 1 && interrupted
+                if dropped && pass == "queuedDrop" { interruptedRoot = root }
                 if dropped { XCTAssertEqual(data, original.prefix(block)) }
                 else { XCTAssertEqual(SHA256.hash(data: data), expected) }
                 let markers = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
@@ -78,6 +102,12 @@ final class MixedVolumeCopyTests: XCTestCase {
                 }
             }
             XCTAssertEqual(try Data(contentsOf: media), original)
+            if let old = interruptedRoot {
+                XCTAssertEqual(try Data(contentsOf: old.appendingPathComponent("DCIM/001/clip.mov")), original.prefix(block))
+                let marker = try XCTUnwrap(saved.withLock { $0?.marker })
+                XCTAssertEqual(TransferStatusMarker.validatedStatus(at: old.appendingPathComponent(marker),
+                    relativePath: marker), .incomplete)
+            }
             print("MIXED_VOLUME \(pass) source payload \(bytes.withLock { $0 }) windows \(windowCount.withLock { $0 })")
         }
     }

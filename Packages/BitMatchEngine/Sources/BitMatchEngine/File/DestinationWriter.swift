@@ -188,6 +188,10 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         statusMarker.withLock { $0 = marker }
     }
 
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    var incompleteMarkerNameLab: String? { statusMarker.withLock { $0?.name } }
+    #endif
+
     var usesDirectFinalPublication: Bool { statusMarker.withLock { $0 != nil } }
 
     /// A removed or changed visible warning blocks the next direct final
@@ -832,6 +836,9 @@ public final class DestinationWriter {
         var experimentalWindow: AdaptiveWriteWindow.Observer?
         var cascadeLab = false
         var independentWritersLab = false
+        var checkpointLab: (@Sendable (Int, PartialCheckpoint) throws -> Void)?
+        var checkpointStrideLab: Int64 = 256 * 1024 * 1024
+        var resumeLab: (@Sendable (String) throws -> (PartialCheckpoint, PinnedDestinationDirectory)?)?
         var omitRelayEvidence: (@Sendable (String) -> Bool)?
         var slotLab: (@Sendable (String, Int) -> Void)?
         var primaryReadback: (@Sendable (String) async throws -> RelayTicket?)?
@@ -988,16 +995,23 @@ public final class DestinationWriter {
         meter: IOByteCallback?,
         evidence: @escaping @Sendable (String, SourceReadEvidence) async -> Void,
         progress: @escaping @Sendable (Int, String, Int64, Bool) async -> Void,
-        failure: @escaping @Sendable (Int, String, Error) async -> Void
+        failure: @escaping @Sendable (Int, String, Error) async -> Void,
+        full: SpacePauseTracker
     ) async throws {
         guard let primary = prepared.first, primary.index == 0, prepared.count >= 2,
-              !primary.root.usesDirectFinalPublication, let readback = hooks.primaryReadback,
-              !paths.isEmpty, paths.count == files.count, Set(paths).count == paths.count,
-              !files.contains(where: { $0.lastPathComponent.hasPrefix("._") }) else {
-            throw FileOperationError.unsafeOperation("Unsupported relay lab layout.")
+              let readback = hooks.primaryReadback else {
+            throw FileOperationError.unsafeOperation("Relay requires a primary and at least one other backup.")
+        }
+        guard !primary.root.usesDirectFinalPublication else {
+            throw FileOperationError.unsafeOperation("Relay needs a primary with atomic publication.")
+        }
+        guard !paths.isEmpty, paths.count == files.count, Set(paths).count == paths.count else {
+            throw FileOperationError.unsafeOperation("Relay requires a nonempty manifest with unique paths.")
+        }
+        guard !files.contains(where: { $0.lastPathComponent.hasPrefix("._") }) else {
+            throw FileOperationError.unsafeOperation("Relay does not accept AppleDouble companions.")
         }
         let others = Array(prepared.dropFirst())
-        let full = SpacePauseTracker()
         let (queue, send) = AsyncStream<RelayTicket>.makeStream(bufferingPolicy: .bufferingOldest(files.count))
         let limit = max(1, workers)
         // There can be at most "limit" card copies plus donor copies in flight
@@ -1146,17 +1160,6 @@ public final class DestinationWriter {
                 await onError(destination.index, path, error)
             }
         }
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-        if let hooks, hooks.cascadeLab {
-            guard verificationMode == .standard, prepared.count == destinations.count else {
-                throw FileOperationError.unsafeOperation("Unsupported relay configuration.")
-            }
-            try await relayFiles(source: src, files: preEnumeratedFiles, paths: sourcePaths, prepared: prepared,
-                workers: workers, checksumService: checksumService, pause: pauseCheck, hooks: hooks,
-                meter: onIOBytes, evidence: onSourceReadEvidence, progress: onProgress, failure: onError)
-            return
-        }
-        #endif
         let activeDestinations = prepared
         let spaceExhausted = SpacePauseTracker()
 
@@ -1165,7 +1168,30 @@ public final class DestinationWriter {
         // retain every manifest entry and the same no-overwrite/reuse proofs.
         let ordinaryFiles = preEnumeratedFiles.filter { !$0.lastPathComponent.hasPrefix("._") }
         let appleDoubleFiles = preEnumeratedFiles.filter { $0.lastPathComponent.hasPrefix("._") }
-        for files in [ordinaryFiles, appleDoubleFiles] where !files.isEmpty {
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        let directGroups: [[URL]]
+        if let hooks, hooks.cascadeLab {
+            guard verificationMode == .standard, prepared.count == destinations.count else {
+                throw FileOperationError.unsafeOperation("Unsupported relay configuration.")
+            }
+            if !ordinaryFiles.isEmpty {
+                try await relayFiles(source: src, files: ordinaryFiles,
+                    paths: try ordinaryFiles.map { try sourceResolver.resolve($0) }, prepared: prepared,
+                    workers: workers, checksumService: checksumService, pause: pauseCheck, hooks: hooks,
+                    meter: onIOBytes, evidence: onSourceReadEvidence, progress: onProgress, failure: onError,
+                    full: spaceExhausted)
+            }
+            // Companions are always read from the card, after the relay has
+            // drained. Their primary uses the ordinary verification queue too.
+            directGroups = [appleDoubleFiles]
+        } else {
+            directGroups = [ordinaryFiles, appleDoubleFiles]
+        }
+        #else
+        let directGroups = [ordinaryFiles, appleDoubleFiles]
+        #endif
+        for files in directGroups where !files.isEmpty {
+            try Task.checkCancellation()
             try await withThrowingTaskGroup(of: Void.self) { group in
                 // Workers copy exactly the fail-closed source manifest, never a
                 // second walk of the card.
@@ -1253,6 +1279,26 @@ public final class DestinationWriter {
         private(set) var temporaryFD: Int32
         private(set) var published = false
         private var flushedIdentity: stat?
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        // As with the descriptor itself, only this lane's one writer touches
+        // these fields. A failed flush never advances the saved checkpoint.
+        private var prefix = SHA256()
+        private var written: Int64 = 0
+        private var saved: Int64 = 0
+
+        func checkpoint(_ block: Data, sourceURL: URL, source: VerifiedFileIdentity, path: String,
+                        stride: Int64, save: (Int, PartialCheckpoint) throws -> Void) throws {
+            guard directFinal else { return }
+            prefix.update(data: block)
+            written += Int64(block.count)
+            guard written < source.size, written - saved >= stride else { return }
+            try Task.checkCancellation()
+            let ticket = try PartialCheckpoint.capture(root: destination.root, parent: parentFD,
+                fd: temporaryFD, name: filename, path: path, sourceURL: sourceURL, source: source, length: written, digest: prefix)
+            try save(destination.index, ticket)
+            saved = written
+        }
+        #endif
 
         init(
             destination: FanOutDestination,
@@ -1532,6 +1578,14 @@ public final class DestinationWriter {
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             let policy = hooks?.buffering ?? .ordinary
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            let openedIdentity = VerifiedFileIdentity(initialSourceStat)
+            let recovery = try hooks?.resumeLab?(relativePath).map { ticket, root in
+                try PartialCheckpoint.Reader(ticket: ticket, root: root, sourceURL: source, source: openedIdentity,
+                    path: relativePath, components: components)
+            }
+            defer { try? recovery?.handle.close() }
+            if let recovery { try sourceHandle.seek(toOffset: UInt64(recovery.ticket.partial.size)) }
+            var recoveredDigest = SHA256()
             let adaptive = policy == .adaptive || hooks?.experimentalWindow != nil
             let readAhead = policy == .readAhead || hooks?.readAheadLab == true
             guard !adaptive || !readAhead else {
@@ -1594,6 +1648,12 @@ public final class DestinationWriter {
                         onIOBytes?(file.destination.index, relativePath, .writing, count, seconds, ended)
                     }
                 }
+                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                if let hooks, let save = hooks.checkpointLab {
+                    try file.checkpoint(chunkData, sourceURL: source, source: openedIdentity, path: relativePath,
+                                        stride: hooks.checkpointStrideLab, save: save)
+                }
+                #endif
                 return elapsed
             }
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
@@ -1629,6 +1689,7 @@ public final class DestinationWriter {
                         file.cleanup()
                         await onError(file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
                     })
+                guard active.isEmpty || bytesRead == sourceSize else { throw sourceChangedError() }
             }
             #endif
             while bytesRead < sourceSize && !active.isEmpty {
@@ -1637,6 +1698,18 @@ public final class DestinationWriter {
                 let requested = min(chunkSize, Int(sourceSize - bytesRead))
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 let data: Data
+                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                if let recovery, bytesRead < recovery.ticket.partial.size {
+                    let part = try recovery.readPrefix(at: bytesRead, limit: requested)
+                    recoveredDigest.update(data: part)
+                    if bytesRead + Int64(part.count) == recovery.ticket.partial.size {
+                        guard Data(recoveredDigest.finalize()) == recovery.ticket.prefixSHA256
+                        else { throw PartialCheckpoint.Refusal.changed }
+                        try recovery.validate()
+                    }
+                    prefetched = part
+                }
+                #endif
                 if let part = prefetched {
                     data = part
                     prefetched = nil
@@ -1670,6 +1743,16 @@ public final class DestinationWriter {
                 let filesForChunk = active
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                if bytesRead == sourceSize, let recovery {
+                    // The old prefix is payload only. Require an independent
+                    // whole-card-file read before admitting the last block.
+                    let original = try await uncachedSourceDigests(source,
+                        algorithms: verificationMode.checksumTypes + [.md5], relativePath: relativePath,
+                        hooks: hooks, onIOBytes: onIOBytes)
+                    guard original.identity == openedIdentity, original.digests == sourceHasher.finalize()
+                    else { throw sourceChangedError() }
+                    try recovery.validate()
+                }
                 // A direct-final destination cannot discard its visible file on
                 // failure. Withhold the last block until the donor stream matches
                 // the verified primary. A short partial still requires the
@@ -1863,6 +1946,7 @@ public final class DestinationWriter {
                 } else if verificationMode != .quick {
                     let hash = sourceHasher.finalize()
                     #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    try recovery?.validate()
                     if let (ticket, pinned, root) = hooks?.donor {
                         guard VerifiedFileIdentity(finalSourceStat) == ticket.identity else {
                             throw FileOperationError.unsafeOperation("Relay donor changed. Keep the original.")

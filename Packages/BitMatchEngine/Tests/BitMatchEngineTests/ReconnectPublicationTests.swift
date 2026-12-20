@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import XCTest
+import Synchronization
 @testable import BitMatchEngine
 
 /// Exercise direct publication and the journal on real disposable images.
@@ -34,10 +35,20 @@ final class ReconnectPublicationTests: XCTestCase {
                 XCTAssertEqual(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent), .incomplete)
             }
         }
+        var hooks = DestinationWriter.FanOutHooks(beforeWrite: { _, _, index in
+            if index == 1 { throw POSIXError(.ENOTCONN) }
+        }, forceDirectFinalPublication: { _ in true })
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        let ticketURL = f.scratch.appendingPathComponent("private-checkpoint.json")
+        hooks.checkpointStrideLab = Int64(chunk)
+        hooks.checkpointLab = { _, ticket in
+            if ticket.path == name {
+                try JSONEncoder().encode(ticket).write(to: ticketURL, options: .withoutOverwriting)
+            }
+        }
+        #endif
         let interrupted = TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
-            fanOutHooks: .init(beforeWrite: { _, _, index in
-                if index == 1 { throw POSIXError(.ENOTCONN) }
-            }, forceDirectFinalPublication: { _ in true }))
+                                           fanOutHooks: hooks)
         let op = try await interrupted.performFileOperation(sourceURL: f.sourceFolder,
             destinationURLs: [f.destinationFolder], verificationMode: .standard, settings: settings,
             progressCallback: { _ in }, onFileResult: nil)
@@ -70,9 +81,26 @@ final class ReconnectPublicationTests: XCTestCase {
         try journal.markRunning(id: fresh, reserveOutputFolders: true)
         let newSettings = try XCTUnwrap(journal.records.first { $0.id == fresh }).runCameraSettings
         XCTAssertNotEqual(output(newSettings), first)
-        let backup = try await pipeline.performFileOperation(sourceURL: f.sourceFolder,
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        let ticket = try JSONDecoder().decode(PartialCheckpoint.self, from: Data(contentsOf: ticketURL))
+        let payload = Mutex(0)
+        var resume = DestinationWriter.FanOutHooks()
+        resume.resumeLab = { path in path == name ? (ticket, folder) : nil }
+        resume.sourceDidRead = { url, data in
+            if url.lastPathComponent == name { payload.withLock { $0 += data.count } }
+            return data
+        }
+        let freshPipeline = TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                                              fanOutHooks: resume)
+        #else
+        let freshPipeline = pipeline
+        #endif
+        let backup = try await freshPipeline.performFileOperation(sourceURL: f.sourceFolder,
             destinationURLs: [f.destinationFolder], verificationMode: .standard, settings: newSettings,
             progressCallback: { _ in }, onFileResult: nil)
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        XCTAssertEqual(payload.withLock { $0 }, 4919)
+        #endif
         XCTAssertFalse(backup.results.isEmpty)
         XCTAssertTrue(backup.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
         XCTAssertEqual(try Data(contentsOf: output(newSettings).appendingPathComponent(name)), media)
