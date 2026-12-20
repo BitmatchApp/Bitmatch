@@ -69,14 +69,8 @@ struct PhotographerSessionDashboard: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("\(presentation.title). \(presentation.requiredCopyTitle)")
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-            .confirmationDialog("Reopen this card in project setup?", isPresented: Binding(
-                get: { retryReview != nil },
-                set: { if !$0 { retryReview = nil } }
-            ), presenting: retryReview) { record in
-                Button("Review in setup") { coordinator.reviewProjectRetry(record) }
-                Button("Cancel", role: .cancel) {}
-            } message: { record in
-                Text("Replace the current selection with \(record.source.url.lastPathComponent) and its original backup folders. Check the card and folders before starting the retry.")
+            .sheet(item: $retryReview) { record in
+                ProjectRetryReview(record: record, coordinator: coordinator)
             }
             #endif
         }
@@ -168,3 +162,69 @@ struct PhotographerSessionDashboard: View {
         }
     }
 }
+
+#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+/// The operator reviews one captured attempt. The coordinator checks that
+/// exact ID and revision again on acceptance, before changing the draft.
+private struct ProjectRetryReview: View {
+    let record: LocalTransferRecord
+    @ObservedObject var coordinator: SharedAppCoordinator
+    @Environment(\.dismiss) private var dismiss
+
+    private var current: Bool {
+        guard let job = record.projectID, let card = record.projectCardID,
+              let latest = coordinator.projectRetryCandidate(jobID: job, cardID: card) else { return false }
+        return latest.id == record.id && latest.revision == record.revision && coordinator.canReviewProjectRetry
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Last attempt") {
+                    Text(record.createdAt, format: .dateTime)
+                    Text(record.summary).textSelection(.enabled)
+                    TransferRecoveryDetails(record: record, history: coordinator.transferJournal.records)
+                    let lineage = SourceFaultLineage.assess(for: record, in: coordinator.transferJournal.records)
+                    if !lineage.faults.isEmpty {
+                        Label("Earlier attempts had source read problems. Keep the card and check the reader.",
+                              systemImage: "exclamationmark.triangle")
+                    }
+                    if case .lineageIncomplete = lineage {
+                        Text("Earlier verification is incomplete. Keep the original card.")
+                    }
+                }
+                Section("Original locations") {
+                    Text(verbatim: record.source.url.path).textSelection(.enabled)
+                    ForEach(record.destinations.indices, id: \.self) { i in
+                        let root = record.destinations[i].url
+                        let parts = record.outputReservation?.components ?? SafetyValidator.destinationRootComponents(
+                            source: record.source.url, settings: record.cameraSettings)
+                        let folder = parts.reduce(root) { $0.appendingPathComponent($1) }
+                        Text(verbatim: "Backup \(i + 1) · \(folder.path)").textSelection(.enabled)
+                    }
+                }
+                if current {
+                    Text("This replaces the setup draft. Check the card and folders before you start. Nothing copies yet.")
+                    if let message = coordinator.queueMessage {
+                        Text(message).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Label("The project or transfer changed. Close this review and select the card again.",
+                          systemImage: "exclamationmark.triangle")
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Retry \(record.title)")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Review in setup") {
+                        if coordinator.reviewProjectRetry(record) { dismiss() }
+                    }.disabled(!current)
+                }
+            }
+        }
+        .frame(minWidth: 480, idealWidth: 540, minHeight: 420, idealHeight: 535)
+    }
+}
+#endif

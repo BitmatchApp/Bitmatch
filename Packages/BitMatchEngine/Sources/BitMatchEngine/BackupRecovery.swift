@@ -8,6 +8,13 @@ public struct BackupRecoveryReceipt: Identifiable, Codable, Sendable {
     public let transferID: UUID
     public let backupIndex: Int
     public let backupName: String
+    /// Older exports lack provenance. Never infer that an imported receipt
+    /// is a locally witnessed transfer, or that a recovery read the card.
+    public enum Reference: String, Codable, Sendable {
+        case localTransfer, importedReceipt
+    }
+    public let checkedAgainst: Reference?
+    public let copiedFromBackup: Bool?
     public let backupVolume: String?
     public let destination: URL
     public let targetVolume: String?
@@ -100,7 +107,8 @@ extension BackupRecoveryPlan {
              prove: @Sendable (String?, URL, URL) throws -> RecoveryStorage) async throws -> BackupRecoveryReceipt {
         let name = "BitMatch Recovery " + id.uuidString
         var receipt = BackupRecoveryReceipt(id: id, transferID: transferID, backupIndex: index,
-            backupName: resource.url.lastPathComponent, backupVolume: resource.volumeID,
+            backupName: resource.url.lastPathComponent, checkedAgainst: reference, copiedFromBackup: true,
+            backupVolume: resource.volumeID,
             destination: target.url.appendingPathComponent(name, isDirectory: true), targetVolume: target.volumeID,
             files: files, startedAt: Date())
         try receipt.save(journal)

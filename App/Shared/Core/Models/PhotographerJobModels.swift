@@ -236,6 +236,12 @@ struct ProductionRollDraft: Codable, Equatable, Sendable {
     var roll = ""
     var layout: ProductionFolderPreview.Layout = .dayFirst
 
+    // NFC and NFD may identify different media on byte-preserving volumes.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.day == rhs.day && lhs.sound == rhs.sound && lhs.layout == rhs.layout
+            && lhs.roll.utf8.elementsEqual(rhs.roll.utf8)
+    }
+
     func preview(job: String, camera: String) throws -> ProductionFolderPreview {
         try ProductionFolderPreview(production: job, day: day, department: sound ? .sound : .camera(camera),
                                     roll: roll, layout: layout)
@@ -246,6 +252,14 @@ struct ProductionRollDraft: Codable, Equatable, Sendable {
 struct PhotographerSetupSignature: Codable, Equatable, Sendable {
     #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
     var productionRoll: ProductionRollDraft? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.productionRoll == rhs.productionRoll && lhs.clientName == rhs.clientName
+            && lhs.eventDate == rhs.eventDate && lhs.photographerName == rhs.photographerName
+            && lhs.cardNumber == rhs.cardNumber && lhs.recipe == rhs.recipe
+            && lhs.jobName.utf8.elementsEqual(rhs.jobName.utf8)
+            && lhs.cameraName.utf8.elementsEqual(rhs.cameraName.utf8)
+    }
     #endif
     let clientName: String
     let jobName: String

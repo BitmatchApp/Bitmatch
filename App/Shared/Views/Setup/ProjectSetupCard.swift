@@ -42,6 +42,40 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
         return try? roll.preview(job: signature.jobName, camera: signature.cameraName)
     }
 
+    @ViewBuilder private var reviewedFolders: some View {
+        let retry = viewModel.pendingProjectRetry
+        let original = retry.flatMap { claim in coordinator.transferJournal.records.first { $0.id == claim.id } }
+        let roots = original?.destinations.map(\.url) ?? coordinator.destinationURLs
+        if retry != nil && original == nil {
+            Label("The original transfer is missing. Review History before retrying.", systemImage: "exclamationmark.triangle")
+        } else if editingRoll && rollPreview == nil {
+            Label(roll.roll.isEmpty ? "Enter the roll exactly as labeled." :
+                "Choose valid production, camera and roll names. Avoid separators and trailing spaces.",
+                systemImage: "info.circle").font(.callout)
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(viewModel.pendingProjectRetry == nil ? "Planned folders" : "Original folders")
+                    .font(.subheadline.weight(.semibold))
+                Text(verbatim: pathPreview).font(.callout.monospaced())
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if retry != nil && coordinator.destinationURLs != roots {
+                    Label("Select the original backup folders in the order below.", systemImage: "exclamationmark.triangle")
+                }
+                if !roots.isEmpty {
+                    DisclosureGroup("Full paths on each backup") {
+                        ForEach(roots.indices, id: \.self) { i in
+                            let folder = roots[i].appendingPathComponent(pathPreview)
+                            Text(verbatim: "\(i + 1) · \(folder.path)")
+                                .font(.caption.monospaced()).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var rollFields: some View {
         if viewModel.selectedWorkflow == .videoDIT {
@@ -150,7 +184,15 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                     Text("Retry uses the original card and backup folders.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                if editingRoll || viewModel.pendingProjectRetry != nil {
+                    reviewedFolders
+                } else {
+                    packageRoute
+                }
+                #else
                 packageRoute
+                #endif
                 remoteBackup()
                 feedback
                 setupAction

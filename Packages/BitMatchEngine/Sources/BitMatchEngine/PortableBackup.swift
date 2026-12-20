@@ -170,6 +170,25 @@ public struct ImportedBackup: Sendable, Identifiable {
     public let firstFile: String
     public let canIdentifySourceVolume: Bool
     private let cacheFile: URL
+    // The content digest identifies the receipt, not the drive that was
+    // selected. Reimporting the same receipt from another drive may replace
+    // its cached resource while a check or recovery dialog is open.
+    private struct Location: Sendable, Equatable {
+        let path: Data
+        let volume: String?
+        let resource: String?
+        let created: Date?
+        let fileID: UInt64?
+
+        init(_ folder: LocalTransferResource) {
+            path = Data(folder.url.path.utf8)
+            volume = folder.volumeID
+            resource = folder.resourceID
+            created = folder.creationDate
+            fileID = folder.fileID
+        }
+    }
+    private let reviewedLocation: Location
 
     private struct Cached: Codable {
         let envelope: PortableBackup.Envelope
@@ -186,7 +205,9 @@ public struct ImportedBackup: Sendable, Identifiable {
 
     public func plan() throws -> BackupRecoveryPlan {
         let item = try Cached.read(cacheFile)
-        guard item.envelope.sha256 == id else { throw BackupRecoveryError.conflict }
+        guard item.envelope.sha256 == id, Location(item.resource) == reviewedLocation else {
+            throw BackupRecoveryError.conflict
+        }
         return try BackupRecoveryPlan(imported: item.envelope.receipt, resource: item.resource)
     }
 
@@ -241,7 +262,8 @@ public struct ImportedBackup: Sendable, Identifiable {
                                     transferID: id, finished: receipt.finished, index: receipt.index,
                                     hadIssues: receipt.hadIssues, omittedCount: receipt.omittedPaths.count,
                                     fileCount: receipt.files.count, firstFile: receipt.files[0].backupPath,
-                                    canIdentifySourceVolume: receipt.canIdentifySourceVolume, cacheFile: file))
+                                    canIdentifySourceVolume: receipt.canIdentifySourceVolume, cacheFile: file,
+                                    reviewedLocation: Location(item.resource)))
             } catch is CancellationError { throw CancellationError() }
             catch { rejected += 1 }
         }

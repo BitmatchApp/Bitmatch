@@ -10,6 +10,48 @@ import XCTest
 final class RemountRetryMatrixTests: XCTestCase {
     static let sourceFilesystems = ["APFS", "ExFAT", "FAT32", "UDF"]
 
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    func testReturningCardRechecksMediaAfterRemount() async throws {
+        for fs in ["ExFAT", "FAT32"] {
+            // The real copy path keeps a 1 GB free-space reserve on each backup.
+            let f = try Fixture(sourceFS: fs, backupSize: "1100m")
+            defer { f.cleanup() }
+            let id = try f.enqueue()
+            try f.journal.markRunning(id: id, reserveOutputFolders: true)
+            // macOS may create AppleDouble sidecars on these filesystems.
+            let original = try CardSource.enumerateSource(base: f.sourceFolder).files.map(\.relativePath)
+            XCTAssertTrue(original.contains("A002C001.mxf"), fs)
+            let run = try XCTUnwrap(f.journal.records.first?.runCameraSettings)
+            let copy = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                .performFileOperation(sourceURL: f.sourceFolder, destinationURLs: [f.destinationFolder],
+                    verificationMode: .standard, settings: run, progressCallback: { _ in }, onFileResult: nil)
+            XCTAssertEqual(copy.results.count, original.count, fs)
+            XCTAssertTrue(copy.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true }, fs)
+            try f.journal.recordPlan(id: id, fileCounts: [original.count])
+            try f.journal.finish(id: id, results: TransferCompletion.rows(from: copy), summary: "Checked", hadIssues: false)
+            let first = try XCTUnwrap(f.journal.records.first)
+            try f.remountAll()
+            try f.assertRemountShiftedDeviceNumbers(of: first, fs)
+            let history = f.reloadJournal()
+            let returned = try LocalTransferResource(url: f.sourceFolder)
+            let record = try XCTUnwrap(CardCoverage.latest(for: returned, in: history.records), fs)
+            let checked = try CardCoverage.inspect(source: returned, record: record)
+            XCTAssertEqual(checked.backups.map(\.status), [.checked], fs)
+            XCTAssertEqual(checked.backups.map(\.matched), [original.count], fs)
+            XCTAssertEqual(checked.withoutMatch, [], fs)
+            try Data("late".utf8).write(to: f.sourceFolder.appendingPathComponent("A002C002.mxf"))
+            let updated = try CardCoverage.inspect(source: returned, record: record)
+            let added = try CardSource.enumerateSource(base: f.sourceFolder).files.map(\.relativePath)
+                .filter { !original.contains($0) }
+            XCTAssertTrue(added.contains("A002C002.mxf"), fs)
+            XCTAssertEqual(try XCTUnwrap(updated.withoutMatch).sorted(), added.sorted(), fs)
+            try f.swapSourceImage()
+            let replacement = try LocalTransferResource(url: f.sourceFolder)
+            XCTAssertNil(CardCoverage.latest(for: replacement, in: history.records), fs)
+        }
+    }
+    #endif
+
     func testImagesOnOneBackingDriveCannotSatisfyASecondCopy() throws {
         let f = try Fixture(sourceFS: "APFS")
         defer { f.cleanup() }
@@ -346,13 +388,13 @@ final class Fixture {
     private(set) var destinationFolder: URL
     let sourceFS: String
 
-    init(sourceFS: String) throws {
+    init(sourceFS: String, backupSize: String = "16m") throws {
         self.sourceFS = sourceFS
         scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("remount-\(sourceFS.lowercased())-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         source = try DiskImage(scratch: scratch, name: "card", fs: sourceFS, volname: "A002APFV", size: sourceFS == "FAT32" ? "64m" : "16m")
-        destination = try DiskImage(scratch: scratch, name: "backup", fs: "ExFAT", volname: "BACKUP", size: "16m")
+        destination = try DiskImage(scratch: scratch, name: "backup", fs: "ExFAT", volname: "BACKUP", size: backupSize)
         shifter = try DiskImage(scratch: scratch, name: "shifter", fs: "APFS", volname: "SHIFTER", size: "16m")
         try source.attach(); try destination.attach()
         // UDF mounts read-only, so its volume root stands in for the card folder.
@@ -454,7 +496,7 @@ final class Fixture {
     /// Replace the card with a different image of the same name and layout at the same mount point.
     func swapSourceImage() throws {
         try source.detach()
-        let replacement = try DiskImage(scratch: scratch, name: "card-replacement", fs: sourceFS, volname: "A002APFV", size: "16m")
+        let replacement = try DiskImage(scratch: scratch, name: "card-replacement", fs: sourceFS, volname: "A002APFV", size: sourceFS == "FAT32" ? "64m" : "16m")
         try replacement.attach(at: source.mount)
         source = replacement
         try FileManager.default.createDirectory(at: sourceFolder, withIntermediateDirectories: true)

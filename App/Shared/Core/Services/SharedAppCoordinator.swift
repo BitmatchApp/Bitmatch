@@ -271,6 +271,9 @@ class SharedAppCoordinator: ObservableObject {
     func beginBackupInspection() -> Bool {
         guard !inspectingBackup, !isOperationInProgress, !queueIsRunning, !isProcessingQueue,
               activeStartID == nil, pendingStart == nil, pendingRetryIDs.isEmpty else { return false }
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        returningCardCheck.stop()
+        #endif
         inspectionID = UUID()
         inspectionWake = CheckKeepAwake(reason: "Checking recorded backups")
         inspectingBackup = true
@@ -494,6 +497,34 @@ class SharedAppCoordinator: ObservableObject {
     }
     
     // MARK: - File Selection State
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    let returningCardCheck: ReturningCardCheck
+    private var coverageSourceGeneration = 0
+
+    /// The same source selection drives auto-detection on Mac and Files on
+    /// mobile. No discovery of unrelated volumes or automatic folder picking.
+    enum CoveragePrompt {
+        case noLocalMatch, previous(ReturningCardCheck.Selection)
+    }
+
+    var coveragePrompt: CoveragePrompt? {
+        guard currentMode == .copyAndVerify, !isOperationInProgress, !queueIsRunning,
+              !isProcessingQueue, !inspectingBackup, pendingRetryIDs.isEmpty,
+              activeStartID == nil, pendingStart == nil, !isCommittingSelection,
+              ejectingQueueSourceIDs.isEmpty, editingSetupTransferID == nil,
+              !transferJournal.repairingHistory, transferJournal.historyAvailable,
+              transferJournal.persistenceError == nil,
+              let source = selectedSourceIdentity, source.url == sourceURL,
+              !folderInfoService.isAwaitingSourceInfo(for: source.url),
+              folderInfoService.sourceScanError == nil, sourceFolderInfo?.url == source.url,
+              !appleDoubleSelection.isReviewing else { return nil }
+        guard let record = CardCoverage.latest(for: source, in: transferJournal.records) else {
+            return .noLocalMatch
+        }
+        guard !record.state.showsInQueue, !transferJournal.busySourceIDs.contains(record.id) else { return nil }
+        return .previous(.init(source: source, record: record, generation: coverageSourceGeneration))
+    }
+    #endif
     private var selectedSourceIdentity: LocalTransferResource?
     private var selectedDestinationIdentities: [URL: LocalTransferResource] = [:]
     private let driveAccessWorker: DriveAccessWorker
@@ -513,6 +544,10 @@ class SharedAppCoordinator: ObservableObject {
         didSet {
             if oldValue != sourceURL && !isLoadingSetupTransfer { endSetupTransferEdit() }
             selectedSourceIdentity = nil
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            returningCardCheck.stop()
+            coverageSourceGeneration &+= 1
+            #endif
             if let sourceURL { transferJournal.refreshLiveChecks(for: sourceURL, using: driveAccessWorker) }
             scheduleSelectionPreparation()
         }
@@ -1101,6 +1136,9 @@ class SharedAppCoordinator: ObservableObject {
     private func beginStartPreparation() -> StartPreparation? {
         guard pendingStart == nil, !inspectingBackup else { return nil }
         let preparation = StartPreparation()
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        returningCardCheck.stop()
+        #endif
         pendingStart = preparation
         return preparation
     }
@@ -1159,6 +1197,12 @@ class SharedAppCoordinator: ObservableObject {
         self.platformManager = platformManager
         let worker = driveAccessWorker ?? DriveAccessWorker(useBlockingThreads: true)
         self.driveAccessWorker = worker
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        // A background read of a large card must never reserve the
+        // foreground worker's mount slot and block picking a folder.
+        self.returningCardCheck = ReturningCardCheck(worker: DriveAccessWorker(
+            maxConcurrent: 1, maxQueued: 1, useBlockingThreads: true))
+        #endif
         self.sourceAvailability = SourceAvailabilityModel(worker: worker, ejectabilityProbe: sourceEjectability)
         self.sourceEjectability = sourceEjectability
         self.physicalDiskIdentityProvider = physicalDiskIdentityProvider
@@ -2024,6 +2068,9 @@ class SharedAppCoordinator: ObservableObject {
         queueSessionEnded = false
         queueStopWasRequested = false
         queueMessage = nil
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        returningCardCheck.stop()
+        #endif
         queueIsRunning = true
         queueSessionStarted = true
         persistQueueSession()
@@ -2307,7 +2354,8 @@ class SharedAppCoordinator: ObservableObject {
     /// A local project action only. Neither History nor Remote may enqueue a
     /// project card directly, and opening setup never starts a transfer.
     func projectRetryCandidate(jobID: UUID, cardID: UUID) -> LocalTransferRecord? {
-        guard photographerJobViewModel.dashboardJob?.id == jobID,
+        guard transferJournal.historyAvailable, transferJournal.persistenceError == nil,
+              !transferJournal.repairingHistory, photographerJobViewModel.dashboardJob?.id == jobID,
               let state = photographerJobViewModel.projectCardState(jobID: jobID, cardID: cardID),
               state == .issues || state == .cancelled || state == .notStarted,
               let record = transferJournal.records.first(where: { $0.projectID == jobID && $0.projectCardID == cardID }),
@@ -2319,14 +2367,16 @@ class SharedAppCoordinator: ObservableObject {
         usesProjectWorkflow && projectRetryIsIdle()
     }
 
-    func reviewProjectRetry(_ displayed: LocalTransferRecord) {
+    @discardableResult
+    func reviewProjectRetry(_ displayed: LocalTransferRecord) -> Bool {
         guard canReviewProjectRetry, let job = displayed.projectID, let card = displayed.projectCardID,
               let current = projectRetryCandidate(jobID: job, cardID: card),
               current.id == displayed.id, current.revision == displayed.revision else {
             queueMessage = "This project or transfer changed. Review the card in Project media again."
-            return
+            return false
         }
         retryTransfer(current.id)
+        return photographerJobViewModel.pendingProjectRetry?.id == current.id && queueMessage == nil
     }
     #endif
 
@@ -2840,6 +2890,9 @@ class SharedAppCoordinator: ObservableObject {
         })
 
         let startID = UUID()
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        returningCardCheck.stop()
+        #endif
         activeStartID = startID
         startCancellationRequested = false
         liveProgress.ioProgress = nil
@@ -3754,6 +3807,9 @@ class SharedAppCoordinator: ObservableObject {
         guard canRecheckCard(id) else { return changed }
         // Claim the card before the first await so a second call arriving
         // during prepare is refused; every exit path clears the flag.
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        returningCardCheck.stop()
+        #endif
         ejectingQueueSourceIDs.insert(id)
         defer {
             // This also covers a disconnect during bookmark resolution or recheck,

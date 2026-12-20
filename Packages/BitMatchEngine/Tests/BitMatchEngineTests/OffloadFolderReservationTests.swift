@@ -288,6 +288,52 @@ extension OffloadFolderReservationTests {
         XCTAssertTrue(record.summary.contains("sound.wav"))
     }
 
+    func testReturningCardCoverageAfterRealCopyAndRelaunch() async throws {
+        let audio = Data(repeating: 0x53, count: 1_048_579)
+        try audio.write(to: card.appendingPathComponent("take.wav"))
+        let components = try reviewedComponents(.unitFirst)
+        let settings = CameraLabelSettings(destinationPathComponents: components)
+        do {
+            let journal = TransferJournal(fileURL: journalURL)
+            let id = try journal.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+                cameraSettings: settings, reportSettings: ReportPrefs(), projectID: UUID(), projectCardID: UUID())
+            try journal.markRunning(id: id, reserveOutputFolders: true)
+            let run = try XCTUnwrap(journal.records.first?.runCameraSettings)
+            let copy = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                .performFileOperation(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+                                      settings: run, progressCallback: { _ in }, onFileResult: nil)
+            XCTAssertEqual(copy.results.count, 4)
+            XCTAssertTrue(copy.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+            try journal.recordPlan(id: id, fileCounts: [2, 2])
+            try journal.finish(id: id, results: TransferCompletion.rows(from: copy), summary: "Checked", hadIssues: false)
+        }
+        let history = TransferJournal(fileURL: journalURL)
+        let before = try Data(contentsOf: journalURL)
+        let returned = try LocalTransferResource(url: card)
+        let record = try XCTUnwrap(CardCoverage.latest(for: returned, in: history.records))
+        let first = try CardCoverage.inspect(source: returned, record: record)
+        XCTAssertEqual(first.backups.map(\.matched), [2, 2])
+        XCTAssertEqual(first.withoutMatch, [])
+
+        // Complementary gaps still cover both originals once. Neither
+        // backup is complete. The new take has no confirmed copy at all.
+        let roots = backups.map { parent in components.reduce(parent) { $0.appendingPathComponent($1) } }
+        try fm.removeItem(at: roots[0].appendingPathComponent("clip.mov"))
+        var changed = audio
+        changed[changed.count - 1] ^= 1
+        try changed.write(to: roots[1].appendingPathComponent("take.wav"))
+        try Data("another take".utf8).write(to: card.appendingPathComponent("late.mov"))
+        let after = try CardCoverage.inspect(source: returned, record: record)
+        XCTAssertEqual(after.sourceCount, 3)
+        XCTAssertEqual(after.backups.map(\.matched), [1, 1])
+        XCTAssertEqual(after.withoutMatch, ["late.mov"])
+        XCTAssertEqual(after.sourceDifferences, [.init(path: "late.mov", reason: .unrecorded)])
+        XCTAssertEqual(after.backups.map(\.status), [.partial, .partial])
+        XCTAssertEqual(after.backups[0].differences, [.init(path: "clip.mov", reason: .missing)])
+        XCTAssertEqual(after.backups[1].differences, [.init(path: "take.wav", reason: .changed)])
+        XCTAssertEqual(try Data(contentsOf: journalURL), before)
+    }
+
     private func reviewedComponents(_ layout: ProductionFolderPreview.Layout) throws -> [String] {
         let preview = try ProductionFolderPreview(production: "Cafe\u{301}", day: 3, department: .camera("A_CAM"),
                                                   roll: "A017", layout: layout)

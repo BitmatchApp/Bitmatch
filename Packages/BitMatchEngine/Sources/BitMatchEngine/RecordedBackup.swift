@@ -95,8 +95,10 @@ public struct BackupRecoveryPlan: Sendable {
     public let totalBytes: Int64
     let resource: LocalTransferResource
     let originalVolumeID: String?
+    let reference: BackupRecoveryReceipt.Reference
 
     init(imported receipt: PortableBackup, resource: LocalTransferResource) throws {
+        reference = .importedReceipt
         totalBytes = try receipt.validate()
         transferID = receipt.transferID
         index = receipt.index
@@ -138,6 +140,7 @@ public struct BackupRecoveryPlan: Sendable {
             }
         }
         try SafetyValidator.validatePortableRelativePaths(selected.map(\.path))
+        reference = .localTransfer
         transferID = record.id
         self.index = index
         files = selected.sorted { $0.path < $1.path }

@@ -244,8 +244,9 @@ final class PhotographerJobViewModel: ObservableObject {
             }
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             if let roll = draftSignature?.productionRoll {
-                guard job.workflow == .videoDIT, draftSignature?.jobName == job.jobName,
-                      draftSignature?.cameraName == cameraName else { throw PhotographerJobViewModelError.invalidRoll }
+                guard job.workflow == .videoDIT, let draftSignature,
+                      draftSignature.jobName.utf8.elementsEqual(job.jobName.utf8),
+                      draftSignature.cameraName.utf8.elementsEqual(cameraName.utf8) else { throw PhotographerJobViewModelError.invalidRoll }
                 let route: ProductionFolderPreview
                 let collision: Int?
                 do {

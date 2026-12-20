@@ -291,20 +291,29 @@ struct PhotographerJobViewModelTests {
         try history.fail(id: first, summary: "Reader stopped", reason: .sourceReadFailed)
         let row = try #require(coordinator.projectRetryCandidate(jobID: job.id, cardID: card.id))
         coordinator.isOperationInProgress = true
-        coordinator.reviewProjectRetry(row)
+        #expect(!coordinator.reviewProjectRetry(row))
         #expect(model.pendingProjectRetry == nil)
         coordinator.isOperationInProgress = false
         var stale = row
         stale.revision = (row.revision ?? 0) + 1
-        coordinator.reviewProjectRetry(stale)
+        #expect(!coordinator.reviewProjectRetry(stale))
         #expect(model.pendingProjectRetry == nil)
-        coordinator.reviewProjectRetry(row)
+        #expect(coordinator.reviewProjectRetry(row))
         #expect(model.pendingProjectRetry?.id == first)
         #expect(model.preliminaryAnalysis == nil)
         #expect(model.activeCard?.localState == .notStarted)
         #expect(!coordinator.canReviewProjectRetry)
         #expect(!coordinator.isOperationInProgress)
         #expect(history.records.map(\.id) == [first])
+    }
+
+    @Test func rollEditsInvalidateTheDraftEvenWhenTheNamesWouldCollide() throws {
+        let first = ProductionRollDraft(day: 2, roll: "A\u{00c4}01")
+        let second = ProductionRollDraft(day: 2, roll: "AA\u{0308}01")
+        #expect(first != second)
+        let original = try first.preview(job: "Night", camera: "A")
+        let changed = try second.preview(job: "Night", camera: "A")
+        #expect(try changed.firstConflict(in: [original.components]) == 0)
     }
 
     @Test func productionDraftFreezesTheReviewedSoundPathAndRejectsDuplicateRolls() throws {

@@ -75,6 +75,15 @@ struct BackupRecoveryTests {
         #expect(try !String(decoding: receipt.json(), as: UTF8.self).contains("bookmark"))
         #expect(!FileManager.default.fileExists(atPath: f.record.source.url.path))
         #expect(f.record.state == .issues)
+        #expect(receipt.checkedAgainst == .localTransfer && receipt.copiedFromBackup == true)
+        let data = try receipt.json()
+        var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old.removeValue(forKey: "checkedAgainst")
+        old.removeValue(forKey: "copiedFromBackup")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let legacy = try decoder.decode(BackupRecoveryReceipt.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(legacy.isComplete && legacy.checkedAgainst == nil && legacy.copiedFromBackup == nil)
     }
 
     @Test func incompleteConflictingOrUnverifiedEvidence() throws {

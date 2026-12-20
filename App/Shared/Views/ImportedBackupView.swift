@@ -12,6 +12,13 @@ struct ImportedBackupView: View {
     @State private var loading = true
     @State private var picking = false
     @State private var recovering: ImportedBackup?
+    #if os(macOS) && DEBUG
+    private struct RecoveryReview {
+        let item: ImportedBackup
+        let destination: LocalTransferResource
+    }
+    @State private var recoveryReview: RecoveryReview?
+    #endif
     @State private var worker: Task<Void, Never>?
     @State private var status = ""
     @State private var note: String?
@@ -65,12 +72,44 @@ struct ImportedBackupView: View {
         .onChange(of: scenePhase) { _, phase in if phase == .background { worker?.cancel() } }
         .task { await refresh(); loading = false }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+            defer { recovering = nil }
+            guard worker == nil else { return }
             do {
                 let url = try result.get()
-                if let recovering { run(.recover(recovering, url)) }
-                else { run(.scan(url)) }
+                #if os(macOS) && DEBUG
+                if let recovering {
+                    status = "Checking the destination…"
+                    note = nil
+                    problem = nil
+                    worker = Task {
+                        defer { worker = nil }
+                        do {
+                            let destination = try await coordinator.selectionWorker.perform(
+                                mountKey: DriveAccessWorker.mountKey(for: url), jobKey: UUID().uuidString
+                            ) { try LocalTransferResource(url: url) }
+                            try Task.checkCancellation()
+                            recoveryReview = RecoveryReview(item: recovering, destination: destination)
+                        } catch is CancellationError { return }
+                        catch { problem = error.localizedDescription }
+                    }
+                    return
+                }
+                #endif
+                run(.scan(url))
             } catch { problem = error.localizedDescription }
         }
+        #if os(macOS) && DEBUG
+        .confirmationDialog("Recover from an imported receipt?", isPresented: Binding(
+            get: { recoveryReview != nil }, set: { if !$0 { recoveryReview = nil } }
+        ), presenting: recoveryReview) { review in
+            Button("Recover to a new folder") {
+                run(.recover(review.item, review.destination))
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { review in
+            Text("Check \(review.item.fileCount) recorded files from \(review.item.folder) against the imported receipt and copy them under \(review.destination.url.path). Confirm the receipt’s origin. The original card won’t be checked.")
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -105,7 +144,7 @@ struct ImportedBackupView: View {
     }
 
     private enum Request: Sendable {
-        case scan(URL), check(ImportedBackup), recover(ImportedBackup, URL)
+        case scan(URL), check(ImportedBackup), recover(ImportedBackup, LocalTransferResource)
     }
 
     private func refresh() async {
@@ -145,16 +184,21 @@ struct ImportedBackupView: View {
                 case .check(let item):
                     try item.plan().check { update("Checking", $0, $1) }
                     return "All recorded files in \(item.folder), backup \(item.index + 1), match the imported receipt. Keep the original card."
-                case .recover(let item, let url):
+                case .recover(let item, let target):
+                    let latest = try ImportedBackup.load(journal: file)
+                    guard !latest.conflicts.contains(item.transferID),
+                          latest.items.contains(where: { $0.id == item.id && $0.transferID == item.transferID }) else {
+                        throw BackupRecoveryError.evidence
+                    }
                     let attempts = ImportedBackup.directory(journal: file).appendingPathComponent("attempts.json")
-                    let receipt = try await item.plan().recover(to: LocalTransferResource(url: url), journal: attempts) { phase, count, total in
+                    let receipt = try await item.plan().recover(to: target, journal: attempts) { phase, count, total in
                         switch phase {
                         case .checking: update("Checking backup", count, total)
                         case .copying: update("Copying and reading back", count, total)
                         case .publishing: update("Checking final files", count, total)
                         }
                     }
-                    return "Recovered and checked the recorded files in \(receipt.destination.lastPathComponent). Keep the original card."
+                    return "Recovered from backup using the imported receipt. Checked the recorded files in \(receipt.destination.lastPathComponent). Keep the original card."
                 }
             }
             do { note = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }

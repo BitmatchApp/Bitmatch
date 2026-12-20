@@ -123,10 +123,30 @@ struct PortableBackupTests {
         try plan.check()
         let output = try await plan.run(to: f.target, journal: journal, progress: { _, _, _ in },
                                         prove: { _, _, _ in RecoveryStorage(donor: 1, target: 2) })
+        #expect(output.checkedAgainst == .importedReceipt && output.copiedFromBackup == true)
         #expect(try Data(contentsOf: output.destination.appendingPathComponent("Sound/clip.wav")) == Data("original".utf8))
         #expect(!FileManager.default.fileExists(atPath: journal.path))
         try Data("changed!".utf8).write(to: f.donorFile)
         #expect(throws: (any Error).self) { try item.plan().check() }
+    }
+
+    @Test func reimportFromADifferentLocationRequiresNewReview() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        record.endedAt = Date()
+        let first = record.destinations[0].url
+        try PortableBackup.publish(record: record, index: 0)
+        _ = try ImportedBackup.scan(first, journal: f.journal)
+        let reviewed = try #require(ImportedBackup.load(journal: f.journal).items.first)
+        let other = f.root.appendingPathComponent("Replacement").appendingPathComponent(first.lastPathComponent)
+        try FileManager.default.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: first, to: other)
+        _ = try ImportedBackup.scan(other, journal: f.journal)
+        let current = try #require(ImportedBackup.load(journal: f.journal).items.first)
+        #expect(current.id == reviewed.id)
+        #expect(throws: BackupRecoveryError.self) { try reviewed.plan() }
+        try current.plan().check()
     }
 
     @Test func tamperingAndConflictingImportsRemainSeparate() throws {

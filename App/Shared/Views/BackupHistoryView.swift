@@ -16,6 +16,14 @@ struct BackupHistoryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: Int?
     @State private var target: LocalTransferResource?
+    #if os(macOS) && DEBUG
+    private struct RecoveryReview {
+        let index: Int
+        let backup: URL
+        let target: LocalTransferResource
+    }
+    @State private var recoveryReview: RecoveryReview?
+    #endif
     @State private var picking = false
     @State private var attempts: [BackupRecoveryReceipt] = []
     @State private var historyIssue: String?
@@ -64,7 +72,9 @@ struct BackupHistoryView: View {
                                 Text(receipt.isComplete ? "Verified against the earlier record using a backup" :
                                         receipt.failure ?? "Interrupted. Keep all copies.")
                                 Text(receipt.destination.path).font(.caption).textSelection(.enabled)
-                                Text("Backup \(receipt.backupIndex + 1) · \(receipt.files.count) recorded files · SHA-256")
+                                Text("From backup \(receipt.backupIndex + 1) · \(receipt.backupName)")
+                                Text("\(receipt.files.count) recorded files · SHA-256 · Original card not checked")
+                                    .font(.caption).foregroundStyle(.secondary)
                                 Button("Export recovery record…") {
                                     do { try export(receipt.json()) } catch { issue = error.localizedDescription }
                                 }.disabled(job != nil)
@@ -98,8 +108,25 @@ struct BackupHistoryView: View {
         .onChange(of: scenePhase) { _, phase in if phase == .background { job?.cancel() } }
         #endif
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
-            do { target = try LocalTransferResource(url: result.get()); issue = nil; message = nil }
-            catch { target = nil; issue = error.localizedDescription }
+            guard job == nil else { return }
+            target = nil
+            do {
+                let url = try result.get()
+                issue = nil
+                message = nil
+                progress = "Checking the destination…"
+                job = Task {
+                    defer { job = nil }
+                    do {
+                        let resource = try await coordinator.selectionWorker.perform(
+                            mountKey: DriveAccessWorker.mountKey(for: url), jobKey: UUID().uuidString
+                        ) { try LocalTransferResource(url: url) }
+                        try Task.checkCancellation()
+                        target = resource
+                    } catch is CancellationError { return }
+                    catch { issue = error.localizedDescription }
+                }
+            } catch { issue = error.localizedDescription }
         }
         .fileExporter(isPresented: $exporting, document: document,
                       contentType: tool.sound ? .commaSeparatedText : .json,
@@ -117,7 +144,7 @@ struct BackupHistoryView: View {
                 }
             }
             .onChange(of: selection) { _, _ in issue = nil; message = nil; target = nil }
-            if let selection {
+            if let selection, record.destinations.indices.contains(selection) {
                 Text(record.destinations[selection].url.path).font(.caption).textSelection(.enabled)
             }
             Button("Check recorded files") { if let selection { start(.check(selection)) } }
@@ -135,9 +162,26 @@ struct BackupHistoryView: View {
             Button("Choose folder on a separate drive…") { picking = true }
             if let target {
                 Text(target.url.path).font(.caption).textSelection(.enabled)
-                Button("Recover to a new folder") {
-                    if let selection { start(.recover(selection, target)) }
-                }.disabled(selection == nil)
+                if let selection, let counts = record.plannedFileCounts, counts.indices.contains(selection) {
+                    let count = counts[selection]
+                    Text(count == 1 ? "1 recorded file" : "\(count) recorded files")
+                        .font(.callout)
+                }
+                Button("Review recovery…") {
+                    guard let selection, record.destinations.indices.contains(selection) else { return }
+                    recoveryReview = .init(index: selection, backup: record.destinations[selection].url, target: target)
+                }
+                .disabled(selection == nil)
+                .confirmationDialog("Recover from this backup?", isPresented: Binding(
+                    get: { recoveryReview != nil }, set: { if !$0 { recoveryReview = nil } }
+                ), presenting: recoveryReview) { review in
+                    Button("Recover to a new folder") {
+                        start(.recover(review.index, review.target))
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { review in
+                    Text("Read backup \(review.index + 1) at \(review.backup.path) and create a new folder under \(review.target.url.path). Only recorded files are included. The original card won’t be checked.")
+                }
             }
         } header: {
             Text("Recover recorded files")
@@ -156,6 +200,16 @@ struct BackupHistoryView: View {
 
     private func start(_ request: Request) {
         guard job == nil else { return }
+        if case .recover(let index, _) = request {
+            guard record.destinations.indices.contains(index),
+                  !coordinator.transferJournal.repairingHistory, coordinator.transferJournal.persistenceError == nil,
+                  let latest = coordinator.transferJournal.records.first(where: { $0.id == record.id }),
+                  latest.revision == record.revision, latest.state == record.state,
+                  !latest.hasPendingReportRecovery, coordinator.transferJournal.historyAvailable else {
+                issue = "This transfer changed. Close this window and review the latest attempt in History."
+                return
+            }
+        }
         issue = nil
         message = nil
         guard coordinator.beginBackupInspection() else { issue = "Finish the current operation first."; return }

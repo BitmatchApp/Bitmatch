@@ -292,6 +292,30 @@ struct CoordinatorSetupLocations: View {
             coordinator.selectionWorker.cancel(jobKey: sourceSelectionJobKey)
             coordinator.selectionWorker.cancel(jobKey: backupSelectionJobKey)
         }
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        if let info = coordinator.sourceFolderInfo, info.url == coordinator.sourceURL,
+           !coordinator.isAnalysingSource, info.emptyRecordings.count > 0 {
+            let preview = info.emptyRecordings
+            VStack(alignment: .leading, spacing: 4) {
+                Label(preview.count == 1 ? "1 empty recording on the source" : "\(preview.count) empty recordings on the source",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.bold()).foregroundStyle(.orange)
+                Text(verbatim: preview.examples.joined(separator: "\n"))
+                    .font(.callout).textSelection(.enabled)
+                Text("These files contain no data. BitMatch will still copy them. Keep the card and check the originals.")
+                    .font(.caption)
+            }.accessibilityElement(children: .combine)
+        }
+        if let prompt = coordinator.coveragePrompt {
+            switch prompt {
+            case .noLocalMatch:
+                Label("No matching transfer in this device’s History.", systemImage: "clock.arrow.circlepath")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .previous(let selection):
+                ReturningCardPanel(input: selection, check: coordinator.returningCardCheck)
+            }
+        }
+        #endif
         if let preview = coordinator.outputFolderPreview {
             LabeledContent("New backup folder", value: preview)
                 .font(.subheadline)
