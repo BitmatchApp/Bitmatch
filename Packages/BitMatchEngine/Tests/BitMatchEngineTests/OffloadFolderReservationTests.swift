@@ -322,6 +322,11 @@ extension OffloadFolderReservationTests {
         var changed = audio
         changed[changed.count - 1] ^= 1
         try changed.write(to: roots[1].appendingPathComponent("take.wav"))
+        let split = try CardCoverage.inspect(source: returned, record: record)
+        XCTAssertEqual(first.completeFolderCount, 2)
+        XCTAssertEqual(split.backups.map(\.matched), [1, 1])
+        XCTAssertEqual(split.withoutMatch, [])
+        XCTAssertEqual(split.completeFolderCount, 0)
         try Data("another take".utf8).write(to: card.appendingPathComponent("late.mov"))
         let after = try CardCoverage.inspect(source: returned, record: record)
         XCTAssertEqual(after.sourceCount, 3)

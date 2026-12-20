@@ -7,6 +7,23 @@ import BitMatchEngine
 
 @MainActor
 struct ReturningCardTests {
+    @Test func sourceChangesAreNotPresentedAsPermissionFailures() {
+        guard case .changed = ReturningCardCheck.failurePhase(BackupRecoveryError.conflict),
+              case .busy = ReturningCardCheck.failurePhase(DriveAccessWorker.WorkerError.busy),
+              case .unavailable = ReturningCardCheck.failurePhase(BackupRecoveryError.storage) else {
+            Issue.record("Recheck advice must distinguish changes, a busy drive and lost access.")
+            return
+        }
+    }
+
+    @Test func coverageLabelsUseTheNumberShownOnTheBackupRow() {
+        #expect(ReturningCardPanel.stageTitle(.backup(2)) == "Checking backup 3…")
+        #expect(ReturningCardPanel.sourceDriveWarning([1]).contains("Folder 2 appears"))
+        #expect(ReturningCardPanel.sharedDriveWarning([0, 2]).contains("share a drive"))
+        #expect(ReturningCardPanel.additions(1).hasPrefix("1 file "))
+        #expect(ReturningCardPanel.additions(3).hasPrefix("3 files "))
+    }
+
     @Test func automaticCheckRespectsStopAndNeverRestartsOnFocus() throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }

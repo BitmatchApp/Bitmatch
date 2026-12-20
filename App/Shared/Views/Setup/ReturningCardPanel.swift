@@ -27,7 +27,7 @@ final class ReturningCardCheck: ObservableObject {
     }
 
     enum Phase {
-        case recognized, checking(Double), finished(CardCoverage.Snapshot), stopped, stale, unavailable, busy
+        case recognized, checking(CardCoverage.Progress?), finished(CardCoverage.Snapshot), stopped, stale, changed, unavailable, busy
     }
 
     @Published private(set) var phase = Phase.recognized
@@ -58,6 +58,11 @@ final class ReturningCardCheck: ObservableObject {
         phase = reason
     }
 
+    static func failurePhase(_ error: Error) -> Phase {
+        if case BackupRecoveryError.conflict = error { return .changed }
+        return error is DriveAccessWorker.WorkerError ? .busy : .unavailable
+    }
+
     func start(_ input: Selection, automatic: Bool, reconnected: Bool = false) {
         if automatic {
             guard stoppedByUser != input.key, reconnected || lastAutomatic != input.key else { return }
@@ -78,25 +83,37 @@ final class ReturningCardCheck: ObservableObject {
         task = Task(priority: .utility) { [weak self, worker, jobKey] in
             do {
                 if automatic { try await Task.sleep(for: .seconds(1.5)) }
+                #if os(macOS)
+                // A manual Recheck can follow a Finder edit immediately.
+                // Let coalesced events for that edit settle before starting
+                // observation. Never ignore events once the read begins.
+                if !automatic { try await Task.sleep(for: .milliseconds(350)) }
+                #endif
                 try Task.checkCancellation()
                 guard self?.generation == current else { return }
-                self?.phase = .checking(0)
-                let (updates, sink) = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                self?.phase = .checking(nil)
+                #if os(macOS)
+                // Observe before the first read. A change to an earlier
+                // backup can arrive while we are checking a later one.
+                // A fallback timer is not a change and must not abort a
+                // long-running read. Restart it with the final snapshot.
+                self?.watcher = LiveCardObservation(record: record) { [weak self] changed in
+                    guard changed, self?.generation == current else { return }
+                    self?.stop(.changed)
+                }
+                #endif
+                let (updates, sink) = AsyncStream<CardCoverage.Progress>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let reader = Task { @MainActor [weak self] in
-                    for await fraction in updates {
+                    for await update in updates {
                         guard !Task.isCancelled, let self, self.generation == current,
                               case .checking = self.phase else { return }
-                        self.phase = .checking(fraction)
+                        self.phase = .checking(update)
                     }
                 }
                 defer { sink.finish(); reader.cancel() }
                 let result = try await worker.performCancellable(mountKeys: keys, jobKey: jobKey) { check in
                     try CardCoverage.inspect(source: source, record: record, checkCancellation: check,
-                                             progress: { done, count in
-                        if done % max(1, count / 200) == 0 {
-                            sink.yield(Double(done) / Double(max(1, count)))
-                        }
-                    })
+                                             progress: { sink.yield($0) })
                 }
                 sink.finish()
                 reader.cancel()
@@ -113,7 +130,7 @@ final class ReturningCardCheck: ObservableObject {
                 if self?.generation == current { self?.stop(.stale) }
             } catch {
                 guard !Task.isCancelled, self?.generation == current else { return }
-                self?.stop(error is DriveAccessWorker.WorkerError ? .busy : .unavailable)
+                self?.stop(Self.failurePhase(error))
             }
         }
     }
@@ -164,7 +181,8 @@ struct ReturningCardPanel: View {
                     case .busy: Text("Drives are busy. Recheck after other work finishes.")
                     case .stopped: Text("No current result. Recheck when ready.")
                     case .stale: Text("Previous check expired. Recheck to compare again.")
-                    case .unavailable: Text("Couldn’t check this selection. Confirm access to the original folders.")
+                    case .changed: Text("Files may have changed. Recheck when the card and backups are idle.")
+                    case .unavailable: Text("Couldn’t finish checking. Make sure the card and backup folders are available and idle, then recheck.")
                     default: Text("Previous transfer found in History.")
                     }
                 }
@@ -205,10 +223,40 @@ struct ReturningCardPanel: View {
         switch check.phase {
         case .recognized:
             Text("Previous transfer found. Checking connected backups shortly.")
-        case .checking(let fraction):
-            ProgressView("Checking this selection against the last transfer…", value: fraction)
+        case .checking(let update):
+            if let update, update.unrecordedCount > 0 {
+                warning(Self.additions(update.unrecordedCount))
+            }
+            let stage = Self.stageTitle(update?.stage ?? .inventory)
+            if let fraction = update?.fraction {
+                ProgressView(value: fraction) {
+                    HStack {
+                        Text(verbatim: stage)
+                        Spacer(minLength: 6)
+                        Text("\(Int(fraction * 100))%").monospacedDigit()
+                    }
+                }
+                .accessibilityLabel(Text(verbatim: stage))
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(verbatim: stage)
+                }
+            }
         case .finished(let result):
             coverageHeadline(result)
+            if let storage = result.storage {
+                if !storage.onSourceDrive.isEmpty {
+                    warning(Self.sourceDriveWarning(storage.onSourceDrive))
+                }
+                if !storage.sharingAnotherBackup.isEmpty {
+                    warning(Self.sharedDriveWarning(storage.sharingAnotherBackup))
+                }
+                if storage.separationUnknown {
+                    Text("BitMatch can’t confirm separate drives for every folder.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(result.backups, id: \.index) { backup in
                     if backup.index != 0 { Divider() }
@@ -237,6 +285,10 @@ struct ReturningCardPanel: View {
                         differenceList(result, record: record)
                     }
             }
+            if result.skippedFinderFiles > 0 {
+                Text("Finder view files omitted · \(result.skippedFinderFiles)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             let time = result.checkedAt.formatted(date: .omitted, time: .standard)
             Text(result.withoutMatch == nil
                  ? "No files confirmed. Keep the original card."
@@ -244,36 +296,74 @@ struct ReturningCardPanel: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         case .unavailable: Text("The latest transfer has no usable verification record.")
-        case .stopped, .stale, .busy: EmptyView()
+        case .stopped, .stale, .changed, .busy: EmptyView()
+        }
+    }
+
+    static func stageTitle(_ stage: CardCoverage.Progress.Stage) -> String {
+        switch stage {
+        case .inventory: "Comparing file lists…"
+        case .source: "Reading the source…"
+        case .backup(let index): "Checking backup \(index + 1)…"
+        case .confirming: "Checking for changes…"
+        }
+    }
+
+    static func additions(_ added: Int) -> String {
+        added == 1 ? "1 file wasn’t in the last transfer" : "\(added) files weren’t in the last transfer"
+    }
+
+    private static func folders(_ indexes: [Int]) -> String {
+        let numbers = indexes.map { String($0 + 1) }.formatted(.list(type: .and))
+        return indexes.count == 1 ? "Folder \(numbers)" : "Folders \(numbers)"
+    }
+
+    static func sourceDriveWarning(_ indexes: [Int]) -> String {
+        let verb = indexes.count == 1 ? "appears" : "appear"
+        return "\(folders(indexes)) \(verb) to be on the source drive. Keep a copy on another drive."
+    }
+
+    static func sharedDriveWarning(_ indexes: [Int]) -> String {
+        if indexes.count == 2 {
+            return "\(folders(indexes)) appear to share a drive. One drive failure could lose both."
+        }
+        return "Some backups appear to share storage. Check \(folders(indexes).lowercased()) before relying on separate copies."
+    }
+
+    private func warning(_ message: String) -> some View {
+        Label {
+            Text(verbatim: message).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         }
     }
 
     @ViewBuilder private func coverageHeadline(_ result: CardCoverage.Snapshot) -> some View {
-        if let total = result.sourceCount, let gaps = result.withoutMatch {
+        let added = result.sourceDifferences.lazy.filter { $0.reason == .unrecorded }.count
+        if result.inventoryOnly {
+            if added > 0 { warning(Self.additions(added)) }
+            else if !result.sourceDifferences.isEmpty { warning("The source differs from the last transfer.") }
+            Text("Compared names and sizes only. Reconnect a backup to check its contents.")
+        } else if let total = result.sourceCount, let gaps = result.withoutMatch {
             if total == 0 {
                 Text("No regular files found. Check the selected folder.")
             } else if !gaps.isEmpty {
-                let added = result.sourceDifferences.lazy.filter { $0.reason == .unrecorded }.count
-                let label = added == gaps.count
-                    ? (added == 1 ? "1 file wasn’t in the last transfer" : "\(added) files weren’t in the last transfer")
+                let label = added == gaps.count ? Self.additions(added)
                     : (gaps.count == 1 ? "1 file has no confirmed match" : "\(gaps.count) files have no confirmed match")
-                Label {
-                    Text(verbatim: label).fontWeight(.medium)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }
-            } else if result.sourceDifferences.isEmpty && result.backups.allSatisfy({
-                $0.status == .checked && $0.matched == total && $0.differences.isEmpty
-            }) {
-                Label {
-                    let files = total == 1 ? "1 file" : "All \(total) files"
-                    let folders = result.backups.count == 1 ? "1 backup" : "\(result.backups.count) backups"
-                    Text("\(files) matched on \(folders).")
-                } icon: {
-                    Image(systemName: "checkmark.circle").foregroundStyle(.tint)
-                }
+                warning(label)
+            } else if !result.sourceDifferences.isEmpty {
+                warning("The source differs from the last transfer. Review the differences.")
+            } else if result.completeFolderCount == result.backups.count {
+                let files = total == 1 ? "1 file" : "All \(total) files"
+                let folders = result.backups.count == 1 ? "1 backup folder" : "\(result.backups.count) backup folders"
+                Text("\(files) matched in \(folders).").fontWeight(.medium)
             } else {
-                Text("Each file matched at least once. Review the backup details.")
+                if result.completeFolderCount == 0 {
+                    warning("Each file matched somewhere, but no single folder matched them all.")
+                } else {
+                    Text("\(result.completeFolderCount) of \(result.backups.count) folders matched every file.")
+                        .fontWeight(.medium)
+                }
             }
         } else {
             Text("No backup could be confirmed. Check the record and connected drives.")

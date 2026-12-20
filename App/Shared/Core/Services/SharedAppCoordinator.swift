@@ -504,7 +504,7 @@ class SharedAppCoordinator: ObservableObject {
     /// The same source selection drives auto-detection on Mac and Files on
     /// mobile. No discovery of unrelated volumes or automatic folder picking.
     enum CoveragePrompt {
-        case noLocalMatch, previous(ReturningCardCheck.Selection)
+        case unknownIdentity, noLocalMatch, previous(ReturningCardCheck.Selection)
     }
 
     var coveragePrompt: CoveragePrompt? {
@@ -518,6 +518,7 @@ class SharedAppCoordinator: ObservableObject {
               !folderInfoService.isAwaitingSourceInfo(for: source.url),
               folderInfoService.sourceScanError == nil, sourceFolderInfo?.url == source.url,
               !appleDoubleSelection.isReviewing else { return nil }
+        guard CardCoverage.canRecognize(source) else { return .unknownIdentity }
         guard let record = CardCoverage.latest(for: source, in: transferJournal.records) else {
             return .noLocalMatch
         }

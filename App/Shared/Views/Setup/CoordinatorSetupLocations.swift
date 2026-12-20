@@ -308,6 +308,9 @@ struct CoordinatorSetupLocations: View {
         }
         if let prompt = coordinator.coveragePrompt {
             switch prompt {
+            case .unknownIdentity:
+                Label("Can’t reliably identify this source to check earlier backups.", systemImage: "questionmark.circle")
+                    .font(.caption).foregroundStyle(.secondary)
             case .noLocalMatch:
                 Label("No matching transfer in this device’s History.", systemImage: "clock.arrow.circlepath")
                     .font(.caption).foregroundStyle(.secondary)
