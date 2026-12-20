@@ -29,6 +29,7 @@ For the control build, omit the conditions override and use a fresh directory an
 2. Leave all switches off. Dismiss with Done and relaunch. Reopen from Settings, edit and cancel. Nothing should be enabled. Try two windows with different edits. Saving in one must preserve pending edits in the other.
 3. Save one switch and relaunch. Preferences stay on the device and are separate for Debug and preview builds. Changing a setting never rewrites a prepared route or a pending retry. New setups use the new choices. An automatic card check stops when its switch turns off.
 4. Check phone, tablet and narrow windows at large text sizes. Verify that each switch and explanation is readable, the footer is reachable, and VoiceOver identifies each action. On Mac test Return and Escape.
+5. Expand **Still in testing · Speed and recovery** at the bottom of the sheet. Confirm the descriptions are reachable at large text sizes. Read through all four trials and collapse the section. This must leave every switch and the Done button unchanged. No trial should appear as a choice or run during a transfer.
 
 Empty recordings always get a warning in these test builds. There is no switch to suppress it or to override an erase decision. Mac project tools stay on the Mac, including when a mobile device is paired.
 
@@ -36,9 +37,9 @@ Empty recordings always get a warning in these test builds. There is no switch t
 
 Enable the relevant switch in Settings before trying a workflow.
 
-- In Check, select a folder with a classic MHL inventory that ordinary discovery cannot read. Choose **Try classic MHL with XXH64BE**. Changing the folder or choosing automatic detection must discard the selection. Test on Mac, iPhone and iPad, including a same-folder reset while discovery is running.
-- On Mac, choose a Video / DIT project. Enable **Production folders** and set the department, roll, day and folder order. Confirm the preview matches the prepared path. Change one field after preparing, then confirm Start requires another review. Mobile projects still use Remote.
-- On Mac, open **Review retry** in Project media. Cancel once, then confirm. Verify setup loads the original project and backup folders, and that no transfer starts until the card is analyzed and Start is pressed. Check that the existing queue Retry action also rejects a stale attempt.
+- Enable **Read classic MHL lists**. In Check, select a folder with a classic MHL inventory that ordinary discovery cannot read. Choose **Try classic MHL with XXH64BE**. Changing the folder or choosing automatic detection must discard the selection. Test on Mac, iPhone and iPad, including a same-folder reset while discovery is running.
+- On Mac, choose a Video / DIT project. Enable **Organize camera and sound rolls** and set the department, roll, day and folder order. Confirm the preview matches the prepared path. Change one field after preparing, then confirm Start requires another review. Mobile projects still use Remote.
+- On Mac, enable **Review a project retry** and open **Review retry** in Project media. Cancel once, then confirm. Verify setup loads the original project and backup folders, and that no transfer starts until the card is analyzed and Start is pressed. Check that the existing queue Retry action also rejects a stale attempt.
 - Add an empty recording to a disposable source. Check that matching backup bytes and the recording warning coexist. Cancel after enumeration, relaunch, and retry. No step may turn this into card clearance. Check a zero-byte sidecar on its own as a control.
 
 ### Follow a recording warning through a retry
@@ -51,7 +52,7 @@ On disposable media, copy a zero-byte WAV and check one backup in History. A che
 
 ## Returning cards
 
-In an experimental build, select a previously copied source. On Mac this also works when automatic card selection fills in an empty setup. On iPhone or iPad grant access through Files and keep BitMatch in the foreground. Choose **Check backups** for a manual check. With **Check returning cards automatically** enabled, wait for the check to start on selection. Stop it and verify that changing focus does not restart it. Read the result for the selected folder only.
+In an experimental build, select a previously copied source. On Mac this also works when automatic card selection fills in an empty setup. On iPhone or iPad grant access through Files and keep BitMatch in the foreground. Choose **Check backups** for a manual check. With **Recheck returning cards** enabled, wait for the check to start on selection. Stop it and verify that changing focus does not restart it. Read the result for the selected folder only.
 
 - Recognition requires a volume UUID, folder identity and creation date. An unidentified folder gets a different message from an identified one with no local History match. Names, imported receipts and paths alone never identify a card.
 - Use the newest local attempt. A later failed or Quick attempt must never expose an earlier success. Unavailable, incomplete or inconsistent records cannot count as matches. Reconnect a recorded drive at its original path to compare it again.
