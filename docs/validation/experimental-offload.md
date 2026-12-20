@@ -1,6 +1,6 @@
 # Offload experiments and hardware checks
 
-These checks live on the feature branch. The app still starts with the normal transfer engine. A trial never supplies a History row, a card verdict, an eject decision or a ParaShoot handoff.
+The app starts with ordinary copying. [Preview builds](dit-workflow-experiments.md) offer two optional buffering policies for new Standard transfers to multiple backups. They change scheduling only. The same source checks, readback, completion and journal rules apply. The separate relay and partial-recovery trials remain lab-only. Their fixtures can never authorize an eject or a ParaShoot handoff.
 
 ## Repeat the synthetic checks
 
@@ -8,8 +8,8 @@ On a Mac with Xcode, run `Scripts/test-experimental-offload.sh` from the checkou
 
 - **Three destinations.** A FAT32 source feeds APFS, exFAT and FAT32 images. Compare ordinary, buffered and interrupted runs for the same clip. The expected payload is one source read in each run. Reopen the surviving files and check the SHA-256 digests. A dropped direct writer keeps an incomplete marker and its partial bytes. All images share the host disk.
 - **Verified relay.** Scheduler tests use three disposable folders. The primary must support pinned publication and readback. Each file needs its own proof from the initial source read and the primary readback before the other two copies can start. Check missing evidence, a changed donor, collisions, duplicate basenames, stalls and cancellation. One worker slot stays available for the card while it still has work. A faster first backup does not establish a faster whole transfer or permission to remove the original.
-- **Read-ahead.** The lab can overlap one future read with current writes. A scoped child must finish before the reader closes. Test cancellation during both card and donor reads. Read-ahead and buffered writes are mutually exclusive.
-- **Adaptive writes.** Both DEBUG and BITMATCH_EXPERIMENTAL_DIT plus an internal test hook are required. Each destination writes in order. Faster drives can get ahead inside one shared batch. The next batch waits until all writers finish or fail. The maximum payload is four 4 MiB buffers per active file, shared across its destinations. Multiple file workers can hold separate windows. Timings measure writes, excluding waits in the test hook. This does not set bus priorities. No hardware speedup has been measured.
+- **Read-ahead.** One future read can overlap current writes. Ordinary and adaptive writes start no prefetch task. A scoped child must finish before the reader closes. Test cancellation during both card and donor reads. Read-ahead and buffered writes are mutually exclusive.
+- **Adaptive writes.** Each destination writes in order. Faster drives can get ahead inside one shared batch. The next batch waits until all writers finish or fail. The maximum payload is four 4 MiB buffers per active file, shared across its destinations. While either speed option is active, the pipeline caps copy workers at four on Mac and two on mobile. This bounds batch payload to 64 MiB and 32 MiB respectively. Other allocations, including verification, are separate. Timings measure writes, excluding waits in the test hook. This does not set bus priorities. No hardware speedup has been measured.
 - **Recovery.** Only the private trial can create the fixture. It flushes a prefix, closes the files and records immutable identities and digests. The caller must keep the local ticket separate and trusted. A fresh output can use a prefix after comparison against the card. An optional complete primary can supply the remaining bytes only after an independent read against the original digest. The trial always rereads the card and complete result. Payload counters exclude verification I/O. Cancellation leaves the failed attempt untouched. A new UUID permits a separate attempt. The experiment never edits an existing partial, appends to a live copy or trusts an imported checkpoint.
 - **Disconnection.** The writer receives ENOTCONN at a known chunk boundary. The journal reload follows a real detach and remount of private images. A retry must preserve the partial and keep the old marker incomplete. Only a separate, fresh folder receives a new copy. The simulated error does not reproduce server caching, broken credentials or a stalled network call.
 
@@ -41,7 +41,22 @@ These eight runs used the engine at \`d715baf2\` before the final-block change b
 - An injected I/O error stopped the adaptive writer on one SSD after 8 MiB. The other verified independently. The failed drive retained its partial file and incomplete marker.
 - A separate run used a private APFS image on one external SSD as the relay primary, the second SSD as a direct exFAT target and Mac scratch space as the last target. Read-ahead and relay worked together. Corrupting the relay stream rejected both downstream results but originally left a full-length clip under its ordinary name on exFAT. The lab now checks the digest and pinned identity before sending the last block, then checks again after writing. An incomplete file can still be visible under its ordinary name. Treat the entire incomplete set as unverified.
 - A test-only copy of the recovery trial placed its private workspace on an SSD, with the source on the SD card and a verified donor on the other SSD. The two SSDs exchanged roles. Separate processes staged and reopened a 25,165,963-byte clip with a 9,437,201-byte prefix. Both card and donor suffixes verified. The fault pass rejected changed prefix, donor, checkpoint and source bytes. A late change beyond the prefix can leave a full candidate in the private workspace. Its presence proves nothing. A successful retry uses a fresh name and requires the original.
-- These were controlled interruptions with disposable data. There was no power cut, physical mid-write disconnect or production recovery session. None of the lab paths are opt-in switches. Mobile layout and build checks do not exercise external storage through Files.
+- These were controlled interruptions with disposable data. There was no power cut, physical mid-write disconnect or production recovery session. Cascading and partial recovery remain restricted to test fixtures. Mobile layout and build checks do not exercise external storage through Files.
+
+## Preview checks on December 20, 2026
+
+A native Mac test driver copied generated files from a microSD card in an adapter to two separate external SSDs. Each run used Standard verification and a fresh destination on each drive. The driver selected each strategy through the preview settings used by the engine. Times include verification of both backups.
+
+| Source | Ordinary | Adaptive writes | Read-ahead |
+| --- | ---: | ---: | ---: |
+| Three files, 134,217,885 bytes | 67.183 s | 69.507 s | 70.381 s |
+| One clip, 402,653,443 bytes | 212.783 s | 214.483 s | 212.090 s |
+
+All six runs verified both destinations. An independent read after reopening the backups matched all 24 destination files by SHA-256. The source files were unchanged. The driver removed its temporary files from all three devices.
+
+These are single runs under varying background load. The smaller set ran before a change to skip creating an idle read task when read-ahead is off. The longer clip ran after that change. The results show no clear overall speed gain on this hardware. Both options default to off.
+
+Targeted checks passed in ordinary (178), preview (180) and lab (187) engine configurations and in four Mac test suites (126). These groups overlap. The lab run included synthetic APFS, exFAT and FAT32 volumes. Local Mac controls persisted changes to all five switches. iPhone and iPad simulator checks covered the layout at regular and accessibility text sizes. Physical mobile storage, signed distribution builds, three independent relay destinations and recovery from an actual disconnected production transfer still need separate checks.
 
 ## Remaining hardware checks
 

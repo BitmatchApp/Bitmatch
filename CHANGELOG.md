@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Check automatically reads classic MHL 1.1 lists with XXH64BE and rejects ambiguous file names across classic inventories.
+- Preview builds put all experimental options in **Settings → Experiments**. Adaptive writes and read-ahead are separate opt-ins for new Standard transfers to multiple backups.
+
 - The Mac History search hint fits narrow windows and keeps the full search description for VoiceOver.
 
 ## [0.3.2] - 2026-12-14

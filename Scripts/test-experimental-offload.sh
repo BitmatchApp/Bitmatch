@@ -32,6 +32,8 @@ for test in ('missingPrimaryProofStopsEveryLaneForOnlyThatFile',
              'cancellingTheTaskDuringAWindowStopsBothLanesAfterOneWrite',
              'cancellationInsideWindowDrainsWritersAndPreservesIncompleteMarkers',
              'adaptiveDrivesPreserveOrderAndDrainFailedLanes',
+             'devicePolicyRequiresStandardFanOutAndBoundsPayload',
+             'bufferedRunReadsOnceAndNeverPromotesFailures',
              'cancellationDoesNotDiscardAConcurrentDriveErrorOrLeaveTemps',
              'windowTracksMeasuredSkewButNeverExceedsItsMemoryLimit'):
     if not re.search(rf'Test {test}\(.*\).*passed', log):
@@ -44,11 +46,11 @@ PY
 # Positive control. Prove the local nm and pattern can see each definition
 # in the corresponding flagged build before trusting a negative result.
 scan() {
-    xcrun nm -U "$1"/BitMatchEngine.build/*.o | awk '/ [A-Za-z] _/ && /DestinationWriter|AdaptiveWriteWindow|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab/ {print $NF}'
+    xcrun nm -U "$1"/BitMatchEngine.build/*.o | awk '/ [A-Za-z] _/ && /DestinationWriter|AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab/ {print $NF}'
 }
 debug_bin=$(xcrun swift build "${args[@]}" --show-bin-path)
 scan "$debug_bin" > "$EVIDENCE/debug-symbols.txt"
-for name in DestinationWriter AdaptiveWriteWindow InterruptedCopyTrial inspectHandoff experimentalWindow RelayTicket readAheadLab cascadeLab; do
+for name in DestinationWriter AdaptiveWriteWindow OffloadBuffering InterruptedCopyTrial inspectHandoff experimentalWindow RelayTicket readAheadLab cascadeLab; do
     grep -q "$name" "$EVIDENCE/debug-symbols.txt" || { echo "Missing Debug control $name" >&2; exit 1; }
 done
 
@@ -58,7 +60,7 @@ xcrun swift build "${args[@]}" -c release -Xswiftc -Onone --target BitMatchEngin
 bin=$(xcrun swift build "${args[@]}" -c release -Xswiftc -Onone --show-bin-path)
 scan "$bin" > "$EVIDENCE/symbols.txt"
 grep -q DestinationWriter "$EVIDENCE/symbols.txt" || { echo 'No writer symbols found' >&2; exit 1; }
-if grep -E 'AdaptiveWriteWindow|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab' "$EVIDENCE/symbols.txt"; then
+if grep -E 'AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab' "$EVIDENCE/symbols.txt"; then
     echo 'Experimental code visible without DEBUG' >&2
     exit 1
 fi

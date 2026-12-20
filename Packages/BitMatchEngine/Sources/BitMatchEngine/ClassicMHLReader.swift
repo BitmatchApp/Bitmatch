@@ -8,22 +8,13 @@ import FoundationXML
 /// retained. Parsing an inventory proves neither a copy nor its authenticity.
 enum ClassicMHLReader {
     /// Keep recognition, text bounds and validation tied to one allowlist.
-    enum Profile: Sendable {
-        case standard
-        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        case includingXXH64BE
-        #endif
-
-        func digest(for tag: String) -> (algorithm: SavedChecksumCheck.Algorithm, length: Int)? {
-            switch tag {
-            case "md5": return (.md5, 32)
-            case "sha1": return (.sha1, 40)
-            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-            // Classic 1.1 xxhash64 (without "be") has the opposite byte order.
-            case "xxhash64be" where self == .includingXXH64BE: return (.xxh64, 16)
-            #endif
-            default: return nil
-            }
+    private static func digest(for tag: String) -> (algorithm: SavedChecksumCheck.Algorithm, length: Int)? {
+        switch tag {
+        case "md5": return (.md5, 32)
+        case "sha1": return (.sha1, 40)
+        // Classic 1.1 xxhash64 (without "be") has the opposite byte order.
+        case "xxhash64be": return (.xxh64, 16)
+        default: return nil
         }
     }
 
@@ -42,7 +33,7 @@ enum ClassicMHLReader {
         let files: [File]
     }
 
-    static func read(at url: URL, profile: Profile = .standard) throws -> Snapshot {
+    static func read(at url: URL) throws -> Snapshot {
         try Task.checkCancellation()
         let file = try ClassicMHLFile(url: url)
         let bytes = try file.boundedData(maxBytes: EvidenceReader.maxReportBytes)
@@ -65,7 +56,7 @@ enum ClassicMHLReader {
                 throw SavedChecksumCheck.CheckError.unsupportedEvidence
             }
         }
-        let delegate = Parser(profile: profile)
+        let delegate = Parser()
         let parser = XMLParser(data: bytes)
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
@@ -103,12 +94,6 @@ enum ClassicMHLReader {
     }
 
     private final class Parser: NSObject, XMLParserDelegate {
-        private let profile: Profile
-
-        init(profile: Profile) {
-            self.profile = profile
-        }
-
         private struct Item {
             var path: String?
             var size: Int64?
@@ -207,7 +192,7 @@ enum ClassicMHLReader {
                 case "lastmodificationdate": order = 3
                 case "hashdate": order = 5
                 default:
-                    guard profile.digest(for: name) != nil else { reject(parser, .unsupportedEvidence); return }
+                    guard ClassicMHLReader.digest(for: name) != nil else { reject(parser, .unsupportedEvidence); return }
                     order = 4
                 }
                 guard order >= hashOrder, order == 4 || item?.fields.contains(name) == false else {
@@ -230,7 +215,7 @@ enum ClassicMHLReader {
             }
             let limit: Int
             if stack == ["hashlist", "hash", "file"] { limit = 4096 }
-            else if stack.count == 3, stack[1] == "hash", profile.digest(for: stack[2]) != nil { limit = 256 }
+            else if stack.count == 3, stack[1] == "hash", ClassicMHLReader.digest(for: stack[2]) != nil { limit = 256 }
             else { limit = 64 * 1024 }
             let added = string.utf8.count
             guard added <= limit - textBytes else { reject(parser, .unsupportedEvidence); return }
@@ -274,8 +259,8 @@ enum ClassicMHLReader {
                 item?.size = size
             case ["hashlist", "hash", "lastmodificationdate"]:
                 item?.lastModificationDate = date(value)
-            case ["hashlist", "hash", name] where profile.digest(for: name) != nil:
-                guard let (algorithm, length) = profile.digest(for: name) else { reject(parser); return }
+            case ["hashlist", "hash", name] where ClassicMHLReader.digest(for: name) != nil:
+                guard let (algorithm, length) = ClassicMHLReader.digest(for: name) else { reject(parser); return }
                 guard value.count == length, value.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
                     reject(parser); return
                 }

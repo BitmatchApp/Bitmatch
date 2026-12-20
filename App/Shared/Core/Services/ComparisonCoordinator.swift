@@ -69,9 +69,6 @@ final class ComparisonCoordinator {
     enum ChecksumSource: Equatable, Sendable {
         case automatic
         case list(URL)
-        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        case classicMHL
-        #endif
     }
 
     func discoverSavedChecksums(at root: URL, source: ChecksumSource) async throws -> SavedChecksumCheck.Discovery {
@@ -83,9 +80,6 @@ final class ComparisonCoordinator {
         switch source {
         case .automatic: return try await checker.discover(under: root)
         case .list(let list): return try await checker.discoverList(list, under: root)
-        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        case .classicMHL: return try await checker.discoverExperimentalClassicMHL(under: root)
-        #endif
         }
     }
 

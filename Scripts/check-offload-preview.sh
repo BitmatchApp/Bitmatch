@@ -25,7 +25,9 @@ objects="$1/Build/Intermediates.noindex/BitMatch.build/$config/$app.build/Object
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/bitmatch-symbols.XXXXXXXX")
 trap 'rm -f "$scratch/engine" "$scratch/app"; rmdir "$scratch"' EXIT
 xcrun nm -j -U "$products/BitMatchEngine.o" > "$scratch/engine"
-xcrun nm -j -U "$objects"/*.o > "$scratch/app"
+# With multiple inputs, Apple nm prints "path/File.o:" even for a file
+# whose entire contents were compiled out. Match defined names only.
+xcrun nm -j -U "$objects"/*.o | sed '/\.o:$/d' > "$scratch/app"
 verify() {
     local target=$1 expected=$2 symbol
     shift 2
@@ -41,14 +43,15 @@ features=present
 lab=absent
 if [[ $3 == ordinary ]]; then features=absent; fi
 if [[ $3 == lab ]]; then lab=present; fi
-verify engine present DestinationWriter
+verify engine present DestinationWriter ClassicMHLReader
+verify engine absent discoverExperimentalClassicMHL
 verify app present SharedAppCoordinator
-verify engine "$features" CardCoverage discoverExperimentalClassicMHL SourceMediaInspection reviewingSource ProductionFolderPreview
+verify engine "$features" CardCoverage OffloadBuffering AdaptiveWriteWindow SourceMediaInspection reviewingSource ProductionFolderPreview
 verify app "$features" ExperimentPreferences ExperimentSheet ReturningCardPanel
 if [[ $2 == mac ]]; then
     verify app "$features" ProjectRetryReview
 else
     verify app absent ProjectRetryReview
 fi
-verify engine "$lab" RelayTicket readAheadLab cascadeLab AdaptiveWriteWindow InterruptedCopyTrial inspectHandoff
+verify engine "$lab" RelayTicket readAheadLab cascadeLab InterruptedCopyTrial inspectHandoff
 echo "Checked $2 $3 app and engine symbols ($config)."

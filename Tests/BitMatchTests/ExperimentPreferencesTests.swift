@@ -72,11 +72,79 @@ struct ExperimentPreferencesTests {
             store.suspend([.returningCards], startingFrom: [])
             #expect(store.enabled.isEmpty)
             #expect(ExperimentPreferences(defaults: defaults).suspendedChoices == nil)
-            store.save([.classicMHL], startingFrom: [])
-            #expect(store.suspendedChoices == [.classicMHL, .returningCards])
+            store.save([.readAhead], startingFrom: [])
+            #expect(store.suspendedChoices == [.readAhead, .returningCards])
             store.discardSuspendedChoices()
             #expect(store.suspendedChoices == nil)
-            #expect(store.enabled == [.classicMHL])
+            #expect(store.enabled == [.readAhead])
+        }
+    }
+
+    @Test func speedOptionsAreExclusiveAndSnapshotsStayLocal() throws {
+        let name = "BitMatch.SpeedTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(["classicMHL", "adaptiveWrites", "readAhead", "returningCards"],
+                     forKey: ExperimentPreferences.choicesKey)
+        let store = ExperimentPreferences(defaults: defaults)
+        #expect(store.enabled == [.returningCards])
+        let initial = store.enabled
+        store.save(ExperimentPreferences.setting(.adaptiveWrites, to: true, in: initial), startingFrom: initial)
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        func queued(_ mode: VerificationMode, _ destinations: [URL]) throws -> LocalTransferRecord {
+            let id = try journal.enqueue(sourceURL: folders.source, destinationURLs: destinations,
+                verificationMode: mode, cameraSettings: .init(), reportSettings: .init())
+            return try #require(journal.storedRecord(id: id))
+        }
+        let destinations = [folders.primary, folders.secondary]
+        var record = try queued(.standard, destinations)
+        var run = CameraLabelSettings()
+        run.offloadBuffering = store.buffering(for: record)
+        #expect(run.offloadBuffering == .adaptive)
+        let stale = ExperimentPreferences.setting(.readAhead, to: true, in: initial)
+        store.save(stale, startingFrom: initial)
+        #expect(store.enabled == [.readAhead, .returningCards])
+        #expect(ExperimentPreferences.setting(.adaptiveWrites, to: true, in: store.enabled) == [.adaptiveWrites, .returningCards])
+        let next = ExperimentPreferences(defaults: defaults)
+        #expect(next.buffering(for: nil) == .ordinary)
+        #expect(next.buffering(for: record) == .readAhead)
+        try journal.markRunning(id: record.id)
+        try journal.interrupt(id: record.id, summary: "Simulated interruption")
+        let retryID = try journal.requeue(id: record.id)
+        let retry = try #require(journal.storedRecord(id: retryID))
+        #expect(retry.state == .queued && retry.retryOf == record.id)
+        #expect(next.buffering(for: retry) == .ordinary)
+        for state in [LocalTransferState.interrupted, .failed, .cancelled, .issues, .running] {
+            record.state = state
+            #expect(next.buffering(for: record) == .ordinary)
+        }
+        record.state = .queued
+        record.startedAt = Date()
+        #expect(next.buffering(for: record) == .ordinary)
+        #expect(try next.buffering(for: queued(.standard, [folders.primary])) == .ordinary)
+        for mode in [VerificationMode.quick, .thorough, .paranoid] {
+            #expect(try next.buffering(for: queued(mode, destinations)) == .ordinary)
+        }
+        #expect(run.offloadBuffering == .adaptive)
+        let restored = try JSONDecoder().decode(CameraLabelSettings.self, from: JSONEncoder().encode(run))
+        #expect(restored.offloadBuffering == .ordinary)
+    }
+
+    @Test func staleDisableAndInterruptedEditsCannotUndoASecondWindow() {
+        isolated { defaults in
+            let store = ExperimentPreferences(defaults: defaults)
+            store.suspend([.returningCards, .adaptiveWrites], startingFrom: [])
+            store.save([.adaptiveWrites], startingFrom: [])
+            store.save([], startingFrom: [.adaptiveWrites])
+            #expect(store.suspendedChoices == [.returningCards])
+            store.save([.returningCards], startingFrom: [])
+            store.save([], startingFrom: [.returningCards])
+            #expect(store.suspendedChoices == nil)
+            store.save([.readAhead], startingFrom: [])
+            store.save([], startingFrom: [.adaptiveWrites])
+            #expect(store.enabled == [.readAhead])
         }
     }
 
@@ -86,9 +154,9 @@ struct ExperimentPreferencesTests {
             let store = ExperimentPreferences(defaults: defaults)
             #expect(store.enabled.isEmpty)
             store.save([.returningCards], startingFrom: [])
-            store.save([.classicMHL], startingFrom: [])
-            #expect(store.enabled == [.returningCards, .classicMHL])
-            let draft = ExperimentPreferences.merging([], startingFrom: [.classicMHL], onto: store.enabled)
+            store.save([.readAhead], startingFrom: [])
+            #expect(store.enabled == [.returningCards, .readAhead])
+            let draft = ExperimentPreferences.merging([], startingFrom: [.readAhead], onto: store.enabled)
             #expect(draft == [.returningCards])
             store.save(draft, startingFrom: store.enabled)
             let reopened = ExperimentPreferences(defaults: defaults)

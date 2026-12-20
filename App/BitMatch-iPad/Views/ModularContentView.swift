@@ -292,149 +292,178 @@ struct SettingsSheetView: View {
         _notifier = ObservedObject(wrappedValue: coordinator.transferNotifier)
     }
 
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    @State private var experimentsSelected = false
+    #endif
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section("File handling") {
-                    AppleDoubleSelectionView(review: coordinator.appleDoubleSelection)
-                        .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
-                    FinderViewFilesSettingView(settings: generalSettings)
-                        .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
-                }
-
-                TransferSettingsSection(coordinator: coordinator)
-                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-                ExperimentSettingsSection()
-                #endif
-
-                Section(GeneralSettingsPresentation.notificationsSection) {
-                    Toggle(GeneralSettingsPresentation.notifyAttention, isOn: $generalSettings.notifyWhenCardNeedsAttention)
-                    Toggle(GeneralSettingsPresentation.notifyFinish, isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
-                    Toggle(GeneralSettingsPresentation.notifyEachQueuedCard, isOn: $generalSettings.notifyForEachCardInQueue)
-                    Text("\(GeneralSettingsPresentation.systemPermission): \(notifier.authorization.title)")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                    if notifier.isRequestingAuthorization {
-                        ProgressView("Requesting notification permission")
-                    }
-                    if notifier.authorization.showsEnableButton {
-                        Button(NotificationPermissionPromptPresentation.enableTitle) {
-                            Task { await coordinator.enableNotificationsFromPrompt() }
-                        }
-                        .disabled(notifier.isRequestingAuthorization)
-                    }
-                    if notifier.authorizationRequestFailed {
-                        Text(GeneralSettingsPresentation.notificationRequestFailed)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    if notifier.authorization.showsSettingsButton || notifier.authorizationRequestFailed,
-                       let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                        Button(GeneralSettingsPresentation.openNotificationSettings) {
-                            openURL(settingsURL)
-                        }
+            settingsContent
+                .navigationTitle("Settings")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { dismiss() }
                     }
                 }
-
-                Section("Display during transfers") {
-                    Toggle("Keep screen awake", isOn: Binding(
-                        get: { (UserDefaults.standard.object(forKey: "PreventAutoLockDuringTransfer") as? Bool) ?? true },
-                        set: { UserDefaults.standard.set($0, forKey: "PreventAutoLockDuringTransfer") }
-                    ))
-                    Toggle("Dim screen while awake", isOn: Binding(
-                        get: { (UserDefaults.standard.object(forKey: "DimScreenWhileAwake") as? Bool) ?? false },
-                        set: { UserDefaults.standard.set($0, forKey: "DimScreenWhileAwake") }
-                    ))
-                }
-
-                Section("Verification") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(coordinator.verificationMode == .standard ? "Verified copy · SHA-256" : coordinator.verificationMode.rawValue)
-                            .font(.headline)
-                        Text(coordinator.verificationMode.description)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    DisclosureGroup("Change verification mode") {
-                        Picker("Mode", selection: $coordinator.verificationMode) {
-                            ForEach(VerificationMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode)
-                            }
-                        }
-                        .onChange(of: coordinator.verificationMode) { _, _ in coordinator.saveVerificationMode() }
-                    }
-                }
-
-                TransferWorkersSection(settings: generalSettings)
-
-                Section("Handoff record") {
-                    Toggle("ASC MHL handoff record", isOn: $coordinator.generateASCMHL)
-                        .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: coordinator.verificationMode))
-                    Text(TransferOptionsPresentation.ascMHLFootnote(for: coordinator.verificationMode)).font(.footnote)
-                }
-
-                Section("Reports") {
-                    Toggle(TransferOptionsPresentation.reportToggleTitle(), isOn: $coordinator.reportSettings.makeReport)
-                    Toggle("Include clip thumbnails in PDFs", isOn: $coordinator.reportSettings.includeThumbnails)
-                        .disabled(!coordinator.reportSettings.makeReport)
-                    Text("Small frames from supported verified backup clips. Previews are private report content, not verification evidence.").font(.footnote).foregroundStyle(.secondary)
-                    Text("Transfer reports are saved in Reports on your first destination.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button(role: .destructive) {
-                        clearReportInfo()
-                    } label: {
-                        HStack {
-                            Image(systemName: "trash")
-                            Text("Clear Project Details")
-                        }
-                    }
-                }
-
-                Section("Off-site") {
-                    RemoteDestinationSettingsSection(coordinator: coordinator)
-                }
-
-                Section("Camera folder naming") {
-                    Picker("Label position", selection: $coordinator.cameraLabelSettings.position) {
-                        ForEach(CameraLabelSettings.LabelPosition.allCases, id: \.self) { position in
-                            Text(position.rawValue).tag(position)
-                        }
-                    }
-                    Picker("Separator", selection: $coordinator.cameraLabelSettings.separator) {
-                        ForEach(CameraLabelSettings.Separator.allCases, id: \.self) { separator in
-                            Text(separator.displayName).tag(separator)
-                        }
-                    }
-                    Toggle("Auto-number if folder exists", isOn: $coordinator.cameraLabelSettings.autoNumber)
-                    Toggle("Group files by camera type in subfolders", isOn: $coordinator.cameraLabelSettings.groupByCamera)
-                }
-
-                Section("Diagnostics") {
-                    LocalCrashEvidenceSettingView(settings: generalSettings)
-                }
-
-                Section("Privacy and support") {
-                    NavigationLink {
-                        SoftwareLicensesView()
-                    } label: {
-                        Label("Software Licenses", systemImage: "doc.text")
-                    }
-                    Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/PRIVACY.md")!) { Label("Privacy policy", systemImage: "hand.raised") }
-                    Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!) { Label("BitMatch guide", systemImage: "book") }
-                }
-            }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
         }
         .task { await notifier.refreshAuthorizationStatus() }
     }
-    
+
+    @ViewBuilder private var settingsContent: some View {
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        VStack(spacing: 0) {
+            Picker("Settings", selection: $experimentsSelected) {
+                Text("General").tag(false)
+                Text("Experiments").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("settings.tabs")
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            if experimentsSelected {
+                ScrollView { ExperimentSettingsPane() }
+                    .onAppear { ExperimentPreferences.shared.markSeen() }
+            } else {
+                generalForm
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        #else
+        generalForm
+        #endif
+    }
+
+    private var generalForm: some View {
+        Form {
+            Section("File handling") {
+                AppleDoubleSelectionView(review: coordinator.appleDoubleSelection)
+                    .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
+                FinderViewFilesSettingView(settings: generalSettings)
+                    .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
+            }
+
+            TransferSettingsSection(coordinator: coordinator)
+
+            Section(GeneralSettingsPresentation.notificationsSection) {
+                Toggle(GeneralSettingsPresentation.notifyAttention, isOn: $generalSettings.notifyWhenCardNeedsAttention)
+                Toggle(GeneralSettingsPresentation.notifyFinish, isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
+                Toggle(GeneralSettingsPresentation.notifyEachQueuedCard, isOn: $generalSettings.notifyForEachCardInQueue)
+                Text("\(GeneralSettingsPresentation.systemPermission): \(notifier.authorization.title)")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                if notifier.isRequestingAuthorization {
+                    ProgressView("Requesting notification permission")
+                }
+                if notifier.authorization.showsEnableButton {
+                    Button(NotificationPermissionPromptPresentation.enableTitle) {
+                        Task { await coordinator.enableNotificationsFromPrompt() }
+                    }
+                    .disabled(notifier.isRequestingAuthorization)
+                }
+                if notifier.authorizationRequestFailed {
+                    Text(GeneralSettingsPresentation.notificationRequestFailed)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                if notifier.authorization.showsSettingsButton || notifier.authorizationRequestFailed,
+                   let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                    Button(GeneralSettingsPresentation.openNotificationSettings) {
+                        openURL(settingsURL)
+                    }
+                }
+            }
+
+            Section("Display during transfers") {
+                Toggle("Keep screen awake", isOn: Binding(
+                    get: { (UserDefaults.standard.object(forKey: "PreventAutoLockDuringTransfer") as? Bool) ?? true },
+                    set: { UserDefaults.standard.set($0, forKey: "PreventAutoLockDuringTransfer") }
+                ))
+                Toggle("Dim screen while awake", isOn: Binding(
+                    get: { (UserDefaults.standard.object(forKey: "DimScreenWhileAwake") as? Bool) ?? false },
+                    set: { UserDefaults.standard.set($0, forKey: "DimScreenWhileAwake") }
+                ))
+            }
+
+            Section("Verification") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(coordinator.verificationMode == .standard ? "Verified copy · SHA-256" : coordinator.verificationMode.rawValue)
+                        .font(.headline)
+                    Text(coordinator.verificationMode.description)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                DisclosureGroup("Change verification mode") {
+                    Picker("Mode", selection: $coordinator.verificationMode) {
+                        ForEach(VerificationMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .onChange(of: coordinator.verificationMode) { _, _ in coordinator.saveVerificationMode() }
+                }
+            }
+
+            TransferWorkersSection(settings: generalSettings)
+
+            Section("Handoff record") {
+                Toggle("ASC MHL handoff record", isOn: $coordinator.generateASCMHL)
+                    .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: coordinator.verificationMode))
+                Text(TransferOptionsPresentation.ascMHLFootnote(for: coordinator.verificationMode)).font(.footnote)
+            }
+
+            Section("Reports") {
+                Toggle(TransferOptionsPresentation.reportToggleTitle(), isOn: $coordinator.reportSettings.makeReport)
+                Toggle("Include clip thumbnails in PDFs", isOn: $coordinator.reportSettings.includeThumbnails)
+                    .disabled(!coordinator.reportSettings.makeReport)
+                Text("Small frames from supported verified backup clips. Previews are private report content, not verification evidence.").font(.footnote).foregroundStyle(.secondary)
+                Text("Transfer reports are saved in Reports on your first destination.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button(role: .destructive) {
+                    clearReportInfo()
+                } label: {
+                    HStack {
+                        Image(systemName: "trash")
+                        Text("Clear Project Details")
+                    }
+                }
+            }
+
+            Section("Off-site") {
+                RemoteDestinationSettingsSection(coordinator: coordinator)
+            }
+
+            Section("Camera folder naming") {
+                Picker("Label position", selection: $coordinator.cameraLabelSettings.position) {
+                    ForEach(CameraLabelSettings.LabelPosition.allCases, id: \.self) { position in
+                        Text(position.rawValue).tag(position)
+                    }
+                }
+                Picker("Separator", selection: $coordinator.cameraLabelSettings.separator) {
+                    ForEach(CameraLabelSettings.Separator.allCases, id: \.self) { separator in
+                        Text(separator.displayName).tag(separator)
+                    }
+                }
+                Toggle("Auto-number if folder exists", isOn: $coordinator.cameraLabelSettings.autoNumber)
+                Toggle("Group files by camera type in subfolders", isOn: $coordinator.cameraLabelSettings.groupByCamera)
+            }
+
+            Section("Diagnostics") {
+                LocalCrashEvidenceSettingView(settings: generalSettings)
+            }
+
+            Section("Privacy and support") {
+                NavigationLink {
+                    SoftwareLicensesView()
+                } label: {
+                    Label("Software Licenses", systemImage: "doc.text")
+                }
+                Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/PRIVACY.md")!) { Label("Privacy policy", systemImage: "hand.raised") }
+                Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!) { Label("BitMatch guide", systemImage: "book") }
+            }
+        }
+    }
+
     private func clearReportInfo() {
         var prefs = coordinator.reportSettings
         prefs.clientName = ""

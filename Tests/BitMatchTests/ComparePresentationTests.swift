@@ -244,8 +244,7 @@ struct ComparePresentationTests {
         #expect(result.records == records)
     }
 
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-    @Test func classicMHLRequiresExplicitSelectionAndResetsWithTheFolder() async throws {
+    @Test func classicMHLIsAutomaticAndResetsWithTheFolder() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
         try Data("abc".utf8).write(to: folders.primary.appendingPathComponent("clip.mov"))
@@ -281,22 +280,25 @@ struct ComparePresentationTests {
         coordinator.leftURL = folders.primary
         try await settle()
         #expect(coordinator.checksumSource == .automatic)
-        #expect(!coordinator.savedChecksumAvailability.hasRecords)
-        coordinator.selectClassicMHL(for: folders.primary)
-        try await settle()
+        try #require(coordinator.savedChecksumAvailability.hasRecords)
         try #require(coordinator.checkAgainst == .savedChecksums)
         await coordinator.compareFolders()
         #expect(coordinator.lastSavedChecksumResult?.matchingPaths == ["clip.mov"])
-        coordinator.selectClassicMHL(for: folders.primary)
-        coordinator.selectChecksumList(nil, for: folders.primary)
+        #expect(coordinator.lastSavedChecksumResult?.records.map(\.kind) == [.classicMHL])
+        #expect(coordinator.transferJournal.records.isEmpty)
+        #expect(coordinator.currentOperation?.liveEvidence == nil)
+        try Data("abd".utf8).write(to: folders.primary.appendingPathComponent("clip.mov"))
+        await coordinator.compareFolders()
+        #expect(coordinator.lastSavedChecksumResult?.changedPaths == ["clip.mov"])
+        #expect(coordinator.lastSavedChecksumResult?.isIntact == false)
+        #expect(coordinator.transferJournal.records.isEmpty)
+        #expect(coordinator.currentOperation?.liveEvidence == nil)
+        coordinator.leftURL = nil
         try await settle()
         #expect(!coordinator.savedChecksumAvailability.hasRecords)
-        coordinator.leftURL = nil
-        coordinator.selectClassicMHL(for: folders.primary)
         #expect(coordinator.checksumSource == .automatic)
         #expect(coordinator.lastSavedChecksumResult == nil)
     }
-    #endif
 
     @Test func explicitlySelectedListResetsWithFolderAndDescribesItsScope() async throws {
         let folders = try CoordinatorFolders()

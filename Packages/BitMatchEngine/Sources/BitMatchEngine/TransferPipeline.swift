@@ -931,6 +931,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             settings: concurrencyChoice, media: storageMedia,
             processorCount: ProcessInfo.processInfo.activeProcessorCount,
             verifyLanes: verifyLanes)
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        let buffering = operation.settings.offloadBuffering.eligible(
+            mode: operation.verificationMode, destinations: destinationCount)
+        let copyWorkers = buffering.copyWorkers(concurrencyPlan.copyWorkers)
+        #else
+        let copyWorkers = concurrencyPlan.copyWorkers
+        #endif
         let verifyConcurrency = concurrencyPlan.verifyWorkers
         // The record says what ran, not what was chosen: Quick verifies nothing,
         // so no verify worker; without pipelining each backup is verified in
@@ -938,7 +945,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         // whose Auto value was actually used.
         let autoDecidedAStage = concurrencyChoice.copyWorkers == nil || (shouldPipelineVerify && concurrencyChoice.verifyWorkers == nil)
         let recordedConcurrency = TransferConcurrencyPlan(
-            copyWorkers: concurrencyPlan.copyWorkers,
+            copyWorkers: copyWorkers,
             verifyWorkers: shouldPipelineVerify ? concurrencyPlan.verifyWorkers : (operation.verificationMode == .quick ? 0 : 1),
             verifyLanes: verifyLanes,
             limitedForRotationalMedia: concurrencyPlan.limitedForRotationalMedia && autoDecidedAStage)
@@ -1017,7 +1024,6 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             repeating: nil,
             count: destinationCount
         )
-        let copyWorkers = concurrencyPlan.copyWorkers
 
         // One verify, recorded whatever happens except cancellation.
         let verify: @Sendable (VerifyJob) async throws -> Void = { job in
@@ -1257,8 +1263,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 emitProgress(.copying, nil, await ledger.snapshot(), Date(), nil)
             }
 
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             var configured = fanOutHooks
+            if buffering != .ordinary, fanOutDestinations.count == destinationCount {
+                if configured == nil { configured = DestinationWriter.FanOutHooks() }
+                configured?.buffering = buffering
+            }
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             if configured?.cascadeLab == true {
                 guard shouldPipelineVerify, operation.verificationMode == .standard, destinationCount == 3,
                       let primary = pinnedByIndex[0], pinnedByIndex.count == 3 else {
@@ -1295,6 +1306,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     return .init(path: path, identity: identity, sha: sha)
                 }
             }
+            #endif
             #else
             let configured = fanOutHooks
             #endif

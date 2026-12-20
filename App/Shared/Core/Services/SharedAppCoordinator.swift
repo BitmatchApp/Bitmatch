@@ -17,6 +17,20 @@ import BackgroundTasks
 #endif
 #endif
 
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+extension ExperimentPreferences {
+    /// Inspect the queued record before reservation changes it to running.
+    /// A retry may reuse an interrupted record or have its own parent ID.
+    func buffering(for record: LocalTransferRecord?) -> OffloadBuffering {
+        guard let record, record.state == .queued, record.startedAt == nil, record.retryOf == nil,
+              record.verificationMode == .standard, record.destinations.count >= 2 else { return .ordinary }
+        if enabled.contains(.adaptiveWrites) { return .adaptive }
+        if enabled.contains(.readAhead) { return .readAhead }
+        return .ordinary
+    }
+}
+#endif
+
 /// A withdrawal belongs to one export generation; a later export can recreate
 /// the same directory name and must be tracked independently.
 struct StagingWithdrawalTracker {
@@ -1088,13 +1102,6 @@ class SharedAppCoordinator: ObservableObject {
         return nil
     }
 
-    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-    func selectClassicMHL(for root: URL) {
-        guard !isOperationInProgress, leftURL == root else { return }
-        clearCompareOutcome()
-        beginSavedChecksumDiscovery(at: root, source: .classicMHL)
-    }
-    #endif
 
     func selectChecksumList(_ list: URL?, for root: URL) {
         guard !isOperationInProgress, leftURL == root else { return }
@@ -2952,6 +2959,9 @@ class SharedAppCoordinator: ObservableObject {
         // never leave a transfer running without a recoverable record.
         let context: TransferRunContext
         let projectRetry = initialContext.projectCardID == nil ? nil : photographerJobViewModel.pendingProjectRetry
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        let buffering: OffloadBuffering
+        #endif
         var admittingID = initialContext.journalRecordID
         do {
             if let projectRetry, initialContext.journalRecordID != nil
@@ -2981,6 +2991,9 @@ class SharedAppCoordinator: ObservableObject {
                 )
             }
             admittingID = recordID
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            buffering = ExperimentPreferences.shared.buffering(for: transferJournal.storedRecord(id: recordID))
+            #endif
             // Admission already superseded the parent. If reservation fails,
             // the catch below fails this child. Review it to try again.
             if let projectRetry { photographerJobViewModel.consumeProjectRetry(projectRetry) }
@@ -3133,7 +3146,8 @@ class SharedAppCoordinator: ObservableObject {
             .map { SourceFaultLineage.assess(for: $0, in: transferJournal.records).preventsSafeToEraseClaim } ?? false
         activeRunLineagePreventsSafeClaim = lineagePreventsSafeClaim
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        let runSettings = transferJournal.reviewingSource(context.cameraLabelSettings, id: recordID, operationID: startID)
+        var runSettings = transferJournal.reviewingSource(context.cameraLabelSettings, id: recordID, operationID: startID)
+        runSettings.offloadBuffering = buffering
         #else
         let runSettings = context.cameraLabelSettings
         #endif

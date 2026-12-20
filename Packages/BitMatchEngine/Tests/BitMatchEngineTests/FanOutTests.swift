@@ -8,6 +8,104 @@ import Darwin
 @testable import BitMatchEngine
 
 struct FanOutTests {
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    @Test(arguments: [OffloadBuffering.adaptive, .readAhead])
+    func devicePolicyRequiresStandardFanOutAndBoundsPayload(policy: OffloadBuffering) throws {
+        for mode in VerificationMode.allCases {
+            #expect(policy.eligible(mode: mode, destinations: 1) == .ordinary)
+            #expect(policy.eligible(mode: mode, destinations: 2) == (mode == .standard ? policy : .ordinary))
+        }
+        #if os(macOS)
+        #expect(policy.copyWorkers(16) == 4)
+        #else
+        #expect(policy.copyWorkers(16) == 2)
+        #endif
+        #expect(policy.copyWorkers(1) == 1)
+        #expect(OffloadBuffering.ordinary.copyWorkers(16) == 16)
+        var settings = CameraLabelSettings()
+        settings.offloadBuffering = policy
+        let encoded = try JSONEncoder().encode(settings)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("offloadBuffering"))
+        #expect(try JSONDecoder().decode(CameraLabelSettings.self, from: encoded).offloadBuffering == .ordinary)
+    }
+
+    // Exercise the same nonpersistent choice that the app applies at start.
+    // No lab-only writer switch or observer activates the optimization here.
+    @Test(arguments: [OffloadBuffering.adaptive, .readAhead], ["ok", "lane", "read", "cancel"])
+    func bufferedRunReadsOnceAndNeverPromotesFailures(policy: OffloadBuffering, scenario: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "buffered")
+            defer { f.cleanup() }
+            let block = AdaptiveWriteWindow.chunkLimit
+            let payload = Data(repeating: 0x25, count: block) + Data(repeating: 0x71, count: block + 17)
+            try f.write(payload, to: "roll.mxf")
+            let reads = Mutex(0)
+            let writes = Mutex([Int: [Int]]())
+            let waiting = Mutex(0)
+            let hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, data in
+                let count = reads.withLock { value in value += data.count; return value }
+                if scenario == "read", count > block { throw POSIXError(.EIO) }
+                return data
+            }, beforeWrite: { lane, _, chunk in
+                writes.withLock { $0[lane, default: []].append(chunk) }
+                if chunk == 0 && scenario != "read" {
+                    // Ordinary copying cannot reach the second read until this
+                    // first write returns. Force observable overlap without a
+                    // timing-based speed assertion.
+                    for _ in 0..<200 where reads.withLock({ $0 }) < 2 * block {
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    #expect(reads.withLock { $0 } >= 2 * block)
+                    if scenario == "cancel" {
+                        waiting.withLock { $0 += 1 }
+                        defer { waiting.withLock { $0 -= 1 } }
+                        try await Task.sleep(for: .seconds(8))
+                    }
+                }
+                if scenario == "lane", lane == 1, chunk == 1 { throw POSIXError(.ENOTCONN) }
+            }, forceDirectFinalPublication: { _ in true })
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = policy
+            let engine = f.pipeline(hooks: hooks)
+            let source = f.source, backups = f.destinations, request = settings
+            let run = Task {
+                try await engine.performFileOperation(sourceURL: source, destinationURLs: backups,
+                    verificationMode: .standard, settings: request, progressCallback: { _ in }, onFileResult: nil)
+            }
+            if scenario == "cancel" {
+                for _ in 0..<300 where waiting.withLock({ $0 }) < 2 {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(waiting.withLock { $0 } == 2)
+                run.cancel()
+                do {
+                    _ = try await run.value
+                    Issue.record("Cancelled transfer returned a result")
+                } catch is CancellationError {}
+                #expect(waiting.withLock { $0 } == 0)
+                for destination in backups {
+                    let root = SafetyValidator.resolvedDestinationRoot(source: source, destination: destination, settings: request)
+                    let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    let marker = try #require(files.first { TransferStatusMarker.hasExactName($0.lastPathComponent) })
+                    #expect(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent) == .incomplete)
+                }
+                return
+            }
+            let operation = try await run.value
+            #expect(f.verdict(for: operation, settings: request).success == (scenario == "ok"))
+            #expect((operation.liveEvidence != nil) == (scenario == "ok"))
+            let successful = operation.results.filter { $0.success && $0.verificationResult?.isValid == true }
+            #expect(successful.count == (scenario == "ok" ? 2 : scenario == "lane" ? 1 : 0))
+            for row in successful { #expect(try Data(contentsOf: row.destinationURL) == payload) }
+            if scenario != "read" {
+                #expect(reads.withLock { $0 } == payload.count)
+                #expect(writes.withLock { $0[0] } == [0, 1, 2])
+                #expect(writes.withLock { $0[1] } == (scenario == "lane" ? [0, 1] : [0, 1, 2]))
+            }
+        }
+    }
+    #endif
+
     #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
     @Test func windowTracksMeasuredSkewButNeverExceedsItsMemoryLimit() throws {
         var window = AdaptiveWriteWindow()

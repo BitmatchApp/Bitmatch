@@ -32,9 +32,12 @@ private extension OffloadExperiment {
         case .returningCards:
             .init(category: .coverage, symbol: "sdcard", title: "Recheck returning cards",
                   detail: "Select a previously verified card to see what’s new or missing. BitMatch automatically checks connected backups and may read the whole card.")
-        case .classicMHL:
-            .init(category: .compatibility, symbol: "doc.text.magnifyingglass", title: "Read classic MHL lists",
-                  detail: "If Check can’t identify an older checksum list, you’ll get an option to try XXH64BE. Only listed files are checked.")
+        case .adaptiveWrites:
+            .init(category: .speed, symbol: "speedometer", title: "Adaptive writes",
+                  detail: "Copying to a mix of fast and slow drives? A small buffer lets the faster drive write a few blocks ahead. Every backup still has to finish and verify.")
+        case .readAhead:
+            .init(category: .speed, symbol: "forward", title: "Read-ahead",
+                  detail: "While your drives write one block, BitMatch reads the next from the card. This can cut idle time on long clips.")
         #if os(macOS)
         case .productionFolders:
             .init(category: .organization, symbol: "folder", title: "Organize camera and sound rolls",
@@ -47,30 +50,47 @@ private extension OffloadExperiment {
     }
 }
 
-/// Informational only. These are not settings and cannot enter the saved choices.
+/// Visible alongside the choices, with no controls or saved settings.
+private let emptyRecordingCheck = ExperimentDescription(
+    category: .coverage, symbol: "exclamationmark.triangle", title: "Empty recording warning",
+    detail: "BitMatch flags recognized audio and video files that contain zero bytes. Even a perfect copy of an empty clip has no footage to recover."
+)
+
+private let builtIn = ExperimentDescription(
+    category: .compatibility, symbol: "doc.text.magnifyingglass", title: "Classic MHL in Check",
+    detail: "Choose a folder in Check. BitMatch reads classic MHL 1.1 lists with MD5, SHA-1 or XXH64BE when no report or ASC history takes priority. A match covers only the listed files."
+)
+
 private let transferTrials: [ExperimentDescription] = [
     .init(category: .speed, symbol: "externaldrive", title: "Cascading transfers",
-          detail: "The first drive sends each verified file to two more drives. You may get one verified backup sooner. Keep the card connected until all three finish."),
-    .init(category: .speed, symbol: "speedometer", title: "Adaptive writes",
-          detail: "A small buffer lets a fast drive write a few blocks ahead of a slower one. The transfer still waits for both backups."),
-    .init(category: .speed, symbol: "forward", title: "Read-ahead",
-          detail: "BitMatch reads the next block from the card while the drives write the current one. This can reduce idle time between blocks."),
+          detail: "The first drive can feed two more drives after each file verifies. This may finish one backup sooner. The card stays connected until all three finish."),
     .init(category: .recovery, symbol: "arrow.counterclockwise", title: "Partial file recovery",
-          detail: "BitMatch checks the part already copied against the card. If it matches, a new copy reuses those bytes. Verification still reads the whole original.")
+          detail: "After an interruption, BitMatch checks the partial file against the card and reuses matching bytes in a fresh copy. Verification still reads the entire original.")
 ]
 
-struct ExperimentSettingsSection: View {
-    @State private var showing = false
+/// Settings applies switches immediately. The invitation below stages edits
+/// until Save so dismissing it never opts someone in.
+struct ExperimentSettingsPane: View {
+    @ObservedObject var preferences: ExperimentPreferences = .shared
+    @State private var reviewing = false
+
     var body: some View {
-        Section {
-            Button { showing = true } label: {
-                Label("Experimental features…", systemImage: "flask")
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Saved on this device. Running transfers keep their settings.")
+                .foregroundStyle(.primary.opacity(0.76))
+                .fixedSize(horizontal: false, vertical: true)
+            if preferences.suspendedChoices != nil {
+                Button("Review unsaved changes…") { reviewing = true }
             }
-            .accessibilityIdentifier("experiments.settings")
-            .sheet(isPresented: $showing, onDismiss: {
-                ExperimentPreferences.shared.markSeen()
-            }) { ExperimentSheet() }
+            ExperimentOptions(choices: Binding(
+                get: { preferences.enabled },
+                set: { preferences.save($0, startingFrom: preferences.enabled) }
+            ))
         }
+        .frame(maxWidth: 560, alignment: .leading)
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .sheet(isPresented: $reviewing) { ExperimentSheet(preferences: preferences, restoring: true) }
     }
 }
 
@@ -81,60 +101,36 @@ struct ExperimentSheet: View {
     @State private var initial: ExperimentPreferences.Choices
     @State private var draft: ExperimentPreferences.Choices
     @State private var closedExplicitly = false
-    @State private var showingTrials = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(preferences: ExperimentPreferences = .shared) {
+    @State private var reviewingInterrupted: Bool
+    init(preferences: ExperimentPreferences = .shared, restoring: Bool = false) {
         self.preferences = preferences
         _initial = State(initialValue: preferences.enabled)
-        _draft = State(initialValue: preferences.enabled)
+        _reviewingInterrupted = State(initialValue: restoring)
+        _draft = State(initialValue: restoring ? preferences.suspendedChoices ?? preferences.enabled : preferences.enabled)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if !typeSize.isAccessibilitySize {
-                            Label("BitMatch", systemImage: "flask.fill")
-                                .font(.headline).foregroundStyle(.tint)
-                        }
-                        VStack(alignment: .leading, spacing: 7) {
-                            Text("Experimental features")
-                                .font(.title.bold()).accessibilityAddTraits(.isHeader)
-                            Text(typeSize.isAccessibilitySize
-                                 ? "Optional. Try these on footage you’ve already backed up."
-                                 : "Happy with your setup? Leave these off. If you’re curious, try one on footage you’ve already backed up. — Mike")
-                                .foregroundStyle(.primary.opacity(0.78))
-                        }
-                        if draft == initial, let suspended = preferences.suspendedChoices {
-                            Button("Review unsaved changes") {
-                                draft = suspended
-                                preferences.discardSuspendedChoices()
-                            }
-                        }
-                        VStack(spacing: 0) {
-                            ForEach(OffloadExperiment.allCases) { feature in
-                                if feature != OffloadExperiment.allCases.first { Divider() }
-                                row(feature)
-                            }
-                        }
-                        .padding(.horizontal, 15)
-                        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
-                        Text("You can change these in Settings on this device. A match alone doesn’t mean it’s safe to erase a card.")
-                            .foregroundStyle(.primary.opacity(0.72)).font(.callout)
-                        trialsDisclosure.id("transfer-trials")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Experimental features")
+                            .font(.title.bold()).accessibilityAddTraits(.isHeader)
+                        Text("Happy with your setup? Leave these off. Try them on footage you’ve already backed up. — Mike")
+                        Text("Turn features on or off anytime in **Settings → Experiments** on this device.")
+                            .font(.callout)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 540, alignment: .leading)
-                    .padding(22)
-                }
-                .onChange(of: showingTrials) { _, expanded in
-                    guard expanded else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                        reader.scrollTo("transfer-trials", anchor: .top)
+                    if draft == initial, let suspended = preferences.suspendedChoices {
+                        Button("Review unsaved changes") {
+                            draft = suspended
+                            reviewingInterrupted = true
+                        }
                     }
+                    ExperimentOptions(choices: $draft)
                 }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 540, alignment: .leading)
+                .padding(22)
             }
             Divider()
             ViewThatFits(in: .horizontal) {
@@ -170,9 +166,87 @@ struct ExperimentSheet: View {
 
     private func close() {
         closedExplicitly = true
-        preferences.discardSuspendedChoices()
+        if reviewingInterrupted { preferences.discardSuspendedChoices() }
         preferences.markSeen()
         dismiss()
+    }
+
+    @ViewBuilder private var cancel: some View {
+        if initial != draft {
+            Button("Cancel", role: .cancel) { close() }
+                .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction)
+        }
+    }
+
+    private var save: some View {
+        Button(initial == draft ? "Done" : (typeSize.isAccessibilitySize ? "Save" : "Save Choices")) {
+            preferences.save(draft, startingFrom: initial)
+            close()
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
+    }
+}
+
+private struct ExperimentOptions: View {
+    @Binding var choices: ExperimentPreferences.Choices
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            group("Transfer speed", detail: "Choose one or leave both off. For Standard transfers to two or more backups. Retries use regular copying.") {
+                row(.adaptiveWrites)
+                Divider()
+                row(.readAhead)
+            }
+            group("Workflow") {
+                row(.returningCards)
+                #if os(macOS)
+                Divider()
+                row(.productionFolders)
+                Divider()
+                row(.projectRetry)
+                #endif
+            }
+            group("Already built in") {
+                information(builtIn)
+                Divider()
+                information(emptyRecordingCheck)
+            }
+            group("Still in testing", detail: "These run on test files only. They’re unavailable for your transfers.") {
+                ForEach(transferTrials, id: \.title) { info in
+                    if info.title != transferTrials.first?.title { Divider() }
+                    information(info)
+                }
+            }
+            .accessibilityIdentifier("experiments.testing")
+            Text("Keep the original until you’ve confirmed every backup. A checksum match alone can’t tell you whether the entire card was copied.")
+                .foregroundStyle(.secondary).font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func group<Content: View>(_ title: String, detail: String? = nil,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            if let detail {
+                Text(detail).font(.callout).foregroundStyle(.primary.opacity(0.76))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 0, content: content)
+                .padding(.horizontal, 15)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private func information(_ info: ExperimentDescription) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            heading(info)
+            explanation(info)
+        }
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
     }
 
     private func badge(_ info: ExperimentDescription) -> some View {
@@ -212,9 +286,9 @@ struct ExperimentSheet: View {
         let info = feature.summary
         return VStack(alignment: .leading, spacing: 5) {
             Toggle(isOn: Binding(
-                get: { draft.contains(feature) },
+                get: { choices.contains(feature) },
                 set: { enabled in
-                    if enabled { draft.insert(feature) } else { draft.remove(feature) }
+                    choices = ExperimentPreferences.setting(feature, to: enabled, in: choices)
                 }
             )) {
                 heading(info)
@@ -222,47 +296,11 @@ struct ExperimentSheet: View {
             .toggleStyle(.switch)
             .accessibilityLabel(Text("\(info.title), \(info.category.rawValue)"))
             .accessibilityIdentifier("experiments." + feature.id)
+            .accessibilityHint(OffloadExperiment.speedChoices.contains(feature)
+                               ? "Turning this on turns off the other speed option." : "")
             explanation(info)
         }
         .padding(.vertical, 12)
-    }
-
-    private var trialsDisclosure: some View {
-        DisclosureGroup(isExpanded: $showingTrials) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("These run on test files only. You can’t enable them for your transfers.")
-                    .font(.callout)
-                ForEach(transferTrials, id: \.title) { info in
-                    VStack(alignment: .leading, spacing: 5) {
-                        heading(info)
-                        explanation(info)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            .padding(.vertical, 10)
-        } label: {
-            Text("Still in testing · Speed and recovery").font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityIdentifier("experiments.testing")
-    }
-
-    @ViewBuilder private var cancel: some View {
-        if initial != draft {
-            Button("Cancel", role: .cancel) { close() }
-                .buttonStyle(.bordered)
-                .keyboardShortcut(.cancelAction)
-        }
-    }
-
-    private var save: some View {
-        Button(initial == draft ? "Done" : (typeSize.isAccessibilitySize ? "Save" : "Save Choices")) {
-            preferences.save(draft, startingFrom: initial)
-            close()
-        }
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut(.defaultAction)
     }
 }
 #endif

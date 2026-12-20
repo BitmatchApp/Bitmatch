@@ -118,6 +118,9 @@ struct PreferencesWindow: View {
         case remote = "Remote"
         case paraShoot = "ParaShoot"
         case cameras = "Cameras"
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        case experiments = "Experiments"
+        #endif
 
         var icon: String {
             switch self {
@@ -128,6 +131,9 @@ struct PreferencesWindow: View {
             case .remote: return "ipad.and.iphone"
             case .paraShoot: return "sdcard"
             case .cameras: return "camera"
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            case .experiments: return "flask"
+            #endif
             }
         }
 
@@ -159,10 +165,20 @@ struct PreferencesWindow: View {
             settingsPane(paraShootPreferences, pane: .paraShoot)
                 .tabItem { Label(PreferencesPane.paraShoot.title, systemImage: PreferencesPane.paraShoot.icon) }
                 .tag(PreferencesPane.paraShoot)
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            settingsPane(ExperimentSettingsPane(), pane: .experiments)
+                .tabItem { Label(PreferencesPane.experiments.title, systemImage: PreferencesPane.experiments.icon) }
+                .tag(PreferencesPane.experiments)
+            #endif
         }
         .frame(width: 680, height: preferredHeight)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selectedPane)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: preferredHeight)
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        .onChange(of: selectedPane, initial: true) { _, pane in
+            if pane == .experiments { ExperimentPreferences.shared.markSeen() }
+        }
+        #endif
         .onPreferenceChange(SettingsPaneHeightKey.self) { measuredPaneHeights = $0 }
         .task { await notifier.refreshAuthorizationStatus() }
         .onChange(of: scenePhase) { _, phase in
@@ -263,9 +279,6 @@ struct PreferencesWindow: View {
             }
 
             TransferSettingsSection(coordinator: coordinator)
-            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-            ExperimentSettingsSection()
-            #endif
 
             Section("Updates") {
                 Toggle(

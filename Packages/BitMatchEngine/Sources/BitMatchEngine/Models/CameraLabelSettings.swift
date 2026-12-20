@@ -22,6 +22,9 @@ public struct CameraLabelSettings: Codable, Sendable {
     var outputReservation: OffloadFolderReservation? = nil
 
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    // Set by the device when starting a transfer. Never export or journal it.
+    public var offloadBuffering: OffloadBuffering = .ordinary
+
     // Ephemeral, like the reservation. Never encode callbacks into settings.
     var reviewSource: (@Sendable (CardSource.SourceEnumeration) throws -> String?)? = nil
     #endif

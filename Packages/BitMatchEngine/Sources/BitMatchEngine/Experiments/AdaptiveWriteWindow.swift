@@ -1,7 +1,27 @@
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 import Foundation
 
-/// Research hook for one fan-out file. One immutable batch is shared across
+/// One choice per run. Neither a preset nor a durable recovery instruction.
+public enum OffloadBuffering: Sendable, Equatable {
+    case ordinary, adaptive, readAhead
+
+    func eligible(mode: VerificationMode, destinations: Int) -> Self {
+        mode == .standard && destinations >= 2 ? self : .ordinary
+    }
+
+    // Bound the whole run, even for an explicit 16-worker preference.
+    // At most 64 MiB of batch payload on Mac, 32 MiB on mobile.
+    func copyWorkers(_ planned: Int) -> Int {
+        guard self != .ordinary else { return planned }
+        #if os(macOS)
+        return min(planned, 4)
+        #else
+        return min(planned, 2)
+        #endif
+    }
+}
+
+/// One fan-out file. One immutable batch is shared across
 /// the writers. A fast drive may advance independently inside the batch.
 /// The structured task group drains all lanes before the next allocation.
 struct AdaptiveWriteWindow {

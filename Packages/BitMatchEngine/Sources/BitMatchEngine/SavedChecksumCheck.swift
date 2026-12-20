@@ -212,33 +212,6 @@ public struct SavedChecksumCheck: Sendable {
 
     /// Finds and parses records without hashing the recorded files.
     public func discover(under root: URL) async throws -> Discovery {
-        try await discover(under: root, classicProfile: .standard)
-    }
-
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-    /// Expose the inventory stream to reference tests without reading live files.
-    static func experimentalXXH64Hex(_ chunks: [Data]) -> String {
-        var state = XXH64.State()
-        for chunk in chunks { state.update(chunk) }
-        return String(format: "%016llx", state.finalize())
-    }
-
-    #endif
-
-    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-    /// Explicit opt-in only. Never substitute a report or an ASC history for
-    /// the standalone inventories being evaluated in the experiment.
-    public func discoverExperimentalClassicMHL(under root: URL) async throws -> Discovery {
-        let result = try await discover(under: root, classicProfile: .includingXXH64BE)
-        guard !result.classicEvidence.isEmpty, result.reportEvidence == ReportEvidence(),
-              result.records.allSatisfy({ $0.kind == .classicMHL }) else { throw CheckError.unsupportedEvidence }
-        do { try SafetyValidator.validatePortableRelativePaths(Array(result.expectedFiles.keys)) }
-        catch { throw CheckError.unreadableEvidence }
-        return result
-    }
-    #endif
-
-    private func discover(under root: URL, classicProfile: ClassicMHLReader.Profile) async throws -> Discovery {
         let canonicalRoot = root.standardizedFileURL.resolvingSymlinksKeepingCase()
         let scoped = fileAccess.startAccessing(url: root)
         defer { if scoped { fileAccess.stopAccessing(url: root) } }
@@ -285,7 +258,12 @@ public struct SavedChecksumCheck: Sendable {
             // favour of a standalone inventory with a narrower selection.
             guard histories.isEmpty, chains.isEmpty else { throw CheckError.notFound }
             var discovery = try Self.discoverClassic(in: files, under: canonicalRoot,
-                                                     publicationStatuses: statuses, profile: classicProfile)
+                                                     publicationStatuses: statuses)
+            // A report without usable entries must not turn an XXH64BE
+            // inventory into an apparently complete substitute for that report.
+            if !reports.isEmpty, discovery.expectedFiles.values.contains(where: {
+                $0.requiredDigests.contains { $0.algorithm == .xxh64 }
+            }) { throw CheckError.unsupportedEvidence }
             discovery.reportEvidence = reportEvidence
             try coverage.includeWarnings(in: &discovery)
             return discovery
@@ -810,7 +788,7 @@ public struct SavedChecksumCheck: Sendable {
     }
 
     private static func discoverClassic(in files: [URL], under root: URL,
-                                        publicationStatuses: [URL], profile: ClassicMHLReader.Profile) throws -> Discovery {
+                                        publicationStatuses: [URL]) throws -> Discovery {
         let candidates = try classicCandidates(in: files, under: root)
         guard !candidates.isEmpty else { throw CheckError.notFound }
         let candidateSet = Set(candidates)
@@ -821,7 +799,7 @@ public struct SavedChecksumCheck: Sendable {
         var evidenceBytes: Int64 = 0
         for url in candidates {
             try Task.checkCancellation()
-            let snapshot = try ClassicMHLReader.read(at: url, profile: profile)
+            let snapshot = try ClassicMHLReader.read(at: url)
             let (total, overflow) = evidenceBytes.addingReportingOverflow(snapshot.identity.size)
             guard !overflow, total <= EvidenceReader.maxReportBytes else { throw CheckError.unsupportedEvidence }
             evidenceBytes = total
@@ -866,6 +844,8 @@ public struct SavedChecksumCheck: Sendable {
             }
         }
         guard !expected.isEmpty else { throw CheckError.unreadableEvidence }
+        do { try SafetyValidator.validatePortableRelativePaths(Array(expected.keys)) }
+        catch { throw CheckError.unreadableEvidence }
         var discovery = Discovery(root: root, expectedFiles: expected,
             records: records, publicationStatuses: publicationStatuses)
         discovery.classicEvidence = snapshots
@@ -1362,7 +1342,7 @@ public struct SavedChecksumCheck: Sendable {
     }
 }
 
-private enum XXH64 {
+enum XXH64 {
     private static let prime1: UInt64 = 11_400_714_785_074_694_791
     private static let prime2: UInt64 = 14_029_467_366_897_019_727
     private static let prime3: UInt64 = 1_609_587_929_392_839_161
