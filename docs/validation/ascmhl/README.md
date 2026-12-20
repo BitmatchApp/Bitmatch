@@ -50,6 +50,23 @@ The test confirms the chain C4 and records the unfiltered result first. For its 
 
 Do not discard unknown files, remove the warning marker, or suppress all `._` or status-like paths to get a clean result. Investigate every unexpected file on real media. Paths change when folders move. SMB and third-party importers still need separate checks.
 
+## Experimental handoff audit
+
+For a trusted, idle, single-generation BitMatch folder, a separate read-only tool records the exact marker, chain, manifest and AppleDouble names, sizes and SHA-256 values. It validates the XML and C4 chain, runs the pinned ASC checks without exceptions first and reports any metadata differences. It then checks every inventoried media path using the reference MD5 verifier. A match with metadata exceptions is a limited media result. It never supplies a whole-card verdict or changes a production export.
+
+Use the pinned reference checkout and its Python environment. Record at handoff creation on a trusted separate volume. Keep the JSON private. It contains names and fingerprints and is not a signature. An untrusted folder cannot establish its own original history. Use a fresh output path with shell overwrite protection.
+
+```sh
+swift build --package-path Packages/BitMatchEngine --product ASCMHLFixture -Xswiftc -DBITMATCH_EXPERIMENTAL_DIT
+bin="$(swift build --package-path Packages/BitMatchEngine --show-bin-path)"
+(set -C; python Scripts/ascmhl/check_handoff.py /path/to/mhl "$bin/ASCMHLFixture" /Volumes/Backup/A001 --record > "$HOME/A001-handoff.json")
+python Scripts/ascmhl/check_handoff.py /path/to/mhl "$bin/ASCMHLFixture" /Volumes/Backup/A001 --check "$HOME/A001-handoff.json"
+```
+
+Use the record only if the creation command succeeded. Never replace a failed comparison by recapturing the record from the backup. The checker reconstructs exact rules at the current root and rejects unexpected files, links, ambiguous paths, unknown directories and changed metadata. It deliberately refuses histories with additional generations or unrecognized layouts. Only use it on trusted, quiescent inputs. The external reference tools reopen names by path.
+
+Pass `--audit` to the disposable direct publication test above to include a moved nested transfer, an independent record, stale metadata and media corruption. Build the flagged fixture first. Use a host temporary directory on a separate volume from the mounted image, or select one with \`--record-parent /path/to/private-directory\`. Both the audit and the independent checker require separate volumes. A change in Unicode spelling across filesystems can require manual review. The audit never guesses between similar names.
+
 ## October 2026 compatibility corpus
 
 The reference checks were rerun on October 10, 2026 at the same pinned reference revision. A permanent corpus now covers official-tool MD5/XXH64 records, two generations, C4-only unsupported evidence, nested inventories and unusual filenames, plus saved-report compatibility and damaged-input regressions. [Findings and current validation](../../EVIDENCE_COMPATIBILITY_VALIDATION.md).
