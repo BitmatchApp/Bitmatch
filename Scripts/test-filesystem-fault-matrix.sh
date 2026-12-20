@@ -63,7 +63,7 @@ PY
  python3 - "$LOG_DIR/$name.log" "$expected_skips" <<'PY' || failed=1
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text()
-summaries = re.findall(r'Executed 12 tests, with (?:(\d+) tests? skipped and )?0 failures', text)
+summaries = re.findall(r'Executed 13 tests, with (?:(\d+) tests? skipped and )?0 failures', text)
 assert summaries and all(int(value or 0) == int(sys.argv[2]) for value in summaries), 'Missing, failed or unexpectedly skipped tests'
 PY
  echo "Filesystem $name tested; log: $LOG_DIR/$name.log"

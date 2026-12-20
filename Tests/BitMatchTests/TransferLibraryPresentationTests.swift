@@ -479,7 +479,9 @@ struct TransferLibraryPresentationTests {
     @MainActor @Test func collisionNeedsReviewEvenAfterReconnect() throws {
         var record = PresentationTestSupport.record(state: .issues)
         for (mark, reason) in [("exclusiveRenameUnavailable", ""), ("nameTooLong", ""),
-                               ("nameOccupied", ""), ("", ResultFailureReason.existingDestinationConflict.rawValue),
+                               ("nameOccupied", ""), ("swapped", ""), ("fileChanged", ""), ("markingFailed", ""),
+                               ("markedButNotSynced", ""), ("swappedNotRestored", ""),
+                               ("", ResultFailureReason.existingDestinationConflict.rawValue),
                                ("", ResultFailureReason.existingDestinationContentDiffers.rawValue)] {
             record.results = [ResultRow(path: "DCIM/clip.mov", status: ResultOutcome.failed.statusText,
                 size: 10, checksum: nil, destination: "Backup",

@@ -56,19 +56,20 @@ Defects:
 - [ ] **iPhone/iPad: real-device offload to an external drive.** *Unproven.* Publication mode is chosen by the filesystem name the system reports; only measured names write directly. Run one offload to an exFAT drive and one to an APFS drive on a physical device and record the reported name. If it is unmeasured, every file fails closed.
 - [x] **iPhone/iPad: honest background status.** The system's background-copy banner always ends with a full bar and "Finished", including after a failed, interrupted or paused transfer. Done December 8 for the ending. Still open: pause the engine when the system task expires or is stopped.
 - [x] **Check → Another folder must not report a match over entries it did not compare.** It lists regular files only and does not require any file to have been compared, so two empty folders, or a link or pipe present on one side, show "Folders match". Use the full source walk, treat unsupported entries as a difference or a named "not compared" result, and give zero compared files its own outcome.
-- [ ] **ASC MHL on exFAT/FAT/SMB backups: record ignore patterns.** *Unproven, and it reverses the recorded "no `<ignore>` element" decision in the Finder-metadata design, so prove it with the reference verifier first.* The transfer status file sits in the card folder and is not listed in the inventory, and no `<ignore>` element is written, so an independent verifier should report it as a new file. Write the default patterns plus the status-file pattern, and prove it with the reference verifier on a direct-publication backup.
+- [ ] **ASC MHL on directly published backups.** The [reference test](validation/ascmhl/README.md#direct-publication-check) reproduced extra-file exit 21 for the status marker and AppleDouble companions on mounted exFAT and FAT32. A one-time exact path list works for that fixture. Decide how to handle relocated folders, verify with SMB, and prove that genuine files can never disappear from a check before changing production exports. A wildcard could hide user files.
 - [x] **Check: accept a root `<metadata>` element.** It is schema-valid and other writers emit it; Check currently reports the whole history unsupported.
 
 Tests to add:
 
-- [ ] Failed-readback marking and the one-shot re-copy on mounted exFAT/FAT32 (and opt-in SMB), where the inode can change across a rename.
+- [x] Inject nested failed readbacks during serial and pipelined copies on mounted exFAT and FAT32, with APFS as a control. Confirm that a second failure cannot trigger another re-copy. See MountedFilesystemFaultTests.testNestedReadbackMismatchAndSingleRecopy.
+- [ ] Repeat failed-readback marking and the one-shot re-copy on opt-in SMB, where the inode can change across a rename.
 - [ ] Retry and reconnect to an SMB share after it remounts.
 - [x] One file reused on an existing backup while a newly added backup fails mid-file. The existing clip stays verified and the overall result fails. [Validation](validation/ios-remote-2026-12-11.md)
 - [ ] Always-on schema validation of generated ASC MHL and its chain file, plus parse tests for inventories from other writers.
 - [ ] FAT32 source across a time-zone change between attempts.
 - [ ] Cache-bypass proof on mounted exFAT and SMB; align the flush fallback error list with the journal's.
 - [ ] Sub-second modification time: decide the rule and pin it.
-- [ ] Guide wording: symlinks are reported as failed rows, not "skipped".
+- [x] Correct the guide to describe symbolic links as failed rows.
 
 Recovery and design:
 

@@ -623,8 +623,10 @@ struct TransferRecoverySummary: Identifiable {
         var occupied = false
         for row in rows where !row.isSuccessStatus && !row.isOmittedBySelection {
             switch row.failedOutputMarking {
-            case "exclusiveRenameUnavailable", "nameOccupied", "nameTooLong":
+            case "exclusiveRenameUnavailable", "nameOccupied", "nameTooLong", "swapped", "fileChanged", "markingFailed":
                 return "A failed copy may still have its original name. Keep the card and start a new transfer to an empty folder."
+            case "swappedNotRestored", "markedButNotSynced":
+                return "Check the original and .bitmatch-failed names on the backup. Keep the card and start a new transfer to an empty folder."
             default: break
             }
             if row.failureReason == ResultFailureReason.existingDestinationConflict.rawValue ||

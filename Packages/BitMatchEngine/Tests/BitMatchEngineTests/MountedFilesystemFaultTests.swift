@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import XCTest
+import Synchronization
 @testable import BitMatchEngine
 
 /// Real destination filesystems; failures are injected only into marked fixtures.
@@ -108,6 +109,70 @@ final class MountedFilesystemFaultTests: XCTestCase {
         XCTAssertEqual(TransferStatusMarker.validatedStatus(
             at: status, relativePath: status.lastPathComponent
         ), .filesVerified)
+    }
+
+    /// A mounted FAT-family volume can change the file ID on rename or
+    /// refuse exclusive rename. In either case the bad bytes must survive
+    /// and nothing may be reported verified without a fresh good readback.
+    func testNestedReadbackMismatchAndSingleRecopy() async throws {
+        let filesystem = try XCTUnwrap(ProcessInfo.processInfo.environment["BITMATCH_FAULT_MATRIX_TYPE"])
+        let direct = ["msdos", "exfat"].contains(filesystem)
+        let path = "DCIM/100CAM/clip.mxf"
+        let media = source.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: media.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try original.write(to: media, options: .withoutOverwriting)
+        for pipelined in [false, true] {
+            for repeatFault in [false, true] {
+                let target = try freshDestination("readback-\(pipelined)-\(repeatFault)")
+                let reads = Mutex(0)
+                let hooks = DestinationWriter.FanOutHooks(sourceDidRead: { url, data in
+                    guard url.lastPathComponent == "clip.mxf" else { return data }
+                    let count = reads.withLock { $0 += 1; return $0 }
+                    if count == 1 { return Data(repeating: 0x28, count: data.count) }
+                    return repeatFault ? Data(repeating: 0x29, count: data.count) : data
+                })
+                let pipeline = TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                    pipelinedVerification: pipelined, fanOutHooks: hooks)
+                let op = try await run(target, mode: .thorough, service: pipeline)
+                let root = SafetyValidator.resolvedDestinationRoot(source: source, destination: target, settings: .init())
+                let file = root.appendingPathComponent(path)
+                let marked = file.appendingPathExtension("bitmatch-failed")
+                let rows = op.results.filter { $0.sourceURL.lastPathComponent == "clip.mxf" }
+                XCTAssertEqual(rows.count, 1)
+                let row = try XCTUnwrap(rows.first)
+                XCTAssertEqual(try Data(contentsOf: media), original)
+                XCTAssertTrue(op.results.filter { $0.sourceURL.lastPathComponent != "clip.mxf" }.allSatisfy(\.success))
+                let firstBad = Data(repeating: 0x28, count: original.count)
+                if row.recopyOutcome != nil {
+                    XCTAssertEqual(reads.withLock { $0 }, 2)
+                    XCTAssertEqual(try Data(contentsOf: marked), firstBad)
+                    XCTAssertEqual(try Data(contentsOf: file), repeatFault ? Data(repeating: 0x29, count: original.count) : original)
+                    XCTAssertEqual(row.recopyOutcome, repeatFault ? "stillFailed" : "recovered")
+                    XCTAssertEqual(row.failedOutputMarking, repeatFault ? "nameOccupied" : "marked")
+                    XCTAssertEqual(row.success, !repeatFault)
+                } else {
+                    XCTAssertEqual(reads.withLock { $0 }, 1)
+                    XCTAssertNotEqual(filesystem, "apfs", "The APFS control must exercise the automatic re-copy")
+                    XCTAssertTrue(["exclusiveRenameUnavailable", "swapped"].contains(row.failedOutputMarking ?? ""))
+                    XCTAssertFalse(row.success)
+                    XCTAssertFalse(FileManager.default.fileExists(atPath: marked.path))
+                    XCTAssertEqual(try Data(contentsOf: file), firstBad)
+                }
+                XCTAssertEqual(row.verificationResult?.isValid, row.success)
+                let verdict = TransferCompletion.verdict(rows: TransferCompletion.rows(from: op), sourceFiles: op.sourceManifest,
+                    destinations: [target], source: source, settings: .init(), mode: .thorough,
+                    generateASCMHL: false, handoffIssues: [], reportIssue: nil, project: .init(didPersist: true, locallySafe: nil))
+                XCTAssertEqual(verdict.success, row.success)
+                let markers = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    .filter { TransferStatusMarker.hasExactName($0.lastPathComponent) }
+                XCTAssertEqual(markers.count, direct ? 1 : 0)
+                if let marker = markers.first {
+                    XCTAssertEqual(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent),
+                                   row.success ? .filesVerified : .incomplete)
+                }
+                print("MOUNTED_READBACK pipelined=\(pipelined) repeat=\(repeatFault) marking=\(row.failedOutputMarking ?? "none") recopy=\(row.recopyOutcome ?? "none")")
+            }
+        }
     }
 
     func testConflictingFilePreservedAcrossModes() async throws {

@@ -196,7 +196,7 @@ You can ignore SFTP entirely and keep everything local. No app analytics uploads
 
 BitMatch reads the source without writing to it and never overwrites existing destination files. Checksum modes reuse an existing file only after verifying that it matches. On exFAT and FAT, unfinished copies keep their partial bytes and a visible incomplete-transfer warning.
 
-Source scanning rejects unreadable metadata, unsafe paths, and portable filename collisions. Apart from the AppleDouble setting and designated macOS metadata folders at a volume root, hidden files and empty folders are preserved; symlink entries are skipped. Verification rejects files that change size or identity while being read. Completion screens and reports count failures and sidecars too.
+Source scanning rejects unreadable metadata, unsafe paths, and portable filename collisions. BitMatch preserves hidden files and empty folders, subject to the metadata settings and designated macOS metadata folders at a volume root. It never follows symbolic links in the source tree. It reports links and other unsupported entries as failures. Verification rejects files that change size or identity while being read. Completion screens and reports count failures and sidecars too.
 
 **This is beta software from a one-person project.** I have not tested every camera, drive, filesystem, hub, or OS combination. Try it with disposable files before using it on a job. Keep the source card until every required backup finishes cleanly and you've checked the report. Keep another independent copy of anything you can't replace.
 
