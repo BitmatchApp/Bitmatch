@@ -32,6 +32,7 @@ for test in ('missingPrimaryProofStopsEveryLaneForOnlyThatFile',
              'independentQueuesRejectCompetingPolicies',
              'fullWriterIsRetiredAndSiblingsFinish',
              'resumeAfterTwoInterruptionsPreservesBothPrefixes',
+             'invalidRecoveryConfigurationNeverWrites',
              'interruptedPrefixRequiresLiveProof',
              'invalidDonorCannotFillDirectFinalFiles',
              'corruptOrReplacedDonorNeverPublishesDownstream',
@@ -48,7 +49,7 @@ for test in ('missingPrimaryProofStopsEveryLaneForOnlyThatFile',
              'windowTracksMeasuredSkewButNeverExceedsItsMemoryLimit'):
     if not re.search(rf'Test {test}\(.*\).*passed', log):
         raise SystemExit('Missing passing Swift test ' + test)
-for run in ('ordinary', 'window', 'drop', 'cascade', 'queuedDrop', 'resume'):
+for run in ('ordinary', 'window', 'drop', 'cascade', 'cascadeExFAT', 'cascadeFAT32', 'queuedDrop', 'resume'):
     if f'MIXED_VOLUME {run} source payload ' not in log:
         raise SystemExit('Missing filesystem scenario ' + run)
 PY

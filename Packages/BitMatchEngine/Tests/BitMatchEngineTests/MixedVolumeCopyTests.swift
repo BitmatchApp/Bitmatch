@@ -37,10 +37,13 @@ final class MixedVolumeCopyTests: XCTestCase {
         let expected = SHA256.hash(data: original)
         let saved = Mutex<PartialCheckpoint?>(nil)
         var interruptedRoot: URL?
-        for pass in ["ordinary", "window", "drop", "cascade", "queuedDrop", "resume"] {
+        for pass in ["ordinary", "window", "drop", "cascade", "cascadeExFAT", "cascadeFAT32", "queuedDrop", "resume"] {
             let interrupted = pass == "drop" || pass == "queuedDrop"
             let windowed = pass == "window" || pass == "drop"
-            let backups = images.dropFirst().map { $0.mount.appendingPathComponent(pass) }
+            let cascade = pass.hasPrefix("cascade")
+            let apfs = pass == "cascadeExFAT" ? 1 : pass == "cascadeFAT32" ? 2 : 0
+            var backups = images.dropFirst().map { $0.mount.appendingPathComponent(pass) }
+            if apfs != 0 { backups.swapAt(0, apfs) }
             for backup in backups { try fm.createDirectory(at: backup, withIntermediateDirectories: false) }
             let bytes = Mutex(0)
             let windowCount = Mutex(0)
@@ -53,9 +56,9 @@ final class MixedVolumeCopyTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(12))
                 }
             })
-            if pass == "cascade" || pass == "queuedDrop" {
+            if cascade || pass == "queuedDrop" {
                 hooks.independentWritersLab = true
-                hooks.cascadeLab = pass == "cascade"
+                hooks.cascadeLab = cascade
             }
             if pass == "queuedDrop" {
                 hooks.checkpointStrideLab = Int64(block)
@@ -83,7 +86,7 @@ final class MixedVolumeCopyTests: XCTestCase {
             XCTAssertEqual(clips.count, 3)
             XCTAssertEqual(clips.filter { $0.success && $0.verificationResult?.isValid == true }.count,
                            interrupted ? 2 : 3)
-            let expectedPayload = pass == "cascade" ? 2 * original.count : original.count - (pass == "resume" ? block : 0)
+            let expectedPayload = cascade ? 2 * original.count : original.count - (pass == "resume" ? block : 0)
             XCTAssertEqual(bytes.withLock { $0 }, expectedPayload, pass)
             XCTAssertEqual(windowCount.withLock { $0 }, windowed ? 1 : 0)
             for (index, backup) in backups.enumerated() {
@@ -95,7 +98,7 @@ final class MixedVolumeCopyTests: XCTestCase {
                 else { XCTAssertEqual(SHA256.hash(data: data), expected) }
                 let markers = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
                     .filter { TransferStatusMarker.hasExactName($0.lastPathComponent) }
-                XCTAssertEqual(markers.count, index == 0 ? 0 : 1)
+                XCTAssertEqual(markers.count, index == apfs ? 0 : 1)
                 for marker in markers {
                     XCTAssertEqual(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent),
                                    dropped ? .incomplete : .filesVerified)
@@ -110,6 +113,52 @@ final class MixedVolumeCopyTests: XCTestCase {
             }
             print("MIXED_VOLUME \(pass) source payload \(bytes.withLock { $0 }) windows \(windowCount.withLock { $0 })")
         }
+
+        // Lose the primary warning after readback, while its bytes feed two
+        // followers. The atomic target must not publish, and the direct target
+        // must not receive the final block.
+        let targets = [2, 1, 3].map { images[$0].mount.appendingPathComponent("lostMarker") }
+        for target in targets { try fm.createDirectory(at: target, withIntermediateDirectories: false) }
+        let primary = SafetyValidator.resolvedDestinationRoot(source: source, destination: targets[0], settings: .init())
+        let removed = Mutex(false)
+        var hooks = DestinationWriter.FanOutHooks()
+        hooks.cascadeLab = true
+        hooks.independentWritersLab = true
+        hooks.sourceDidRead = { url, data in
+            if url.lastPathComponent == "clip.mov", url.path.hasPrefix(primary.path + "/"),
+               !removed.withLock({ $0 }) {
+                let warning = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: primary,
+                    includingPropertiesForKeys: nil).first { TransferStatusMarker.hasExactName($0.lastPathComponent) })
+                try FileManager.default.removeItem(at: warning)
+                removed.withLock { $0 = true }
+            }
+            return data
+        }
+        let engine = TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, fanOutHooks: hooks)
+        let op = try await engine.performFileOperation(sourceURL: source, destinationURLs: targets,
+            verificationMode: .standard, settings: .init(), progressCallback: { _ in }, onFileResult: nil)
+        XCTAssertTrue(removed.withLock { $0 })
+        XCTAssertNil(op.liveEvidence)
+        let rows = op.results.filter { $0.sourceURL.lastPathComponent == "clip.mov" }
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertTrue(rows.filter(\.success).count <= 1)
+        for (index, target) in targets.enumerated().dropFirst() {
+            let root = SafetyValidator.resolvedDestinationRoot(source: source, destination: target, settings: .init())
+            let url = root.appendingPathComponent("DCIM/001/clip.mov")
+            let row = try XCTUnwrap(rows.first { $0.destinationURL.standardizedFileURL == url.standardizedFileURL })
+            XCTAssertFalse(row.success)
+            XCTAssertNotEqual(row.verificationResult?.isValid, true)
+            if index == 1 {
+                XCTAssertFalse(fm.fileExists(atPath: url.path))
+            } else {
+                XCTAssertLessThan(try Data(contentsOf: url).count, original.count)
+                let marker = try XCTUnwrap(fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    .first { TransferStatusMarker.hasExactName($0.lastPathComponent) })
+                XCTAssertEqual(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent),
+                               .incomplete)
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: media), original)
     }
 }
 #endif

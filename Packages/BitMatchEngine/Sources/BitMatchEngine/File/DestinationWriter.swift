@@ -190,6 +190,15 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
 
     #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
     var incompleteMarkerNameLab: String? { statusMarker.withLock { $0?.name } }
+
+    func requireRelayPrimaryLab() throws {
+        guard usesDirectFinalPublication else { return }
+        // Never assume SMB or an iOS provider implements local FAT semantics.
+        guard DirectPublicationFilesystems.fatFamily.contains(try Self.fileSystemType(directoryFD: directoryFD)) else {
+            throw FileOperationError.unsafeOperation("Relay requires atomic publication or a local FAT-family primary.")
+        }
+        try requireIncompletePublicationStatus()
+    }
     #endif
 
     var usesDirectFinalPublication: Bool { statusMarker.withLock { $0 != nil } }
@@ -979,7 +988,8 @@ public final class DestinationWriter {
 
         func validateStream(_ digest: VerifiedDigests, size: Int64, opened: stat, relativePath: String,
                             pinned: PinnedDestinationFile, root: PinnedDestinationDirectory) throws {
-            guard path == relativePath, digest.sha256?.lowercased() == sha, size == identity.size,
+            try root.requireRelayPrimaryLab()
+            guard path.utf8.elementsEqual(relativePath.utf8), digest.sha256?.lowercased() == sha, size == identity.size,
                   VerifiedFileIdentity(opened) == identity,
                   try VerifiedFileIdentity(pinned.snapshot()) == identity,
                   root.logicalRootStillMatchesPinnedDirectory(),
@@ -1002,9 +1012,7 @@ public final class DestinationWriter {
               let readback = hooks.primaryReadback else {
             throw FileOperationError.unsafeOperation("Relay requires a primary and at least one other backup.")
         }
-        guard !primary.root.usesDirectFinalPublication else {
-            throw FileOperationError.unsafeOperation("Relay needs a primary with atomic publication.")
-        }
+        try primary.root.requireRelayPrimaryLab()
         guard !paths.isEmpty, paths.count == files.count, Set(paths).count == paths.count else {
             throw FileOperationError.unsafeOperation("Relay requires a nonempty manifest with unique paths.")
         }
@@ -1032,6 +1040,7 @@ public final class DestinationWriter {
             try await pause?()
             do {
                 let root = primary.root
+                try root.requireRelayPrimaryLab()
                 guard let parts = safeRelativeComponents(ticket.path), root.logicalRootStillMatchesPinnedDirectory(),
                       try root.currentRegularFileIdentity(at: ticket.path) == ticket.identity else { throw failed }
                 let donor = try root.openRegularFile(at: parts)
