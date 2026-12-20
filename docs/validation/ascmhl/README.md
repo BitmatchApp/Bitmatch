@@ -34,6 +34,22 @@ Scripts/ascmhl/validate_reference.sh /path/to/ascmitc/mhl /path/to/venv/bin
 
 [Recorded output](reference-validation.txt) includes the expected corruption error followed by the passing negative-control assertion. This is synthetic interoperability evidence, not validation against other offload and DIT tools, a DIT's production media, or physical iOS storage. Those acceptance checks remain outstanding.
 
+## Direct publication check
+
+A matching clip and a matching folder are separate results. On December 20 the pinned ASC tools validated the clip and both XML schemas on disposable APFS, exFAT and FAT32 images. On APFS both folder checks also passed as written. On exFAT and FAT32 the unfiltered checks returned **21** for additional files. Those were the visible transfer status marker, its AppleDouble companion, and the companions for the clip and the ASC history directory.
+
+To repeat on macOS, use the pinned checkout and virtual environment described below. Use a **new empty scratch directory on a disposable image**. The helper creates its own transfer and changes only its synthetic fixture. Omit `--direct` for the APFS control.
+
+```sh
+swift build --package-path Packages/BitMatchEngine --product ASCMHLFixture
+bin="$(swift build --package-path Packages/BitMatchEngine --show-bin-path)"
+python Scripts/ascmhl/validate_direct_publication.py /path/to/mhl "$bin/ASCMHLFixture" /path/to/empty-scratch --direct
+```
+
+The test confirms the chain C4 and records the unfiltered result first. For its **own fixture only**, it repeats both checks with exact names for the generated marker and known metadata companions identified by BitMatch. At this reference revision `verify` matches absolute paths and `diff` uses paths relative to the root. A root-relative rule alone failed verification. An extra clip, a status lookalike, unrelated and nested files and a same-size edit must still fail. The test leaves production manifests unchanged.
+
+Do not discard unknown files, remove the warning marker, or suppress all `._` or status-like paths to get a clean result. Investigate every unexpected file on real media. Paths change when folders move. SMB and third-party importers still need separate checks.
+
 ## October 2026 compatibility corpus
 
 The reference checks were rerun on October 10, 2026 at the same pinned reference revision. A permanent corpus now covers official-tool MD5/XXH64 records, two generations, C4-only unsupported evidence, nested inventories and unusual filenames, plus saved-report compatibility and damaged-input regressions. [Findings and current validation](../../EVIDENCE_COMPATIBILITY_VALIDATION.md).

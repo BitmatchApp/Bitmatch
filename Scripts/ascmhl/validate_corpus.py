@@ -24,11 +24,7 @@ def snapshot(root):
             for p in root.rglob('*') if p.is_file()}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('reference', type=pathlib.Path)
-    args = parser.parse_args()
-    reference = args.reference.resolve()
+def reference_tools(reference):
     commit = subprocess.check_output(['git', '-C', str(reference), 'rev-parse', 'HEAD'], text=True).strip()
     if commit != REFERENCE_COMMIT:
         raise RuntimeError(f'Expected ASC reference {REFERENCE_COMMIT}, found {commit}')
@@ -44,13 +40,23 @@ def main():
     with patch.object(Updater, '_get_latest_version', return_value=None):
         from ascmhl.cli.ascmhl import mhltool_cli
         from ascmhl.cli.ascmhl_debug import mhldebugtool_cli
+        from ascmhl.cli import ascmhl, ascmhl_debug
+        ascmhl.updater.join()
+        ascmhl_debug.updater.join()
     from ascmhl.hasher import C4
+    return CliRunner(), etree, mhltool_cli, mhldebugtool_cli, C4
 
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('reference', type=pathlib.Path)
+    args = parser.parse_args()
+    reference = args.reference.resolve()
+    runner, etree, mhltool_cli, mhldebugtool_cli, C4 = reference_tools(reference)
     project = pathlib.Path(__file__).resolve().parents[2]
     corpus = project / 'Packages/BitMatchEngine/Tests/BitMatchEngineTests/Fixtures/EvidenceCompatibility/reference'
     before = snapshot(corpus)
     checks = []
-    runner = CliRunner()
     inventory_schema = etree.XMLSchema(etree.parse(str(reference / 'xsd/ASCMHL.xsd')))
     chain_schema = etree.XMLSchema(etree.parse(str(reference / 'xsd/ASCMHLDirectory__combined.xsd')))
 
@@ -143,7 +149,7 @@ def main():
     if snapshot(corpus) != before:
         raise RuntimeError('Validation modified the permanent corpus')
     checks.append('permanent corpus unchanged')
-    print(json.dumps({'reference_commit': commit, 'scope': 'external ASC corpus only; no Swift or hardware tests',
+    print(json.dumps({'reference_commit': REFERENCE_COMMIT, 'scope': 'external ASC corpus only; no Swift or hardware tests',
                       'passed': len(checks), 'checks': checks}, indent=2))
 
 
