@@ -27,6 +27,39 @@ public enum SourceFaultLineage {
     /// Maximum lineage links followed for one record.
     public static let maximumLinks = 64
 
+    /// Presentation only. Keep an earlier recording warning distinct from a
+    /// read failure and from a warning observed during this attempt. Only an
+    /// explicit retry link can attribute a warning to the selected transfer.
+    /// This never changes the assessment used to authorize a card verdict.
+    public static func mediaConcern(for record: LocalTransferRecord,
+                                    in records: [LocalTransferRecord]) -> String? {
+        if let concern = record.sourceMediaConcern { return concern }
+        guard record.retryOf != nil else { return nil }
+        let byID = uniqueIndices(in: records)
+        guard byID[record.id] != -1 else { return nil }
+        var seen: Set<UUID> = [record.id]
+        var next = record.retryOf
+        for _ in 0..<maximumLinks {
+            guard let id = next, seen.insert(id).inserted,
+                  let index = byID[id], index >= 0 else { break }
+            let parent = records[index]
+            if let concern = parent.sourceMediaConcern { return "Earlier attempt — " + concern }
+            next = parent.retryOf
+        }
+        return nil
+    }
+
+    /// Ambiguous IDs are unusable even when the first occurrence was clean.
+    /// Retain only offsets here, not a copy of every record in History.
+    private static func uniqueIndices(in records: [LocalTransferRecord]) -> [UUID: Int] {
+        var byID = [UUID: Int]()
+        for index in records.indices {
+            let id = records[index].id
+            if byID.updateValue(index, forKey: id) != nil { byID[id] = -1 }
+        }
+        return byID
+    }
+
     /// Source faults recorded by the record itself.
     public static func sourceFaultReasons(in record: LocalTransferRecord) -> [String] {
         var reasons = Set(record.results.compactMap { row -> String? in
@@ -130,7 +163,8 @@ public enum SourceFaultLineage {
         for record: LocalTransferRecord,
         in records: [LocalTransferRecord]
     ) -> Assessment {
-        let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let byID = uniqueIndices(in: records)
+        if byID[record.id] == -1 { return .lineageIncomplete([]) }
         var visited: Set<UUID> = [record.id]
         var faults: [PriorFault] = []
         var current = record
@@ -142,7 +176,8 @@ public enum SourceFaultLineage {
                 break
             }
             guard !visited.contains(predecessorID),
-                  let predecessor = byID[predecessorID] else { break }
+                  let index = byID[predecessorID], index >= 0 else { break }
+            let predecessor = records[index]
             visited.insert(predecessorID)
             let reasons = sourceFaultReasons(in: predecessor)
             if !reasons.isEmpty {

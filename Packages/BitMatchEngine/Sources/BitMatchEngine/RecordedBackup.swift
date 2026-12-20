@@ -97,7 +97,10 @@ public struct BackupRecoveryPlan: Sendable {
     let originalVolumeID: String?
     let reference: BackupRecoveryReceipt.Reference
 
-    init(imported receipt: PortableBackup, resource: LocalTransferResource) throws {
+    let reviewedImport: ImportedBackup?
+
+    init(imported receipt: PortableBackup, resource: LocalTransferResource, reviewedImport: ImportedBackup? = nil) throws {
+        self.reviewedImport = reviewedImport
         reference = .importedReceipt
         totalBytes = try receipt.validate()
         transferID = receipt.transferID
@@ -140,6 +143,7 @@ public struct BackupRecoveryPlan: Sendable {
             }
         }
         try SafetyValidator.validatePortableRelativePaths(selected.map(\.path))
+        reviewedImport = nil
         reference = .localTransfer
         transferID = record.id
         self.index = index
@@ -154,8 +158,13 @@ public struct BackupRecoveryPlan: Sendable {
         defer { access.release() }
         let root = try PinnedDestinationDirectory.open(destination: access.url, rootComponents: [], createMissing: false)
         progress(0, files.count)
-        _ = try revalidate(root, progress: progress)
+        let identities = try revalidate(root, progress: progress)
+        if let reviewedImport {
+            try reviewedImport.requireCurrent()
+            try confirm(root, identities, donor: true)
+        }
         try resource.validateIdentity(at: access.url)
+        try Task.checkCancellation()
     }
 
     func revalidate(_ root: PinnedDestinationDirectory,

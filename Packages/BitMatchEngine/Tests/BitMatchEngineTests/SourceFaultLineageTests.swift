@@ -3,6 +3,36 @@ import Testing
 @testable import BitMatchEngine
 
 struct SourceFaultLineageTests {
+    @Test func recordingWarningFollowsOnlyExplicitUniqueRetryLinks() throws {
+        let first = try record(state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(first)) as? [String: Any])
+        let text = "1 empty recording on the source. Keep the card and check A001.wav."
+        json["sourceMediaConcern"] = text
+        let parent = try JSONDecoder().decode(LocalTransferRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        let next = try record(retryOf: parent.id, state: .interrupted)
+        defer { try? FileManager.default.removeItem(at: next.source.url.deletingLastPathComponent()) }
+        let child = try record(retryOf: next.id)
+        defer { try? FileManager.default.removeItem(at: child.source.url.deletingLastPathComponent()) }
+        let records = [child, next, parent]
+        #expect(SourceFaultLineage.mediaConcern(for: parent, in: records) == text)
+        #expect(SourceFaultLineage.mediaConcern(for: child, in: records) == "Earlier attempt — " + text)
+        #expect(SourceFaultLineage.assess(for: child, in: records).preventsSafeToEraseClaim)
+        #expect(SourceFaultLineage.mediaConcern(for: child, in: [child, parent]) == nil)
+        #expect(SourceFaultLineage.mediaConcern(for: child, in: records + [first]) == nil)
+        #expect(SourceFaultLineage.mediaConcern(for: first, in: records) == nil)
+        for ambiguous in [[first, parent], [parent, first]] {
+            #expect(SourceFaultLineage.assess(for: next, in: [next] + ambiguous).preventsSafeToEraseClaim)
+        }
+        #expect(SourceFaultLineage.assess(for: parent, in: [first, parent]).preventsSafeToEraseClaim)
+        #expect(SourceFaultLineage.mediaConcern(for: child, in: records + [child]) == nil)
+        json["id"] = child.id.uuidString
+        json["retryOf"] = parent.id.uuidString
+        json["sourceMediaConcern"] = "This attempt needs review."
+        let current = try JSONDecoder().decode(LocalTransferRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(SourceFaultLineage.mediaConcern(for: current, in: records) == "This attempt needs review.")
+    }
+
     private func resource(_ url: URL) throws -> LocalTransferResource {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return try LocalTransferResource(url: url)

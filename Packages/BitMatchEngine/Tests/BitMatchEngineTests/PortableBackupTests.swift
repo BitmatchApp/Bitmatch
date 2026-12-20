@@ -121,9 +121,16 @@ struct PortableBackupTests {
         #expect(!text.contains("bookmark") && !text.contains(f.root.lastPathComponent) && !text.contains("safeToErase"))
         let plan = try item.plan()
         try plan.check()
-        let output = try await plan.run(to: f.target, journal: journal, progress: { _, _, _ in },
+        // Match the app's imported recovery path. The journal argument is
+        // an anchor for a sibling directory, never another imported receipt.
+        let attempts = ImportedBackup.directory(journal: journal).appendingPathComponent("attempts.json")
+        let output = try await plan.run(to: f.target, journal: attempts, progress: { _, _, _ in },
                                         prove: { _, _, _ in RecoveryStorage(donor: 1, target: 2) })
         #expect(output.checkedAgainst == .importedReceipt && output.copiedFromBackup == true)
+        #expect(!FileManager.default.fileExists(atPath: attempts.path))
+        #expect(try BackupRecoveryReceipt.history(journal: attempts, transferID: record.id).first?.id == output.id)
+        let after = try ImportedBackup.load(journal: journal)
+        #expect(after.rejected == 0 && after.items.count == 1 && after.conflicts.isEmpty)
         #expect(try Data(contentsOf: output.destination.appendingPathComponent("Sound/clip.wav")) == Data("original".utf8))
         #expect(!FileManager.default.fileExists(atPath: journal.path))
         try Data("changed!".utf8).write(to: f.donorFile)
@@ -172,7 +179,56 @@ struct PortableBackupTests {
         _ = try ImportedBackup.scan(destination, journal: f.journal)
         let index = try ImportedBackup.load(journal: f.journal)
         #expect(index.items.count == 2 && index.conflicts == [record.id])
+        #expect(throws: FileOperationError.self) { try first.plan() }
         #expect(!FileManager.default.fileExists(atPath: f.journal.path))
+    }
+
+    @Test func receiptRemovedWhileCheckingCannotReportAMatch() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        record.endedAt = Date()
+        try PortableBackup.publish(record: record, index: 0)
+        _ = try ImportedBackup.scan(record.destinations[0].url, journal: f.journal)
+        let item = try #require(ImportedBackup.load(journal: f.journal).items.first)
+        let plan = try item.plan()
+        let entry = ImportedBackup.directory(journal: f.journal).appendingPathComponent(item.id + ".json")
+        #expect(throws: FileOperationError.self) {
+            try plan.check { done, total in
+                if done == total { try? FileManager.default.removeItem(at: entry) }
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: entry.path))
+        #expect(try Data(contentsOf: f.donorFile) == Data("original".utf8))
+    }
+
+    @Test(arguments: [BackupRecoveryPlan.Phase.checking, .publishing])
+    func conflictingImportDuringRecoveryCannotProduceACompleteReceipt(phase: BackupRecoveryPlan.Phase) async throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        record.endedAt = Date()
+        let destination = record.destinations[0].url
+        try PortableBackup.publish(record: record, index: 0)
+        _ = try ImportedBackup.scan(destination, journal: f.journal)
+        let item = try #require(ImportedBackup.load(journal: f.journal).items.first)
+        let plan = try item.plan()
+        let name = try PortableBackup(record: record, index: 0).fileName
+        try FileManager.default.removeItem(at: destination.appendingPathComponent("Reports/" + name))
+        record.endedAt = record.endedAt?.addingTimeInterval(3)
+        try PortableBackup.publish(record: record, index: 0)
+        await #expect(throws: FileOperationError.self) {
+            try await plan.run(to: f.target, journal: f.journal, progress: { step, done, total in
+                if step == phase && done == total {
+                    _ = try? ImportedBackup.scan(destination, journal: f.journal)
+                }
+            }, prove: { _, _, _ in RecoveryStorage(donor: 1, target: 2) })
+        }
+        #expect(try ImportedBackup.load(journal: f.journal).conflicts == [record.id])
+        let attempt = try #require(f.attempts().first)
+        #expect(!attempt.isComplete && attempt.failure != nil && attempt.publishedAt == nil)
+        if phase == .checking { #expect(!FileManager.default.fileExists(atPath: attempt.destination.path)) }
+        #expect(try Data(contentsOf: f.donorFile) == Data("original".utf8))
     }
 
     @Test func noWritesOnPartialOrQuickRecordsOrLinkedReports() throws {

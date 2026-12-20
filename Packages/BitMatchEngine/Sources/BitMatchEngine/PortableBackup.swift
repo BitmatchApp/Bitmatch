@@ -189,6 +189,10 @@ public struct ImportedBackup: Sendable, Identifiable {
         }
     }
     private let reviewedLocation: Location
+    // Each validated name is the digest of the entire receipt. Share the
+    // reviewed set (copy-on-write) so rechecking one drive doesn't decode
+    // every clip from every unrelated drive at each publication boundary.
+    private var reviewedNames = Set<String>()
 
     private struct Cached: Codable {
         let envelope: PortableBackup.Envelope
@@ -204,11 +208,37 @@ public struct ImportedBackup: Sendable, Identifiable {
     }
 
     public func plan() throws -> BackupRecoveryPlan {
+        let item = try currentReceipt()
+        return try BackupRecoveryPlan(imported: item.envelope.receipt, resource: item.resource, reviewedImport: self)
+    }
+
+    func requireCurrent() throws { _ = try currentReceipt() }
+
+    private func currentReceipt() throws -> Cached {
+        try Task.checkCancellation()
+        let folder = cacheFile.deletingLastPathComponent()
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        let changed = FileOperationError.unsafeOperation(
+            "The imported receipt changed, is missing or conflicts with another receipt. Keep all copies and review the backup records."
+        )
+        guard names.contains(cacheFile.lastPathComponent) else { throw changed }
+        // New or previously unreadable entries could disagree with this
+        // transfer. Rebuild the comparison in that case. A previously valid
+        // receipt cannot change under the same name and still validate.
+        if names.contains(where: { $0.hasSuffix(".json") && !reviewedNames.contains($0) }) {
+            let latest = try Self.load(from: folder)
+            guard !latest.conflicts.contains(transferID), latest.items.contains(where: { $0.id == id }) else {
+                throw changed
+            }
+        }
+        // Locations live outside the digest. Always validate the selected
+        // receipt and the exact drive/folder reviewed, even for a known name.
         let item = try Cached.read(cacheFile)
         guard item.envelope.sha256 == id, Location(item.resource) == reviewedLocation else {
             throw BackupRecoveryError.conflict
         }
-        return try BackupRecoveryPlan(imported: item.envelope.receipt, resource: item.resource)
+        try Task.checkCancellation()
+        return item
     }
 
     public static func directory(journal: URL) -> URL {
@@ -238,7 +268,10 @@ public struct ImportedBackup: Sendable, Identifiable {
     }
 
     public static func load(journal: URL) throws -> Index {
-        let folder = directory(journal: journal)
+        try load(from: directory(journal: journal))
+    }
+
+    private static func load(from folder: URL) throws -> Index {
         let names: [String]
         do { names = try FileManager.default.contentsOfDirectory(atPath: folder.path) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { names = [] }
@@ -266,6 +299,10 @@ public struct ImportedBackup: Sendable, Identifiable {
                                     reviewedLocation: Location(item.resource)))
             } catch is CancellationError { throw CancellationError() }
             catch { rejected += 1 }
+        }
+        let validNames = Set(records.map { $0.cacheFile.lastPathComponent })
+        for index in records.indices where !conflicts.contains(records[index].transferID) {
+            records[index].reviewedNames = validNames
         }
         return Index(items: records.sorted { $0.finished > $1.finished }, rejected: rejected, conflicts: conflicts)
     }

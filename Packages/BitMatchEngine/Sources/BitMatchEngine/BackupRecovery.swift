@@ -132,6 +132,7 @@ extension BackupRecoveryPlan {
                                                                createMissing: false, forceDirectFinalPublication: true)
             progress(.checking, 0, files.count)
             let checked = try revalidate(donor) { progress(.checking, $0, $1) }
+            try reviewedImport?.requireCurrent()
             try receipt.save(journal, phase: .checking)
             try validateStorage()
             guard parent.logicalRootStillMatchesPinnedDirectory(), let reservation = try parent.reserveChild(named: name)
@@ -175,10 +176,12 @@ extension BackupRecoveryPlan {
             try receipt.save(journal, phase: .copying)
             progress(.publishing, files.count, files.count)
             try validateFiles()
+            try reviewedImport?.requireCurrent()
             try output.requireIncompletePublicationStatus()
             try output.finishPublicationStatus(.filesVerified)
             try output.checkPublicationStatus(.filesVerified)
             try validateFiles()
+            try reviewedImport?.requireCurrent()
             try receipt.save(journal, phase: .publishing)
             return receipt
         } catch let cause {
