@@ -4,15 +4,15 @@ import Foundation
 import FoundationXML
 #endif
 
-/// A read-only subset of classic MHL 1.1. Every recorded MD5/SHA-1 value is
-/// retained. Parsing an inventory proves neither a copy nor its authenticity.
+/// A read-only subset of classic MHL 1.1. Check every supported digest.
+/// Parsing an inventory proves neither a copy nor its authenticity.
 enum ClassicMHLReader {
     /// Keep recognition, text bounds and validation tied to one allowlist.
     private static func digest(for tag: String) -> (algorithm: SavedChecksumCheck.Algorithm, length: Int)? {
         switch tag {
         case "md5": return (.md5, 32)
         case "sha1": return (.sha1, 40)
-        // Classic 1.1 xxhash64 (without "be") has the opposite byte order.
+        // The legacy tag may corroborate this digest, never substitute for it.
         case "xxhash64be": return (.xxh64, 16)
         default: return nil
         }
@@ -99,6 +99,7 @@ enum ClassicMHLReader {
             var size: Int64?
             var lastModificationDate: Date?
             var digests: [SavedChecksumCheck.Digest] = []
+            var legacyXXH64: UInt64?
             var fields: Set<String> = []
         }
         private static let maximumHashRecords = 250_000
@@ -109,8 +110,7 @@ enum ClassicMHLReader {
         private var text = ""
         private var textBytes = 0
         private var rootFields: Set<String> = []
-        private var creatorFields: Set<String> = []
-        private var creatorOrder = -1
+        private var creatorFields: [String] = []
         private var hashOrder = -1
         private var item: Item?
         private var byPath: [String: Int] = [:]
@@ -160,6 +160,11 @@ enum ClassicMHLReader {
                 case "creationdate":
                     guard rootFields.isEmpty else { reject(parser); return }
                     rootFields.insert(name)
+                case "hedge":
+                    // Some OffShoot files include the original volume. Treat it
+                    // as inert metadata. Never store it or resolve paths from it.
+                    guard rootFields.isEmpty else { reject(parser); return }
+                    rootFields.insert(name)
                 case "creatorinfo":
                     guard !rootFields.contains(name), hashRecords == 0 else { reject(parser); return }
                     rootFields.insert(name)
@@ -172,16 +177,20 @@ enum ClassicMHLReader {
                     hashOrder = -1
                 default: reject(parser, .unsupportedEvidence); return
                 }
+            case ["hashlist", "hedge"]:
+                guard name == "rootPath", attributes.isEmpty, rootFields.insert(name).inserted else {
+                    reject(parser, .unsupportedEvidence); return
+                }
             case ["hashlist", "creatorinfo"]:
                 // Writers such as Offloader put their version on the tool
                 // element; the text is still the tool name.
                 let attributesAllowed = attributes.isEmpty
                     || (name == "tool" && Set(attributes.keys).isSubset(of: ["version"]))
-                guard attributesAllowed, let order = Self.creatorFields.firstIndex(of: name) else {
+                guard attributesAllowed, Self.creatorFields.contains(name) else {
                     reject(parser, .unsupportedEvidence); return
                 }
-                guard order > creatorOrder, creatorFields.insert(name).inserted else { reject(parser); return }
-                creatorOrder = order
+                guard !creatorFields.contains(name) else { reject(parser); return }
+                creatorFields.append(name)
             case ["hashlist", "hash"]:
                 guard attributes.isEmpty else { reject(parser, .unsupportedEvidence); return }
                 let order: Int
@@ -190,6 +199,7 @@ enum ClassicMHLReader {
                 case "size": order = 1
                 case "creationdate": order = 2
                 case "lastmodificationdate": order = 3
+                case "xxhash64": order = 4
                 case "hashdate": order = 5
                 default:
                     guard ClassicMHLReader.digest(for: name) != nil else { reject(parser, .unsupportedEvidence); return }
@@ -214,8 +224,9 @@ enum ClassicMHLReader {
                 reject(parser); return
             }
             let limit: Int
-            if stack == ["hashlist", "hash", "file"] { limit = 4096 }
-            else if stack.count == 3, stack[1] == "hash", ClassicMHLReader.digest(for: stack[2]) != nil { limit = 256 }
+            if stack == ["hashlist", "hash", "file"] || stack == ["hashlist", "hedge", "rootPath"] { limit = 4096 }
+            else if stack.count == 3, stack[1] == "hash",
+                    stack[2] == "xxhash64" || ClassicMHLReader.digest(for: stack[2]) != nil { limit = 256 }
             else { limit = 64 * 1024 }
             let added = string.utf8.count
             guard added <= limit - textBytes else { reject(parser, .unsupportedEvidence); return }
@@ -245,10 +256,20 @@ enum ClassicMHLReader {
             switch stack {
             case ["hashlist", "creationdate"]:
                 recordedDate = date(value)
+            case ["hashlist", "hedge", "rootPath"]:
+                guard !value.isEmpty else { reject(parser); return }
+            case ["hashlist", "hedge"]:
+                guard rootFields.contains("rootPath") else { reject(parser); return }
             case ["hashlist", "creatorinfo", "finishdate"]:
                 if recordedDate == nil { recordedDate = date(value) }
             case ["hashlist", "creatorinfo"]:
-                guard Self.requiredCreatorFields.isSubset(of: creatorFields) else { reject(parser); return }
+                // The observed ShotPut Pro header omits hostname and puts the
+                // tool first. Keep the ordinary schema for every other sequence.
+                let standard = Self.requiredCreatorFields.isSubset(of: creatorFields)
+                    && Self.creatorFields.filter(creatorFields.contains) == creatorFields
+                guard standard || creatorFields == ["name", "tool", "username", "startdate", "finishdate"] else {
+                    reject(parser); return
+                }
             case ["hashlist", "hash", "file"]:
                 guard Self.safePath(text) else { reject(parser); return }
                 item?.path = text
@@ -259,6 +280,11 @@ enum ClassicMHLReader {
                 item?.size = size
             case ["hashlist", "hash", "lastmodificationdate"]:
                 item?.lastModificationDate = date(value)
+            case ["hashlist", "hash", "xxhash64"]:
+                guard item?.legacyXXH64 == nil, value.utf8.count == 16,
+                      value.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+                      let legacy = UInt64(value, radix: 16) else { reject(parser); return }
+                item?.legacyXXH64 = legacy
             case ["hashlist", "hash", name] where ClassicMHLReader.digest(for: name) != nil:
                 guard let (algorithm, length) = ClassicMHLReader.digest(for: name) else { reject(parser); return }
                 guard value.count == length, value.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
@@ -269,6 +295,15 @@ enum ClassicMHLReader {
                     guard previous == digest else { reject(parser); return }
                 } else { item?.digests.append(digest) }
             case ["hashlist", "hash"]:
+                // MHL 1.1 defines xxhash64 as little-endian. Only accept it as
+                // an exact duplicate of the canonical value in this same row,
+                // before merging any repeated paths or neighboring inventories.
+                if let legacy = item?.legacyXXH64 {
+                    guard let canonical = item?.digests.first(where: { $0.algorithm == .xxh64 }) else {
+                        reject(parser, .unsupportedEvidence); return
+                    }
+                    guard UInt64(canonical.value, radix: 16) == legacy.byteSwapped else { reject(parser); return }
+                }
                 guard let item, let path = item.path, let size = item.size,
                       item.fields.isSuperset(of: ["file", "size", "lastmodificationdate", "hashdate"]),
                       !item.digests.isEmpty else { reject(parser); return }

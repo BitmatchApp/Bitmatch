@@ -11,6 +11,78 @@ import Darwin
 struct ClassicMHLCheckTests {
     private let checker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
 
+    // Independent small vectors for the two third-party writer layouts in
+    // mhl-suite's classic examples. Do not rely on the named source volume.
+    private func writerXML(header: String = "", digests: String, creator: String? = nil) -> String {
+        let row = """
+        <hash><file>clip.mov</file><size>3</size>
+        <lastmodificationdate>2026-12-19T12:10:00</lastmodificationdate>
+        \(digests)<hashdate>2026-12-19T12:11:00</hashdate></hash>
+        """
+        let base = classicXML(entries: [row])
+        guard let creator else {
+            return base.replacingOccurrences(of: "<creatorinfo>", with: header + "<creatorinfo>")
+        }
+        return base.replacingOccurrences(of: "(?s)<creatorinfo>.*?</creatorinfo>", with: header + creator,
+                                         options: .regularExpression)
+    }
+
+    private let big = "<xxhash64be>44bc2cf5ad770999</xxhash64be>" // XXH64("abc", seed: 0)
+    private let little = "<xxhash64>990977adf52cbc44</xxhash64>"
+    private let header = "<hedge><rootPath>/Volumes/Unrelated</rootPath></hedge>"
+
+    @Test(arguments: ["paired", "reverseOrder", "alternateCreator"])
+    func writerLayoutsStillRequireTheActualLocalBytes(_ layout: String) async throws {
+        let fixture = try ClassicFixture(files: [("clip.mov", Data("abc".utf8))])
+        defer { fixture.remove() }
+        let xml: String
+        if layout == "alternateCreator" {
+            let creator = """
+            <creatorinfo><name>Unit</name><tool>Writer</tool><username>Editor</username>
+            <startdate>2026-12-19T12:10:00</startdate><finishdate>2026-12-19T12:11:00</finishdate></creatorinfo>
+            """
+            xml = writerXML(digests: big, creator: creator)
+        } else {
+            xml = writerXML(header: header, digests: layout == "paired" ? big + little : little + big)
+        }
+        try Data(xml.utf8).write(to: fixture.manifest)
+        let intact = try await run(fixture.media)
+        #expect(intact.isIntact && intact.matchingPaths == ["clip.mov"])
+        try Data("bad".utf8).write(to: fixture.media.appendingPathComponent("clip.mov"))
+        let changed = try await run(fixture.media)
+        #expect(!changed.isIntact && changed.changedPaths == ["clip.mov"])
+    }
+
+    @Test func writerExtensionsRejectAmbiguousOrUnsafeEvidence() async throws {
+        let fixture = try ClassicFixture(files: [("clip.mov", Data("abc".utf8))])
+        defer { fixture.remove() }
+        let row = writerXML(digests: little).components(separatedBy: "</creatorinfo>")[1]
+        for bad in [
+            writerXML(digests: little),
+            writerXML(digests: big).replacingOccurrences(of: "</hashlist>", with: row),
+            writerXML(digests: big + little.replacingOccurrences(of: "9909", with: "9908")),
+            writerXML(digests: big + little + little),
+            writerXML(digests: big + "<xxhash64>44bc2cf5ad770999</xxhash64>"),
+            writerXML(digests: big + "<xxhash64>abcd</xxhash64>"),
+            writerXML(header: header + header, digests: big),
+            writerXML(header: "<hedge/>", digests: big),
+            writerXML(header: "<hedge><rootPath> </rootPath></hedge>", digests: big),
+            writerXML(header: "<hedge><rootPath>\(String(repeating: "a", count: 4097))</rootPath></hedge>", digests: big),
+            writerXML(header: "<hedge><rootPath ref='hidden'>a</rootPath></hedge>", digests: big),
+            writerXML(digests: big).replacingOccurrences(of: "</creatorinfo>", with: "</creatorinfo>" + header),
+            writerXML(header: "<hedge><rootPath>a</rootPath><rootPath>b</rootPath></hedge>", digests: big),
+            writerXML(header: "<hedge><rootPath><file>hidden</file></rootPath></hedge>", digests: big),
+            writerXML(header: "<hedge><hash/></hedge>", digests: big),
+            writerXML(header: header, digests: big + little).replacingOccurrences(of: "clip.mov", with: "../clip.mov"),
+            writerXML(digests: big).replacingOccurrences(of: "<hostname>fixture-host</hostname>", with: "")
+        ] {
+            try Data(bad.utf8).write(to: fixture.manifest)
+            await #expect(throws: SavedChecksumCheck.CheckError.self) {
+                try await checker.discover(under: fixture.media)
+            }
+        }
+    }
+
     @Test func markedMediaAtRootChecksWithClassicAndASCInventories() async throws {
         let name = "\u{0301}clip.mov"
         let bytes = Data("original".utf8)
