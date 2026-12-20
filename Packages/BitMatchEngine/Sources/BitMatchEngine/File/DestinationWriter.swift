@@ -831,6 +831,7 @@ public final class DestinationWriter {
         // Internal test opt-in. The normal path still reads one chunk at a time.
         var experimentalWindow: AdaptiveWriteWindow.Observer?
         var cascadeLab = false
+        var independentWritersLab = false
         var omitRelayEvidence: (@Sendable (String) -> Bool)?
         var slotLab: (@Sendable (String, Int) -> Void)?
         var primaryReadback: (@Sendable (String) async throws -> RelayTicket?)?
@@ -989,7 +990,7 @@ public final class DestinationWriter {
         progress: @escaping @Sendable (Int, String, Int64, Bool) async -> Void,
         failure: @escaping @Sendable (Int, String, Error) async -> Void
     ) async throws {
-        guard let primary = prepared.first, primary.index == 0, prepared.count == 3,
+        guard let primary = prepared.first, primary.index == 0, prepared.count >= 2,
               !primary.root.usesDirectFinalPublication, let readback = hooks.primaryReadback,
               !paths.isEmpty, paths.count == files.count, Set(paths).count == paths.count,
               !files.contains(where: { $0.lastPathComponent.hasPrefix("._") }) else {
@@ -1567,7 +1568,70 @@ public final class DestinationWriter {
                     ? []
                     : verificationMode.checksumTypes + [.md5]
             )
-            while bytesRead < sourceSize {
+            @Sendable func writeChunk(_ file: FanOutTemporaryFile, _ chunkData: Data,
+                                      _ currentChunkIndex: Int) async throws -> TimeInterval {
+                var elapsed: TimeInterval = 0
+                try Task.checkCancellation()
+                if let pauseCheck { try await pauseCheck() }
+                try await hooks?.beforeWrite?(
+                    file.destination.index,
+                    file.destination.root.logicalRootURL,
+                    currentChunkIndex
+                )
+                try Task.checkCancellation()
+                // A marker read on every 4 MiB chunk would
+                // add thousands of small disk reads to one
+                // long clip. Check at entry and every 256 MiB;
+                // final coverage validates it again.
+                if file.directFinal && currentChunkIndex.isMultiple(of: 64) {
+                    try file.destination.root.requireIncompletePublicationStatus()
+                }
+                try file.destination.measure(bytes: chunkData.count) {
+                    try writeAll(chunkData, to: file.temporaryFD) { count, seconds, ended in
+                        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                        elapsed += seconds
+                        #endif
+                        onIOBytes?(file.destination.index, relativePath, .writing, count, seconds, ended)
+                    }
+                }
+                return elapsed
+            }
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            if hooks?.independentWritersLab == true, sourceSize > chunkSize, active.count > 1 {
+                guard !adaptive, !readAhead, verificationMode == .standard else {
+                    throw FileOperationError.unsafeOperation("Unsupported independent queue policy.")
+                }
+                let lanes = active
+                try await IndependentWriters.run(
+                    lanes: lanes.count, size: sourceSize,
+                    read: { amount in
+                        try await pauseCheck?()
+                        guard let bytes = try await nextRead(amount) else { throw sourceChangedError() }
+                        return bytes
+                    },
+                    accept: { part in
+                        bytesRead += Int64(part.count)
+                        sourceHasher.update(part)
+                        // A direct-final target cannot retract a complete file.
+                        // No lane may receive the final block before proof.
+                        if bytesRead == sourceSize, let (ticket, pinned, root) = hooks?.donor {
+                            try ticket.validateStream(sourceHasher.finalize(), size: sourceSize,
+                                opened: initialSourceStat, relativePath: relativePath, pinned: pinned, root: root)
+                        }
+                    },
+                    write: { lane, part, index in
+                        _ = try await writeChunk(lanes[lane], part, index)
+                    },
+                    failed: { lane, error in
+                        let file = lanes[lane]
+                        if Self.isOutOfSpace(error) { spaceExhausted.pause(file.destination.index) }
+                        active.removeAll { $0 === file }
+                        file.cleanup()
+                        await onError(file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
+                    })
+            }
+            #endif
+            while bytesRead < sourceSize && !active.isEmpty {
                 try Task.checkCancellation()
                 if let pauseCheck { try await pauseCheck() }
                 let requested = min(chunkSize, Int(sourceSize - bytesRead))
@@ -1645,39 +1709,12 @@ public final class DestinationWriter {
                                 do {
                                     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                                     var elapsed: TimeInterval = 0
-                                    #endif
-                                    func writeChunk(_ chunkData: Data, _ currentChunkIndex: Int) async throws {
-                                        try Task.checkCancellation()
-                                        if let pauseCheck { try await pauseCheck() }
-                                        try await hooks?.beforeWrite?(
-                                            file.destination.index,
-                                            file.destination.root.logicalRootURL,
-                                            currentChunkIndex
-                                        )
-                                        try Task.checkCancellation()
-                                        // A marker read on every 4 MiB chunk would
-                                        // add thousands of small disk reads to one
-                                        // long clip. Check at entry and every 256 MiB;
-                                        // final coverage validates it again.
-                                        if file.directFinal && currentChunkIndex.isMultiple(of: 64) {
-                                            try file.destination.root.requireIncompletePublicationStatus()
-                                        }
-                                        try file.destination.measure(bytes: chunkData.count) {
-                                            try writeAll(chunkData, to: file.temporaryFD) { count, seconds, ended in
-                                                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-                                                elapsed += seconds
-                                                #endif
-                                                onIOBytes?(file.destination.index, relativePath, .writing, count, seconds, ended)
-                                            }
-                                        }
-                                    }
-                                    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                                     for (offset, part) in batch.enumerated() {
-                                        try await writeChunk(part, firstIndex + offset)
+                                        elapsed += try await writeChunk(file, part, firstIndex + offset)
                                     }
                                     if adaptive { timings.withLock { $0.append(elapsed) } }
                                     #else
-                                    try await writeChunk(chunkData, currentChunkIndex)
+                                    _ = try await writeChunk(file, chunkData, currentChunkIndex)
                                     #endif
                                     return FanOutWriteResult(file: file, error: nil)
                                 } catch {

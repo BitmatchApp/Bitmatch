@@ -1232,7 +1232,20 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             let buffering: OffloadBuffering = fanOutDestinations.count == destinationCount
                 ? operation.settings.offloadBuffering.eligible(mode: operation.verificationMode, destinations: destinationCount)
                 : .ordinary
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            let independent = fanOutHooks?.independentWritersLab == true
+            if independent {
+                guard buffering == .ordinary, fanOutHooks?.buffering == .ordinary,
+                      fanOutHooks?.experimentalWindow == nil, fanOutHooks?.readAheadLab == false,
+                      operation.verificationMode == .standard, destinationCount >= 2,
+                      fanOutDestinations.count == destinationCount else {
+                    throw FileOperationError.unsafeOperation("Invalid independent queue setup.")
+                }
+            }
+            let copyWorkers = (independent ? OffloadBuffering.adaptive : buffering).copyWorkers(concurrencyPlan.copyWorkers)
+            #else
             let copyWorkers = buffering.copyWorkers(concurrencyPlan.copyWorkers)
+            #endif
             #else
             let copyWorkers = concurrencyPlan.copyWorkers
             #endif
@@ -1275,8 +1288,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             }
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             if configured?.cascadeLab == true {
-                guard shouldPipelineVerify, operation.verificationMode == .standard, destinationCount == 3,
-                      let primary = pinnedByIndex[0], pinnedByIndex.count == 3 else {
+                guard shouldPipelineVerify, operation.verificationMode == .standard, destinationCount >= 2,
+                      let primary = pinnedByIndex[0], pinnedByIndex.count == destinationCount else {
                     throw FileOperationError.unsafeOperation("Invalid experimental relay setup.")
                 }
                 configured?.primaryReadback = { path in

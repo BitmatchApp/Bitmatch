@@ -14,12 +14,12 @@ struct SchedulerTests {
         let source: URL
         let output: [URL]
         let data: Data
-        init(length: Int = 1024) throws {
+        init(length: Int = 1024, extra: Int = 0) throws {
             let fm = FileManager.default
             let dir = fm.temporaryDirectory.appendingPathComponent("bmlab-" + UUID().uuidString)
             root = dir
             source = dir.appendingPathComponent("CARD")
-            output = ["P", "M", "S"].map { dir.appendingPathComponent($0) }
+            output = (["P", "M", "S"] + (0..<extra).map { "Extra-\($0)" }).map { dir.appendingPathComponent($0) }
             data = Data(repeating: 51, count: length)
             for folder in [source] + output {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -41,7 +41,7 @@ struct SchedulerTests {
         }
         func close() { try? FileManager.default.removeItem(at: root) }
     }
-    @Test(arguments: ["quick", "thorough", "paranoid", "sequential", "two", "directPrimary", "buffers"])
+    @Test(arguments: ["quick", "thorough", "paranoid", "sequential", "one", "directPrimary", "buffers"])
     func unsupported(_ name: String) async throws {
         let lab = try Lab()
         defer { lab.close() }
@@ -57,7 +57,7 @@ struct SchedulerTests {
         }
         do {
             let op = try await lab.execute(
-                h, pipeline: name != "sequential", mode: choices[name] ?? .standard, count: name == "two" ? 2 : 3)
+                h, pipeline: name != "sequential", mode: choices[name] ?? .standard, count: name == "one" ? 1 : 3)
             #expect(!op.results.isEmpty && !op.results.contains(where: { $0.success }))
         } catch is CancellationError { Issue.record("Unexpected cancellation") } catch BoundedBlockingExecutor
             .ExecutorError.busy
@@ -271,8 +271,10 @@ struct SchedulerTests {
     // A direct writer must claim the final filename before writing any bytes.
     // Even when the bad byte is the very last one, a known-bad donor must
     // never leave an apparently full-length clip under that name.
-    @Test(arguments: [37, 4_194_304, 5_242_917], [false, true])
-    func invalidDonorCannotFillDirectFinalFiles(length: Int, replace: Bool) async throws {
+    @Test(arguments: [37, 4_194_304, 5_242_917], 0..<4)
+    func invalidDonorCannotFillDirectFinalFiles(length: Int, variant: Int) async throws {
+        let replace = variant.isMultiple(of: 2)
+        let independent = variant >= 2
         let lab = try Lab(length: length)
         defer { lab.close() }
         let path = "CARD/1.mov"
@@ -280,7 +282,8 @@ struct SchedulerTests {
         let bytesRead = Mutex(0)
         var hooks = DestinationWriter.FanOutHooks()
         hooks.cascadeLab = true
-        hooks.readAheadLab = true
+        hooks.readAheadLab = !independent
+        hooks.independentWritersLab = independent
         hooks.forceDirectFinalPublication = { $0 != 0 }
         hooks.sourceDidRead = { url, block in
             guard url.standardizedFileURL == donor.standardizedFileURL else { return block }
@@ -310,8 +313,12 @@ struct SchedulerTests {
             #expect(row.verificationResult?.isValid != true)
             let bytes = try Data(contentsOf: url)
             let expectedPrefix = length > 4_194_304 ? 4_194_304 : 0
-            #expect(bytes.count == expectedPrefix)
-            let prefixMatches = bytes == lab.data.prefix(expectedPrefix)
+            if independent {
+                #expect(bytes.count <= expectedPrefix)
+            } else {
+                #expect(bytes.count == expectedPrefix)
+            }
+            let prefixMatches = bytes == lab.data.prefix(bytes.count)
             #expect(prefixMatches)
             let markers = try FileManager.default.contentsOfDirectory(
                 at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil
