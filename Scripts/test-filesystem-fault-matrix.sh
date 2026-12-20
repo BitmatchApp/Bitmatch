@@ -46,7 +46,8 @@ for item in 'apfs:APFS' 'hfs:Journaled HFS+' 'exfat:ExFAT' 'apfsx:Case-sensitive
  hdiutil attach -quiet -nobrowse -mountpoint "$PAIR/$name" "$PAIR/$name.sparseimage"
  python3 - "$PAIR" "$PAIR/$name" <<'PY'
 import os, sys
-assert os.stat(sys.argv[1]).st_dev != os.stat(sys.argv[2]).st_dev, 'Expected a mounted image, not a host directory'
+if os.stat(sys.argv[1]).st_dev == os.stat(sys.argv[2]).st_dev:
+    raise SystemExit('Expected a mounted image, not a host directory')
 PY
  mkdir "$PAIR/$name/tmp"
  touch "$PAIR/$name/.bitmatch-fault-owned"
@@ -58,14 +59,10 @@ PY
   --filter MountedFilesystemFaultTests \
   > "$LOG_DIR/$name.log" 2>&1 || failed=1
  # A framework-loader failure or a zero-test run is not a successful matrix.
- expected_skips=1
- if [[ "$name" == exfat || "$name" == fat ]]; then expected_skips=0; fi
- python3 - "$LOG_DIR/$name.log" "$expected_skips" <<'PY' || failed=1
-import pathlib, re, sys
-text = pathlib.Path(sys.argv[1]).read_text()
-summaries = re.findall(r'Executed 13 tests, with (?:(\d+) tests? skipped and )?0 failures', text)
-assert summaries and all(int(value or 0) == int(sys.argv[2]) for value in summaries), 'Missing, failed or unexpectedly skipped tests'
-PY
- echo "Filesystem $name tested; log: $LOG_DIR/$name.log"
+ if python3 "$ROOT/Scripts/check_mounted_fault_run.py" "$expected" "$LOG_DIR/$name.log"; then
+  echo "Filesystem $name log: $LOG_DIR/$name.log"
+ else
+  failed=1
+ fi
 done
 exit "$failed"

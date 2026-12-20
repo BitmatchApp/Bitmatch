@@ -10,6 +10,7 @@ import Synchronization
 final class MountedFilesystemFaultTests: XCTestCase {
     private var source: URL!
     private var destination: URL!
+    private var ownedDestination: PinnedDestinationDirectory?
     private var scratch: URL!
     private let original = Data(repeating: 0x47, count: 65536)
 
@@ -19,28 +20,49 @@ final class MountedFilesystemFaultTests: XCTestCase {
             throw XCTSkip("Run Scripts/test-filesystem-fault-matrix.sh")
         }
         let mount = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: mount.appendingPathComponent(".bitmatch-fault-owned").path) else {
+        var marker = stat()
+        guard lstat(mount.appendingPathComponent(".bitmatch-fault-owned").path, &marker) == 0,
+              marker.st_mode & S_IFMT == S_IFREG, marker.st_size == 0 else {
             throw NSError(domain: "FaultFixtureOwnership", code: 1)
         }
         var info = statfs()
-        XCTAssertEqual(statfs(mount.path, &info), 0)
+        guard statfs(mount.path, &info) == 0 else { throw POSIXError(.ENODEV) }
         let actual = withUnsafeBytes(of: info.f_fstypename) { bytes in
             String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
         print("MOUNTED_FAULT_MATRIX f_fstypename=\(actual)")
-        XCTAssertEqual(actual, expected)
+        guard actual == expected else { throw NSError(domain: "FaultFixtureFilesystem", code: 2) }
         scratch = FileManager.default.temporaryDirectory.appendingPathComponent("bitmatch-real-fault-\(UUID())")
         source = scratch.appendingPathComponent("Card")
         destination = mount.appendingPathComponent("fault-\(UUID())")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        var created = stat()
+        guard lstat(destination.path, &created) == 0, created.st_mode & S_IFMT == S_IFDIR else {
+            throw NSError(domain: "FaultFixtureOwnership", code: 4)
+        }
+        do {
+            ownedDestination = try PinnedDestinationDirectory.open(destination: destination, rootComponents: [], createMissing: false)
+        } catch {
+            // Nothing has been written yet. Only remove the same empty folder.
+            var current = stat()
+            if lstat(destination.path, &current) == 0, current.st_dev == created.st_dev,
+               current.st_ino == created.st_ino, current.st_mode & S_IFMT == S_IFDIR {
+                _ = rmdir(destination.path)
+            }
+            throw error
+        }
         try original.write(to: source.appendingPathComponent("clip.bin"))
         try Data([1, 2, 3]).write(to: source.appendingPathComponent("sidecar.bin"))
     }
 
     override func tearDownWithError() throws {
         if let scratch { try FileManager.default.removeItem(at: scratch) }
-        if let destination, FileManager.default.fileExists(atPath: destination.path) {
+        defer { ownedDestination = nil }
+        if let destination, let ownedDestination {
+            guard ownedDestination.logicalRootStillMatchesPinnedDirectory() else {
+                throw NSError(domain: "FaultFixtureOwnership", code: 3)
+            }
             try FileManager.default.removeItem(at: destination)
         }
     }
@@ -56,6 +78,9 @@ final class MountedFilesystemFaultTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(directoryFD, 0)
         guard directoryFD >= 0 else { return }
         defer { _ = Darwin.close(directoryFD) }
+        guard filesystem != "smbfs" || PinnedDestinationDirectory.hardLinkSupport(directoryFD: directoryFD) == false else {
+            throw XCTSkip("This share does not explicitly advertise a lack of hard links")
+        }
         let probeName = "status-flush-probe-\(UUID().uuidString).txt"
         let probeFD = probeName.withCString {
             openat(directoryFD, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -116,7 +141,11 @@ final class MountedFilesystemFaultTests: XCTestCase {
     /// and nothing may be reported verified without a fresh good readback.
     func testNestedReadbackMismatchAndSingleRecopy() async throws {
         let filesystem = try XCTUnwrap(ProcessInfo.processInfo.environment["BITMATCH_FAULT_MATRIX_TYPE"])
+        let fd = Darwin.open(destination.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = Darwin.close(fd) }
         let direct = ["msdos", "exfat"].contains(filesystem)
+            || (filesystem == "smbfs" && PinnedDestinationDirectory.hardLinkSupport(directoryFD: fd) == false)
         let path = "DCIM/100CAM/clip.mxf"
         let media = source.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: media.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -173,6 +202,48 @@ final class MountedFilesystemFaultTests: XCTestCase {
                 print("MOUNTED_READBACK pipelined=\(pipelined) repeat=\(repeatFault) marking=\(row.failedOutputMarking ?? "none") recopy=\(row.recopyOutcome ?? "none")")
             }
         }
+    }
+
+    /// Even on the SMB job only the ENOTCONN is synthetic. Writes,
+    /// conflict checks and verification still use the mounted filesystem.
+    func testInterruptedDirectFileIsPreservedWhenTheShareReturns() async throws {
+        let fs = ProcessInfo.processInfo.environment["BITMATCH_FAULT_MATRIX_TYPE"] ?? ""
+        guard ["smbfs", "exfat", "msdos"].contains(fs) else { throw XCTSkip("Direct mounts only") }
+        let fd = Darwin.open(destination.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        defer { _ = Darwin.close(fd) }
+        if fs == "smbfs" && PinnedDestinationDirectory.hardLinkSupport(directoryFD: fd) != false {
+            throw XCTSkip("This share does not explicitly lack hard links")
+        }
+        let chunk = 4 * 1024 * 1024
+        let content = Data(repeating: 0x45, count: chunk) + Data([0xff, 0xa0, 0x98])
+        let cardFile = source.appendingPathComponent("clip.bin")
+        try content.write(to: cardFile)
+        let before = try freshDestination("dropped")
+        let service = TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+            fanOutHooks: .init(beforeWrite: { _, _, index in
+                if index == 1 { throw POSIXError(.ENOTCONN) }
+            }))
+        let cut = try await run(before, mode: .standard, service: service)
+        XCTAssertTrue(cut.results.contains { $0.sourceURL.lastPathComponent == "clip.bin" && !$0.success })
+        let old = SafetyValidator.resolvedDestinationRoot(source: source, destination: before, settings: .init())
+        let partial = old.appendingPathComponent("clip.bin")
+        let marker = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: old, includingPropertiesForKeys: nil)
+            .first { TransferStatusMarker.hasExactName($0.lastPathComponent) })
+        let saved = try Data(contentsOf: marker)
+        XCTAssertEqual(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent), .incomplete)
+        XCTAssertEqual(try Data(contentsOf: partial), content.prefix(chunk))
+        let conflict = try await run(before, mode: .standard)
+        XCTAssertTrue(conflict.results.contains { $0.sourceURL.lastPathComponent == "clip.bin" && !$0.success })
+        let fresh = try freshDestination("fresh")
+        let completed = try await run(fresh, mode: .standard)
+        XCTAssertEqual(completed.results.count, 2)
+        XCTAssertTrue(completed.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        let new = SafetyValidator.resolvedDestinationRoot(source: source, destination: fresh, settings: .init())
+        XCTAssertEqual(try Data(contentsOf: new.appendingPathComponent("clip.bin")), content)
+        XCTAssertEqual(try Data(contentsOf: cardFile), content)
+        XCTAssertEqual(try Data(contentsOf: partial), content.prefix(chunk))
+        XCTAssertEqual(try Data(contentsOf: marker), saved)
     }
 
     func testConflictingFilePreservedAcrossModes() async throws {

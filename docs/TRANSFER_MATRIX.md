@@ -2,6 +2,8 @@
 
 The matrix uses disposable mounted APFS, journaled HFS+, exFAT, case-sensitive APFS and FAT32 images. Sources and backups use separate images. It checks source hashes before/after transfers, destination hashes, terminal verdicts, report exports and ASC MHL handoff. Disk images exercise the real filesystem drivers; all images still share one host disk. They cannot prove physical backup independence or reproduce a USB controller failure.
 
+The [experimental offload checks](validation/experimental-offload.md) cover a three-destination image run, journal reload, interrupted files and an optional reference-tool audit.
+
 ## Run
 
 ```sh
@@ -16,16 +18,32 @@ MATRIX_FOCUS=collision bash Scripts/test-full-transfer-matrix.sh
 MATRIX_KEY=exfat-exfat-Standard-1-3 bash Scripts/test-full-transfer-matrix.sh
 ```
 
+## Mounted checks on December 20, 2026
+
+On macOS 27.0.1 the updated mounted suite passed 76 cases on six disposable images. The run reused the compiled experimental Debug test bundle and the same log checker as the matrix script. FAT32 and exFAT each passed all 14 cases. APFS, HFS+ and their case-sensitive variants each passed 12 and skipped the two direct-publication cases. The skips are excluded from the pass count.
+
+With an injected disconnect the old partial file and incomplete marker survived a conflicting retry on both FAT filesystems. A separate fresh destination verified successfully. With an injected readback mismatch, the FAT32 image allowed an exclusive rename and a single retry. The exFAT image refused that rename, so the failed output stayed in place. These are separate failure paths. Results describe this host and these images only.
+
 ## Network share
 
-The mounted-fault suite also runs against a real SMB share, which no disk image can stand in for (no hard links, no exclusive directory rename, no volume UUID). Share a scratch folder from System Settings → General → Sharing → File Sharing, mount it back, mark it, and point the suite at it:
+Use a dedicated, disposable SMB share. Server features vary. Use an empty share already mounted at the path you supply, with no production data. The empty marker opts the folder in for tests. This example assumes a previously mounted test share with a new marker. Run from the repository root in Bash or zsh.
 
 ```sh
-mount_smbfs //you@localhost/BitMatchSMBTest ~/BitMatchSMBMount
-touch ~/BitMatchSMBMount/.bitmatch-fault-owned
-cd Packages/BitMatchEngine && BITMATCH_FAULT_MATRIX_MOUNT=~/BitMatchSMBMount BITMATCH_FAULT_MATRIX_TYPE=smbfs \
-  swift test --disable-swift-testing --filter MountedFilesystemFaultTests
+(
+  set -eu -o pipefail
+  share=$(cd "$HOME/BitMatchSMBMount" && pwd -P)
+  /sbin/mount | grep -F -- " on $share (smbfs," >/dev/null
+  (set -C; : > "$share/.bitmatch-fault-owned")
+  log=$(mktemp)
+  echo "Log saved at $log"
+  BITMATCH_FAULT_MATRIX_MOUNT="$share" BITMATCH_FAULT_MATRIX_TYPE=smbfs \
+    xcrun swift test --package-path Packages/BitMatchEngine --jobs 1 --disable-swift-testing \
+      --no-parallel --filter MountedFilesystemFaultTests 2>&1 | tee "$log"
+  python3 Scripts/check_mounted_fault_run.py smbfs "$log"
+)
 ```
+
+A share that supports hard links or has uncertain support can skip direct-publication tests. The checker rejects that run as evidence for direct writes. It also checks the filesystem seen during each test and the four nested readback cases. A passing suite exercises injected failures. A live server outage and reconnect are separate field checks.
 
 Measured on macOS 27 against the built-in server on 2026-11-26: `linkat` returns `ENOTSUP`, `renameatx_np(RENAME_EXCL)` is unsupported, `F_FULLFSYNC` and `fsync` succeed, extended attributes round-trip, `volumeUUIDString` is nil. All 12 methods pass with direct publication. Only measured filesystems take the direct path (`DirectPublicationFilesystems`); a share is only as durable as its server's flush, and a read-back proves what the server returned, not what reached its disks.
 
