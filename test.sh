@@ -33,6 +33,7 @@ run_xcodebuild() {
   shift
   xcodebuild -project "$ROOT/BitMatch.xcodeproj" \
     -derivedDataPath "$DERIVED_DATA_ROOT/$name" \
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BITMATCH_OFFLOAD_PREVIEW' \
     CODE_SIGNING_ALLOWED=NO "$@"
 }
 
@@ -61,9 +62,9 @@ case "$JOB" in
     # runs. Run each test framework explicitly so neither can be omitted.
     run_engine_tests() {
       if [[ "$(uname -m)" == arm64 ]]; then
-        arch -arm64 swift test --package-path "$ROOT/Packages/BitMatchEngine" --build-system native --no-parallel "$@"
+        arch -arm64 swift test --package-path "$ROOT/Packages/BitMatchEngine" --build-system native --no-parallel -Xswiftc -DBITMATCH_OFFLOAD_PREVIEW "$@"
       else
-        swift test --package-path "$ROOT/Packages/BitMatchEngine" --build-system native --no-parallel "$@"
+        swift test --package-path "$ROOT/Packages/BitMatchEngine" --build-system native --no-parallel -Xswiftc -DBITMATCH_OFFLOAD_PREVIEW "$@"
       fi
     }
     run_engine_tests --disable-swift-testing

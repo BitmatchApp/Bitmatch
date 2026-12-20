@@ -4,9 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- Check automatically reads classic MHL 1.1 lists with XXH64BE and rejects ambiguous file names across classic inventories.
-- Preview builds put all experimental options in **Settings → Experiments**. Adaptive writes and read-ahead are separate opt-ins for new Standard transfers to multiple backups.
+## [0.3.3] - 2026-12-20
 
+- Mac 0.3.3 (39) and iPhone/iPad TestFlight 0.3.1 (38) preserve failure details across interrupted transfers, retries and drive reconnections.
+- Recognized audio and video files with zero bytes trigger a warning even when the backup matches.
+- Settings → Experiments offers returning-card checks on all devices. Mac also offers project retry review and folder organization by day or department.
+- Check reads more classic MHL 1.1 lists automatically. It checks paired XXH64 values for agreement and rejects ambiguous file names across inventories.
+- Adaptive writes and read-ahead are optional for new Standard transfers to multiple backups. If a backup cannot open, the remaining drives use ordinary copying and its usual worker count.
 - The Mac History search hint fits narrow windows and keeps the full search description for VoiceOver.
 
 ## [0.3.2] - 2026-12-14

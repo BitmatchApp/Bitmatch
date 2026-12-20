@@ -270,7 +270,7 @@ struct PhotographerJobViewModelTests {
         #expect(model.pendingProjectRetry == nil)
     }
 
-    #if os(macOS) && DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    #if os(macOS) && (BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
     @Test func reviewProjectRetryRequiresAnIdleMacAndNeverStartsACopy() throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }

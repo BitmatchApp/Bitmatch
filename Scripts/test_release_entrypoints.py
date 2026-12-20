@@ -90,6 +90,14 @@ exit "${REVISION_EXIT:-0}"
 if [ "$1" = -showBuildSettings ]; then
     echo '[{"target":"BitMatch","buildSettings":{"CONFIGURATION":"Release","MARKETING_VERSION":"1.2.3","CURRENT_PROJECT_VERSION":"44"}}]'
 elif [ "$1" = archive ]; then
+    has_preview=no
+    for arg do
+        case "$arg" in
+            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BITMATCH_OFFLOAD_PREVIEW') has_preview=yes ;;
+            *BITMATCH_EXPERIMENTAL_DIT*) exit 86 ;;
+        esac
+    done
+    test "$has_preview" = yes || exit 86
     if [ "$3" = BitMatch.xcodeproj ]; then
         while [ "$1" != -archivePath ]; do shift; done
         out="$2/Products/Applications/BitMatch.app/Contents"

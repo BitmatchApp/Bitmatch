@@ -81,6 +81,8 @@ Standard checks new copies against the bytes read during copying. A bad source r
 
 [Verification](docs/GUIDE.md#how-verification-works) · [Recovery](docs/GUIDE.md#queue-recovery-and-handoff) · [ParaShoot setup](docs/GUIDE.md#parashoot-on-mac)
 
+[Optional transfer settings](docs/GUIDE.md#optional-transfer-settings) include returning-card checks, read-ahead and adaptive writes. They start off. On Mac, you can also try project retry review and organize camera and sound rolls by day or department.
+
 ## After the shoot
 
 - **Check** two folders against each other or [verify a backup against saved checksums](docs/GUIDE.md#check-existing-backups), including supported ASC MHL and classic MHL inventories and MD5 or SHA-256 lists.

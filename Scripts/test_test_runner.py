@@ -126,6 +126,7 @@ class LocalTestRunnerTests(unittest.TestCase):
         for call, job in zip(calls, ["mac-release", "ipad-release"]):
             self.assertEqual(call[call.index("-configuration") + 1], "Release")
             self.assertIn("CODE_SIGNING_ALLOWED=NO", call)
+            self.assertIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) BITMATCH_OFFLOAD_PREVIEW", call)
             self.assertEqual(Path(call[call.index("-derivedDataPath") + 1]).name, job)
 
     def test_invalid_job_never_invokes_xcode(self):
@@ -227,7 +228,7 @@ class LocalTestRunnerTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         for call, framework in zip(calls, ["--disable-swift-testing", "--disable-xctest"]):
             self.assertEqual(call, ["test", "--package-path", str(self.checkout / "Packages/BitMatchEngine"),
-                                    "--build-system", "native", "--no-parallel", framework])
+                                    "--build-system", "native", "--no-parallel", "-Xswiftc", "-DBITMATCH_OFFLOAD_PREVIEW", framework])
 
     def test_build_job_keeps_environment(self):
         self.assert_success(self.run_job("mac-build", BITMATCH_TEST_CONFIGURATION="unchanged"))

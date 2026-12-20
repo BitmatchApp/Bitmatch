@@ -116,6 +116,18 @@ Use **Settings → Transfer settings → Export settings…** to save your verif
 
 This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator and notes, project details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing the AppleDouble preference reviews the current source again before Start. Folder recipes and saved destinations aren't included.
 
+## Optional transfer settings
+
+In **Settings → Experiments**, turn on just the options you want to try. They start off, stay on this device and leave running transfers alone. When you use Remote, the Mac’s settings apply.
+
+- **Recheck returning cards** compares a card you select with previous work and connected backups. This can read the entire card. Review missing or new files before deciding what to copy.
+- **Read-ahead** starts reading the next block while the drives write the current one. Try it if the reader and drives spend time waiting for each other.
+- **Adaptive writes** lets a faster drive write a few blocks ahead while a slower one catches up. All backups still need to finish and verify.
+
+Pick at most one speed option. It applies when a new **Standard** transfer starts with two or more backups. Retries use ordinary copying. Timings depend on the reader, drives, shared connections and clip sizes. Test on media you already have backed up. Cascading transfers and partial file recovery are still under development.
+
+On Mac, **Organize camera and sound rolls** lets you put the shoot day or department first in a Video / DIT project. **Review a project retry** reopens a failed transfer in Project media. Check the original folders and choose Start when ready.
+
 ## Check Existing Backups
 
 Choose **Check**, then pick the folder or drive you want to check. Use **Its saved checksums** when BitMatch finds supported records, such as a BitMatch JSON report, an ASC MHL inventory or a standalone classic MHL 1.1 inventory. It reads the files again and compares them with those records; the original card does not need to be connected.
@@ -128,7 +140,7 @@ If the backup or its saved checksums change during Check, wait for any writes to
 
 For ASC MHL, this checks recorded file contents, including inventories inside card subfolders. Check reads MD5, SHA-1, SHA-256, C4, XXH64, XXH3 (64-bit) and XXH128 (XXH3-128) file digests. Every recorded digest must match. The copy default stays SHA-256. When an inventory chain is present, Check also validates its supported records. Older inventories without a chain get a contents-only check. Directory hashes, recorded renames and chain of custody aren't verified. If a record is damaged or includes checksums BitMatch cannot read, Check says so instead of silently checking only part of it.
 
-Check automatically recognizes standalone **classic MHL 1.1** inventories with UTF-8 filenames and MD5, SHA-1 or XXH64BE checksums. BitMatch reports and ASC MHL histories take priority. For a classic inventory, every recorded size and digest must match. Overlapping inventories must agree. Check rejects the older \`xxhash64\` tag with a different byte order, C4-only or size-only records, history references and unsupported encodings. A match covers the listed files only. It cannot establish copy history, authenticate the inventory or tell you to erase a card.
+Check automatically recognizes standalone **classic MHL 1.1** inventories with UTF-8 filenames and MD5, SHA-1 or XXH64BE checksums. BitMatch reports and ASC MHL histories take priority. For a classic inventory, every recorded size and digest must match. Overlapping inventories must agree. Some writers include both `xxhash64be` and the older `xxhash64` in one file entry. Check requires them to agree byte for byte after reversing the older value’s byte order. It rejects the older tag by itself, C4-only or size-only records, history references and unsupported encodings. A recorded source volume path never redirects Check away from the folder you selected. A match covers the listed files only. It cannot establish copy history, authenticate the inventory or tell you to erase a card.
 
 Use **Another folder** to compare two copies instead. Standard compares contents with SHA-256; Quick checks sizes only. The results separate changed files from files missing or extra in the other folder. An extra file alone does not mean the matching files are damaged. Check does not copy, delete, or repair anything.
 

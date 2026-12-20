@@ -23,7 +23,7 @@ struct QueueSessionPresentationTests {
         #expect(TransferLibraryPresentation.safetyState(for: retry, in: records) == .needsAttention)
         let history = TransferLibraryPresentation.historyMessage(for: retry, in: records, safety: .needsAttention)
         #expect(history == "Earlier attempt — " + warning)
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         #expect(ReturningCardCheck.Selection.warning(for: retry, in: records) == history)
         for incomplete in [[retry], [retry, old, first]] {
             let advice = ReturningCardCheck.Selection.warning(for: retry, in: incomplete)
@@ -58,7 +58,7 @@ struct QueueSessionPresentationTests {
         let failure = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
         #expect(failure.contains("ran out of space") && failure.contains("Keep the card"))
         #expect(!failure.contains("A001.wav"))
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let returning = ReturningCardCheck.Selection(source: partial.source, record: partial, generation: 1)
         #expect(returning.attemptIssue?.contains("failed") == true)
         #endif
