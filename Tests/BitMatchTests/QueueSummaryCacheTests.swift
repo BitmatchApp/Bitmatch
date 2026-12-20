@@ -57,6 +57,15 @@ struct QueueSummaryCacheTests {
         #expect(before.outcome?.counts.needsAttention == 0)
 
         let replacement = fixture.row(index: 0, fileIndex: 99, size: 128, outcome: .failed)
+        // A late cancellation must leave the settled attempt alone. Start
+        // the retry before cancelling it with a different one-file result.
+        do {
+            try journal.cancel(id: original.id, summary: "Too late", results: [replacement])
+            Issue.record("Late cancellation replaced settled evidence")
+        } catch LocalTransferJournalError.invalidState {}
+        #expect(journal.records.first?.state == .issues)
+        #expect(journal.records.first?.summary == original.summary)
+        try journal.markRunning(id: original.id, independentDestinationCount: 1)
         try journal.cancel(id: original.id, summary: "Stopped during a new attempt", results: [replacement])
         let amended = try #require(fixture.presentation(journal, ids: [original.id]).rows.first)
         #expect(journal.records.first?.results.count == original.results.count)
@@ -74,7 +83,7 @@ struct QueueSummaryCacheTests {
     @Test func synchronousPublishedObserverCannotCacheThePreviousSnapshot() throws {
         let fixture = try QueueSummaryCacheFixture()
         defer { fixture.cleanup() }
-        let original = try fixture.record(index: 0, state: .issues)
+        let original = try fixture.record(index: 0, state: .completed)
         let journal = try fixture.journal(records: [original])
         _ = fixture.presentation(journal, ids: [original.id])
         var observedStates: [CardSafetyState] = []
@@ -85,15 +94,16 @@ struct QueueSummaryCacheTests {
         }
         defer { subscription.cancel() }
 
-        try journal.cancel(id: original.id, summary: "User stopped", results: [
-            fixture.row(index: 0, fileIndex: 0, size: 256, outcome: .failed)
-        ])
+        // Publication can legitimately amend a settled verdict without
+        // changing the file rows. An observer must not recache the old green.
+        try journal.recordReportPublicationFailure(id: original.id, summary: "The report could not be saved.")
 
-        #expect(observedStates.contains(.needsAttention))
+        #expect(observedStates.contains(.safeToErase))
         let after = try #require(fixture.presentation(journal, ids: [original.id]).rows.first)
-        #expect(after.safetyState == .interrupted)
-        #expect(after.evidence == "1 file · 256 bytes")
-        #expect(after.outcome?.counts.needsAttention == 1)
+        #expect(after.safetyState == .needsAttention)
+        #expect(!after.showsSafeHero)
+        #expect(after.outcome?.counts.verified == 1)
+        #expect(after.action == .review)
         // Synchronous subscribers deliberately use the uncached path.
         #expect(journal.completedQueueRowBuildCount >= 2)
     }

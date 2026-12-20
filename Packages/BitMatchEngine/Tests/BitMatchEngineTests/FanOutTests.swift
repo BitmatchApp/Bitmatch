@@ -29,6 +29,31 @@ struct FanOutTests {
         #expect(try JSONDecoder().decode(CameraLabelSettings.self, from: encoded).offloadBuffering == .ordinary)
     }
 
+    // Plant: cap the workers before finding out which roots opened.
+    @Test(arguments: [OffloadBuffering.adaptive, .readAhead])
+    func missingBackupRestoresOrdinaryCopyWorkers(policy: OffloadBuffering) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "missing-root")
+            defer { f.cleanup() }
+            try f.write(Data([1, 2, 3]), to: "roll.mov")
+            let missing = f.destinations[1]
+            let engine = TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                concurrency: { TransferConcurrencySettings(copyWorkers: 12, verifyWorkers: 2) },
+                destinationSetupHook: { if $0 == missing { throw POSIXError(.ENOTCONN) } })
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = policy
+            let result = try await engine.performFileOperation(
+                sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(result.concurrency?.copyWorkers == 12)
+            #expect(result.results.filter { $0.success && $0.verificationResult?.isValid == true }.count == 1)
+            #expect(result.results.filter { !$0.success }.count == 1)
+            #expect(result.liveEvidence == nil)
+            #expect(!f.verdict(for: result, settings: settings).success)
+        }
+    }
+
     // Exercise the same nonpersistent choice that the app applies at start.
     // No lab-only writer switch or observer activates the optimization here.
     @Test(arguments: [OffloadBuffering.adaptive, .readAhead], ["ok", "lane", "read", "cancel"])

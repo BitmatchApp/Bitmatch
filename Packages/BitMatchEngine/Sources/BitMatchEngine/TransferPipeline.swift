@@ -931,30 +931,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             settings: concurrencyChoice, media: storageMedia,
             processorCount: ProcessInfo.processInfo.activeProcessorCount,
             verifyLanes: verifyLanes)
-        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        let buffering = operation.settings.offloadBuffering.eligible(
-            mode: operation.verificationMode, destinations: destinationCount)
-        let copyWorkers = buffering.copyWorkers(concurrencyPlan.copyWorkers)
-        #else
-        let copyWorkers = concurrencyPlan.copyWorkers
-        #endif
         let verifyConcurrency = concurrencyPlan.verifyWorkers
-        // The record says what ran, not what was chosen: Quick verifies nothing,
-        // so no verify worker; without pipelining each backup is verified in
-        // one sequential pass, so one. Auto counts as limiting only a stage
-        // whose Auto value was actually used.
-        let autoDecidedAStage = concurrencyChoice.copyWorkers == nil || (shouldPipelineVerify && concurrencyChoice.verifyWorkers == nil)
-        let recordedConcurrency = TransferConcurrencyPlan(
-            copyWorkers: copyWorkers,
-            verifyWorkers: shouldPipelineVerify ? concurrencyPlan.verifyWorkers : (operation.verificationMode == .quick ? 0 : 1),
-            verifyLanes: verifyLanes,
-            limitedForRotationalMedia: concurrencyPlan.limitedForRotationalMedia && autoDecidedAStage)
-        SharedLogger.info(
-            "Workers: copy \(recordedConcurrency.copyWorkers), verify \(recordedConcurrency.verifyWorkers) in \(recordedConcurrency.verifyLanes) lane(s)"
-                + (shouldPipelineVerify || operation.verificationMode == .quick ? "" : " (verify after copy, one pass)")
-                + (recordedConcurrency.limitedForRotationalMedia ? " (Auto, limited for a spinning drive)" : "")
-                + "; storage \(storageMedia.map(\.rawValue))",
-            category: .transfer)
         let diagnosticRun = TransferDiagnostics.runID ?? operation.id
         SharedLogger.verifyConfiguration(run: diagnosticRun, concurrency: shouldPipelineVerify ? verifyConcurrency : 1)
         let fileOrdinals = Dictionary(uniqueKeysWithValues: sourceManifest.enumerated().map { ($0.element.relativePath, $0.offset + 1) })
@@ -1144,7 +1121,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             laneSubmitters[laneKeys[job.destinationIndex]]?.yield(job)
         }
         let verifyLimiter = VerifyConcurrencyLimiter(limit: TransferConcurrencyPlan.maximumWorkers)
-        try await withThrowingTaskGroup(of: Void.self) { run in
+        let recordedConcurrency = try await withThrowingTaskGroup(of: Void.self, returning: TransferConcurrencyPlan.self) { run in
             // Close the job streams however the copy loop exits, so no lane
             // waits on a stream nobody will finish. (The group's cancellation
             // also ends them; this does not rely on that.)
@@ -1249,6 +1226,33 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 .map { DestinationWriter.FanOutDestination(index: $0.key, root: $0.value,
                     clock: writeClocks.isEmpty ? nil : writeClocks[$0.key]) }
                 .sorted { $0.index < $1.index }
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            // Select the policy and its worker limit together. A backup that
+            // failed to open leaves the surviving writers on ordinary copying.
+            let buffering: OffloadBuffering = fanOutDestinations.count == destinationCount
+                ? operation.settings.offloadBuffering.eligible(mode: operation.verificationMode, destinations: destinationCount)
+                : .ordinary
+            let copyWorkers = buffering.copyWorkers(concurrencyPlan.copyWorkers)
+            #else
+            let copyWorkers = concurrencyPlan.copyWorkers
+            #endif
+            // The record says what ran, not what was chosen: Quick verifies nothing,
+            // so no verify worker; without pipelining each backup is verified in
+            // one sequential pass, so one. Auto counts as limiting only a stage
+            // whose Auto value was actually used.
+            let autoDecidedAStage = concurrencyChoice.copyWorkers == nil || (shouldPipelineVerify && concurrencyChoice.verifyWorkers == nil)
+            let recordedConcurrency = TransferConcurrencyPlan(
+                copyWorkers: copyWorkers,
+                verifyWorkers: shouldPipelineVerify ? concurrencyPlan.verifyWorkers : (operation.verificationMode == .quick ? 0 : 1),
+                verifyLanes: verifyLanes,
+                limitedForRotationalMedia: concurrencyPlan.limitedForRotationalMedia && autoDecidedAStage)
+            SharedLogger.info(
+                "Workers: copy \(recordedConcurrency.copyWorkers), verify \(recordedConcurrency.verifyWorkers) in \(recordedConcurrency.verifyLanes) lane(s)"
+                    + (shouldPipelineVerify || operation.verificationMode == .quick ? "" : " (verify after copy, one pass)")
+                    + (recordedConcurrency.limitedForRotationalMedia ? " (Auto, limited for a spinning drive)" : "")
+                    + "; storage \(storageMedia.map(\.rawValue))",
+                category: .transfer)
+
             for destination in fanOutDestinations {
                 SharedLogger.info(
                     "➡️ Starting destination \(destination.index + 1)/\(destinationCount): \(destination.root.logicalRootURL.path)",
@@ -1265,7 +1269,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
 
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             var configured = fanOutHooks
-            if buffering != .ordinary, fanOutDestinations.count == destinationCount {
+            if buffering != .ordinary {
                 if configured == nil { configured = DestinationWriter.FanOutHooks() }
                 configured?.buffering = buffering
             }
@@ -1523,6 +1527,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             for continuation in laneSubmitters.values { continuation.finish() }
             try await run.waitForAll()
             SharedLogger.transferEvent(.verificationDrained, run: TransferDiagnostics.runID ?? operation.id, taskCancelled: Task.isCancelled)
+            return recordedConcurrency
         }
         try Task.checkCancellation()
 
