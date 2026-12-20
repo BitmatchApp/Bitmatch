@@ -268,6 +268,60 @@ struct SchedulerTests {
         #expect(try Data(contentsOf: lab.source.appendingPathComponent("1.mov")) == lab.data)
     }
 
+    // A direct writer must claim the final filename before writing any bytes.
+    // Even when the bad byte is the very last one, a known-bad donor must
+    // never leave an apparently full-length clip under that name.
+    @Test(arguments: [37, 4_194_304, 5_242_917], [false, true])
+    func invalidDonorCannotFillDirectFinalFiles(length: Int, replace: Bool) async throws {
+        let lab = try Lab(length: length)
+        defer { lab.close() }
+        let path = "CARD/1.mov"
+        let donor = lab.output[0].appendingPathComponent(path)
+        let bytesRead = Mutex(0)
+        var hooks = DestinationWriter.FanOutHooks()
+        hooks.cascadeLab = true
+        hooks.readAheadLab = true
+        hooks.forceDirectFinalPublication = { $0 != 0 }
+        hooks.sourceDidRead = { url, block in
+            guard url.standardizedFileURL == donor.standardizedFileURL else { return block }
+            let last = bytesRead.withLock { count in
+                count += block.count
+                return count == length
+            }
+            guard last else { return block }
+            if replace {
+                // Identical bytes at the same path are not the pinned primary.
+                try lab.data.write(to: donor, options: .atomic)
+                return block
+            }
+            var corrupt = block
+            corrupt[corrupt.endIndex - 1] ^= 1
+            return corrupt
+        }
+
+        let operation = try await lab.execute(hooks)
+        #expect(bytesRead.withLock { $0 } == length)
+        #expect(operation.results.count == 3)
+        #expect(try Data(contentsOf: donor) == lab.data)
+        for destination in lab.output.dropFirst() {
+            let url = destination.appendingPathComponent(path)
+            let row = try #require(operation.results.first { $0.destinationURL.standardizedFileURL == url.standardizedFileURL })
+            #expect(!row.success)
+            #expect(row.verificationResult?.isValid != true)
+            let bytes = try Data(contentsOf: url)
+            let expectedPrefix = length > 4_194_304 ? 4_194_304 : 0
+            #expect(bytes.count == expectedPrefix)
+            let prefixMatches = bytes == lab.data.prefix(expectedPrefix)
+            #expect(prefixMatches)
+            let markers = try FileManager.default.contentsOfDirectory(
+                at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil
+            ).filter { TransferStatusMarker.hasExactName($0.lastPathComponent) }
+            #expect(markers.count == 1)
+            let marker = try #require(markers.first)
+            #expect(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent) == .incomplete)
+        }
+    }
+
     @Test func lateCollisionOnLastLaneCannotRewriteSiblingResult() async throws {
         let lab = try Lab()
         defer { lab.close() }

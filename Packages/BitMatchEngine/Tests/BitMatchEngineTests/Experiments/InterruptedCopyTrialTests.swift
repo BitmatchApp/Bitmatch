@@ -76,6 +76,34 @@ final class InterruptedCopyTrialTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: occupied), keep)
     }
 
+    func testChangedCardTailCannotPassOnTheStrengthOfAValidDonorAndOutput() throws {
+        let staged = try makeTrial()
+        let ticket = try JSONEncoder().encode(staged)
+        let trial = try JSONDecoder().decode(InterruptedCopyTrial.self, from: ticket)
+        let card = trial.workspace.appendingPathComponent("card")
+        let attempt = UUID()
+        let output = trial.workspace.appendingPathComponent("recovered-" + attempt.uuidString)
+        var reachedReadback = false
+
+        // The donor can produce every right byte even when the original has
+        // since changed outside the saved prefix. The card must still be read.
+        XCTAssertThrowsError(try trial.recover(.relaySuffix, freshAttempt: attempt, afterPrefix: {
+            let handle = try FileHandle(forWritingTo: card)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: UInt64(self.clip.count - 1))
+            try handle.write(contentsOf: Data([0xFA]))
+            try handle.synchronize()
+        }, beforeReadback: {
+            reachedReadback = true
+        }))
+        XCTAssertTrue(reachedReadback)
+        XCTAssertEqual(try Data(contentsOf: output), clip)
+        XCTAssertEqual(try Data(contentsOf: card).prefix(offset), clip.prefix(offset))
+        XCTAssertNotEqual(try Data(contentsOf: card), clip)
+        XCTAssertEqual(try Data(contentsOf: trial.workspace.appendingPathComponent("partial")), clip.prefix(offset))
+        XCTAssertThrowsError(try trial.recover(.relaySuffix, freshAttempt: UUID()))
+    }
+
     func testSymlinksAndExtraHardLinksAreRejected() throws {
         for leaf in ["recovered", "partial", "card", "checkpoint.json", "primary"] {
             let trial = try makeTrial()

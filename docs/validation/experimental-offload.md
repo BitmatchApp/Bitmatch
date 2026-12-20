@@ -23,7 +23,27 @@ On iOS 27 simulators the iPhone 14 and 11-inch iPad Air (M2) each passed 41 test
 
 The pinned ASC reference tool accepted the ordinary APFS handoff. On exFAT and FAT32 it returned 21 for extra files. After the audit checked the exact metadata exceptions, the official verification and inventory comparison succeeded on the original and moved fixtures. The altered clip was rejected on all three. The check covers a single BitMatch generation on a stationary volume.
 
-## Hardware still needed
+## Physical checks on December 20, 2026
+
+The Mac lab used a FAT32 microSD in a full-size adapter and two separate exFAT SSDs. The three-destination comparison added a Mac-backed APFS image as the first target. Timing started at the engine call and ended when it returned. The first-target measurement used the last per-file verification callback for that target. Neither timestamp indicates permission to remove the source.
+
+| Method | Backups | First target verified, seconds | All finished, seconds |
+| --- | --- | --- | --- |
+| Direct | Two SSDs | 71.83 / 71.25 | 71.90 / 71.30 |
+| Adaptive writes | Two SSDs | 71.16 / 70.72 | 71.22 / 70.78 |
+| Direct | Image and two SSDs | 69.17 / 69.60 | 69.55 / 70.51 |
+| Cascading | Image and two SSDs | 0.63 / 2.04 | 72.24 / 71.81 |
+
+These eight runs used the engine at \`d715baf2\` before the final-block change below. The second pass reversed the order. Each pass used the same 134,217,885 bytes across two identically named clips in separate folders and a sound file. Both adaptive runs reached four blocks per batch. Each cascade read one card payload and one primary payload. An independent reader checked all 60 outputs again after reopening the backups and remounting the image read-only. Cache state and background load varied. This small repeated workload shows earlier primary verification on this setup, with no convincing overall speed advantage.
+
+### Interruption and bad data
+
+- An injected I/O error stopped the adaptive writer on one SSD after 8 MiB. The other verified independently. The failed drive retained its partial file and incomplete marker.
+- A separate run used a private APFS image on one external SSD as the relay primary, the second SSD as a direct exFAT target and Mac scratch space as the last target. Read-ahead and relay worked together. Corrupting the relay stream rejected both downstream results but originally left a full-length clip under its ordinary name on exFAT. The lab now checks the digest and pinned identity before sending the last block, then checks again after writing. An incomplete file can still be visible under its ordinary name. Treat the entire incomplete set as unverified.
+- A test-only copy of the recovery trial placed its private workspace on an SSD, with the source on the SD card and a verified donor on the other SSD. The two SSDs exchanged roles. Separate processes staged and reopened a 25,165,963-byte clip with a 9,437,201-byte prefix. Both card and donor suffixes verified. The fault pass rejected changed prefix, donor, checkpoint and source bytes. A late change beyond the prefix can leave a full candidate in the private workspace. Its presence proves nothing. A successful retry uses a fresh name and requires the original.
+- These were controlled interruptions with disposable data. There was no power cut, physical mid-write disconnect or production recovery session. None of the lab paths are opt-in switches. Mobile layout and build checks do not exercise external storage through Files.
+
+## Remaining hardware checks
 
 Use newly generated clips and disposable targets. Keep personal drives, existing camera negatives and production shares out of interruption tests. Record OS and build, reader, hub, cable, filesystem, source and backup identities, mount transitions and the exact result of every attempt.
 

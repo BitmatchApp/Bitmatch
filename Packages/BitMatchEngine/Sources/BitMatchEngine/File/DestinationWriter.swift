@@ -965,6 +965,16 @@ public final class DestinationWriter {
         let path: String
         let identity: VerifiedFileIdentity
         let sha: String
+
+        func validateStream(_ digest: VerifiedDigests, size: Int64, opened: stat, relativePath: String,
+                            pinned: PinnedDestinationFile, root: PinnedDestinationDirectory) throws {
+            guard path == relativePath, digest.sha256?.lowercased() == sha, size == identity.size,
+                  VerifiedFileIdentity(opened) == identity,
+                  try VerifiedFileIdentity(pinned.snapshot()) == identity,
+                  root.logicalRootStillMatchesPinnedDirectory(),
+                  try root.currentRegularFileIdentity(at: path) == identity
+            else { throw FileOperationError.unsafeOperation("Relay donor changed. Keep the original.") }
+        }
     }
 
     private static func relayFiles(
@@ -1593,6 +1603,14 @@ public final class DestinationWriter {
                 sourceHasher.update(data)
                 let filesForChunk = active
                 #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                // A direct-final destination cannot discard its visible file on
+                // failure. Withhold the last block until the donor stream matches
+                // the verified primary. A short partial still requires the
+                // incomplete marker. Keep the final identity and readback gates.
+                if bytesRead == sourceSize, let (ticket, pinned, root) = hooks?.donor {
+                    try ticket.validateStream(sourceHasher.finalize(), size: sourceSize, opened: initialSourceStat,
+                                              relativePath: relativePath, pinned: pinned, root: root)
+                }
                 let batch: [Data]
                 if let observe = hooks?.experimentalWindow {
                     guard let ready = try window.take(data, last: bytesRead == sourceSize, lanes: active.count) else {
@@ -1786,13 +1804,11 @@ public final class DestinationWriter {
                     let hash = sourceHasher.finalize()
                     #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
                     if let (ticket, pinned, root) = hooks?.donor {
-                        guard hash.sha256?.lowercased() == ticket.sha, sourceSize == ticket.identity.size,
-                              VerifiedFileIdentity(initialSourceStat) == ticket.identity,
-                              VerifiedFileIdentity(finalSourceStat) == ticket.identity,
-                              try VerifiedFileIdentity(pinned.snapshot()) == ticket.identity,
-                              root.logicalRootStillMatchesPinnedDirectory(),
-                              try root.currentRegularFileIdentity(at: relativePath) == ticket.identity
-                        else { throw FileOperationError.unsafeOperation("Relay donor changed. Keep the original.") }
+                        guard VerifiedFileIdentity(finalSourceStat) == ticket.identity else {
+                            throw FileOperationError.unsafeOperation("Relay donor changed. Keep the original.")
+                        }
+                        try ticket.validateStream(hash, size: sourceSize, opened: initialSourceStat,
+                                                  relativePath: relativePath, pinned: pinned, root: root)
                     }
                     #endif
                     await onSourceReadEvidence(relativePath, SourceReadEvidence(
