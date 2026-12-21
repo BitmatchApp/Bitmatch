@@ -72,3 +72,54 @@ Automated checks also reject an added clip, a replaced prior partial, a stale re
 [OffShoot’s cascade](https://docs.hedge.video/offshoot/features/cascading-transfers) can free the card early. BitMatch retains it through all readbacks. Its [stop and resume workflow](https://docs.hedge.video/offshoot/features/stop-and-resume) distinguishes completed files from partial ones. BitMatch keeps ordinary retry separate from explicit recovery into fresh folders. [Silverstack workflows](https://kb.pomfort.com/silverstack/hands-on/configuring-workflows/configuring-a-workflow/) distinguish multiple destinations from successive activities. Here users choose the first local drive and one scheduling method. They do not have to construct a workflow. These are documentation comparisons.
 
 The next hardware pass should include asymmetric destinations, three independent physical backups, constrained free space, a true disconnect and mobile Files access. Killing a helper does not simulate every effect of power loss. The tests do not establish a speed ranking, card clearance on real footage or iOS filesystem behavior.
+
+## How clip size and drive speed affect a transfer
+
+Measure the same amount of media as one clip and as eight clips. Record the time when a drive has a verified result for **every clip** and when the **whole operation** returns. The first of those times says nothing about the final status of metadata, reports, other drives or permission to disconnect. A long file can benefit from overlapping reads and writes. Multiple file workers may already be overlapping that work on shorter clips.
+
+### Repeat the local comparison
+
+On a Mac, run this opt-in timing test from the repository root. It creates temporary files and three directories on the same local filesystem. It does not require external media. Keep the machine idle for comparative runs. The test reports timings without asserting that a particular mode wins.
+
+```sh
+BITMATCH_TIMING_SIZE=full xcrun swift test --package-path Packages/BitMatchEngine \
+  --build-system native -c release --jobs 1 -Xswiftc -j1 -Xswiftc -gnone \
+  -Xswiftc -enable-testing -Xswiftc -DBITMATCH_OFFLOAD_PREVIEW -Xswiftc -DBITMATCH_TIMING \
+  --filter MixedSpeedTimingTests > timing.log 2> timing.stderr
+```
+
+Use fresh log paths. Keeping standard error separate prevents SwiftPM diagnostics from splitting a JSON line. Check for test success and 20 valid timing records. Omit `BITMATCH_TIMING_SIZE=full` for a 64 MiB check instead of 512 MiB. Set `BITMATCH_TIMING_PACE=none` to repeat without injected waits. The larger matrix writes about 30 GiB cumulatively, retaining only the current trial and source. Each successful `OFFLOAD_TIMING` line includes the per-file verification callbacks, completion time for each destination, time to the first complete set of clips, total operation time, write counts and payload reads from the source and relay. Independent SHA-256 comparisons are outside the timed interval. A missing result, unverified copy, unexpected reuse, changed original or digest mismatch fails the test.
+
+### Three paced writers
+
+A separate optimized preview driver ran this workload in both orders on December 20. Two copy workers and two verification workers processed 512 MiB of generated data per run. Each number below is the mean of two runs in seconds. The columns show **first drive with all clips verified / whole job**. Every payload was checked against an independent SHA-256 digest.
+
+| Method | One 512 MiB clip | Eight 64 MiB clips |
+| --- | ---: | ---: |
+| Ordinary | 15.11 / 16.27 | 8.06 / 8.21 |
+| Adaptive writes | 15.15 / 16.36 | 9.41 / 9.66 |
+| Read-ahead | 10.85 / 12.08 | 8.07 / 8.24 |
+| Independent writers | 9.71 / 10.93 | 7.99 / 8.15 |
+| Cascading | 7.27 / 16.78 | 5.56 / 10.00 |
+
+For each 4 MiB block, the source had a 30 ms pacing interval and the three writers had 0, 21 and 59 ms respectively, shared across workers. Reading a verified primary bypassed the source delay. These waits occur **outside** the measured write syscall. They test scheduling under backpressure, not the response of the adaptive controller to an actual slow device. All folders shared one internal SSD. Host load varied. This comparison cannot predict a RAID, HDD or specific camera reader.
+
+Independent writers overlapped work on a long clip. With eight clips, ordinary copying already overlapped files. Cascade delivered the primary sooner in both cases, but the other writers had to wait for at least one verified file. An automatic policy would need to distinguish those goals. It should not infer the best strategy from capacity, model name or negotiated USB speed alone.
+
+### Two physical drives with very different write speeds
+
+The same preview engine copied four 64 MiB clips and their AppleDouble companions from a microSD card to two separate exFAT SSDs. The faster SSD was selected first. No delays were injected. These are single observations, in run order, in seconds. Each trial used fresh folders and Standard verification. An independent reader then checked each clip and companion on each drive against the source.
+
+| Method | All clips verified on faster SSD | All clips verified on slower SSD | Job returned |
+| --- | ---: | ---: | ---: |
+| Cascading | 4.03 | 142.24 | 142.31 |
+| Independent writers | 140.66 | 141.20 | 141.28 |
+| Ordinary | 140.79 | 141.45 | 141.48 |
+
+The fast-drive column measures callbacks for the four media files. Metadata companions can still be pending. The primary remains in use as the relay source, and no early eject or card clearance follows from that column. The independent writer buffer is bounded. It cannot absorb an entire card when a drive falls far behind. An initial instrumentation run in the opposite order rejected reused metadata and was excluded. The corrected driver permits reuse only for verified AppleDouble companions.
+
+Both SSDs reported 10 Gb/s links. A separate test outside BitMatch wrote the same 16 MiB payload to fresh files, called fsync, reopened with caching disabled and checked each digest. With and without uncached writes, sync alone took 8.53–8.67 seconds on one SSD and 0.019–0.032 seconds on the other. That isolates a storage-path bottleneck. It does not identify a defective component or measure sustained write performance.
+
+Replacing only the slow destination with local SSD storage, the same card completed in 3.19 seconds with ordinary copying, 3.31 with adaptive writes, 3.14 with read-ahead, 3.15 with independent writers and 3.76 with cascading. Each figure averages two runs in opposite orders, reversing the destinations as well. With both writers keeping up, the extra relay read did not help overall completion.
+
+The checked-in timing test also passed locally in the 64 MiB configuration both with and without pacing. Each run produced 20 parseable results. These are functional checks, separate from the longer measurements above.
