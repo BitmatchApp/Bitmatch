@@ -11,7 +11,14 @@ cache="${BITMATCH_TRIAL_BUILD:-$package/.build/offload-lab}"
 args=(--package-path "$package" --scratch-path "$cache" --build-system native --jobs 1
       --disable-automatic-resolution -Xswiftc -j1 -Xswiftc -gnone -Xswiftc -DBITMATCH_EXPERIMENTAL_DIT)
 filter='SchedulerTests|FanOutTests|ReconnectPublicationTests|DirectFinalPublicationTests|InterruptedCopyTrialTests|TransferSimulationTests|PreparedJournalResourceTests|CardCoverageTests|ReconnectIdentityTests|ASCMHLGeneratorTests|MixedVolumeCopyTests|TransferPipelineTests|SourceFaultLineageTests'
-BITMATCH_RECONNECT_IMAGES=1 xcrun swift test "${args[@]}" --no-parallel --filter "$filter" 2>&1 | tee "$EVIDENCE/debug.log"
+# SwiftPM can print diagnostics in the middle of a buffered Swift Testing
+# result. Keep the streams separate until both writers have finished so the
+# evidence check sees complete test names even when SwiftPM emits warnings.
+test_status=0
+BITMATCH_RECONNECT_IMAGES=1 xcrun swift test "${args[@]}" --no-parallel --filter "$filter" \
+    >"$EVIDENCE/debug.stdout" 2>"$EVIDENCE/debug.stderr" || test_status=$?
+{ cat "$EVIDENCE/debug.stdout"; printf '\n'; cat "$EVIDENCE/debug.stderr"; } | tee "$EVIDENCE/debug.log"
+if (( test_status != 0 )); then exit "$test_status"; fi
 python3 - "$EVIDENCE/debug.log" <<'PY'
 from pathlib import Path
 import re
