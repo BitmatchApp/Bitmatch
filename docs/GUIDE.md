@@ -90,6 +90,8 @@ For new copies, Standard verifies the backup against the bytes obtained during t
 
 An existing file is reused only after the selected verification checks establish that it matches. Conflicting files are never overwritten. A failed, cancelled or interrupted attempt keeps its partial results and stays unsafe. A retry is a new attempt, not permission to trust the old one.
 
+On FAT and exFAT, a partial clip can have its usual filename. Check **History** before handing off the drive. If the transfer stopped, keep the card and use a fresh backup folder. The `BITMATCH_TRANSFER_STATUS_<UUID>.txt` file in the old folder records that attempt. Its presence alone does not mean the backup passed.
+
 If a new copy has the wrong checksum, BitMatch tries to move it to `<name>.bitmatch-failed` in the same folder. It keeps those bytes for inspection and tries the file once more at its original path. Only a verified second copy counts as recovered. BitMatch leaves reused files alone, and a read error stops verification without renaming the file.
 
 If the drive can’t protect an existing name during a rename, or another file already has that name, BitMatch leaves the failed copy in place. Some exFAT drives behave this way. **Keep the card.** Check the file path in History and retry into a fresh backup folder. A file at its normal name can still be incomplete or damaged.

@@ -1326,11 +1326,13 @@ public final class DestinationWriter {
         var hasCheckpoint: Bool { saved > 0 }
 
         func checkpoint(_ block: Data, sourceURL: URL, source: VerifiedFileIdentity, path: String,
-                        stride: Int64, save: (Int, PartialCheckpoint) throws -> Void) throws {
+                        stride: Int64, canSave: Bool, save: (Int, PartialCheckpoint) throws -> Void) throws {
             guard directFinal, source.size > stride else { return }
             prefix.update(data: block)
             written += Int64(block.count)
-            guard written < source.size, written - saved >= stride else { return }
+            // Hash every replayed byte, but never turn an unchecked portion
+            // of a prior attempt into its own recovery point.
+            guard canSave, written < source.size, written - saved >= stride else { return }
             try Task.checkCancellation()
             let ticket = try PartialCheckpoint.capture(root: destination.root, parent: parentFD,
                 fd: temporaryFD, name: filename, path: path, sourceURL: sourceURL, source: source, length: written, digest: prefix)
@@ -1624,6 +1626,7 @@ public final class DestinationWriter {
             defer { try? recovery?.handle.close() }
             if let recovery { try sourceHandle.seek(toOffset: UInt64(recovery.ticket.partial.size)) }
             var recoveredDigest = SHA256()
+            var prefixValidated = recovery == nil
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             let adaptive = policy == .adaptive || hooks?.experimentalWindow != nil
             let readAhead = policy == .readAhead || hooks?.readAheadLab == true
@@ -1662,7 +1665,7 @@ public final class DestinationWriter {
                     : verificationMode.checksumTypes + [.md5]
             )
             @Sendable func writeChunk(_ file: FanOutTemporaryFile, _ chunkData: Data,
-                                      _ currentChunkIndex: Int) async throws -> TimeInterval {
+                                      _ currentChunkIndex: Int, canSaveCheckpoint: Bool = false) async throws -> TimeInterval {
                 var elapsed: TimeInterval = 0
                 try Task.checkCancellation()
                 if let pauseCheck { try await pauseCheck() }
@@ -1691,7 +1694,7 @@ public final class DestinationWriter {
                 if let hooks, let save = hooks.saveCheckpoint,
                    hooks.retireCheckpoint == nil || file.destination.index == 0 {
                     try file.checkpoint(chunkData, sourceURL: source, source: openedIdentity, path: relativePath,
-                                        stride: hooks.checkpointStride, save: save)
+                                        stride: hooks.checkpointStride, canSave: canSaveCheckpoint, save: save)
                 }
                 #endif
                 return elapsed
@@ -1745,6 +1748,7 @@ public final class DestinationWriter {
                         guard Data(recoveredDigest.finalize()) == recovery.ticket.prefixSHA256
                         else { throw PartialCheckpoint.Refusal.changed }
                         try recovery.validate()
+                        prefixValidated = true
                     }
                     prefetched = part
                 }
@@ -1813,6 +1817,7 @@ public final class DestinationWriter {
                     batch = [data]
                 }
                 let firstIndex = chunkIndex + 1 - batch.count
+                let canSaveCheckpoint = prefixValidated
                 #else
                 let chunkData = data
                 let currentChunkIndex = chunkIndex
@@ -1829,7 +1834,8 @@ public final class DestinationWriter {
                                     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                                     var elapsed: TimeInterval = 0
                                     for (offset, part) in batch.enumerated() {
-                                        elapsed += try await writeChunk(file, part, firstIndex + offset)
+                                        elapsed += try await writeChunk(file, part, firstIndex + offset,
+                                                                       canSaveCheckpoint: canSaveCheckpoint)
                                     }
                                     if adaptive { timings.withLock { $0.append(elapsed) } }
                                     #else

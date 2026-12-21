@@ -147,6 +147,33 @@ In a separate run, a one-byte change to the first saved prefix preserved its siz
 
 These are engine checks under concurrent system load. Forced disk-image detachment exercises a lost mount. It does not reproduce a USB controller losing power, an actual cable pull or a mobile Files provider suspending access. No production volume was filled, detached or repartitioned.
 
+### A second interruption while checking a partial
+
+[MediaBridge’s tests](https://github.com/blackkcold/MediaBridge/blob/637b24aa22485a93d07ddad8d10c2ed13a9a69f9/Tests/MediaBridgeCoreTests/MediaBridgeCoreTests.swift#L168-L205) and the MIT implementation above informed this check. BitMatch preserves the old attempt. While streaming that attempt into new folders, it must hash each block but withhold new recovery points until the entire saved portion matches its checksum and the open file still matches its recorded identity.
+
+Before the fix, the small regression fixture saved a 4 MiB checkpoint while replaying an 8 MiB partial. After a one-byte change to the partial, a snapshot of the interrupted retry offered another recovery and accepted it into the queue. The failed copy never earned verification. After the fix, the same snapshot refused the request. Tests also change the last saved byte and interrupt writes on either side of the validation boundary.
+
+A separate macOS process harness used a random 523 MiB + 191 byte file, two backup folders and the normal 256 MiB checkpoint interval. The preview engine ran first with forced direct writes on APFS, then with ordinary drive detection on two mounted exFAT disk images. Each case began with SIGKILL immediately after saving 512 MiB. A new process reopened the journal for each step.
+
+| Next attempt | Result on both sets of destinations |
+| --- | --- |
+| Kill the writer again after 65 blocks | Both 260 MiB partials retained incomplete warnings. A fresh process refused recovery from the child attempt. |
+| Flip one saved byte while preserving length and modification time | Both copies failed with 508 MiB written. Both warning files remained incomplete. The interrupted child supplied no recovery option. |
+| Kill immediately after checking and saving 512 MiB again | The next process read the remaining 11 MiB + 191 bytes as payload, checked the full original and verified both backups in fresh folders. Independent SHA-256 checks matched. |
+
+The harness checked the original and both prior output trees after each case. The injected mutation was included in the baseline for the damaged case. These tests simulate process loss on local storage. They do not simulate a power cut or establish transfer speeds on independent buses.
+
+A fourth case remounted both exFAT images after the first process died. One attempt stopped at the free-space check with 1.196 GB available and 1.548 GB required, even though only 11 MiB + 191 bytes of new payload remained. After clearing the earlier fixtures and repeating with a new source, one image was temporarily busy. A normal detach succeeded on retry. Both volumes returned, the journal reopened and both new copies passed independent SHA-256 checks. The earlier files remained unchanged.
+
+The first parallel preview run had five `.busy` errors. All 50 fan-out tests passed with `--no-parallel`. The suite now serializes separate test cases so they cannot flood the bounded drive workers. Each transfer still uses its concurrent writers. With that change, the default runner passed 50 preview tests and 75 experimental tests including both new regressions (overlapping counts). The unflagged macOS Release engine and the arm64 iOS 18 preview engine compiled. This pass exercised no iOS device or Files provider.
+
+```sh
+swift test --package-path Packages/BitMatchEngine --jobs 1 --no-parallel \
+  -Xswiftc -DBITMATCH_OFFLOAD_PREVIEW --filter FanOutTests
+swift test --package-path Packages/BitMatchEngine --jobs 1 --no-parallel \
+  -Xswiftc -DBITMATCH_EXPERIMENTAL_DIT --filter 'FanOutTests|SchedulerTests'
+```
+
 ### Three physical backup devices
 
 One 640 MiB + 271 byte clip plus a 4 KiB AppleDouble companion, read from the microSD. Destinations in order were the faster external SSD, the internal SSD and the slower external SSD. The three media columns are seconds to the successful movie readback callback. The last column includes the companion and final checks.

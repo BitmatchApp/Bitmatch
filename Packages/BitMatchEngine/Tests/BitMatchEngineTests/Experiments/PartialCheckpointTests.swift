@@ -59,6 +59,56 @@ extension SchedulerTests {
         #expect(calls.withLock { $0 } == 0)
     }
 
+    // A second interruption may happen while replaying a previous attempt.
+    // No part of that prefix is trusted until its entire digest checks out.
+    @Test(arguments: ["corrupt", "corruptTail", "stopDuringReplay", "stopAfterReplay", "valid"])
+    func recoveryOnlySavesProvenPrefixes(scenario: String) async throws {
+        let block = AdaptiveWriteWindow.chunkLimit
+        let lab = try Lab(length: 3 * block + 47)
+        defer { lab.close() }
+        let ticket = try await interrupt(lab, target: 0, after: 2)
+        let old = lab.output[0].appendingPathComponent("CARD")
+        let clip = old.appendingPathComponent("1.mov")
+        if scenario == "corrupt" || scenario == "corruptTail" {
+            let file = try FileHandle(forWritingTo: clip)
+            let offset = scenario == "corrupt" ? 0 : 2 * block - 1
+            try file.seek(toOffset: UInt64(offset))
+            try file.write(contentsOf: Data([lab.data[offset] ^ 1]))
+            try file.close()
+        }
+        let before = try Data(contentsOf: clip)
+        let saved = Mutex<[Int64]>([])
+        let attempted = Mutex<[Int]>([])
+        var hooks = DestinationWriter.FanOutHooks()
+        hooks.forceDirectFinalPublication = { _ in true }
+        hooks.checkpointStride = Int64(block)
+        hooks.readCheckpoint = { _ in (ticket, try .open(destination: old, rootComponents: [], createMissing: false)) }
+        hooks.beforeWrite = { _, _, index in
+            attempted.withLock { $0.append(index) }
+            if index == 1 && scenario == "stopDuringReplay" { throw POSIXError(.EIO) }
+            if index == 2 && scenario == "stopAfterReplay" { throw POSIXError(.EIO) }
+        }
+        hooks.saveCheckpoint = { _, next in
+            if next.partial.size == ticket.partial.size {
+                #expect(next.prefixSHA256 == ticket.prefixSHA256)
+            }
+            saved.withLock { $0.append(next.partial.size) }
+        }
+        let op = try await copy(lab, to: 1, hooks: hooks)
+        #expect(try Data(contentsOf: clip) == before)
+        #expect(attempted.withLock { $0.first } == 0)
+        if scenario == "valid" {
+            #expect(saved.withLock { $0 } == [Int64(2 * block), Int64(3 * block)])
+            #expect(op.liveEvidence != nil)
+            #expect(try Data(contentsOf: lab.output[1].appendingPathComponent("CARD/1.mov")) == lab.data)
+        } else {
+            let expected: [Int64] = scenario == "stopAfterReplay" ? [ticket.partial.size] : []
+            #expect(saved.withLock { $0 } == expected)
+            #expect(op.results.count == 1 && !op.results[0].success)
+            #expect(op.liveEvidence == nil)
+        }
+    }
+
     @Test
     func resumeAfterTwoInterruptionsPreservesBothPrefixes() async throws {
         let block = AdaptiveWriteWindow.chunkLimit

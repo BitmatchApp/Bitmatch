@@ -7,6 +7,9 @@ import Darwin
 #endif
 @testable import BitMatchEngine
 
+// Each case exercises concurrent destinations. Starting dozens of unrelated
+// transfers together can exhaust the shared drive workers before copying.
+@Suite(.serialized)
 struct FanOutTests {
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     @Test func relayRequiresKnownLocalPublication() {
@@ -67,7 +70,7 @@ struct FanOutTests {
         }
     }
 
-    @Test(arguments: ["recover", "changed", "replaced", "normal", "differentRoll"])
+    @Test(arguments: ["recover", "changed", "replaced", "normal", "differentRoll", "corruptReplay"])
     func journalRecoveryUsesOnlyReviewedFreshFolders(scenario: String) async throws {
         try await FileOperationsTestLock.shared.run {
             let f = try FanOutFixture(name: "fresh-recovery")
@@ -76,6 +79,7 @@ struct FanOutTests {
             try f.write(clip, to: "DCIM/A.mov")
             let url = f.root.appendingPathComponent("history.json")
             let stride = 4 * 1024 * 1024
+            let prefixBlocks = scenario == "corruptReplay" ? 2 : 1
             let parentID: UUID
             let old: URL
             do {
@@ -93,13 +97,13 @@ struct FanOutTests {
                 hooks.forceDirectFinalPublication = { _ in true }
                 hooks.checkpointStride = Int64(stride)
                 hooks.beforeWrite = { index, _, block in
-                    if index == 0 && block == 1 { throw POSIXError(.EIO) }
+                    if index == 0 && block == prefixBlocks { throw POSIXError(.EIO) }
                 }
                 let failed = try await f.pipeline(hooks: hooks).performFileOperation(
                     sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
                     settings: bound, progressCallback: { _ in }, onFileResult: nil)
                 #expect(!f.verdict(for: failed, settings: bound).success)
-                #expect(try Data(contentsOf: old) == clip.prefix(stride))
+                #expect(try Data(contentsOf: old) == clip.prefix(stride * prefixBlocks))
                 // Leave the row running. The next journal must restore it as interrupted.
             }
             let store = TransferJournal(fileURL: url)
@@ -141,6 +145,42 @@ struct FanOutTests {
             let running = try #require(store.records.first)
             #expect(running.outputReservation?.components != parent.outputReservation?.components)
             let bound = store.reviewingSource(running.runCameraSettings, id: child, operationID: token)
+            if scenario == "corruptReplay" {
+                // Keep the same inode and length. Only the digest can catch this.
+                let file = try FileHandle(forWritingTo: old)
+                try file.write(contentsOf: Data([0]))
+                try file.close()
+                let damaged = try Data(contentsOf: old)
+                var hooks = DestinationWriter.FanOutHooks()
+                hooks.forceDirectFinalPublication = { _ in true }
+                hooks.checkpointStride = Int64(stride)
+                let failed = try await f.pipeline(hooks: hooks).performFileOperation(
+                    sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                    settings: bound, progressCallback: { _ in }, onFileResult: nil)
+                #expect(failed.liveEvidence == nil)
+                #expect(failed.results.count == 2 && !failed.results.contains(where: \.success))
+                #expect(try Data(contentsOf: old) == damaged)
+                for destination in f.destinations {
+                    let root = SafetyValidator.resolvedDestinationRoot(source: f.source, destination: destination, settings: bound)
+                    let partial = try Data(contentsOf: root.appendingPathComponent("DCIM/A.mov"))
+                    #expect(partial == damaged.prefix(stride))
+                    let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    let marker = try #require(files.first { TransferStatusMarker.hasExactName($0.lastPathComponent) })
+                    #expect(TransferStatusMarker.validatedStatus(at: marker, relativePath: marker.lastPathComponent) == .incomplete)
+                }
+
+                // Simulate a second exit before recording the failed operation.
+                let snapshot = f.root.appendingPathComponent("snapshot.json")
+                try FileManager.default.copyItem(at: url, to: snapshot)
+                let reopened = TransferJournal(fileURL: snapshot)
+                let interrupted = try #require(reopened.records.first(where: { $0.id == child }))
+                #expect(interrupted.state == .interrupted)
+                #expect(!interrupted.offersFreshRecovery)
+                #expect(throws: (any Error).self) {
+                    try reopened.requeue(id: child, recoverInNewFolders: true, expectedRevision: interrupted.revision ?? 0)
+                }
+                return
+            }
             if scenario == "differentRoll" {
                 try f.write(Data([2]), to: "DCIM/B.mov")
                 await #expect(throws: (any Error).self) {
@@ -162,7 +202,7 @@ struct FanOutTests {
                 #expect(row.verificationResult?.isValid == true && row.destinationURL != old)
                 #expect(try Data(contentsOf: row.destinationURL) == clip)
             }
-            #expect(try Data(contentsOf: old) == clip.prefix(stride))
+            #expect(try Data(contentsOf: old) == clip.prefix(stride * prefixBlocks))
         }
     }
 
