@@ -247,6 +247,78 @@ struct FanOutTests {
         }
     }
 
+    // Model a same-name remount after readback, while a follower is
+    // consuming the verified primary. The original descriptor may still
+    // work and a directory scan by name alone sees identical bytes.
+    @Test func cascadeWithdrawsPrimaryProofWhenTheMountIsReplaced() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "relay-remount")
+            defer { f.cleanup() }
+            let clip = Data(repeating: 0x33, count: 9 * 1024 * 1024 + 17)
+            try f.write(clip, to: "roll.mov")
+            let primary = f.destinations[0]
+            let detached = f.root.appendingPathComponent("OLD")
+            let proof = Mutex(false)
+            let replaced = Mutex(false)
+            let hooks = DestinationWriter.FanOutHooks(beforeWrite: { lane, _, block in
+                guard lane == 1, block == 1 else { return }
+                #expect(proof.withLock { $0 })
+                try FileManager.default.moveItem(at: primary, to: detached)
+                try FileManager.default.copyItem(at: detached, to: primary)
+                replaced.withLock { $0 = true }
+            })
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = .cascade
+            let op = try await f.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: { row in
+                    if row.destinationURL.path.contains("/DEST_A/"), row.success, row.verificationResult?.isValid == true {
+                        proof.withLock { $0 = true }
+                    }
+                })
+            #expect(replaced.withLock { $0 })
+            let original = try #require(op.results.first { $0.destinationURL.path.contains("/DEST_A/") })
+            #expect(!original.success)
+            #expect(op.liveEvidence == nil)
+            #expect(!f.verdict(for: op, settings: settings).success)
+            for root in [primary, detached] {
+                #expect(try Data(contentsOf: root.appendingPathComponent("SOURCE/roll.mov")) == clip)
+            }
+        }
+    }
+
+    // Both files can be byte-identical even when the card has gone away.
+    // A verified relay never substitutes for the final source check.
+    @Test func cascadeStillRequiresCardAfterRelayStarts() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "relay-card-loss")
+            defer { f.cleanup() }
+            let clip = Data(repeating: 0x48, count: 9 * 1024 * 1024 + 17)
+            try f.write(clip, to: "roll.mov")
+            let removed = Mutex(false)
+            let hooks = DestinationWriter.FanOutHooks(beforeWrite: { lane, _, block in
+                guard lane == 1, block == 1 else { return }
+                try FileManager.default.moveItem(at: f.source, to: f.root.appendingPathComponent("REMOVED"))
+                removed.withLock { $0 = true }
+            })
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = .cascade
+            do {
+                _ = try await f.pipeline(hooks: hooks).performFileOperation(
+                    sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                    settings: settings, progressCallback: { _ in }, onFileResult: nil)
+                Issue.record("Expected source read failure after the card disappeared")
+            } catch {
+                let reason = (error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String
+                #expect(reason == ResultFailureReason.sourceReadFailed.rawValue)
+            }
+            #expect(removed.withLock { $0 })
+            for root in f.destinations {
+                #expect(try Data(contentsOf: root.appendingPathComponent("SOURCE/roll.mov")) == clip)
+            }
+        }
+    }
+
     @Test(arguments: [OffloadBuffering.adaptive, .readAhead, .independent], ["ok", "lane", "read", "cancel"])
     func bufferedRunReadsOnceAndNeverPromotesFailures(policy: OffloadBuffering, scenario: String) async throws {
         try await FileOperationsTestLock.shared.run {

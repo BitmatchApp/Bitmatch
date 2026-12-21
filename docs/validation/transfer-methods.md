@@ -71,7 +71,7 @@ Automated checks also reject an added clip, a replaced prior partial, a stale re
 
 [OffShoot’s cascade](https://docs.hedge.video/offshoot/features/cascading-transfers) can free the card early. BitMatch retains it through all readbacks. Its [stop and resume workflow](https://docs.hedge.video/offshoot/features/stop-and-resume) distinguishes completed files from partial ones. BitMatch keeps ordinary retry separate from explicit recovery into fresh folders. [Silverstack workflows](https://kb.pomfort.com/silverstack/hands-on/configuring-workflows/configuring-a-workflow/) distinguish multiple destinations from successive activities. Here users choose the first local drive and one scheduling method. They do not have to construct a workflow. These are documentation comparisons.
 
-The next hardware pass should include asymmetric destinations, three independent physical backups, constrained free space, a true disconnect and mobile Files access. Killing a helper does not simulate every effect of power loss. The tests do not establish a speed ranking, card clearance on real footage or iOS filesystem behavior.
+The mounted-volume drills below cover asymmetric destinations, three physical backups and constrained free space. A physical disconnect and mobile Files access still need testing. Killing a helper does not simulate every effect of power loss. The tests do not establish a speed ranking, card clearance on real footage or iOS filesystem behavior.
 
 ## How clip size and drive speed affect a transfer
 
@@ -123,3 +123,53 @@ Both SSDs reported 10 Gb/s links. A separate test outside BitMatch wrote the sam
 Replacing only the slow destination with local SSD storage, the same card completed in 3.19 seconds with ordinary copying, 3.31 with adaptive writes, 3.14 with read-ahead, 3.15 with independent writers and 3.76 with cascading. Each figure averages two runs in opposite orders, reversing the destinations as well. With both writers keeping up, the extra relay read did not help overall completion.
 
 The checked-in timing test also passed locally in the 64 MiB configuration both with and without pacing. Each run produced 20 parseable results. These are functional checks, separate from the longer measurements above.
+
+## Failure drills on mounted volumes
+
+The Mac preview engine at `ee3e8650` ran in an isolated command-line host with Standard verification, two copy workers and two verify workers. Only generated files were used. The source was a FAT32 microSD, and the two surviving targets were an external exFAT SSD and internal APFS storage. A third destination was a disposable HFS+ disk image. For source-loss tests the image held the input instead. The driver stopped just before writing the third 4 MiB block on a chosen lane, changed the mount or its free space, then let the real write proceed. It did not inject a successful or failed result.
+
+| Failure | Observed result |
+| --- | --- |
+| Too little space at start | A 192 MiB image was refused by the capacity check before copying a 64 MiB + 271 byte clip. |
+| Only 6 MiB left after writing began | Ordinary, adaptive, read-ahead, independent and cascading modes all failed the full destination. Both healthy copies verified and passed independent SHA-256 checks. No live evidence for the job. |
+| Follower detached mid-write | Independent and cascading modes each finished and verified both available copies. The detached copy failed. |
+| Primary full or detached before readback | Neither case relayed any movie bytes. The followers reported missing proof. Metadata can still be copied from the card. |
+| Primary detached **after** readback | The first verification callback succeeded. The engine read 24 MiB from the primary before losing it. The final check withdrew that success. All three movie results failed. APFS left no movie. exFAT retained a 16 MiB prefix with an incomplete status marker. |
+| Source detached during independent copying or during relay | Both threw a source read failure. In the relay run, even two complete byte-matching movies could not satisfy the final source check. Neither run marked the transfer verified. |
+
+A fresh cascade of the same clip to three physical destinations (external exFAT, internal APFS and a second external exFAT SSD) passed independent checks on all three. Both surviving folders from the failed relay were byte-for-byte unchanged. The driver selected fresh output folders. The Retry button was outside this test. A normal filename in an exFAT transfer folder does not establish that a clip finished. Check the transfer verdict.
+
+### Partial recovery with the normal checkpoint interval
+
+The private journal and ordinary Standard writer used the default 256 MiB interval. For a 640 MiB + 271 byte movie, the test terminated the writer process immediately after saving 256 MiB and again after saving 512 MiB in the next attempt. Each relaunch used the journal to reserve fresh output folders. The third attempt read the remaining 128 MiB + 271 bytes as card payload, plus a separate 4 KiB AppleDouble file. The engine also checked the full original separately. Independent reads confirmed both final hashes, the unchanged card and both untouched prior attempts.
+
+In a separate run, a one-byte change to the first saved prefix preserved its size and modification time. Recovery refused both movie results and withheld live evidence. A shorter partial remained under its original filename on exFAT with an incomplete warning. Retain the card and start a fresh attempt after this failure.
+
+These are engine checks under concurrent system load. Forced disk-image detachment exercises a lost mount. It does not reproduce a USB controller losing power, an actual cable pull or a mobile Files provider suspending access. No production volume was filled, detached or repartitioned.
+
+### Three physical backup devices
+
+One 640 MiB + 271 byte clip plus a 4 KiB AppleDouble companion, read from the microSD. Destinations in order were the faster external SSD, the internal SSD and the slower external SSD. The three media columns are seconds to the successful movie readback callback. The last column includes the companion and final checks.
+
+| Method | First external SSD | Internal SSD | Second external SSD | Whole job |
+| --- | ---: | ---: | ---: | ---: |
+| Independent writers | 349.90 | 349.11 | 351.18 | 351.85 |
+| Cascading | 12.46 | 360.76 | 363.04 | 363.09 |
+
+Each method ran once in this order, with no delay injection. Both jobs verified every row, produced live evidence and passed separate SHA-256 checks. Cascading read 671,088,911 movie bytes from the verified primary to feed both followers. The primary had to stay connected. The other two writers still shared a bounded buffer, so the slow drive could limit the internal SSD. This is evidence for earlier **primary movie verification** under severe imbalance. Timing differences in whole-job duration are inconclusive given system load and run count. Do not infer a general speed ranking or enable early eject.
+
+### Regression checks
+
+The new tests in `FanOutTests` move a fixture directory after relay writing starts. One replaces the primary at the same path with a byte-identical copy. The other removes the source, then checks the source-read failure even though both destination movies contain every byte. The optimized physical runs above used the same engine source as these tests.
+
+On macOS, six targeted tests passed with `BITMATCH_OFFLOAD_PREVIEW`. The broader debug run passed 74 tests with `BITMATCH_EXPERIMENTAL_DIT`, including the two new cases. The totals overlap. To repeat the checks, use an isolated scratch directory and a single build worker.
+
+```sh
+scratch=$(mktemp -d)
+swift test --package-path Packages/BitMatchEngine --scratch-path "$scratch" --jobs 1 \
+  -Xswiftc -DBITMATCH_OFFLOAD_PREVIEW \
+  --filter 'FanOutTests.cascade|FanOutTests.applicationRouting|FanOutTests.journalRecovery'
+swift test --package-path Packages/BitMatchEngine --scratch-path "$scratch" --jobs 1 \
+  -Xswiftc -DBITMATCH_EXPERIMENTAL_DIT \
+  --filter 'FanOutTests|IndependentWritersTests|PartialCheckpointTests|InterruptedCopyTrialTests|SchedulerPermitTests|SchedulerTests'
+```
