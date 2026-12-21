@@ -1,4 +1,4 @@
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 import CryptoKit
 import Darwin
 import Foundation
@@ -57,7 +57,12 @@ struct PartialCheckpoint: Codable, Sendable {
             && saved.changeSeconds == current.changeSeconds && saved.changeNanoseconds == current.changeNanoseconds
     }
 
-    enum Refusal: Error { case stale, changed, shortRead }
+    enum Refusal: LocalizedError {
+        case stale, changed, shortRead
+        var errorDescription: String? {
+            "BitMatch couldn’t confirm the saved portion against the original. Keep the card and start a new transfer."
+        }
+    }
 
     static func capture(root: PinnedDestinationDirectory, parent: Int32, fd: Int32, name: String,
                         path: String, sourceURL: URL, source: VerifiedFileIdentity, length: Int64, digest: SHA256) throws -> Self {
@@ -66,7 +71,7 @@ struct PartialCheckpoint: Codable, Sendable {
         try root.requireIncompletePublicationStatus()
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_nlink == 1, info.st_size == length,
-              length > 0, length < source.size, let marker = root.incompleteMarkerNameLab,
+              length > 0, length < source.size, let marker = root.incompleteMarkerName,
               root.logicalRootStillMatchesPinnedDirectory(),
               try root.currentRegularFileIdentity(at: path) == VerifiedFileIdentity(info),
               let warning = try root.currentRegularFileIdentity(at: marker) else { throw Refusal.stale }

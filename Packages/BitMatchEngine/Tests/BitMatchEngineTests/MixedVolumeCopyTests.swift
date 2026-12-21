@@ -57,19 +57,19 @@ final class MixedVolumeCopyTests: XCTestCase {
                 }
             })
             if cascade || pass == "queuedDrop" {
-                hooks.independentWritersLab = true
-                hooks.cascadeLab = cascade
+                hooks.useIndependentWriters = true
+                hooks.useVerifiedRelay = cascade
             }
             if pass == "queuedDrop" {
-                hooks.checkpointStrideLab = Int64(block)
-                hooks.checkpointLab = { index, ticket in
+                hooks.checkpointStride = Int64(block)
+                hooks.saveCheckpoint = { index, ticket in
                     if index == 1 { saved.withLock { $0 = ticket } }
                 }
             }
             if pass == "resume" {
                 let ticket = try XCTUnwrap(saved.withLock { $0 })
                 let old = try XCTUnwrap(interruptedRoot)
-                hooks.resumeLab = { path in
+                hooks.readCheckpoint = { path in
                     guard path == ticket.path else { return nil }
                     return (ticket, try .open(destination: old, rootComponents: [], createMissing: false))
                 }
@@ -122,8 +122,8 @@ final class MixedVolumeCopyTests: XCTestCase {
         let primary = SafetyValidator.resolvedDestinationRoot(source: source, destination: targets[0], settings: .init())
         let removed = Mutex(false)
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.cascadeLab = true
-        hooks.independentWritersLab = true
+        hooks.useVerifiedRelay = true
+        hooks.useIndependentWriters = true
         hooks.sourceDidRead = { url, data in
             if url.lastPathComponent == "clip.mov", url.path.hasPrefix(primary.path + "/"),
                !removed.withLock({ $0 }) {

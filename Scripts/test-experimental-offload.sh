@@ -23,7 +23,12 @@ for test in ('testThreeFilesystemsAndOneLostBackup',
              'testRestartAndBothRecoveryPlansMatchOriginalAcrossUnalignedBoundary'):
     if not re.search(rf"Test Case .*{test}\]' passed", log):
         raise SystemExit('Missing passing XCTest ' + test)
-for test in ('missingPrimaryProofStopsEveryLaneForOnlyThatFile',
+for test in ('applicationRoutingVerifiesBothBackups',
+             'cascadeWaitsForPrimaryProof',
+             'journalRecoveryUsesOnlyReviewedFreshFolders',
+             'cascadeFallsBackWhenPipeliningIsDisabled',
+             'relayRequiresKnownLocalPublication',
+             'missingPrimaryProofStopsEveryLaneForOnlyThatFile',
              'relayKeepsCompanionsOnCardAndVerifiesEveryCopy',
              'verifiedPrimaryFeedsEveryOtherBackup',
              'fastLaneAdvancesToBoundWhileOneWriterIsStalled',
@@ -57,11 +62,11 @@ PY
 # Positive control. Prove the local nm and pattern can see each definition
 # in the corresponding flagged build before trusting a negative result.
 scan() {
-    xcrun nm -U "$1"/BitMatchEngine.build/*.o | awk '/ [A-Za-z] _/ && /DestinationWriter|AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab|IndependentWriters|PartialCheckpoint/ {print $NF}'
+    xcrun nm -U "$1"/BitMatchEngine.build/*.o | awk '/ [A-Za-z] _/ && /DestinationWriter|AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|useVerifiedRelay|IndependentWriters|PartialCheckpoint/ {print $NF}'
 }
 debug_bin=$(xcrun swift build "${args[@]}" --show-bin-path)
 scan "$debug_bin" > "$EVIDENCE/debug-symbols.txt"
-for name in DestinationWriter AdaptiveWriteWindow OffloadBuffering InterruptedCopyTrial inspectHandoff experimentalWindow RelayTicket readAheadLab cascadeLab IndependentWriters PartialCheckpoint; do
+for name in DestinationWriter AdaptiveWriteWindow OffloadBuffering InterruptedCopyTrial inspectHandoff experimentalWindow RelayTicket readAheadLab useVerifiedRelay IndependentWriters PartialCheckpoint; do
     grep -q "$name" "$EVIDENCE/debug-symbols.txt" || { echo "Missing Debug control $name" >&2; exit 1; }
 done
 
@@ -71,7 +76,7 @@ xcrun swift build "${args[@]}" -c release -Xswiftc -Onone --target BitMatchEngin
 bin=$(xcrun swift build "${args[@]}" -c release -Xswiftc -Onone --show-bin-path)
 scan "$bin" > "$EVIDENCE/symbols.txt"
 grep -q DestinationWriter "$EVIDENCE/symbols.txt" || { echo 'No writer symbols found' >&2; exit 1; }
-if grep -E 'AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab|IndependentWriters|PartialCheckpoint' "$EVIDENCE/symbols.txt"; then
+if grep -E 'AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|useVerifiedRelay|IndependentWriters|PartialCheckpoint' "$EVIDENCE/symbols.txt"; then
     echo 'Experimental code visible without DEBUG' >&2
     exit 1
 fi

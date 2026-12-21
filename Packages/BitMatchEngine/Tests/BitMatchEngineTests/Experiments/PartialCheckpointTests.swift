@@ -18,14 +18,14 @@ extension SchedulerTests {
         let receipt = lab.root.appendingPathComponent("private-\(target).json")
         var hooks = DestinationWriter.FanOutHooks()
         hooks.forceDirectFinalPublication = { _ in true }
-        hooks.checkpointStrideLab = Int64(AdaptiveWriteWindow.chunkLimit)
-        hooks.checkpointLab = { _, ticket in
+        hooks.checkpointStride = Int64(AdaptiveWriteWindow.chunkLimit)
+        hooks.saveCheckpoint = { _, ticket in
             if ticket.partial.size == Int64(blocks * AdaptiveWriteWindow.chunkLimit) {
                 try JSONEncoder().encode(ticket).write(to: receipt, options: .withoutOverwriting)
             }
         }
         if let resuming {
-            hooks.resumeLab = { _ in
+            hooks.readCheckpoint = { _ in
                 (resuming, try .open(destination: lab.output[target - 1], rootComponents: ["CARD"], createMissing: false))
             }
         }
@@ -42,13 +42,13 @@ extension SchedulerTests {
         let lab = try Lab()
         defer { lab.close() }
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.resumeLab = { _ in nil }
+        hooks.readCheckpoint = { _ in nil }
         switch variant {
-        case "zero": hooks.checkpointStrideLab = 0
-        case "cascade": hooks.cascadeLab = true
+        case "zero": hooks.checkpointStride = 0
+        case "cascade": hooks.useVerifiedRelay = true
         case "prefetch": hooks.readAheadLab = true
         case "window": hooks.experimentalWindow = { _ in }
-        default: hooks.independentWritersLab = true
+        default: hooks.useIndependentWriters = true
         }
         let calls = Mutex(0)
         hooks.beforeWrite = { _, _, _ in calls.withLock { $0 += 1 } }
@@ -69,7 +69,7 @@ extension SchedulerTests {
         let payload = Mutex(0)
         let validation = Mutex(0)
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.resumeLab = { _ in
+        hooks.readCheckpoint = { _ in
             (second, try .open(destination: lab.output[1], rootComponents: ["CARD"], createMissing: false))
         }
         hooks.sourceDidRead = { _, data in payload.withLock { $0 += data.count }; return data }
@@ -115,7 +115,7 @@ extension SchedulerTests {
         let before = try Data(contentsOf: partial)
         var hooks = DestinationWriter.FanOutHooks()
         hooks.forceDirectFinalPublication = { _ in true }
-        hooks.resumeLab = { _ in (ticket, try .open(destination: old, rootComponents: [], createMissing: false)) }
+        hooks.readCheckpoint = { _ in (ticket, try .open(destination: old, rootComponents: [], createMissing: false)) }
         if fault == "lateAlias" {
             let linked = Mutex(false)
             hooks.sourceDidRead = { _, data in

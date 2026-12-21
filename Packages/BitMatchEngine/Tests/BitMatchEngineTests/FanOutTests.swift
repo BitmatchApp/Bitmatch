@@ -9,7 +9,164 @@ import Darwin
 
 struct FanOutTests {
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-    @Test(arguments: [OffloadBuffering.adaptive, .readAhead])
+    @Test func relayRequiresKnownLocalPublication() {
+        for type in ["smbfs", "nfs", "unknown"] {
+            #expect(!PinnedDestinationDirectory.permitsRelay(type: type, direct: true))
+            #expect(!PinnedDestinationDirectory.permitsRelay(type: type, direct: false))
+        }
+        #expect(PinnedDestinationDirectory.permitsRelay(type: "apfs", direct: false))
+        #expect(PinnedDestinationDirectory.permitsRelay(type: "exfat", direct: true))
+        #if os(iOS)
+        #expect(PinnedDestinationDirectory.permitsRelay(type: "lifs", direct: true))
+        #else
+        #expect(!PinnedDestinationDirectory.permitsRelay(type: "lifs", direct: true))
+        #endif
+    }
+
+    @Test func cascadeFallsBackWhenPipeliningIsDisabled() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "non-pipelined")
+            defer { f.cleanup() }
+            try f.write(Data([1, 2, 3]), to: "clip.mov")
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = .cascade
+            let pipeline = TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                                            pipelinedVerification: false)
+            let result = try await pipeline.performFileOperation(sourceURL: f.source, destinationURLs: f.destinations,
+                verificationMode: .standard, settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(result.results.count == 2 && result.results.allSatisfy { $0.verificationResult?.isValid == true })
+            #expect(f.verdict(for: result, settings: settings).success)
+        }
+    }
+
+    @Test(arguments: [OffloadBuffering.independent, .cascade])
+    func applicationRoutingVerifiesBothBackups(policy: OffloadBuffering) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "app-route")
+            defer { f.cleanup() }
+            let clip = Data(repeating: 71, count: 9 * 1024 * 1024 + 17)
+            try f.write(clip, to: "DCIM/A.mov")
+            let donor = Mutex(0)
+            var hooks = DestinationWriter.FanOutHooks()
+            hooks.sourceDidRead = { url, bytes in
+                if url.path.contains("/DEST_A/") { donor.withLock { $0 += bytes.count } }
+                return bytes
+            }
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = policy
+            let result = try await f.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(result.results.count == 2 && result.liveEvidence != nil)
+            #expect(f.verdict(for: result, settings: settings).success)
+            #expect(donor.withLock { $0 } == (policy == .cascade ? clip.count : 0))
+            for row in result.results {
+                #expect(row.verificationResult?.isValid == true)
+                #expect(try Data(contentsOf: row.destinationURL) == clip)
+            }
+        }
+    }
+
+    @Test(arguments: ["recover", "changed", "replaced", "normal", "differentRoll"])
+    func journalRecoveryUsesOnlyReviewedFreshFolders(scenario: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "fresh-recovery")
+            defer { f.cleanup() }
+            let clip = Data(repeating: 37, count: 9 * 1024 * 1024 + 17)
+            try f.write(clip, to: "DCIM/A.mov")
+            let url = f.root.appendingPathComponent("history.json")
+            let stride = 4 * 1024 * 1024
+            let parentID: UUID
+            let old: URL
+            do {
+                let store = TransferJournal(fileURL: url)
+                let token = UUID()
+                parentID = try store.enqueue(sourceURL: f.source, destinationURLs: f.destinations,
+                    verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+                try store.markRunning(id: parentID, operationID: token, reserveOutputFolders: true)
+                let running = try #require(store.records.first)
+                let bound = store.reviewingSource(running.runCameraSettings, id: parentID, operationID: token, savePrefixes: true)
+                let restored = try JSONDecoder().decode(CameraLabelSettings.self, from: JSONEncoder().encode(bound))
+                #expect(restored.savePrefix == nil && restored.readPrefix == nil)
+                old = f.destinations[0].appendingPathComponent("SOURCE/DCIM/A.mov")
+                var hooks = DestinationWriter.FanOutHooks()
+                hooks.forceDirectFinalPublication = { _ in true }
+                hooks.checkpointStride = Int64(stride)
+                hooks.beforeWrite = { index, _, block in
+                    if index == 0 && block == 1 { throw POSIXError(.EIO) }
+                }
+                let failed = try await f.pipeline(hooks: hooks).performFileOperation(
+                    sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                    settings: bound, progressCallback: { _ in }, onFileResult: nil)
+                #expect(!f.verdict(for: failed, settings: bound).success)
+                #expect(try Data(contentsOf: old) == clip.prefix(stride))
+                // Leave the row running. The next journal must restore it as interrupted.
+            }
+            let store = TransferJournal(fileURL: url)
+            let parent = try #require(store.records.first)
+            #expect(parent.state == .interrupted && parent.offersFreshRecovery)
+            let revision = parent.revision ?? 0
+            #expect(throws: (any Error).self) {
+                try store.requeue(id: parent.id, recoverInNewFolders: true, expectedRevision: revision &+ 1)
+            }
+            if scenario == "changed" {
+                try f.write(Data([1]), to: "DCIM/A.mov")
+                #expect(throws: (any Error).self) {
+                    try store.requeue(id: parent.id, recoverInNewFolders: true, expectedRevision: revision)
+                }
+                #expect(store.records.count == 1)
+                return
+            }
+            let child = try store.requeue(id: parent.id, recoverInNewFolders: scenario != "normal", expectedRevision: revision)
+            let retry = try #require(store.records.first)
+            #expect(retry.retryOf == parentID && retry.id == child)
+            if scenario == "normal" {
+                #expect(retry.outputReservation?.components == parent.outputReservation?.components)
+                return
+            }
+            #expect(retry.outputReservation == nil)
+            #expect(throws: (any Error).self) {
+                try store.requeue(id: parent.id, recoverInNewFolders: true, expectedRevision: revision)
+            }
+            let token = UUID()
+            if scenario == "replaced" {
+                try Data([1]).write(to: old, options: .atomic)
+                #expect(throws: (any Error).self) {
+                    try store.markRunning(id: child, operationID: token, reserveOutputFolders: true)
+                }
+                #expect(store.records.first?.state == .queued)
+                return
+            }
+            try store.markRunning(id: child, operationID: token, reserveOutputFolders: true)
+            let running = try #require(store.records.first)
+            #expect(running.outputReservation?.components != parent.outputReservation?.components)
+            let bound = store.reviewingSource(running.runCameraSettings, id: child, operationID: token)
+            if scenario == "differentRoll" {
+                try f.write(Data([2]), to: "DCIM/B.mov")
+                await #expect(throws: (any Error).self) {
+                    try await f.pipeline(hooks: .init()).performFileOperation(sourceURL: f.source,
+                        destinationURLs: f.destinations, verificationMode: .standard,
+                        settings: bound, progressCallback: { _ in }, onFileResult: nil)
+                }
+                return
+            }
+            let reads = Mutex(0)
+            var hooks = DestinationWriter.FanOutHooks()
+            hooks.sourceDidRead = { _, block in reads.withLock { $0 += block.count }; return block }
+            let result = try await f.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                settings: bound, progressCallback: { _ in }, onFileResult: nil)
+            #expect(reads.withLock { $0 } == clip.count - stride)
+            #expect(result.results.count == 2 && result.liveEvidence != nil)
+            for row in result.results {
+                #expect(row.verificationResult?.isValid == true && row.destinationURL != old)
+                #expect(try Data(contentsOf: row.destinationURL) == clip)
+            }
+            #expect(try Data(contentsOf: old) == clip.prefix(stride))
+        }
+    }
+
+    @Test(arguments: [OffloadBuffering.adaptive, .readAhead, .independent, .cascade])
     func devicePolicyRequiresStandardFanOutAndBoundsPayload(policy: OffloadBuffering) throws {
         for mode in VerificationMode.allCases {
             #expect(policy.eligible(mode: mode, destinations: 1) == .ordinary)
@@ -30,7 +187,7 @@ struct FanOutTests {
     }
 
     // Plant: cap the workers before finding out which roots opened.
-    @Test(arguments: [OffloadBuffering.adaptive, .readAhead])
+    @Test(arguments: [OffloadBuffering.adaptive, .readAhead, .independent, .cascade])
     func missingBackupRestoresOrdinaryCopyWorkers(policy: OffloadBuffering) async throws {
         try await FileOperationsTestLock.shared.run {
             let f = try FanOutFixture(name: "missing-root")
@@ -56,7 +213,41 @@ struct FanOutTests {
 
     // Exercise the same nonpersistent choice that the app applies at start.
     // No lab-only writer switch or observer activates the optimization here.
-    @Test(arguments: [OffloadBuffering.adaptive, .readAhead], ["ok", "lane", "read", "cancel"])
+    // Cascading deliberately waits for a verified primary. No read-ahead
+    // requirement applies to that single writer or to a lone follower.
+    @Test(arguments: ["verified", "primaryFailed", "secondaryFailed"])
+    func cascadeWaitsForPrimaryProof(scenario: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "primary-proof")
+            defer { f.cleanup() }
+            try f.write(Data(repeating: 65, count: 4 * 1024 * 1024 + 7), to: "roll.mxf")
+            let proof = Mutex(false)
+            let secondaryWrites = Mutex(0)
+            let hooks = DestinationWriter.FanOutHooks(beforeWrite: { lane, _, _ in
+                if lane == 0 {
+                    if scenario == "primaryFailed" { throw POSIXError(.ENOSPC) }
+                } else {
+                    #expect(proof.withLock { $0 })
+                    secondaryWrites.withLock { $0 += 1 }
+                    if scenario == "secondaryFailed" { throw POSIXError(.ENOTCONN) }
+                }
+            })
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = .cascade
+            let op = try await f.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: { row in
+                    if row.destinationURL.path.contains("/DEST_A/"), row.success, row.verificationResult?.isValid == true {
+                        proof.withLock { $0 = true }
+                    }
+                })
+            #expect(proof.withLock { $0 } == (scenario != "primaryFailed"))
+            #expect((secondaryWrites.withLock { $0 } > 0) == (scenario != "primaryFailed"))
+            #expect(f.verdict(for: op, settings: settings).success == (scenario == "verified"))
+        }
+    }
+
+    @Test(arguments: [OffloadBuffering.adaptive, .readAhead, .independent], ["ok", "lane", "read", "cancel"])
     func bufferedRunReadsOnceAndNeverPromotesFailures(policy: OffloadBuffering, scenario: String) async throws {
         try await FileOperationsTestLock.shared.run {
             let f = try FanOutFixture(name: "buffered")

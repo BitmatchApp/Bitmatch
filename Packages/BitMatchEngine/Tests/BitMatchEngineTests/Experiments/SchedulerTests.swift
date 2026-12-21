@@ -49,7 +49,7 @@ struct SchedulerTests {
         var h = DestinationWriter.FanOutHooks(
             beforeWrite: { _, _, _ in writes.withLock { $0 += 1 } },
             forceDirectFinalPublication: { i in i == 0 && name == "directPrimary" })
-        h.cascadeLab = true
+        h.useVerifiedRelay = true
         let choices: [String: VerificationMode] = ["quick": .quick, "thorough": .thorough, "paranoid": .paranoid]
         if name == "buffers" {
             h.readAheadLab = true
@@ -77,7 +77,7 @@ struct SchedulerTests {
         var h = DestinationWriter.FanOutHooks(beforePublish: { i, _ in
             if i == index { try other.write(to: collision, options: .withoutOverwriting) }
         })
-        h.cascadeLab = true
+        h.useVerifiedRelay = true
         let op = try await lab.execute(h)
         #expect(try Data(contentsOf: collision) == other)
         #expect(op.results.count == 3)
@@ -117,7 +117,7 @@ struct SchedulerTests {
                     Issue.record("The next read never overlapped the write")
                 }
             })
-        h.cascadeLab = viaRelay
+        h.useVerifiedRelay = viaRelay
         h.readAheadLab = true
         do {
             _ = try await lab.execute(h)
@@ -136,7 +136,7 @@ struct SchedulerTests {
         var h = DestinationWriter.FanOutHooks(beforeDestinationRead: { i, path in
             if i == 0 && path == "nested/1.mov" { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)) }
         })
-        h.cascadeLab = true
+        h.useVerifiedRelay = true
         h.readAheadLab = true
         let op = try await lab.execute(h)
         #expect(op.results.count == 6)
@@ -168,7 +168,7 @@ struct SchedulerTests {
                 try await Task.sleep(for: .seconds(12))
             }
         })
-        hooks.cascadeLab = true
+        hooks.useVerifiedRelay = true
         hooks.readAheadLab = true
         hooks.slotLab = { stage, delta in
             slots.withLock { s in
@@ -216,7 +216,7 @@ struct SchedulerTests {
         defer { lab.close() }
         try lab.data.write(to: lab.source.appendingPathComponent("2.mov"), options: .withoutOverwriting)
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.cascadeLab = true
+        hooks.useVerifiedRelay = true
         hooks.omitRelayEvidence = { $0 == "1.mov" }
         let op = try await lab.execute(hooks)
         let denied = op.results.filter { $0.sourceURL.lastPathComponent == "1.mov" }
@@ -253,7 +253,7 @@ struct SchedulerTests {
             corrupt[corrupt.startIndex] ^= 1
             return corrupt
         })
-        hooks.cascadeLab = true
+        hooks.useVerifiedRelay = true
         hooks.readAheadLab = true
         let result = try await lab.execute(hooks)
         #expect(attempted.withLock { $0 })
@@ -281,9 +281,9 @@ struct SchedulerTests {
         let donor = lab.output[0].appendingPathComponent(path)
         let bytesRead = Mutex(0)
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.cascadeLab = true
+        hooks.useVerifiedRelay = true
         hooks.readAheadLab = !independent
-        hooks.independentWritersLab = independent
+        hooks.useIndependentWriters = independent
         hooks.forceDirectFinalPublication = { $0 != 0 }
         hooks.sourceDidRead = { url, block in
             guard url.standardizedFileURL == donor.standardizedFileURL else { return block }
@@ -344,7 +344,7 @@ struct SchedulerTests {
             afterPublish: { i, _ in
                 if i != 0 { first.withLock { if $0 == nil { $0 = i } } }
             })
-        hooks.cascadeLab = true
+        hooks.useVerifiedRelay = true
         let engine = TransferPipeline(
             fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
             concurrency: { .init(copyWorkers: 4, verifyWorkers: 2) }, fanOutHooks: hooks)

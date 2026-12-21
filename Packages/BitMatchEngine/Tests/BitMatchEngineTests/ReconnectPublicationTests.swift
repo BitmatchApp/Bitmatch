@@ -40,8 +40,8 @@ final class ReconnectPublicationTests: XCTestCase {
         }, forceDirectFinalPublication: { _ in true })
         #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
         let ticketURL = f.scratch.appendingPathComponent("private-checkpoint.json")
-        hooks.checkpointStrideLab = Int64(chunk)
-        hooks.checkpointLab = { _, ticket in
+        hooks.checkpointStride = Int64(chunk)
+        hooks.saveCheckpoint = { _, ticket in
             if ticket.path == name {
                 try JSONEncoder().encode(ticket).write(to: ticketURL, options: .withoutOverwriting)
             }
@@ -85,7 +85,7 @@ final class ReconnectPublicationTests: XCTestCase {
         let ticket = try JSONDecoder().decode(PartialCheckpoint.self, from: Data(contentsOf: ticketURL))
         let payload = Mutex(0)
         var resume = DestinationWriter.FanOutHooks()
-        resume.resumeLab = { path in path == name ? (ticket, folder) : nil }
+        resume.readCheckpoint = { path in path == name ? (ticket, folder) : nil }
         resume.sourceDidRead = { url, data in
             if url.lastPathComponent == name { payload.withLock { $0 += data.count } }
             return data

@@ -188,13 +188,37 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         statusMarker.withLock { $0 = marker }
     }
 
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-    var incompleteMarkerNameLab: String? { statusMarker.withLock { $0?.name } }
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    var incompleteMarkerName: String? { statusMarker.withLock { $0?.name } }
 
-    func requireRelayPrimaryLab() throws {
+    // APFS and HFS+ use atomic publication. Direct writers must have a
+    // measured local filesystem and a visible incomplete marker. An SMB
+    // volume never becomes a donor just because it supports direct writes.
+    static func permitsRelay(type: String, direct: Bool) -> Bool {
+        if !direct { return type == "apfs" || type == "hfs" }
+        #if os(iOS)
+        if type == "lifs" { return true }
+        #endif
+        return DirectPublicationFilesystems.fatFamily.contains(type)
+    }
+
+    var supportsLocalRelay: Bool {
+        guard let type = try? Self.fileSystemType(directoryFD: directoryFD) else { return false }
+        return Self.permitsRelay(type: type, direct: durableDirectDirectories)
+    }
+
+    var supportsPrefixCapture: Bool {
+        guard durableDirectDirectories else { return false }
+        #if DEBUG
+        // A synthetic marker on APFS is used only by the direct-writer tests.
+        if (try? Self.fileSystemType(directoryFD: directoryFD)) == "apfs" { return true }
+        #endif
+        return supportsLocalRelay
+    }
+
+    func requireRelayPrimary() throws {
         guard usesDirectFinalPublication else { return }
-        // Never assume SMB or an iOS provider implements local FAT semantics.
-        guard DirectPublicationFilesystems.fatFamily.contains(try Self.fileSystemType(directoryFD: directoryFD)) else {
+        guard supportsLocalRelay else {
             throw FileOperationError.unsafeOperation("Relay requires atomic publication or a local FAT-family primary.")
         }
         try requireIncompletePublicationStatus()
@@ -839,20 +863,20 @@ public final class DestinationWriter {
     public struct FanOutHooks: Sendable {
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         var buffering: OffloadBuffering = .ordinary
-        #endif
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-        // Internal test opt-in. The normal path still reads one chunk at a time.
-        var experimentalWindow: AdaptiveWriteWindow.Observer?
-        var cascadeLab = false
-        var independentWritersLab = false
-        var checkpointLab: (@Sendable (Int, PartialCheckpoint) throws -> Void)?
-        var checkpointStrideLab: Int64 = 256 * 1024 * 1024
-        var resumeLab: (@Sendable (String) throws -> (PartialCheckpoint, PinnedDestinationDirectory)?)?
-        var omitRelayEvidence: (@Sendable (String) -> Bool)?
-        var slotLab: (@Sendable (String, Int) -> Void)?
+        var useVerifiedRelay = false
+        var useIndependentWriters = false
+        var saveCheckpoint: (@Sendable (Int, PartialCheckpoint) throws -> Void)?
+        var retireCheckpoint: (@Sendable (String) throws -> Void)?
+        var checkpointStride: Int64 = 256 * 1024 * 1024
+        var readCheckpoint: (@Sendable (String) throws -> (PartialCheckpoint, PinnedDestinationDirectory)?)?
         var primaryReadback: (@Sendable (String) async throws -> RelayTicket?)?
         var donor: (RelayTicket, PinnedDestinationFile, PinnedDestinationDirectory)?
+        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        var experimentalWindow: AdaptiveWriteWindow.Observer?
+        var omitRelayEvidence: (@Sendable (String) -> Bool)?
+        var slotLab: (@Sendable (String, Int) -> Void)?
         var readAheadLab = false
+        #endif
         #endif
         // Tests must use ordinary errors for destination faults. A
         // CancellationError always means the whole operation was cancelled.
@@ -978,8 +1002,8 @@ public final class DestinationWriter {
     }
 
 
-    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-    // Isolated synthetic lab only. A ticket is valid for this call and the
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    // A ticket is valid for this call and the
     // pinned root that received the copy. It never carries the payload itself.
     struct RelayTicket: Sendable {
         let path: String
@@ -988,7 +1012,7 @@ public final class DestinationWriter {
 
         func validateStream(_ digest: VerifiedDigests, size: Int64, opened: stat, relativePath: String,
                             pinned: PinnedDestinationFile, root: PinnedDestinationDirectory) throws {
-            try root.requireRelayPrimaryLab()
+            try root.requireRelayPrimary()
             guard path.utf8.elementsEqual(relativePath.utf8), digest.sha256?.lowercased() == sha, size == identity.size,
                   VerifiedFileIdentity(opened) == identity,
                   try VerifiedFileIdentity(pinned.snapshot()) == identity,
@@ -1012,7 +1036,7 @@ public final class DestinationWriter {
               let readback = hooks.primaryReadback else {
             throw FileOperationError.unsafeOperation("Relay requires a primary and at least one other backup.")
         }
-        try primary.root.requireRelayPrimaryLab()
+        try primary.root.requireRelayPrimary()
         guard !paths.isEmpty, paths.count == files.count, Set(paths).count == paths.count else {
             throw FileOperationError.unsafeOperation("Relay requires a nonempty manifest with unique paths.")
         }
@@ -1026,7 +1050,7 @@ public final class DestinationWriter {
         // in total, not per stage. The primary releases its copy permit before
         // joining the verifier, so a freed slot can start a verified donor.
         let slots = VerifyConcurrencyLimiter(limit: limit)
-        // Lab variant. Leave one slot available to finish reading the card
+        // Leave one slot available to finish reading the card
         // while there are still producers. All workers still share one cap.
         // The producers take this extra permit before publishing any ticket.
         // Releasing it wakes the next donor even if all other donors are stalled.
@@ -1040,7 +1064,7 @@ public final class DestinationWriter {
             try await pause?()
             do {
                 let root = primary.root
-                try root.requireRelayPrimaryLab()
+                try root.requireRelayPrimary()
                 guard let parts = safeRelativeComponents(ticket.path), root.logicalRootStillMatchesPinnedDirectory(),
                       try root.currentRegularFileIdentity(at: ticket.path) == ticket.identity else { throw failed }
                 let donor = try root.openRegularFile(at: parts)
@@ -1049,8 +1073,10 @@ public final class DestinationWriter {
                 relayHooks.donor = (ticket, donor, root)
                 let ticketHooks = relayHooks
                 try await slots.withPermit {
+                    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
                     hooks.slotLab?("donor", 1)
                     defer { hooks.slotLab?("donor", -1) }
+                    #endif
                     try await copyFileFanOut(from: root.logicalRootURL.appendingPathComponent(ticket.path),
                         relativePath: ticket.path, components: parts, destinations: others, allowReuse: false,
                         verificationMode: .standard, checksumService: checksumService, pauseCheck: pause,
@@ -1080,8 +1106,10 @@ public final class DestinationWriter {
                                           PathContainment.isWithin(file.resolvingSymlinksKeepingCase().path,
                                               root: source.resolvingSymlinksKeepingCase().path) else { throw failed }
                                     try await slots.withPermit {
+                                        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
                                         hooks.slotLab?("card", 1)
                                         defer { hooks.slotLab?("card", -1) }
+                                        #endif
                                         try await copyFileFanOut(from: file, relativePath: path, components: parts,
                                             destinations: [primary], allowReuse: false,
                                             verificationMode: .standard, checksumService: checksumService, pauseCheck: pause,
@@ -1177,9 +1205,9 @@ public final class DestinationWriter {
         // retain every manifest entry and the same no-overwrite/reuse proofs.
         let ordinaryFiles = preEnumeratedFiles.filter { !$0.lastPathComponent.hasPrefix("._") }
         let appleDoubleFiles = preEnumeratedFiles.filter { $0.lastPathComponent.hasPrefix("._") }
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let directGroups: [[URL]]
-        if let hooks, hooks.cascadeLab {
+        if let hooks, hooks.useVerifiedRelay {
             guard verificationMode == .standard, prepared.count == destinations.count else {
                 throw FileOperationError.unsafeOperation("Unsupported relay configuration.")
             }
@@ -1288,16 +1316,18 @@ public final class DestinationWriter {
         private(set) var temporaryFD: Int32
         private(set) var published = false
         private var flushedIdentity: stat?
-        #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         // As with the descriptor itself, only this lane's one writer touches
         // these fields. A failed flush never advances the saved checkpoint.
         private var prefix = SHA256()
         private var written: Int64 = 0
         private var saved: Int64 = 0
 
+        var hasCheckpoint: Bool { saved > 0 }
+
         func checkpoint(_ block: Data, sourceURL: URL, source: VerifiedFileIdentity, path: String,
                         stride: Int64, save: (Int, PartialCheckpoint) throws -> Void) throws {
-            guard directFinal else { return }
+            guard directFinal, source.size > stride else { return }
             prefix.update(data: block)
             written += Int64(block.count)
             guard written < source.size, written - saved >= stride else { return }
@@ -1543,7 +1573,7 @@ public final class DestinationWriter {
         let sourceHandle: FileHandle
         do {
             try hooks?.beforeSourceOpen?(source)
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             if let (ticket, pinned, _) = hooks?.donor {
                 guard ticket.identity == (try VerifiedFileIdentity(pinned.snapshot())),
                       ticket.identity.size == sourceSize else { throw sourceChangedError() }
@@ -1586,15 +1616,15 @@ public final class DestinationWriter {
             var chunkIndex = 0
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             let policy = hooks?.buffering ?? .ordinary
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             let openedIdentity = VerifiedFileIdentity(initialSourceStat)
-            let recovery = try hooks?.resumeLab?(relativePath).map { ticket, root in
+            let recovery = try hooks?.readCheckpoint?(relativePath).map { ticket, root in
                 try PartialCheckpoint.Reader(ticket: ticket, root: root, sourceURL: source, source: openedIdentity,
                     path: relativePath, components: components)
             }
             defer { try? recovery?.handle.close() }
             if let recovery { try sourceHandle.seek(toOffset: UInt64(recovery.ticket.partial.size)) }
             var recoveredDigest = SHA256()
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             let adaptive = policy == .adaptive || hooks?.experimentalWindow != nil
             let readAhead = policy == .readAhead || hooks?.readAheadLab == true
             guard !adaptive || !readAhead else {
@@ -1657,16 +1687,17 @@ public final class DestinationWriter {
                         onIOBytes?(file.destination.index, relativePath, .writing, count, seconds, ended)
                     }
                 }
-                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-                if let hooks, let save = hooks.checkpointLab {
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                if let hooks, let save = hooks.saveCheckpoint,
+                   hooks.retireCheckpoint == nil || file.destination.index == 0 {
                     try file.checkpoint(chunkData, sourceURL: source, source: openedIdentity, path: relativePath,
-                                        stride: hooks.checkpointStrideLab, save: save)
+                                        stride: hooks.checkpointStride, save: save)
                 }
                 #endif
                 return elapsed
             }
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-            if hooks?.independentWritersLab == true, sourceSize > chunkSize, active.count > 1 {
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            if hooks?.useIndependentWriters == true, sourceSize > chunkSize, active.count > 1 {
                 guard !adaptive, !readAhead, verificationMode == .standard else {
                     throw FileOperationError.unsafeOperation("Unsupported independent queue policy.")
                 }
@@ -1707,7 +1738,6 @@ public final class DestinationWriter {
                 let requested = min(chunkSize, Int(sourceSize - bytesRead))
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 let data: Data
-                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
                 if let recovery, bytesRead < recovery.ticket.partial.size {
                     let part = try recovery.readPrefix(at: bytesRead, limit: requested)
                     recoveredDigest.update(data: part)
@@ -1718,7 +1748,6 @@ public final class DestinationWriter {
                     }
                     prefetched = part
                 }
-                #endif
                 if let part = prefetched {
                     data = part
                     prefetched = nil
@@ -1751,7 +1780,6 @@ public final class DestinationWriter {
                 sourceHasher.update(data)
                 let filesForChunk = active
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-                #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
                 if bytesRead == sourceSize, let recovery {
                     // The old prefix is payload only. Require an independent
                     // whole-card-file read before admitting the last block.
@@ -1770,7 +1798,6 @@ public final class DestinationWriter {
                     try ticket.validateStream(sourceHasher.finalize(), size: sourceSize, opened: initialSourceStat,
                                               relativePath: relativePath, pinned: pinned, root: root)
                 }
-                #endif
                 let batch: [Data]
                 if adaptive {
                     guard let ready = try window.take(data, last: bytesRead == sourceSize, lanes: active.count) else {
@@ -1954,7 +1981,7 @@ public final class DestinationWriter {
                     )
                 } else if verificationMode != .quick {
                     let hash = sourceHasher.finalize()
-                    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                     try recovery?.validate()
                     if let (ticket, pinned, root) = hooks?.donor {
                         guard VerifiedFileIdentity(finalSourceStat) == ticket.identity else {
@@ -2025,8 +2052,8 @@ public final class DestinationWriter {
                     }
                 } catch {
                     let failure = error as NSError
-                    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-                    if hooks?.cascadeLab == true { throw error }
+                    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                    if hooks?.useVerifiedRelay == true { throw error }
                     #endif
                     guard verificationMode != .quick,
                           failure.domain == NSPOSIXErrorDomain, failure.code == Int(EEXIST) else { throw error }
@@ -2045,6 +2072,9 @@ public final class DestinationWriter {
                     continue
                 }
                 file.markPublished()
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                if file.hasCheckpoint { try hooks?.retireCheckpoint?(relativePath) }
+                #endif
                 try PinnedDestinationDirectory.synchronizeDirectory(file.parentFD)
                 try file.checkDirectFinalName()
                 try hooks?.afterPublish?(file.destination.index, file.destination.root.logicalRootURL)

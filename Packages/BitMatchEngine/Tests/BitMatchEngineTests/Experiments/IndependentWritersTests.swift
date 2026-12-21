@@ -12,8 +12,8 @@ extension SchedulerTests {
         defer { lab.close() }
         let observed = Mutex((reads: 0, fast: [Int](), atStall: 0, fastAtStall: 0))
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.independentWritersLab = true
-        hooks.cascadeLab = cascade
+        hooks.useIndependentWriters = true
+        hooks.useVerifiedRelay = cascade
         hooks.sourceDidRead = { url, data in
             if url.path.contains("/P/CARD/") == cascade { observed.withLock { $0.reads += 1 } }
             return data
@@ -48,8 +48,8 @@ extension SchedulerTests {
         try payload.write(to: companion, options: .withoutOverwriting)
         let reads = Mutex([URL]())
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.cascadeLab = true
-        hooks.independentWritersLab = true
+        hooks.useVerifiedRelay = true
+        hooks.useIndependentWriters = true
         hooks.sourceDidRead = { url, data in
             if url.lastPathComponent == companion.lastPathComponent {
                 reads.withLock { $0.append(url.standardizedFileURL) }
@@ -70,8 +70,8 @@ extension SchedulerTests {
         defer { lab.close() }
         let reads = Mutex([String: Int]())
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.cascadeLab = true
-        hooks.independentWritersLab = true
+        hooks.useVerifiedRelay = true
+        hooks.useIndependentWriters = true
         hooks.sourceDidRead = { url, data in
             reads.withLock { $0[url.standardizedFileURL.path, default: 0] += data.count }
             return data
@@ -91,8 +91,8 @@ extension SchedulerTests {
         let lab = try Lab(length: 9_000_009)
         defer { lab.close() }
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.cascadeLab = cascade
-        hooks.independentWritersLab = true
+        hooks.useVerifiedRelay = cascade
+        hooks.useIndependentWriters = true
         hooks.beforeWrite = { lane, _, index in
             if lane == 1 && index == 1 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
         }
@@ -107,8 +107,8 @@ extension SchedulerTests {
         let lab = try Lab(length: 5_000_000)
         defer { lab.close() }
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.independentWritersLab = true
-        hooks.cascadeLab = cascade
+        hooks.useIndependentWriters = true
+        hooks.useVerifiedRelay = cascade
         hooks.beforeWrite = { lane, _, _ in
             if !cascade || lane != 0 { throw POSIXError(.ENOTCONN) }
         }
@@ -125,7 +125,7 @@ extension SchedulerTests {
         defer { lab.close() }
         let calls = Mutex(0)
         var hooks = DestinationWriter.FanOutHooks()
-        hooks.independentWritersLab = true
+        hooks.useIndependentWriters = true
         hooks.buffering = policy
         hooks.beforeWrite = { _, _, _ in calls.withLock { $0 += 1 } }
         do {

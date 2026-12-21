@@ -1,4 +1,4 @@
-#if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 import Foundation
 
 /// A rolling, shared window. Each lane owns a cursor into the same immutable

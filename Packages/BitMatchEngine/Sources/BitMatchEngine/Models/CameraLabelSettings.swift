@@ -26,6 +26,9 @@ public struct CameraLabelSettings: Codable, Sendable {
     public var offloadBuffering: OffloadBuffering = .ordinary
 
     // Ephemeral, like the reservation. Never encode callbacks into settings.
+    var savePrefix: (@Sendable (String, PartialCheckpoint?, String) throws -> Void)?
+    var recoveryFingerprint: String?
+    var readPrefix: (@Sendable (String) throws -> (PartialCheckpoint, PinnedDestinationDirectory)?)?
     var reviewSource: (@Sendable (CardSource.SourceEnumeration) throws -> String?)? = nil
     #endif
 

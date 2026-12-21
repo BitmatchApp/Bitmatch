@@ -53,5 +53,6 @@ if [[ $2 == mac ]]; then
 else
     verify app absent ProjectRetryReview
 fi
-verify engine "$lab" RelayTicket readAheadLab cascadeLab InterruptedCopyTrial IndependentWriters PartialCheckpoint inspectHandoff
+verify engine "$features" RelayTicket IndependentWriters PartialCheckpoint
+verify engine "$lab" readAheadLab experimentalWindow InterruptedCopyTrial inspectHandoff
 echo "Checked $2 $3 app and engine symbols ($config)."
