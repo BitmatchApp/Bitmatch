@@ -410,9 +410,12 @@ struct TransferLibraryView: View {
                 .disabled(retryTask != nil)
         }
         if actions.reconnect {
-            Button(actions.folderConflict == nil ? "Reconnect…" : "Review original folders…") {
-                reauthorizeRecord = record
-            }
+            let label = actions.folderConflict == nil ? "Reconnect…" : "Review original folders…"
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            Button(record.offersFreshRecovery ? "Review recovery…" : label) { reauthorizeRecord = record }
+            #else
+            Button(label) { reauthorizeRecord = record }
+            #endif
         }
         if actions.export {
             if record.verificationMode != .quick && (record.state == .completed || record.state == .issues) {
@@ -766,6 +769,7 @@ struct ReauthorizeLocationsView: View {
     let recordID: UUID
     let onRetryAdmitted: () -> Void
     @State private var reviewingOriginals = false
+    @State private var confirmingRecovery = false
     @Environment(\.dismiss) private var dismiss
     @State private var stale: [Int]?
     @State private var checkedRevision: UInt64?
@@ -864,6 +868,21 @@ struct ReauthorizeLocationsView: View {
                                     Text("Retry checks the same folders and won’t replace conflicting files. To use an empty folder, start a new transfer.")
                                 }
                         }
+                        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                        if record.offersFreshRecovery && (reconnectAction == .retry || reconnectAction == .reviewConflict) {
+                            Button("Recover in new folders…") { confirmingRecovery = true }
+                                .disabled(isBusy || showingPicker || accessError != nil)
+                                .confirmationDialog("Make another full backup on every drive?",
+                                                    isPresented: $confirmingRecovery, titleVisibility: .visible) {
+                                    Button("Recover in new folders") {
+                                        retry(conflictReviewed: reconnectAction == .reviewConflict, recoverInNewFolders: true)
+                                    }
+                                    Button("Cancel", role: .cancel) {}
+                                } message: {
+                                    Text("Keep the original connected. BitMatch will check the saved portion, copy the entire selection into new folders and verify it. Each drive needs space for another full copy. The old folders stay untouched.")
+                                }
+                        }
+                        #endif
                         Button { refresh() } label: {
                             Text("Check again")
                                 #if os(iOS)
@@ -979,13 +998,14 @@ struct ReauthorizeLocationsView: View {
             .textSelection(.enabled)
     }
 
-    private func retry(conflictReviewed: Bool = false) {
+    private func retry(conflictReviewed: Bool = false, recoverInNewFolders: Bool = false) {
         guard !isBusy, !showingPicker, accessError == nil, let reviewedRevision = checkedRevision,
               reconnectAction == (conflictReviewed ? .reviewConflict : .retry) else { return }
         retrying = true
         accessTask = Task { @MainActor in
             defer { retrying = false; accessTask = nil }
-            let admitted = await coordinator.retryTransferPrepared(recordID, reviewedRevision: reviewedRevision)
+            let admitted = await coordinator.retryTransferPrepared(recordID, reviewedRevision: reviewedRevision,
+                                                                    recoverInNewFolders: recoverInNewFolders)
             guard !Task.isCancelled else { return }
             guard admitted != nil else {
                 stale = nil

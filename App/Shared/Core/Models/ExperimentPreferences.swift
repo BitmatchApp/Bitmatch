@@ -5,13 +5,14 @@ import Foundation
 /// Device-local options only. Never serialize into a transfer, settings
 /// export, Remote command, receipt or card-clearance decision.
 enum OffloadExperiment: String, CaseIterable, Identifiable, Sendable {
-    case adaptiveWrites, readAhead
-    case returningCards
+    case adaptiveWrites, readAhead, independent, cascade
+    case returningCards, partialRecovery
     #if os(macOS)
     case productionFolders, projectRetry
     #endif
     var id: String { rawValue }
-    static let speedChoices: Set<Self> = [.adaptiveWrites, .readAhead]
+    static let speedChoices: Set<Self> = [.adaptiveWrites, .readAhead, .independent, .cascade]
+    static let transferChoices = speedChoices.union([.partialRecovery])
 }
 
 @MainActor
@@ -24,7 +25,7 @@ final class ExperimentPreferences: ObservableObject {
     private static let namespace = "BitMatch.Preview.OffloadExperiments"
     #endif
     static let choicesKey = namespace + ".choices.v1"
-    static let invitationKey = namespace + ".seen.2"
+    static let invitationKey = namespace + ".seen.3"
     typealias Choices = Set<OffloadExperiment>
 
     @Published private(set) var enabled: Choices
@@ -38,13 +39,11 @@ final class ExperimentPreferences: ObservableObject {
         enabled = Self.validated(Choices(keys.compactMap(OffloadExperiment.init(rawValue:))))
     }
 
-    /// Only the first window may offer it. A busy launch defers the invitation
-    /// to a later launch rather than interrupting someone when work finishes.
+    /// A busy window does not consume the invitation. Only the first eligible
+    /// window may present it, even if several become idle at once.
     func offerAtLaunch(returning: Bool, idle: Bool) -> Bool {
-        guard !consideredLaunch else { return false }
+        guard idle, !consideredLaunch, !defaults.bool(forKey: Self.invitationKey) else { return false }
         consideredLaunch = true
-        guard !defaults.bool(forKey: Self.invitationKey) else { return false }
-        guard idle else { return false }
         guard returning else {
             // The welcome already introduces BitMatch. Settings is always available.
             markSeen()
@@ -74,16 +73,16 @@ final class ExperimentPreferences: ObservableObject {
     func discardSuspendedChoices() { interrupted = nil }
 
     private static func validated(_ choices: Choices) -> Choices {
-        let speed = OffloadExperiment.speedChoices
+        let speed = OffloadExperiment.transferChoices
         // Corrupt or ambiguous saved strategies must restore ordinary transfers.
-        return choices.isSuperset(of: speed) ? choices.subtracting(speed) : choices
+        return choices.intersection(speed).count > 1 ? choices.subtracting(speed) : choices
     }
 
     static func setting(_ feature: OffloadExperiment, to on: Bool, in choices: Choices) -> Choices {
         var next = choices
         if on {
-            if OffloadExperiment.speedChoices.contains(feature) {
-                next.subtract(OffloadExperiment.speedChoices)
+            if OffloadExperiment.transferChoices.contains(feature) {
+                next.subtract(OffloadExperiment.transferChoices)
             }
             next.insert(feature)
         } else {
@@ -97,8 +96,8 @@ final class ExperimentPreferences: ObservableObject {
     static func merging(_ draft: Choices, startingFrom initial: Choices, onto current: Choices) -> Choices {
         let added = draft.subtracting(initial)
         var next = current.subtracting(initial.subtracting(draft))
-        if !added.isDisjoint(with: OffloadExperiment.speedChoices) {
-            next.subtract(OffloadExperiment.speedChoices)
+        if !added.isDisjoint(with: OffloadExperiment.transferChoices) {
+            next.subtract(OffloadExperiment.transferChoices)
         }
         return validated(next.union(added))
     }

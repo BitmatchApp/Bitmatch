@@ -24,10 +24,27 @@ struct ExperimentPreferencesTests {
         }
     }
 
-    @Test func busyOrInterruptedLaunchDefersUntilAnotherLaunch() {
+    @Test func upgradeOffersNewEditionWithoutChangingOldChoices() {
+        isolated { defaults in
+            let oldKey = String(ExperimentPreferences.choicesKey.dropLast(".choices.v1".count)) + ".seen.2"
+            defaults.set(true, forKey: oldKey)
+            defaults.set(["returningCards", "readAhead"], forKey: ExperimentPreferences.choicesKey)
+            let upgraded = ExperimentPreferences(defaults: defaults)
+            #expect(upgraded.offerAtLaunch(returning: true, idle: true))
+            upgraded.markSeen()
+            let next = ExperimentPreferences(defaults: defaults)
+            #expect(!next.offerAtLaunch(returning: true, idle: true))
+            #expect(next.enabled == [.returningCards, .readAhead])
+            #expect(defaults.bool(forKey: oldKey))
+        }
+    }
+
+    @Test func busyLaunchDefersUntilIdleAndInterruptedPresentationCanReturnNextLaunch() {
         isolated { defaults in
             let busy = ExperimentPreferences(defaults: defaults)
             #expect(!busy.offerAtLaunch(returning: false, idle: false))
+            #expect(!busy.offerAtLaunch(returning: true, idle: false))
+            #expect(busy.offerAtLaunch(returning: true, idle: true))
             #expect(!busy.offerAtLaunch(returning: true, idle: true))
             let interrupted = ExperimentPreferences(defaults: defaults)
             #expect(interrupted.offerAtLaunch(returning: true, idle: true))
@@ -110,6 +127,16 @@ struct ExperimentPreferencesTests {
         let next = ExperimentPreferences(defaults: defaults)
         #expect(next.buffering(for: nil) == .ordinary)
         #expect(next.buffering(for: record) == .readAhead)
+        for (option, expected) in [(OffloadExperiment.independent, OffloadBuffering.independent), (.cascade, .cascade)] {
+            let before = next.enabled
+            next.save(ExperimentPreferences.setting(option, to: true, in: before), startingFrom: before)
+            #expect(next.enabled.intersection(OffloadExperiment.speedChoices) == [option])
+            #expect(next.buffering(for: record) == expected)
+            #expect(try next.buffering(for: queued(.standard, [folders.primary])) == .ordinary)
+        }
+        let recovery = ExperimentPreferences.setting(.partialRecovery, to: true, in: next.enabled)
+        #expect(recovery.intersection(OffloadExperiment.transferChoices) == [.partialRecovery])
+        #expect(!ExperimentPreferences.setting(.cascade, to: true, in: recovery).contains(.partialRecovery))
         try journal.markRunning(id: record.id)
         try journal.interrupt(id: record.id, summary: "Simulated interruption")
         let retryID = try journal.requeue(id: record.id)

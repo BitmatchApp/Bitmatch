@@ -115,6 +115,15 @@ struct MacMainView: View {
     @Environment(\.openSettings) private var openSettings
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     @State private var showingExperiments = false
+    @Environment(\.openWindow) private var openNewsWindow
+    @AppStorage(ExperimentPreferences.invitationKey) private var sawNews = false
+    // Closing Welcome makes this window key again. Don't follow it with a
+    // second announcement just because the welcome flag has now changed.
+    @State private var returningAtLaunch = UserDefaults.standard.bool(forKey: WelcomeGreeting.shownKey)
+    @State private var newsWindowActive = false
+    private var readyToInvite: Bool {
+        !sawNews && !showingExperiments && newsWindowActive && canInvite
+    }
     private var canInvite: Bool {
         !showingTransfers && !isEditingText && !confirmingTransferCancel && !errorHandler.showErrorAlert
             && remoteBackups.hostTrustPrompt == nil && coordinator.canOfferExperiments
@@ -124,17 +133,26 @@ struct MacMainView: View {
     var body: some View {
         configuredMainContentView
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-            .task {
+            .onChange(of: hostingWindow, initial: true) { _, window in
+                newsWindowActive = window?.isKeyWindow == true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                if note.object as? NSWindow === hostingWindow { newsWindowActive = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+                if note.object as? NSWindow === hostingWindow { newsWindowActive = false }
+            }
+            .task(id: readyToInvite) {
                 #if DEBUG
                 guard !MacUnitTestHost.isRunning() else { return }
                 #endif
-                let returning = UserDefaults.standard.bool(forKey: WelcomeGreeting.shownKey)
+                guard readyToInvite else { return }
                 do { try await Task.sleep(for: WelcomeGreeting.launchDelay) } catch { return }
-                guard !Task.isCancelled, !returning || hostingWindow?.isKeyWindow == true else { return }
-                showingExperiments = ExperimentPreferences.shared.offerAtLaunch(
-                    returning: returning,
-                    idle: !returning || (hostingWindow?.attachedSheet == nil && canInvite)
-                )
+                guard !Task.isCancelled, readyToInvite, hostingWindow?.isKeyWindow == true,
+                      hostingWindow?.attachedSheet == nil else { return }
+                if ExperimentPreferences.shared.offerAtLaunch(returning: returningAtLaunch, idle: true) {
+                    showingExperiments = true
+                }
             }
             .sheet(isPresented: $showingExperiments) { ExperimentSheet() }
             .onChange(of: showingExperiments && !canInvite) { _, busy in
@@ -494,6 +512,18 @@ struct MacMainView: View {
                 .accessibilityHint("Returns to the transfer screen")
             }
         }
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        // A queued card or recovery can suppress automatic presentation for
+        // an entire session. Keep the news accessible without clearing work.
+        if !sawNews && !showingTransfers && !canInvite && !coordinator.isOperationInProgress {
+            ToolbarItem(placement: .navigation) {
+                Button { openNewsWindow(id: "transfer-news") } label: {
+                    Label("What’s New", systemImage: "sparkles")
+                }
+                .help("What’s new in BitMatch")
+            }
+        }
+        #endif
         ToolbarItem(placement: .principal) {
             // No segment is highlighted in History, so choosing the current
             // tab there still fires and leaves History.

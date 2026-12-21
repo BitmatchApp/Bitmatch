@@ -150,8 +150,9 @@ final class LocalTransferJournal: ObservableObject {
     private let store: TransferJournal
 
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-    func reviewingSource(_ settings: CameraLabelSettings, id: UUID, operationID: UUID) -> CameraLabelSettings {
-        store.reviewingSource(settings, id: id, operationID: operationID)
+    func reviewingSource(_ settings: CameraLabelSettings, id: UUID, operationID: UUID,
+                         savePrefixes: Bool = false) -> CameraLabelSettings {
+        store.reviewingSource(settings, id: id, operationID: operationID, savePrefixes: savePrefixes)
     }
     #endif
     var historyAvailable: Bool { store.historyAvailable }
@@ -470,6 +471,7 @@ final class LocalTransferJournal: ObservableObject {
     @discardableResult
     func requeue(
         id: UUID,
+        recoverInNewFolders: Bool = false,
         generateASCMHL: Bool? = nil,
         using worker: DriveAccessWorker,
         jobKey: String
@@ -485,7 +487,8 @@ final class LocalTransferJournal: ObservableObject {
         let mutationKey = jobKey + ".mutation." + UUID().uuidString
         let commitTask = Task { @MainActor in
             try await worker.perform(mountKeys: mountKeys, jobKey: mutationKey) {
-                try store.requeue(id: id, generateASCMHL: generateASCMHL, expectedResources: resources,
+                try store.requeue(id: id, generateASCMHL: generateASCMHL, recoverInNewFolders: recoverInNewFolders,
+                                  expectedResources: resources,
                                   expectedRevision: record.revision ?? 0)
             }
         }

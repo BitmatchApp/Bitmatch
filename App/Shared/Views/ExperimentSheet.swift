@@ -32,6 +32,15 @@ private extension OffloadExperiment {
         case .returningCards:
             .init(category: .coverage, symbol: "sdcard", title: "Recheck returning cards",
                   detail: "Select a previously verified card to see what’s new or missing. BitMatch automatically checks connected backups and may read the whole card.")
+        case .partialRecovery:
+            .init(category: .recovery, symbol: "arrow.counterclockwise", title: "Partial file recovery",
+                  detail: "Save progress every 256 MiB on a local FAT or exFAT first backup. After an interruption, open History to recover into new folders. This uses extra space and still reads the entire original.")
+        case .independent:
+            .init(category: .speed, symbol: "rectangle.split.3x1", title: "Independent writers",
+                  detail: "On one-time transfers, faster drives can keep writing while a slower drive catches up. They wait only when the shared buffer fills.")
+        case .cascade:
+            .init(category: .speed, symbol: "arrow.triangle.branch", title: "Cascading transfers",
+                  detail: "For one-time transfers, put a fast local SSD first. As each file verifies there, the SSD feeds the other drives. Leave verification while copying on and keep the card connected.")
         case .adaptiveWrites:
             .init(category: .speed, symbol: "speedometer", title: "Adaptive writes",
                   detail: "Copying to a mix of fast and slow drives? A small buffer lets the faster drive write a few blocks ahead. Every backup still has to finish and verify.")
@@ -60,13 +69,6 @@ private let builtIn = ExperimentDescription(
     category: .compatibility, symbol: "doc.text.magnifyingglass", title: "Classic MHL in Check",
     detail: "Choose a folder in Check. BitMatch reads classic MHL 1.1 lists with MD5, SHA-1 or XXH64BE when no report or ASC history takes priority. A match covers only the listed files."
 )
-
-private let transferTrials: [ExperimentDescription] = [
-    .init(category: .speed, symbol: "externaldrive", title: "Cascading transfers",
-          detail: "The first drive can feed two more drives after each file verifies. This may finish one backup sooner. The card stays connected until all three finish."),
-    .init(category: .recovery, symbol: "arrow.counterclockwise", title: "Partial file recovery",
-          detail: "After an interruption, BitMatch checks the partial file against the card and reuses matching bytes in a fresh copy. Verification still reads the entire original.")
-]
 
 /// Settings applies switches immediately. The invitation below stages edits
 /// until Save so dismissing it never opts someone in.
@@ -114,10 +116,12 @@ struct ExperimentSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Experimental features")
+                        Label("What’s new in BitMatch", systemImage: "sparkles")
                             .font(.title.bold()).accessibilityAddTraits(.isHeader)
-                        Text("Happy with your setup? Leave these off. Try them on footage you’ve already backed up. — Mike")
-                        Text("Turn features on or off anytime in **Settings → Experiments** on this device.")
+                        Text("You can now let drives work at different speeds, copy from a verified SSD or recover part of an interrupted clip.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("These options are experimental. Try one on a card you’ve already backed up. Change it anytime in **Settings → Experiments**.")
+                            .foregroundStyle(.secondary)
                             .font(.callout)
                     }
                     if draft == initial, let suspended = preferences.suspendedChoices {
@@ -194,10 +198,17 @@ private struct ExperimentOptions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            group("Transfer speed", detail: "Choose one or leave both off. For Standard transfers to two or more backups. Retries use regular copying.") {
+            group("Transfer speed", detail: "Choose one for Standard transfers to multiple drives. Leave all off for regular copying.") {
+                row(.independent)
+                Divider()
+                row(.cascade)
+                Divider()
                 row(.adaptiveWrites)
                 Divider()
                 row(.readAhead)
+            }
+            group("Recovery", detail: "For one-time Standard transfers. Choosing recovery turns off the speed options. Saving progress can slow copying.") {
+                row(.partialRecovery)
             }
             group("Workflow") {
                 row(.returningCards)
@@ -213,13 +224,6 @@ private struct ExperimentOptions: View {
                 Divider()
                 information(emptyRecordingCheck)
             }
-            group("Still in testing", detail: "These run on test files only. They’re unavailable for your transfers.") {
-                ForEach(transferTrials, id: \.title) { info in
-                    if info.title != transferTrials.first?.title { Divider() }
-                    information(info)
-                }
-            }
-            .accessibilityIdentifier("experiments.testing")
             Text("Keep the original until you’ve confirmed every backup. A checksum match alone can’t tell you whether the entire card was copied.")
                 .foregroundStyle(.secondary).font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
@@ -296,8 +300,8 @@ private struct ExperimentOptions: View {
             .toggleStyle(.switch)
             .accessibilityLabel(Text("\(info.title), \(info.category.rawValue)"))
             .accessibilityIdentifier("experiments." + feature.id)
-            .accessibilityHint(OffloadExperiment.speedChoices.contains(feature)
-                               ? "Turning this on turns off the other speed option." : "")
+            .accessibilityHint(OffloadExperiment.transferChoices.contains(feature)
+                               ? "Choosing this turns off other transfer speed and recovery options." : "")
             explanation(info)
         }
         .padding(.vertical, 12)

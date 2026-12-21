@@ -119,6 +119,9 @@ struct BitMatchApp: App {
             }
 
             CommandGroup(replacing: .help) {
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                Button("What’s New in BitMatch…") { openWindow(id: "transfer-news") }
+                #endif
                 Button("Welcome to BitMatch") {
                     welcomeWindow.show()
                 }
@@ -208,6 +211,15 @@ struct BitMatchApp: App {
             MacMenuBarStatusLabel(coordinator: environment.coordinator)
         }
         .menuBarExtraStyle(.window)
+
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        Window("What’s New in BitMatch", id: "transfer-news") {
+            ExperimentSheet()
+                .onAppear { ExperimentPreferences.shared.markSeen() }
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        #endif
 
         Window("Software Licenses", id: "software-licenses") {
             SoftwareLicensesView()
