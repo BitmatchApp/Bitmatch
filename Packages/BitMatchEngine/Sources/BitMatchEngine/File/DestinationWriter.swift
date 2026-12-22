@@ -2537,7 +2537,7 @@ public final class DestinationWriter {
         guard let bytes = try ASCMHLExtension.bytes(handle, size: Int64(before.st_size)),
               ASCMHLExtension.original(in: bytes, size: sourceSize, sha256: digest) == card else { return nil }
         // Its added entries have to be intact as well. An entry an earlier run
-        // was stopped in the middle of is settled when this run adds its own.
+        // was stopped in the middle of is removed when this run adds its own.
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(handle.fileDescriptor, F_GETPATH, &path) == 0 else { return nil }
         let directory = URL(fileURLWithPath: path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }).deletingLastPathComponent()

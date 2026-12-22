@@ -318,11 +318,48 @@ import Testing
             let before = try Data(contentsOf: url)
             let manifest = try Data(contentsOf: root.appendingPathComponent("ascmhl/\(name)"))
             let odd = try #require(ASCMHLExtension.adding(name, c4: ASCMHLGenerator.c4(manifest), to: before))
-            try odd.write(to: root.appendingPathComponent("ascmhl/.bitmatch-chain-odd"))
+            try odd.write(to: root.appendingPathComponent("ascmhl/.bitmatch-chain-\(UUID().uuidString)"))
             _ = try extend(root, copied)
             #expect(try Data(contentsOf: url) == before)
             #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("ascmhl/\(name)").path))
             #expect(try ASCMHLChainValidator.validate(directory: root.appendingPathComponent("ascmhl")).names.count == 2)
+        }
+    }
+
+    /// A name that looks like a leftover proves nothing. Only a file whose
+    /// contents show it was BitMatch's is removed.
+    @Test(arguments: ["archive", UUID().uuidString], [false, true])
+    func somethingElseUnderALeftoversNameIsKept(id: String, unfinished: Bool) async throws {
+        try await copiedCard { root in
+            let folder = root.appendingPathComponent("ascmhl")
+            let copied = try everyFile(in: root)
+            let before = try Data(contentsOf: root.appendingPathComponent(Self.chain))
+            _ = try extend(root)
+            let now = try Data(contentsOf: root.appendingPathComponent(Self.chain))
+            let staged = unfinished
+                ? try #require(ASCMHLExtension.adding("0003_BitMatch_2026-01-01_000000Z.mhl", c4: ASCMHLGenerator.c4(Data("x".utf8)), to: now))
+                : before
+            let chain = folder.appendingPathComponent(".bitmatch-chain-\(id)"), other = folder.appendingPathComponent(".bitmatch-mhl-\(id)")
+            try staged.write(to: chain)
+            try Data("someone's notes".utf8).write(to: other)
+            _ = try extend(root, copied)
+            #expect(try Data(contentsOf: other) == Data("someone's notes".utf8))
+            #expect(FileManager.default.fileExists(atPath: chain.path) == (id == "archive"))
+            #expect(try Data(contentsOf: root.appendingPathComponent(Self.chain)) == now)
+        }
+    }
+
+    /// A card can itself be a backup BitMatch was stopped in. Its leftovers
+    /// were copied and verified like everything else, so they stay.
+    @Test func leftoversThatCameFromTheCardAreKept() async throws {
+        try await copiedCard { root in
+            let left = root.deletingLastPathComponent().appendingPathComponent("left")
+            _ = try extend(root, hooks: .init(didStageEntry: { try FileManager.default.copyItem(at: root, to: left) }))
+            let before = try manifests(left)
+            #expect(before.count == 4)
+            _ = try extend(left)
+            #expect(Set(before).isSubset(of: try manifests(left)))
+            #expect(try ASCMHLChainValidator.validate(directory: left.appendingPathComponent("ascmhl")).names.count == 2)
         }
     }
 

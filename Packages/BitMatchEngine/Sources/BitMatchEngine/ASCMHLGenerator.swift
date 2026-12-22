@@ -859,7 +859,8 @@ public enum ASCMHLGenerator: Sendable {
         try rejectExistingHistory(root, except: directory)
         guard let chain = copied.first(where: { $0.relativePath == "ascmhl/ascmhl_chain.xml" }) else { throw GenerationError.existingHistory }
         do {
-            try removeUnfinishedEntries(in: directory)
+            // A file that came from the card is never a leftover of this backup.
+            try removeUnfinishedEntries(in: directory, keeping: Set(copied.map { $0.relativePath.lowercased() }))
             let snapshot = try ASCMHLChainValidator.validate(directory: directory)
             guard try publicationIsSettled(snapshot) else { throw GenerationError.existingHistory }
             let cardChain: Data
@@ -1048,13 +1049,21 @@ public enum ASCMHLGenerator: Sendable {
         if isOwnFile(name, expected, directoryFD: directoryFD) { unlinkat(directoryFD, name, 0) }
     }
 
+    /// The one-time id in a staged chain's name; nil for any other name.
+    private static func stagedID(_ name: String) -> String? {
+        guard name.hasPrefix(stagedChainPrefix) else { return nil }
+        let id = String(name.dropFirst(stagedChainPrefix.count))
+        return UUID(uuidString: id)?.uuidString == id ? id : nil
+    }
+
     /// The manifests of an entry an earlier run staged and did not finish.
     /// Nil unless the staged chain is exactly the current one plus entries
     /// under BitMatch's names, none of them listed already, and every such
-    /// manifest in place has the checksum the staged chain gives it.
+    /// manifest in place has the checksum the staged chain gives it. That
+    /// includes one still under its private name.
     private static func unfinishedManifests(stagedAs stagedName: String, directoryFD: Int32) throws -> [String: stat]? {
         let limit = ASCMHLChainValidator.maxChainBytes
-        guard let staged = try boundedFile(stagedName, directoryFD: directoryFD, maxBytes: limit),
+        guard let id = stagedID(stagedName), let staged = try boundedFile(stagedName, directoryFD: directoryFD, maxBytes: limit),
               let current = try boundedFile(chainName, directoryFD: directoryFD, maxBytes: limit),
               ASCMHLExtension.original(in: staged, size: Int64(current.count), sha256: hex(SHA256.hash(data: current))) == current
         else { return nil }
@@ -1064,6 +1073,10 @@ public enum ASCMHLGenerator: Sendable {
             guard item.path.dropFirst(4).hasPrefix("_BitMatch_"), item.path.hasSuffix(".mhl"), !item.path.contains("/"),
                   !listed.contains(item.path.lowercased()) else { return nil }
             var info = stat()
+            let partner = stagedManifestPrefix + id
+            if fstatat(directoryFD, partner, &info, AT_SYMLINK_NOFOLLOW) == 0,
+               let manifest = try? boundedFile(partner, directoryFD: directoryFD, maxBytes: EvidenceReader.maxReportBytes),
+               c4(manifest) == item.c4 { manifests[partner] = info }
             guard fstatat(directoryFD, item.path, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
             guard let manifest = try boundedFile(item.path, directoryFD: directoryFD, maxBytes: EvidenceReader.maxReportBytes),
                   c4(manifest) == item.c4 else { return nil }
@@ -1078,32 +1091,29 @@ public enum ASCMHLGenerator: Sendable {
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return [] }
         defer { close(fd) }
-        return Set(try entryNames(fd).filter { $0.hasPrefix(stagedChainPrefix) }
-            .flatMap { try unfinishedManifests(stagedAs: $0, directoryFD: fd)?.keys.map { $0 } ?? [] })
+        return Set(try entryNames(fd).flatMap { try unfinishedManifests(stagedAs: $0, directoryFD: fd)?.keys.filter { $0.hasSuffix(".mhl") } ?? [] })
     }
 
     /// Takes back what an earlier run was stopped in the middle of. The chain
     /// in place is never changed here, and anything not proved to be
     /// BitMatch's is left alone. This run then adds its entry as usual.
-    private static func removeUnfinishedEntries(in directory: URL) throws {
+    private static func removeUnfinishedEntries(in directory: URL, keeping copied: Set<String>) throws {
+        func isCopied(_ name: String) -> Bool { copied.contains("ascmhl/" + name.lowercased()) }
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw posixError() }
         defer { close(fd) }
-        for name in try entryNames(fd).sorted() where name.hasPrefix(stagedChainPrefix) {
+        for name in try entryNames(fd).sorted() where stagedID(name) != nil && !isCopied(name) {
             var info = stat()
             guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
             if let manifests = try unfinishedManifests(stagedAs: name, directoryFD: fd) {
-                for (manifest, info) in manifests { removeOwnFile(manifest, info, directoryFD: fd) }
+                for (manifest, info) in manifests where !isCopied(manifest) { removeOwnFile(manifest, info, directoryFD: fd) }
             } else {
-                // Or the chain that was exchanged for the one in place.
+                // Or the chain that was exchanged for the one in place, which
+                // still holds every byte of it.
                 guard let old = try boundedFile(name, directoryFD: fd, maxBytes: ASCMHLChainValidator.maxChainBytes),
                       let current = try boundedFile(chainName, directoryFD: fd, maxBytes: ASCMHLChainValidator.maxChainBytes),
                       ASCMHLExtension.original(in: current, size: Int64(old.count), sha256: hex(SHA256.hash(data: old))) == old else { continue }
             }
-            // Its half-written partner carries the same one-time name.
-            let partner = stagedManifestPrefix + name.dropFirst(stagedChainPrefix.count)
-            var partnerInfo = stat()
-            if fstatat(fd, partner, &partnerInfo, AT_SYMLINK_NOFOLLOW) == 0 { removeOwnFile(partner, partnerInfo, directoryFD: fd) }
             try synchronizeDirectory(fd)
             removeOwnFile(name, info, directoryFD: fd)
         }
