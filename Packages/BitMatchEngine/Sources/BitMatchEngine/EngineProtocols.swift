@@ -102,7 +102,7 @@ public struct FileOperation: Sendable {
     public let destinationURLs: [URL]
     public let startTime: Date
     public var endTime: Date?
-    public let results: [FileOperationResult]
+    public internal(set) var results: [FileOperationResult]
     /// The fail-closed source manifest used by this run. Completion is never
     /// successful when this authoritative coverage is unavailable.
     public let sourceManifest: [URL]?
@@ -113,10 +113,18 @@ public struct FileOperation: Sendable {
 
     /// Keep the live check valid across BitMatch's own ASC MHL entries.
     public mutating func accept(_ extensions: [ASCMHLChainExtension]) {
-        for item in extensions { liveEvidence?.acceptExtendedChain(on: item.root, identity: item.identity) }
+        for item in extensions {
+            liveEvidence?.acceptExtendedChain(item)
+            let chain = ResultPathMatch.comparablePath(item.root.appendingPathComponent("ascmhl/ascmhl_chain.xml").path)
+            for index in results.indices where ResultPathMatch.comparablePath(results[index].destinationURL.path) == chain {
+                results[index].verificationResult?.published = item.published
+            }
+        }
     }
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     public internal(set) var sourceMediaConcern: String? = nil
+
+    public mutating func noteCardConcern(_ concern: String) { sourceMediaConcern = sourceMediaConcern ?? concern }
     #endif
     public let verificationMode: VerificationMode
     public let settings: CameraLabelSettings
@@ -159,7 +167,7 @@ public struct FileOperationResult: Sendable {
     public let success: Bool
     public let error: Error?
     public let fileSize: Int64
-    public let verificationResult: VerificationResult?
+    public internal(set) var verificationResult: VerificationResult?
     public let processingTime: TimeInterval
     /// Advisory only. A verified copy remains verified when its source clip
     /// appears incomplete, because the destination still matches the card.

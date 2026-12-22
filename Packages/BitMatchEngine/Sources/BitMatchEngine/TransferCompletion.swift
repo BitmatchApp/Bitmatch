@@ -10,7 +10,7 @@ public enum TransferCompletion: Sendable {
     // MARK: - Rows
 
     public static func row(from result: FileOperationResult, destinationRoots: [URL]) -> ResultRow {
-        ResultRow(
+        var row = ResultRow(
             path: result.sourceURL.path,
             status: result.statusDescription,
             size: result.fileSize,
@@ -26,6 +26,8 @@ public enum TransferCompletion: Sendable {
             failureDetail: result.failureDetail,
             recordedChecksumBeforeFailure: result.success ? nil : result.recordedChecksumBeforeFailure
         )
+        row.published = result.verificationResult?.published
+        return row
     }
 
     public static func rows(from operation: FileOperation) -> [ResultRow] {
@@ -427,6 +429,11 @@ public enum TransferCompletion: Sendable {
         public let files: [ASCMHLGenerator.VerifiedFile]
         /// The backup as summaries name it (its volume), from the selected destination.
         public let label: String
+        /// Finder's own files this run was proved to have left on the card.
+        var skippedFinderFiles: Set<String> = []
+
+        /// The files the history lists, for progress.
+        public var listedFiles: [ASCMHLGenerator.VerifiedFile] { ASCMHLGenerator.listed(files) }
 
         public init(root: URL, files: [ASCMHLGenerator.VerifiedFile], label: String? = nil) {
             self.root = root
@@ -494,7 +501,7 @@ public enum TransferCompletion: Sendable {
                 continue
             }
             let canonicalRoot = item.root.standardizedFileURL.resolvingSymlinksKeepingCase()
-            jobs.append(ASCMHLJob(root: item.root, files: rows.map {
+            var job = ASCMHLJob(root: item.root, files: rows.map {
                 let verification = $0.verificationResult
                 return ASCMHLGenerator.VerifiedFile(
                     relativePath: $0.destinationURL.standardizedFileURL.resolvingSymlinksKeepingCase().relativePath(to: canonicalRoot),
@@ -506,7 +513,9 @@ public enum TransferCompletion: Sendable {
                     verifiedMD5: verification?.destinationDigests?.md5,
                     destinationReadIdentity: verification?.destinationReadIdentity
                 )
-            }, label: name))
+            }, label: name)
+            job.skippedFinderFiles = skippedPaths
+            jobs.append(job)
         }
         return (jobs, issues)
     }
@@ -523,11 +532,11 @@ public enum TransferCompletion: Sendable {
         source: URL,
         toolVersion: String, progress: ASCMHLGenerator.ProgressHandler? = nil, diagnosticRun: UUID? = nil,
         operatorName: String = "", notes: String = "",
-        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil
+        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil, cardConcern: ((String) -> Void)? = nil
     ) throws -> [String] {
         var failures = planIssues
-        let totalBytes = jobs.flatMap(\.files).reduce(Int64(0)) { $0 + max(0, $1.size) }
-        let totalFiles = jobs.reduce(0) { $0 + $1.files.count }
+        let totalBytes = jobs.flatMap(\.listedFiles).reduce(Int64(0)) { $0 + max(0, $1.size) }
+        let totalFiles = jobs.reduce(0) { $0 + $1.listedFiles.count }
         var precedingBytes: Int64 = 0
         var precedingFiles = 0
         var saved: [String] = []
@@ -548,7 +557,7 @@ public enum TransferCompletion: Sendable {
                             filesProcessed: fileOffset + update.filesProcessed, totalFiles: totalFiles,
                             published: precedingJobsSucceeded && update.published && fileOffset + update.filesProcessed == totalFiles))
                     }, diagnosticRun: diagnosticRun, operatorName: operatorName, notes: notes,
-                    chainExtended: { chainExtended?(ASCMHLChainExtension(root: job.root, identity: $0)) }
+                    skippedFinderFiles: job.skippedFinderFiles, chainExtended: chainExtended
                 )
                 saved.append(job.label)
             } catch is CancellationError {
@@ -556,6 +565,7 @@ public enum TransferCompletion: Sendable {
             } catch {
                 SharedLogger.transferError(error, run: diagnosticRun)
                 failures.append("\(job.label): ASC MHL — \(error.localizedDescription)")
+                if let concern = (error as? ASCMHLGenerator.GenerationError)?.cardConcern { cardConcern?(concern) }
             }
             let last = observed.withLock { $0 }
             precedingBytes += last.bytes

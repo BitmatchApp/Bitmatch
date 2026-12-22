@@ -919,6 +919,56 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
     }
 
+    /// The backup matches the card, but the card no longer matches its own
+    /// record. Turning ASC MHL off and trying again does not settle that.
+    func testCardThatDisagreesWithItsOwnRecordIsNeverSafeToEraseLater() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let clip = f.source.appendingPathComponent("clip.mov")
+        let recorded = SHA256.hash(data: try Data(contentsOf: clip)).map { String(format: "%02x", $0) }.joined()
+        _ = try ASCMHLGenerator.generateInitialHistory(destinationURL: f.source,
+            files: [.init(relativePath: "clip.mov", size: 4, expectedSHA256: recorded)], startTime: Date(), toolVersion: "first")
+        try Data("CARD".utf8).write(to: clip)
+
+        func run(_ journal: LocalTransferJournal) async throws {
+            let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(
+                fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+                transferJournal: journal, defaults: f.defaults)
+            coordinator.startQueue()
+            let finished = await waitUntil(timeout: .seconds(20)) { @MainActor in
+                !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+            }
+            XCTAssertTrue(finished, coordinator.queueMessage ?? "Queue did not finish")
+        }
+        func safeInReports() throws -> [Bool?] {
+            let folder = f.destination.appendingPathComponent("Reports")
+            return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+                .map { (try JSONSerialization.jsonObject(with: Data(contentsOf: $0)) as? [String: Any])?["safeToErase"] as? Bool }
+        }
+
+        let first = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try first.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: ReportPrefs(makeReport: true), generateASCMHL: true)
+        try await run(first)
+        let failed = try XCTUnwrap(first.storedRecord(id: id))
+        XCTAssertEqual(failed.state, .issues)
+        XCTAssertTrue(failed.results.allSatisfy(\.isSuccessStatus), "the copy itself is good")
+        XCTAssertTrue(failed.sourceMediaConcern?.contains("clip.mov") == true, failed.summary)
+
+        let reopened = LocalTransferJournal(fileURL: f.journalURL)
+        let retryID = try reopened.requeue(id: id, generateASCMHL: false)
+        try await run(reopened)
+        let retry = try XCTUnwrap(reopened.storedRecord(id: retryID))
+        XCTAssertFalse(retry.results.isEmpty)
+        XCTAssertTrue(retry.results.allSatisfy(\.isSuccessStatus))
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: retry, in: reopened.records), .safeToErase)
+        XCTAssertTrue(SourceFaultLineage.mediaConcern(for: retry, in: reopened.records)?.contains("clip.mov") == true)
+        let safe = try safeInReports()
+        XCTAssertFalse(safe.isEmpty)
+        XCTAssertFalse(safe.contains(true), "\(safe)")
+    }
+
     func testSecondaryRebuildsHistoryAfterLosingFirstDriveAndCard() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }

@@ -107,6 +107,7 @@ public enum ASCMHLGenerator: Sendable {
         var beforePublishingCompletion: (@Sendable () throws -> Void)?
         var afterPublishingCompletion: (@Sendable () throws -> Void)?
         var beforeExclusiveRename: (@Sendable () throws -> Void)?
+        var didStageEntry: (@Sendable () throws -> Void)?
         var beforeReplacingChain: (@Sendable () throws -> Void)?
     }
 
@@ -114,7 +115,7 @@ public enum ASCMHLGenerator: Sendable {
         case sourceOverlap
         case emptyInventory, existingHistory, invalidPath(String), duplicatePath(String)
         case changedFile(String), invalidChecksum(String), unsupportedFile(String)
-        case differsFromRecord(String, count: Int), missingFromCard(String, count: Int)
+        case differsFromRecord(String, count: Int), missingFromCard(String, count: Int), differsFromEarlierCopy(String)
         public var errorDescription: String? {
             switch self {
             case .sourceOverlap: return "ASC MHL cannot write inside the source or to a destination containing the source."
@@ -125,10 +126,24 @@ public enum ASCMHLGenerator: Sendable {
             case .changedFile(let path): return "File changed or did not match its verified copy: \(path)"
             case .invalidChecksum(let path): return "Missing or invalid SHA-256 verification checksum: \(path)"
             case .differsFromRecord(let path, let count):
-                return "\(count == 1 ? "1 file does" : "\(count) files do") not match the ASC MHL record already on the card: \(path)\(count == 1 ? "" : " and more"). The copy matches the card, so the card changed after that record was made. Nothing was added to it."
+                return "Nothing was added to the card’s own record, because \(count == 1 ? "1 file does" : "\(count) files do") not match it: \(path)\(count == 1 ? "" : " and more")."
             case .missingFromCard(let path, let count):
-                return "The ASC MHL record already on the card lists \(count == 1 ? "a file" : "\(count) files") the card no longer has: \(path)\(count == 1 ? "" : " and more"). Nothing was added to it."
+                return "Nothing was added to the card’s own record, because it lists \(count == 1 ? "a file" : "\(count) files") the card no longer has: \(path)\(count == 1 ? "" : " and more")."
+            case .differsFromEarlierCopy(let path):
+                return "\(path) changed since BitMatch last added to the record on this backup. Copy the card to a new folder to record it."
             case .unsupportedFile(let path): return "ASC MHL requires a regular file without symbolic links: \(path)"
+            }
+        }
+
+        /// What this says about the card itself. Every copy can match the card
+        /// and this stays true, so it follows the card through later retries.
+        public var cardConcern: String? {
+            switch self {
+            case .differsFromRecord(let path, let count):
+                return "\(count == 1 ? "\(path) does" : "\(count) files, starting with \(path), do") not match the card’s earlier ASC MHL record. The copy matches the card as it is now. Keep the card."
+            case .missingFromCard(let path, let count):
+                return "The card’s earlier ASC MHL record lists \(count == 1 ? "\(path), which the card no longer has" : "\(count) files the card no longer has, starting with \(path)"). Keep the card."
+            default: return nil
             }
         }
     }
@@ -170,7 +185,8 @@ public enum ASCMHLGenerator: Sendable {
         toolVersion: String,
         readHooks: ReadHooks? = nil, progress: ProgressHandler? = nil, diagnosticRun: UUID? = nil,
         operatorName: String = "", notes: String = "",
-        chainExtended: ((VerifiedFileIdentity) -> Void)? = nil
+        skippedFinderFiles: Set<String> = [],
+        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil
     ) throws -> URL {
         guard !files.isEmpty else { throw GenerationError.emptyInventory }
         let sourceFD: Int32
@@ -199,11 +215,11 @@ public enum ASCMHLGenerator: Sendable {
         )
         try rejectSourceOverlap(rootFD: rootFD, sourceFD: sourceFD, initialSourcePath: initialSourcePath)
         let existing = try cardHistory(root, files: files)
-        let files = files.filter { existing == nil || !$0.relativePath.hasPrefix("ascmhl/") }
+        let files = listed(files)
         guard !files.isEmpty else { throw GenerationError.emptyInventory }
         if let existing {
             let present = Set(files.map(\.relativePath))
-            let missing = existing.recorded.keys.filter { !present.contains($0) && !$0.hasSuffix(".DS_Store") }.sorted()
+            let missing = existing.recorded.keys.filter { !present.contains($0) && !skippedFinderFiles.contains($0) }.sorted()
             if let path = missing.first { throw GenerationError.missingFromCard(path, count: missing.count) }
         }
         var differing: [String] = []
@@ -257,9 +273,10 @@ public enum ASCMHLGenerator: Sendable {
                 && file.verifiedSHA256?.allSatisfy({ $0.isASCII && $0.isHexDigit }) == true
                 && file.verifiedMD5?.count == 32
                 && file.verifiedMD5?.allSatisfy({ $0.isASCII && $0.isHexDigit }) == true
-            let recorded = existing?.recorded[path].flatMap(ASCMHLRecordedDigest.init)
-            var recordedKind: String?
-            let reusesReadback = canReuseReadback && recorded?.needsRead != true
+            let recorded = existing?.recorded[path], earlier = existing?.added[path]
+            let extras = try Set((recorded?.algorithmsToRead ?? []) + (earlier?.algorithmsToRead ?? []))
+                .map { try ASCMHLRecordedFile.Hasher($0) }
+            let reusesReadback = canReuseReadback && extras.isEmpty
             let digestsAndCount: (sha256: String, md5: String, count: Int64)
             if reusesReadback,
                let verifiedSHA256 = file.verifiedSHA256,
@@ -274,7 +291,6 @@ public enum ASCMHLGenerator: Sendable {
                 readHooks?.didOpenForRead?(path)
                 var sha = SHA256()
                 var md5 = Insecure.MD5()
-                let extra = try recorded.map { try ASCMHLRecordedDigest.Hasher($0.algorithm) }
                 var count: Int64 = 0
                 while true {
                     try Task.checkCancellation()
@@ -286,7 +302,7 @@ public enum ASCMHLGenerator: Sendable {
                         if !data.isEmpty {
                             sha.update(data: data)
                             md5.update(data: data)
-                            try extra?.update(data)
+                            for extra in extras { try extra.update(data) }
                         }
                         return data.count
                     }
@@ -301,7 +317,6 @@ public enum ASCMHLGenerator: Sendable {
                     md5: hex(md5.finalize()),
                     count: count
                 )
-                recordedKind = extra?.finish()
             }
             if reusesReadback { processedBytes += file.size }
             var finishedIdentity = stat()
@@ -322,17 +337,31 @@ public enum ASCMHLGenerator: Sendable {
             processedFiles += 1
             emit()
             let modified = after.contentModificationDate.map { " lastmodificationdate=\"\(date.string(from: $0))\"" } ?? ""
-            var element = "md5"
-            var value = digestsAndCount.md5
-            if let recorded {
-                let current = recorded.algorithm == .sha256 ? digestsAndCount.sha256 : (recordedKind ?? digestsAndCount.md5)
-                // C4 is case-sensitive; hexadecimal is stored in lowercase.
-                guard recorded.value == current else { differing.append(path); continue }
-                if recorded.needsRead { (element, value) = (recorded.element, current) }
-            }
-            entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escape(actualParts.joined(separator: "/")))</path><\(element) action=\"\(recorded == nil ? "original" : "verified")\" hashdate=\"\(date.string(from: Date()))\">\(value)</\(element)></hash>")
+            // C4 is case-sensitive; hexadecimal is stored in lowercase.
+            var values: [SavedChecksumCheck.Algorithm: String] = [.md5: digestsAndCount.md5, .sha256: digestsAndCount.sha256]
+            for extra in extras { values[extra.algorithm] = extra.finish() }
+            guard recorded?.agrees(size: file.size, values: values) != false else { differing.append(path); continue }
+            guard earlier?.agrees(size: file.size, values: values) != false else { throw GenerationError.differsFromEarlierCopy(path) }
+            var compared = recorded?.elements(values) ?? []
+            if compared.isEmpty { compared = earlier?.elements(values) ?? [] }
+            let action = compared.isEmpty ? "original" : "verified"
+            if compared.isEmpty { compared = [("md5", digestsAndCount.md5)] }
+            let hashes = compared.map { "<\($0.name) action=\"\(action)\" hashdate=\"\(date.string(from: Date()))\">\($0.value)</\($0.name)>" }.joined()
+            entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escape(actualParts.joined(separator: "/")))</path>\(hashes)</hash>")
         }
         if let path = differing.first { throw GenerationError.differsFromRecord(path, count: differing.count) }
+        if let existing, let name = existing.latestAdded(listing: paths) {
+            // An earlier run already recorded exactly these files here, and
+            // they still match it. Another entry would say nothing new.
+            guard try ASCMHLChainValidator.validate(directory: existing.snapshot.directory) == existing.snapshot else {
+                throw GenerationError.existingHistory
+            }
+            // Finishing an interrupted entry changed the chain in this run too.
+            if existing.settledAnEntry { chainExtended?(try chainExtension(existing.snapshot, root: destinationURL, rootFD: rootFD)) }
+            try requireCurrentRoot(root, expected: rootIdentity)
+            emit(true)
+            return root.appendingPathComponent("ascmhl").appendingPathComponent(name)
+        }
         let xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <hashlist xmlns="urn:ASC:MHL:v2.0" version="2.0">
@@ -359,9 +388,9 @@ public enum ASCMHLGenerator: Sendable {
             try rejectSourceOverlap(rootFD: rootFD, sourceFD: sourceFD, initialSourcePath: initialSourcePath)
             try requireCurrentRoot(root, expected: rootIdentity)
             let name = String(format: "%04d", existing.snapshot.names.count + 1) + "_BitMatch_\(timestamp.string(from: Date())).mhl"
-            let identity = try extend(existing, rootFD: rootFD, name: name, manifest: Data(xml.utf8), readHooks: readHooks)
+            let added = try extend(existing, root: destinationURL, rootFD: rootFD, name: name, manifest: Data(xml.utf8), readHooks: readHooks)
             try requireCurrentRoot(root, expected: rootIdentity)
-            chainExtended?(identity)
+            chainExtended?(added)
             emit(true)
             return root.appendingPathComponent("ascmhl").appendingPathComponent(name)
         }
@@ -658,7 +687,7 @@ public enum ASCMHLGenerator: Sendable {
         return data
     }
 
-    private static func requireHistoryEntries(_ expected: Set<String>, directoryFD: Int32, allowFinderViewFile: Bool = false) throws {
+    private static func entryNames(_ directoryFD: Int32) throws -> Set<String> {
         // A fresh open gives readdir its own offset; dup would share the
         // pinned descriptor's offset and later checks could see no entries.
         let scanFD = openat(directoryFD, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -669,7 +698,7 @@ public enum ASCMHLGenerator: Sendable {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
         defer { closedir(directory) }
-        var actual = Set<String>()
+        var names = Set<String>()
         errno = 0
         while let entry = readdir(directory) {
             let capacity = MemoryLayout.size(ofValue: entry.pointee.d_name)
@@ -678,10 +707,15 @@ public enum ASCMHLGenerator: Sendable {
                     String(cString: $0)
                 }
             }
-            if name != "." && name != ".." { actual.insert(name) }
+            if name != "." && name != ".." { names.insert(name) }
             errno = 0
         }
         guard errno == 0 else { throw posixError() }
+        return names
+    }
+
+    private static func requireHistoryEntries(_ expected: Set<String>, directoryFD: Int32, allowFinderViewFile: Bool = false) throws {
+        let actual = try entryNames(directoryFD)
         // macOS creates AppleDouble companions on exFAT. A matching name
         // alone is insufficient: classify its bounded contents through a
         // descriptor opened relative to our pinned public history.
@@ -778,11 +812,17 @@ public enum ASCMHLGenerator: Sendable {
         return fd
     }
 
-    private static func write(_ data: Data, name: String, directoryFD: Int32, durable: Bool = false) throws {
+    private static func write(_ data: Data, name: String, directoryFD: Int32, durable: Bool = false,
+                              created: ((stat) -> Void)? = nil) throws {
         let fd = openat(directoryFD, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw posixError() }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
+        // Even a partly written file is known to be the one made here.
+        defer {
+            var info = stat()
+            if fstat(fd, &info) == 0 { created?(info) }
+        }
         try handle.write(contentsOf: data)
         if durable {
             try PinnedDestinationDirectory.flushToMedium(fd)
@@ -793,9 +833,21 @@ public enum ASCMHLGenerator: Sendable {
 
     private struct CardHistory {
         let snapshot: ASCMHLChainValidator.Snapshot
-        /// Every file the card's record lists, with the first checksum of each
-        /// kind it holds. ASC compares later generations with the first.
-        let recorded: [String: [SavedChecksumCheck.Digest]]
+        /// What the card's own generations hold about each file.
+        let recorded: [String: ASCMHLRecordedFile]
+        /// What generations added to this backup since hold.
+        let added: [String: ASCMHLRecordedFile]
+        /// The files the last of those lists; nil when there are none.
+        let latest: Set<String>?
+        let settledAnEntry: Bool
+
+        func latestAdded(listing paths: Set<String>) -> String? { latest == paths ? snapshot.names.last : nil }
+    }
+
+    /// The files a history lists: everything but the history itself.
+    static func listed(_ files: [VerifiedFile]) -> [VerifiedFile] {
+        files.contains { $0.relativePath == "ascmhl/ascmhl_chain.xml" }
+            ? files.filter { !$0.relativePath.hasPrefix("ascmhl/") } : files
     }
 
     /// Nil when the destination has no history. A history is only extended
@@ -808,11 +860,9 @@ public enum ASCMHLGenerator: Sendable {
         try rejectExistingHistory(root, except: directory)
         guard let chain = copied.first(where: { $0.relativePath == "ascmhl/ascmhl_chain.xml" }) else { throw GenerationError.existingHistory }
         do {
+            let settled = try settleUnfinishedEntries(in: directory)
             let snapshot = try ASCMHLChainValidator.validate(directory: directory)
-            let status = directory.appendingPathComponent(publicationStatusName)
-            if FileManager.default.fileExists(atPath: status.path) || snapshot.names.contains(where: isGeneratedFATManifestName) {
-                guard try publicationIsComplete(at: status) else { throw GenerationError.existingHistory }
-            }
+            guard try publicationIsSettled(snapshot) else { throw GenerationError.existingHistory }
             let cardChain: Data
             let handle = try FileHandle(forReadingFrom: directory.appendingPathComponent("ascmhl_chain.xml"))
             defer { try? handle.close() }
@@ -827,65 +877,243 @@ public enum ASCMHLGenerator: Sendable {
             // The card's records must be this run's verified copies, not
             // merely files that happen to be in the folder.
             let verified = Dictionary(copied.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
-            for item in try ASCMHLChainValidator.items(in: cardChain) {
+            let cardItems = try ASCMHLChainValidator.items(in: cardChain)
+            for item in cardItems {
                 guard let file = verified["ascmhl/" + item.path], let evidence = snapshot.evidence[item.path],
                       file.size == evidence.size, file.expectedSHA256.lowercased() == evidence.sha256 else {
                     throw GenerationError.existingHistory
                 }
             }
-            var recorded: [String: [SavedChecksumCheck.Digest]] = [:]
-            for (path, digest) in try SavedChecksumCheck.recordedDigests(in: snapshot, root: root)
-            where recorded[path]?.contains(where: { $0.algorithm == digest.algorithm }) != true {
-                recorded[path, default: []].append(digest)
-            }
-            return CardHistory(snapshot: snapshot, recorded: recorded)
+            let generations = try SavedChecksumCheck.recordedFiles(in: snapshot, root: root)
+            let added = generations.dropFirst(cardItems.count)
+            return CardHistory(snapshot: snapshot, recorded: merged(generations.prefix(cardItems.count)),
+                               added: merged(added), latest: added.last.map { Set($0.map(\.path)) }, settledAnEntry: settled)
         } catch is SavedChecksumCheck.CheckError {
             throw GenerationError.existingHistory
         }
     }
 
-    /// Adds one manifest, then swaps in the longer chain with a single rename.
-    /// Until that rename the card's own chain is untouched, and a failure takes
-    /// back only the two files created here.
-    private static func extend(_ existing: CardHistory, rootFD: Int32, name: String, manifest: Data,
-                               readHooks: ReadHooks?) throws -> VerifiedFileIdentity {
+    private static func merged(_ generations: ArraySlice<[SavedChecksumCheck.RecordedFile]>) -> [String: ASCMHLRecordedFile] {
+        var result: [String: ASCMHLRecordedFile] = [:]
+        for file in generations.joined() { result[file.path, default: .init()].add(size: file.size, digests: file.digests) }
+        return result
+    }
+
+    /// A history this app wrote directly to a FAT or SMB drive also has to
+    /// carry its completion record.
+    private static func publicationIsSettled(_ snapshot: ASCMHLChainValidator.Snapshot) throws -> Bool {
+        let status = snapshot.directory.appendingPathComponent(publicationStatusName)
+        guard FileManager.default.fileExists(atPath: status.path)
+                || snapshot.names.contains(where: isGeneratedFATManifestName) else { return true }
+        return try publicationIsComplete(at: status)
+    }
+
+    private static let chainName = "ascmhl_chain.xml"
+    private static let stagedChainPrefix = ".bitmatch-chain-", stagedManifestPrefix = ".bitmatch-mhl-"
+
+    /// Adds one generation. The complete manifest and the longer chain are
+    /// first written under private names, so whatever stops this, the card's
+    /// chain is either untouched or finished, and the private chain shows a
+    /// later run which files were BitMatch's own.
+    private static func extend(_ existing: CardHistory, root: URL, rootFD: Int32, name: String, manifest: Data,
+                               readHooks: ReadHooks?) throws -> ASCMHLChainExtension {
         let directory = existing.snapshot.directory
         let historyFD = openat(rootFD, "ascmhl", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard historyFD >= 0 else { throw posixError() }
         defer { close(historyFD) }
         try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
-        guard let bytes = try boundedFile("ascmhl_chain.xml", directoryFD: historyFD, maxBytes: ASCMHLChainValidator.maxChainBytes),
-              hex(SHA256.hash(data: bytes)) == existing.snapshot.evidence["ascmhl_chain.xml"]?.sha256,
+        guard let bytes = try boundedFile(chainName, directoryFD: historyFD, maxBytes: ASCMHLChainValidator.maxChainBytes),
+              hex(SHA256.hash(data: bytes)) == existing.snapshot.evidence[chainName]?.sha256,
               let chain = ASCMHLExtension.adding(name, c4: c4(manifest), to: bytes) else { throw GenerationError.existingHistory }
-        let temporary = ".bitmatch-chain-\(UUID().uuidString)"
-        var created: [String] = []
+        let id = UUID().uuidString
+        let stagedManifest = stagedManifestPrefix + id, stagedChain = stagedChainPrefix + id
+        var written: [String: stat] = [:]
         do {
-            try write(chain, name: temporary, directoryFD: historyFD, durable: true)
-            created.append(temporary)
-            try write(manifest, name: name, directoryFD: historyFD, durable: true)
-            created.append(name)
+            try write(manifest, name: stagedManifest, directoryFD: historyFD, durable: true) { written[stagedManifest] = $0 }
+            try write(chain, name: stagedChain, directoryFD: historyFD, durable: true) { written[stagedChain] = $0 }
             try synchronizeDirectory(historyFD)
-            try requireWrittenFile(chain, name: temporary, directoryFD: historyFD)
+            try requireWrittenFile(manifest, name: stagedManifest, directoryFD: historyFD)
+            try requireWrittenFile(chain, name: stagedChain, directoryFD: historyFD)
+            try readHooks?.didStageEntry?()
+            try renameWithoutReplacing(stagedManifest, to: name, directoryFD: historyFD)
+            written[name] = written.removeValue(forKey: stagedManifest)
+            try synchronizeDirectory(historyFD)
             try requireWrittenFile(manifest, name: name, directoryFD: historyFD)
             try readHooks?.beforeReplacingChain?()
             try Task.checkCancellation()
             try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
-            try requireWrittenFile(bytes, name: "ascmhl_chain.xml", directoryFD: historyFD)
-            guard renameat(historyFD, temporary, historyFD, "ascmhl_chain.xml") == 0 else { throw posixError() }
+            guard let staged = written[stagedChain] else { throw GenerationError.existingHistory }
+            try replaceChain(with: stagedChain, staged: staged, new: chain, old: bytes, directoryFD: historyFD)
         } catch {
-            for name in created { unlinkat(historyFD, name, 0) }
+            // Never take back a manifest the chain in place already lists.
+            if (try? boundedFile(chainName, directoryFD: historyFD, maxBytes: ASCMHLChainValidator.maxChainBytes)) != chain {
+                for (name, info) in written { removeOwnFile(name, info, directoryFD: historyFD) }
+                try? synchronizeDirectory(historyFD)
+            }
             throw error
         }
-        try synchronizeDirectory(historyFD)
         try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
         let finished = try ASCMHLChainValidator.validate(directory: directory)
-        var info = stat()
         guard finished.names == existing.snapshot.names + [name],
-              existing.snapshot.evidence.allSatisfy({ $0.key == "ascmhl_chain.xml" || finished.evidence[$0.key] == $0.value }),
-              finished.evidence["ascmhl_chain.xml"]?.sha256 == hex(SHA256.hash(data: chain)),
-              fstatat(historyFD, "ascmhl_chain.xml", &info, AT_SYMLINK_NOFOLLOW) == 0,
-              finished.evidence["ascmhl_chain.xml"]?.inode == UInt64(info.st_ino) else { throw GenerationError.existingHistory }
-        return verifiedIdentity(from: info)
+              existing.snapshot.evidence.allSatisfy({ $0.key == chainName || finished.evidence[$0.key] == $0.value }),
+              finished.evidence[chainName]?.sha256 == hex(SHA256.hash(data: chain)) else { throw GenerationError.existingHistory }
+        return try chainExtension(finished, root: root, rootFD: rootFD)
+    }
+
+    /// The files a validated history has now, as this run's own change.
+    private static func chainExtension(_ snapshot: ASCMHLChainValidator.Snapshot, root: URL, rootFD: Int32) throws -> ASCMHLChainExtension {
+        guard let name = snapshot.names.last, let chain = snapshot.evidence[chainName] else { throw GenerationError.existingHistory }
+        func identity(_ name: String) throws -> VerifiedFileIdentity {
+            var info = stat()
+            guard fstatat(rootFD, "ascmhl/" + name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  let evidence = snapshot.evidence[name], evidence.inode == UInt64(info.st_ino), evidence.device == info.st_dev,
+                  evidence.size == info.st_size, evidence.changeSeconds == Int64(info.st_ctimespec.tv_sec),
+                  evidence.changeNanoseconds == Int64(info.st_ctimespec.tv_nsec) else { throw GenerationError.existingHistory }
+            return verifiedIdentity(from: info)
+        }
+        return ASCMHLChainExtension(
+            root: root, identity: try identity(chainName), manifestPath: "ascmhl/" + name, manifestIdentity: try identity(name),
+            published: ExtendedChainFile(size: chain.size, sha256: chain.sha256))
+    }
+
+    /// Puts the staged chain in place. Where the drive can exchange two names,
+    /// the old chain is kept until it is shown to be the one that was read.
+    private static func replaceChain(with stagedName: String, staged: stat, new: Data, old: Data, directoryFD: Int32) throws {
+        guard isOwnFile(stagedName, staged, directoryFD: directoryFD) else { throw GenerationError.existingHistory }
+        try requireWrittenFile(new, name: stagedName, directoryFD: directoryFD)
+        try requireWrittenFile(old, name: chainName, directoryFD: directoryFD)
+        func exchange() -> Int32 { renameatx_np(directoryFD, stagedName, directoryFD, chainName, UInt32(RENAME_SWAP)) }
+        if canExchangeNames(directoryFD) {
+            guard exchange() == 0 else { throw posixError() }
+            var displaced = stat()
+            do {
+                try requireWrittenFile(new, name: chainName, directoryFD: directoryFD)
+                try requireWrittenFile(old, name: stagedName, directoryFD: directoryFD)
+                guard fstatat(directoryFD, stagedName, &displaced, AT_SYMLINK_NOFOLLOW) == 0 else { throw posixError() }
+            } catch {
+                _ = exchange()
+                throw error
+            }
+            try synchronizeDirectory(directoryFD)
+            removeOwnFile(stagedName, displaced, directoryFD: directoryFD)
+        } else {
+            // FAT and some network drives. The longer chain holds every byte
+            // of the old one, so the card's record is in it either way.
+            guard renameat(directoryFD, stagedName, directoryFD, chainName) == 0 else { throw posixError() }
+        }
+        try synchronizeDirectory(directoryFD)
+    }
+
+    /// Ask the drive first: on FAT32, macOS answers an exchange with success
+    /// and does a plain rename instead.
+    private static func canExchangeNames(_ directoryFD: Int32) -> Bool {
+        struct Reply {
+            var length: UInt32 = 0
+            var capabilities = vol_capabilities_attr_t()
+        }
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
+        var reply = Reply()
+        guard fgetattrlist(directoryFD, &request, &reply, MemoryLayout<Reply>.size, 0) == 0 else { return false }
+        let bit = UInt32(VOL_CAP_INT_RENAME_SWAP)
+        // Index 1 holds what the volume's interface can do.
+        return reply.capabilities.capabilities.1 & reply.capabilities.valid.1 & bit != 0
+    }
+
+    private static func renameWithoutReplacing(_ old: String, to new: String, directoryFD: Int32) throws {
+        if renameatx_np(directoryFD, old, directoryFD, new, UInt32(RENAME_EXCL)) == 0 { return }
+        guard [ENOTSUP, EOPNOTSUPP, EINVAL].contains(errno) else { throw posixError() }
+        var info = stat()
+        guard fstatat(directoryFD, new, &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { throw GenerationError.existingHistory }
+        guard renameat(directoryFD, old, directoryFD, new) == 0 else { throw posixError() }
+    }
+
+    private static func isOwnFile(_ name: String, _ expected: stat, directoryFD: Int32) -> Bool {
+        var info = stat()
+        return fstatat(directoryFD, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && (info.st_mode & S_IFMT) == S_IFREG
+            && info.st_dev == expected.st_dev && info.st_ino == expected.st_ino && info.st_size == expected.st_size
+    }
+
+    private static func removeOwnFile(_ name: String, _ expected: stat, directoryFD: Int32) {
+        if isOwnFile(name, expected, directoryFD: directoryFD) { unlinkat(directoryFD, name, 0) }
+    }
+
+    /// An entry an earlier run staged and did not finish. The staged chain is
+    /// exactly the current one plus entries under BitMatch's names, and every
+    /// manifest already in place has the checksum the staged chain gives it.
+    private struct UnfinishedEntry {
+        let stagedChain: String
+        let staged: Data, current: Data
+        let items: [ASCMHLChainValidator.Item]
+        let allInPlace: Bool
+    }
+
+    private static func unfinishedEntry(_ stagedName: String, directoryFD: Int32) throws -> UnfinishedEntry? {
+        let limit = ASCMHLChainValidator.maxChainBytes
+        guard let staged = try boundedFile(stagedName, directoryFD: directoryFD, maxBytes: limit),
+              let current = try boundedFile(chainName, directoryFD: directoryFD, maxBytes: limit),
+              ASCMHLExtension.original(in: staged, size: Int64(current.count), sha256: hex(SHA256.hash(data: current))) == current
+        else { return nil }
+        let known = try ASCMHLChainValidator.items(in: current).count
+        let items = Array(try ASCMHLChainValidator.items(in: staged).dropFirst(known))
+        var inPlace = 0
+        for item in items {
+            guard item.path.dropFirst(4).hasPrefix("_BitMatch_"), item.path.hasSuffix(".mhl"), !item.path.contains("/") else { return nil }
+            var info = stat()
+            guard fstatat(directoryFD, item.path, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            guard let manifest = try boundedFile(item.path, directoryFD: directoryFD, maxBytes: EvidenceReader.maxReportBytes),
+                  c4(manifest) == item.c4 else { return nil }
+            inPlace += 1
+        }
+        return UnfinishedEntry(stagedChain: stagedName, staged: staged, current: current, items: items, allInPlace: inPlace == items.count)
+    }
+
+    /// Manifests an interrupted run left unlisted and proved to be BitMatch's.
+    /// Copying the card again sets them aside; the next entry settles them.
+    static func unfinishedManifests(in directory: URL) throws -> Set<String> {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return [] }
+        defer { close(fd) }
+        var names = Set<String>()
+        for name in try entryNames(fd) where name.hasPrefix(stagedChainPrefix) {
+            if let entry = try unfinishedEntry(name, directoryFD: fd), entry.allInPlace { names.formUnion(entry.items.map(\.path)) }
+        }
+        return names
+    }
+
+    /// Finishes what an earlier run was stopped in the middle of, or removes
+    /// its private files. Anything not proved to be BitMatch's is left alone.
+    /// True when the chain in place changed.
+    private static func settleUnfinishedEntries(in directory: URL) throws -> Bool {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw posixError() }
+        defer { close(fd) }
+        var finished = false
+        for name in try entryNames(fd).sorted() where name.hasPrefix(stagedChainPrefix) {
+            var info = stat()
+            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            if let entry = try unfinishedEntry(name, directoryFD: fd) {
+                if entry.allInPlace {
+                    try replaceChain(with: name, staged: info, new: entry.staged, old: entry.current, directoryFD: fd)
+                    finished = true
+                } else if entry.items.count == 1 {
+                    let manifest = stagedManifestPrefix + name.dropFirst(stagedChainPrefix.count)
+                    var manifestInfo = stat()
+                    if fstatat(fd, manifest, &manifestInfo, AT_SYMLINK_NOFOLLOW) == 0,
+                       let bytes = try boundedFile(manifest, directoryFD: fd, maxBytes: EvidenceReader.maxReportBytes),
+                       c4(bytes) == entry.items[0].c4 { removeOwnFile(manifest, manifestInfo, directoryFD: fd) }
+                    removeOwnFile(name, info, directoryFD: fd)
+                }
+            } else if let old = try boundedFile(name, directoryFD: fd, maxBytes: ASCMHLChainValidator.maxChainBytes),
+                      let current = try boundedFile(chainName, directoryFD: fd, maxBytes: ASCMHLChainValidator.maxChainBytes),
+                      ASCMHLExtension.original(in: current, size: Int64(old.count), sha256: hex(SHA256.hash(data: old))) == old {
+                // The chain it was exchanged for is in place.
+                removeOwnFile(name, info, directoryFD: fd)
+            }
+        }
+        try synchronizeDirectory(fd)
+        return finished
     }
 
     /// Why a card's own record could not be continued, checked before copying.
@@ -906,9 +1134,18 @@ public enum ASCMHLGenerator: Sendable {
         do {
             let directory = card.appendingPathComponent("ascmhl", isDirectory: true)
             let snapshot = try ASCMHLChainValidator.validate(directory: directory)
+            guard try publicationIsSettled(snapshot) else { return "It is damaged or incomplete." }
+            let chain = try ClassicMHLFile(url: directory.appendingPathComponent(chainName))
+                .boundedData(maxBytes: ASCMHLChainValidator.maxChainBytes)
+            guard ASCMHLExtension.adding("0000_BitMatch_.mhl", c4: c4(Data()), to: chain) != nil else {
+                return "It is written in a way BitMatch cannot add to."
+            }
+            let recorded = merged(try SavedChecksumCheck.recordedFiles(in: snapshot, root: card)[...])
+            if let path = recorded.filter({ $0.value.contradictsItself }).keys.min() {
+                return "It has two different entries for the same file: \(path)."
+            }
             let present = Set(paths)
-            var missing = Set(try SavedChecksumCheck.recordedDigests(in: snapshot, root: card).map(\.0))
-            missing = missing.filter { !present.contains($0) && !$0.hasSuffix(".DS_Store") }
+            let missing = recorded.keys.filter { !present.contains($0) }
             guard let path = missing.min() else { return nil }
             return missing.count == 1 ? "It lists a file the card no longer has: \(path)."
                 : "It lists \(missing.count) files the card no longer has, starting with \(path)."

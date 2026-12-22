@@ -2285,6 +2285,9 @@ public final class DestinationWriter {
             checksumService: checksumService, sourceReadEvidence: nil) != nil { return }
         let destinationInfo = try destination.snapshot()
         guard Int64(destinationInfo.st_size) == sourceSize else {
+            if ASCMHLExtension.isChain(relativePath) {
+                throw reuseConflict("This folder holds a different version of the card’s ASC MHL record. Copy the card to a new folder", relativePath: relativePath)
+            }
             throw reuseConflict("Existing destination file differs in size", relativePath: relativePath)
         }
 
@@ -2533,14 +2536,24 @@ public final class DestinationWriter {
         _ = UncachedReads.begin(handle.fileDescriptor)
         guard let bytes = try ASCMHLExtension.bytes(handle, size: Int64(before.st_size)),
               ASCMHLExtension.original(in: bytes, size: sourceSize, sha256: digest) == card else { return nil }
+        // Its added entries have to be intact as well. An entry an earlier run
+        // was stopped in the middle of is settled when this run adds its own.
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(handle.fileDescriptor, F_GETPATH, &path) == 0 else { return nil }
+        let directory = URL(fileURLWithPath: path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }).deletingLastPathComponent()
+        guard let intact = try ASCMHLExtension.addedEntriesAreIntact(
+                bytes, in: directory, unfinished: ASCMHLGenerator.unfinishedManifests(in: directory)),
+              intact.inode == UInt64(before.st_ino), intact.device == before.st_dev else { return nil }
         let identity = VerifiedFileIdentity(before)
         guard VerifiedFileIdentity(try pinnedDestination.snapshot()) == identity,
               pinnedDestination.nameStillMatchesPinnedFile(before) else { return nil }
         let digests = VerifiedDigests(sha256: digest)
-        return VerificationResult(
+        var result = VerificationResult(
             sourceChecksum: digest, destinationChecksum: digest, matches: true, checksumType: .sha256,
             processingTime: Date().timeIntervalSince(started), fileSize: sourceSize,
             sourceDigests: digests, destinationDigests: digests, destinationReadIdentity: identity)
+        result.published = ExtendedChainFile(size: Int64(bytes.count), sha256: ASCMHLExtension.hex(SHA256.hash(data: bytes)))
+        return result
     }
 
     private static func checksumsMatch(

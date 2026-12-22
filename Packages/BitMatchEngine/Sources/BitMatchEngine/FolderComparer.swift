@@ -92,8 +92,9 @@ public struct FolderComparer: Sendable {
             try Task.checkCancellation()
             guard let src = sourceMap[key], let dst = destMap[key] else { throw FoldersChanged() }
 
-            if src.size < dst.size, ASCMHLExtension.isChain(key), try Self.isExtendedRecord(src, dst) {
-                // The backup holds the card's record with BitMatch's entry added.
+            if src.size != dst.size, ASCMHLExtension.isChain(key),
+               try src.size < dst.size ? Self.isExtendedRecord(src, dst) : Self.isExtendedRecord(dst, src) {
+                // One side is the card's record with BitMatch's entry added.
             } else if src.size != dst.size {
                 mismatched.insert(key)
             } else if !(try await contentsMatch(src.url, dst.url, plan: plan)) {
@@ -152,12 +153,9 @@ public struct FolderComparer: Sendable {
     private static func isExtendedRecord(_ source: FileEntry, _ destination: FileEntry) throws -> Bool {
         let left = try FileHandle(forReadingFrom: source.url)
         defer { try? left.close() }
-        let right = try FileHandle(forReadingFrom: destination.url)
-        defer { try? right.close() }
-        guard let card = try ASCMHLExtension.bytes(left, size: source.size),
-              let backup = try ASCMHLExtension.bytes(right, size: destination.size) else { return false }
-        return ASCMHLExtension.original(in: backup, size: source.size,
-                                        sha256: ASCMHLExtension.hex(SHA256.hash(data: card))) == card
+        guard let card = try ASCMHLExtension.bytes(left, size: source.size) else { return false }
+        return try ASCMHLExtension.isIntact(at: destination.url, relativePath: "ascmhl/ascmhl_chain.xml", size: source.size,
+                                            sha256: ASCMHLExtension.hex(SHA256.hash(data: card)))
     }
 
     /// Runs every check in `plan` and stops at the first one that fails.

@@ -30,7 +30,9 @@ enum ASCMHLChainValidator {
         let evidence: [String: FileIdentity]
     }
 
-    static func validate(directory: URL) throws -> Snapshot {
+    /// `unfinished` names entries BitMatch proved are its own and not yet
+    /// listed. Only copying the card again may set those aside.
+    static func validate(directory: URL, unfinished: Set<String> = []) throws -> Snapshot {
         try Task.checkCancellation()
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw SavedChecksumCheck.CheckError.unreadableEvidence }
@@ -68,7 +70,7 @@ enum ASCMHLChainValidator {
             }
             actual.insert(url.lastPathComponent)
         }
-        guard actual == Set(names) else { throw SavedChecksumCheck.CheckError.unsupportedEvidence }
+        guard actual.subtracting(unfinished) == Set(names) else { throw SavedChecksumCheck.CheckError.unsupportedEvidence }
         var after = stat()
         var named = stat()
         guard fstat(fd, &after) == 0, lstat(directory.path, &named) == 0,

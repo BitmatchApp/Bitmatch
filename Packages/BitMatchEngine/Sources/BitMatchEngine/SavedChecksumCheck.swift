@@ -485,6 +485,7 @@ public struct SavedChecksumCheck: Sendable {
             let failureReason: String?
             let failureDetail: String?
             let recordedChecksumBeforeFailure: String?
+            let published: ExtendedChainFile?
 
             func validateRetry() throws {
                 // Older JSON combined the success label and the failed-copy
@@ -626,13 +627,16 @@ public struct SavedChecksumCheck: Sendable {
                 return nil
             }
             let manifestValue = manifest[relative]
-            let value = manifestValue?.checksum ?? item.checksum
+            // BitMatch added to this file after copying it. The checksum list
+            // and this describe the file on the backup, not the card's.
+            let published = (manifestValue?.algorithm ?? algorithm) == .sha256 ? item.published : nil
+            let value = manifestValue?.checksum ?? published?.sha256 ?? item.checksum
             let selectedAlgorithm = manifestValue?.algorithm ?? algorithm
             guard let selectedAlgorithm else { throw CheckError.unsupportedEvidence }
             guard let value, isValid(value, for: selectedAlgorithm), paths.insert(relative).inserted else {
                 throw CheckError.unreadableEvidence
             }
-            return ExpectedFile(relativePath: relative, checksum: value.lowercased(), algorithm: selectedAlgorithm, record: record, expectedSize: item.byteCount)
+            return ExpectedFile(relativePath: relative, checksum: value.lowercased(), algorithm: selectedAlgorithm, record: record, expectedSize: published?.size ?? item.byteCount)
         }
     }
 
@@ -1030,22 +1034,25 @@ public struct SavedChecksumCheck: Sendable {
         }
     }
 
-    /// What a validated history says about each file, oldest generation first.
-    static func recordedDigests(in snapshot: ASCMHLChainValidator.Snapshot, root: URL) throws -> [(String, Digest)] {
+    struct RecordedFile { let path: String; let size: Int64?; let digests: [Digest] }
+
+    /// What each generation of a validated history says, oldest first.
+    static func recordedFiles(in snapshot: ASCMHLChainValidator.Snapshot, root: URL) throws -> [[RecordedFile]] {
         let root = root.standardizedFileURL.resolvingSymlinksKeepingCase()
         let directory = root.appendingPathComponent("ascmhl", isDirectory: true)
-        return try snapshot.names.enumerated().flatMap { index, name in
+        return try snapshot.names.enumerated().map { index, name in
             try readMHL(directory.appendingPathComponent(name), root: root, generation: index + 1,
                         expectedDigest: snapshot.evidence[name]?.sha256)
-                .entries.flatMap { entry in entry.requiredDigests.map { (entry.relativePath, $0) } }
+                .entries.map { RecordedFile(path: $0.relativePath, size: $0.expectedSize, digests: $0.requiredDigests) }
         }
     }
 
     /// The report recorded the card's ASC MHL chain, and BitMatch then added
-    /// its own entry to the copy. The card's part must still be exact.
+    /// its own entry to the copy. The card's part must still be exact, and
+    /// the added entries intact.
     private static func isExtendedRecord(_ file: URL, path: String, entry: ExpectedFile) throws -> Bool {
         guard entry.algorithm == .sha256, let size = entry.expectedSize else { return false }
-        return try ASCMHLExtension.original(at: file, relativePath: path, size: size, sha256: entry.checksum) != nil
+        return try ASCMHLExtension.isIntact(at: file, relativePath: path, size: size, sha256: entry.checksum)
     }
 
     private static func isMHLMetadataCompanion(_ url: URL) throws -> Bool {

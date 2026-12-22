@@ -4,6 +4,9 @@ import Foundation
 public struct ASCMHLChainExtension: Sendable {
     let root: URL
     let identity: VerifiedFileIdentity
+    let manifestPath: String
+    let manifestIdentity: VerifiedFileIdentity
+    let published: ExtendedChainFile
 }
 
 /// A short-lived change detector for a successful readback. These identities
@@ -15,7 +18,9 @@ public struct LiveTransferEvidence: Sendable {
     private let source: [String: VerifiedFileIdentity]
     private let roots: [[String]]
     private var readback: [[VerifiedFileIdentity]]
-    private let rootURLs: [URL]
+    private let rootPaths: [String]
+    /// Manifests BitMatch added after the copy, per backup.
+    private var added: [[String: VerifiedFileIdentity]]
     private let skipFinderFiles: Bool
 
     init?(files: [FileEntry], readback: [[VerifiedFileIdentity]], destinations: [URL],
@@ -37,16 +42,19 @@ public struct LiveTransferEvidence: Sendable {
         self.source = identities
         self.roots = components
         self.readback = readback
-        self.rootURLs = roots.map(\.standardizedFileURL)
+        self.rootPaths = roots.map { ResultPathMatch.comparablePath($0.path) }
+        self.added = roots.map { _ in [:] }
         self.skipFinderFiles = skipFinderFiles
     }
 
     /// BitMatch itself just added its entry to the card's ASC MHL chain on this
-    /// backup and proved the result. Only that file's identity moves on.
-    mutating func acceptExtendedChain(on root: URL, identity: VerifiedFileIdentity) {
-        guard let backup = rootURLs.firstIndex(of: root.standardizedFileURL),
+    /// backup and proved the result. Only that file's identity moves on, and
+    /// the new manifest is watched from here too.
+    mutating func acceptExtendedChain(_ item: ASCMHLChainExtension) {
+        guard let backup = rootPaths.firstIndex(of: ResultPathMatch.comparablePath(item.root.path)),
               let file = paths.firstIndex(of: "ascmhl/ascmhl_chain.xml") else { return }
-        readback[backup][file] = identity
+        readback[backup][file] = item.identity
+        added[backup][item.manifestPath] = item.manifestIdentity
     }
 
     /// Blocking. Run on the bounded drive worker. Reopen the original
@@ -60,7 +68,7 @@ public struct LiveTransferEvidence: Sendable {
             defer { access.release() }
             let directory = try PinnedDestinationDirectory.open(
                 destination: access.url, rootComponents: roots[index], createMissing: false)
-            for (path, expected) in zip(paths, readback[index]) {
+            for (path, expected) in Array(zip(paths, readback[index])) + added[index].map({ ($0.key, $0.value) }) {
                 try checkCancellation()
                 guard try directory.currentRegularFileIdentity(at: path) == expected else { return false }
             }

@@ -3291,6 +3291,10 @@ class SharedAppCoordinator: ObservableObject {
                       !self.startCancellationRequested,
                       update.sequence > (self.liveProgress.ioProgress?.sequence ?? 0) else { return }
                 self.liveProgress.ioProgress = update
+            },
+            onCardConcern: { [weak self] concern in
+                guard let self, self.activeStartID == startID else { throw TransferInterruption.runSuperseded }
+                try self.transferJournal.recordCardConcern(concern, id: recordID, operationID: startID)
             }
         )
 

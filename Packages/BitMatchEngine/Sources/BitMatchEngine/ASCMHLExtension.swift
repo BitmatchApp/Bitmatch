@@ -53,6 +53,31 @@ public enum ASCMHLExtension {
         return original(in: bytes, size: size, sha256: sha256)
     }
 
+    /// Whether a backup's longer chain still counts as the card's: the card's
+    /// part is exact, and every entry added since is intact too.
+    static func isIntact(at url: URL, relativePath: String, size: Int64, sha256: String) throws -> Bool {
+        guard isChain(relativePath) else { return false }
+        let file = try ClassicMHLFile(url: url)
+        guard file.identity.size > size else { return false }
+        let bytes = try file.boundedData(maxBytes: ASCMHLChainValidator.maxChainBytes)
+        guard original(in: bytes, size: size, sha256: sha256) != nil else { return false }
+        return try addedEntriesAreIntact(bytes, in: url.deletingLastPathComponent()) != nil
+    }
+
+    /// Validates the whole history the chain belongs to, and that it is this
+    /// chain. Nil when an added entry or its manifest is damaged or missing.
+    static func addedEntriesAreIntact(_ chain: Data, in directory: URL,
+                                      unfinished: Set<String> = []) throws -> ASCMHLChainValidator.FileIdentity? {
+        do {
+            let snapshot = try ASCMHLChainValidator.validate(directory: directory, unfinished: unfinished)
+            guard let identity = snapshot.evidence["ascmhl_chain.xml"],
+                  identity.sha256 == hex(SHA256.hash(data: chain)) else { return nil }
+            return identity
+        } catch is SavedChecksumCheck.CheckError {
+            return nil
+        }
+    }
+
     /// Reads a small open file whole. Nil when it is too large to be a chain.
     static func bytes(_ handle: FileHandle, size: Int64) throws -> Data? {
         guard size >= 0, size <= ASCMHLChainValidator.maxChainBytes else { return nil }
@@ -70,41 +95,50 @@ public enum ASCMHLExtension {
     }
 }
 
-/// The checksum a card's record already holds for one file, and a hasher for
-/// it when the copy's own readback did not produce that kind.
-struct ASCMHLRecordedDigest {
-    let algorithm: SavedChecksumCheck.Algorithm
-    let value: String
+/// Everything a record holds about one file. Two values of the same kind, or
+/// two sizes, cannot both describe the file, so all of them are kept and all of
+/// them have to agree with the copy.
+struct ASCMHLRecordedFile {
+    private(set) var sizes = Set<Int64>()
+    private(set) var digests: [SavedChecksumCheck.Digest] = []
 
-    /// The copy already read back MD5 and SHA-256, so prefer those.
-    init?(_ digests: [SavedChecksumCheck.Digest]) {
-        let choice = digests.first { $0.algorithm == .md5 } ?? digests.first { $0.algorithm == .sha256 } ?? digests.first
-        guard let choice else { return nil }
-        algorithm = choice.algorithm
-        value = choice.value
+    mutating func add(size: Int64?, digests new: [SavedChecksumCheck.Digest]) {
+        if let size { sizes.insert(size) }
+        for digest in new where !digests.contains(digest) { digests.append(digest) }
     }
 
-    /// The standard's element name. It has none for SHA-256.
-    var element: String {
-        switch algorithm {
-        case .sha1: "sha1"
-        case .c4: "c4"
-        case .xxh64: "xxh64"
-        case .xxh3: "xxh3"
-        case .xxh128: "xxh128"
-        case .md5, .sha256: "md5"
+    /// The record already disagrees with itself, whatever the file holds now.
+    var contradictsItself: Bool { sizes.count > 1 || Set(digests.map(\.algorithm)).count < digests.count }
+
+    /// Kinds the copy's own readback did not produce.
+    var algorithmsToRead: [SavedChecksumCheck.Algorithm] {
+        Set(digests.map(\.algorithm)).subtracting([.md5, .sha256]).sorted { $0.rawValue < $1.rawValue }
+    }
+
+    func agrees(size: Int64, values: [SavedChecksumCheck.Algorithm: String]) -> Bool {
+        sizes.isSubset(of: [size]) && digests.allSatisfy { $0.value == values[$0.algorithm] }
+    }
+
+    /// The standard's element for each kind compared, in the order its schema
+    /// requires. It has none for SHA-256.
+    func elements(_ values: [SavedChecksumCheck.Algorithm: String]) -> [(name: String, value: String)] {
+        let names: [(SavedChecksumCheck.Algorithm, String)] = [
+            (.c4, "c4"), (.md5, "md5"), (.sha1, "sha1"), (.xxh128, "xxh128"), (.xxh3, "xxh3"), (.xxh64, "xxh64")]
+        return names.compactMap { algorithm, name in
+            guard digests.contains(where: { $0.algorithm == algorithm }), let value = values[algorithm] else { return nil }
+            return (name, value)
         }
     }
 
-    var needsRead: Bool { algorithm != .md5 && algorithm != .sha256 }
-
     final class Hasher {
+        let algorithm: SavedChecksumCheck.Algorithm
         private var sha1: Insecure.SHA1?
         private var sha512: SHA512?
         private var xxh64: XXH64.State?
         private var xxh3: ASCXXHash?
 
         init(_ algorithm: SavedChecksumCheck.Algorithm) throws {
+            self.algorithm = algorithm
             switch algorithm {
             case .sha1: sha1 = .init()
             case .c4: sha512 = .init()

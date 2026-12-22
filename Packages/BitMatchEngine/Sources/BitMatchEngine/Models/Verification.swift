@@ -141,6 +141,8 @@ public struct VerificationResult: Codable, Sendable {
     public let destinationDigests: VerifiedDigests?
     /// Identity of the pinned destination supplying `destinationDigests`.
     public let destinationReadIdentity: VerifiedFileIdentity?
+    /// The file as it is on the backup, when BitMatch added to it.
+    public internal(set) var published: ExtendedChainFile?
     
     public var isValid: Bool { matches }
     

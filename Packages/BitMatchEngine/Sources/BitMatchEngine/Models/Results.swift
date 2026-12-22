@@ -130,6 +130,13 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
 }
 
 // MARK: - Result Row
+/// A file BitMatch itself added to after proving the copy, as it is on the
+/// backup now. The row's own size and checksum stay the card's.
+public struct ExtendedChainFile: Codable, Equatable, Sendable {
+    public let size: Int64
+    public let sha256: String
+}
+
 public struct ResultRow: Identifiable, Sendable {
     public let id: UUID
     public let path: String
@@ -158,6 +165,8 @@ public struct ResultRow: Identifiable, Sendable {
     /// it verified). Evidence of what was verified, never a verified checksum:
     /// `checksum` stays nil on such a row. Nil on every other row.
     public let recordedChecksumBeforeFailure: String?
+    /// Set only for a card's ASC MHL chain that BitMatch added its entry to.
+    public var published: ExtendedChainFile?
 
     public init(id: UUID = UUID(),
          path: String,
@@ -377,7 +386,7 @@ public struct ReportPrefs: Codable, Sendable {
 
 extension ResultRow: Codable {
     public enum CodingKeys: String, CodingKey, Sendable {
-        case id, path, status, size, checksum, destination, destinationPath, clipIntegrity, wasReused, failedOutputMarking, recopyOutcome, failureReason, failureDetail, recordedChecksumBeforeFailure
+        case id, path, status, size, checksum, destination, destinationPath, clipIntegrity, wasReused, failedOutputMarking, recopyOutcome, failureReason, failureDetail, recordedChecksumBeforeFailure, published
     }
 
     public init(from decoder: Decoder) throws {
@@ -407,6 +416,7 @@ extension ResultRow: Codable {
         let recordedChecksumBeforeFailure = try container.decodeIfPresent(String.self, forKey: .recordedChecksumBeforeFailure)
 
         self.init(id: id, path: path, status: status, size: size, checksum: checksum, destination: destination, destinationPath: destinationPath, clipIntegrity: clipIntegrity, wasReused: wasReused, failedOutputMarking: failedOutputMarking, recopyOutcome: recopyOutcome, failureReason: failureReason, failureDetail: failureDetail, recordedChecksumBeforeFailure: recordedChecksumBeforeFailure)
+        published = try container.decodeIfPresent(ExtendedChainFile.self, forKey: .published)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -425,5 +435,6 @@ extension ResultRow: Codable {
         try container.encodeIfPresent(failureReason, forKey: .failureReason)
         try container.encodeIfPresent(failureDetail, forKey: .failureDetail)
         try container.encodeIfPresent(recordedChecksumBeforeFailure, forKey: .recordedChecksumBeforeFailure)
+        try container.encodeIfPresent(published, forKey: .published)
     }
 }
