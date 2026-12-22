@@ -7,7 +7,7 @@ public struct HDEVolumeError: LocalizedError, Equatable, Sendable {
     public init() {}
 
     public var errorDescription: String? {
-        "This looks like a CODEX HDE volume. Its files are made while they are read, so BitMatch can’t check them. Choose the original card volume, or use a copy app that supports HDE. Nothing was copied."
+        "This looks like a CODEX HDE volume. Its files are made while they are read, so BitMatch can’t check them. Choose the original card volume, or use a copy app that supports HDE."
     }
 }
 
@@ -22,15 +22,17 @@ enum HDEVolume {
 
     static func matches(_ files: [FileEntry], mount: Mount?,
                         announcesHDE: (URL) -> Bool = HDEVolume.announcesHDE) -> Bool {
-        let clips = files.filter { ["mxf", "arx"].contains($0.url.pathExtension.lowercased()) }
-        guard let empty = clips.first(where: { $0.size == 0 }) else { return false }
-        if announcesHDE(empty.url) { return true }
-        // CODEX also shows ordinary ARRIRAW this way, so the type is not enough.
-        guard let mount, mount.type.lowercased().contains("fuse") else { return false }
+        var hasEmptyClip = false
+        for file in files where file.size == 0 && ["mxf", "arx"].contains(file.url.pathExtension.lowercased()) {
+            if announcesHDE(file.url) { return true }
+            hasEmptyClip = true
+        }
+        // CODEX also shows ordinary ARRIRAW through FUSE, and any card can hold
+        // a broken empty clip, so neither is enough without the name.
+        guard hasEmptyClip, let mount, mount.type.lowercased().contains("fuse") else { return false }
         // macOS adds " 1" when the name is taken.
         let name = (mount.path as NSString).lastPathComponent.lowercased()
         return name.range(of: #"_hde( \d+)?$"#, options: .regularExpression) != nil
-            || clips.allSatisfy { $0.size == 0 }
     }
 
     static func announcesHDE(_ file: URL) -> Bool {

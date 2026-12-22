@@ -17,9 +17,32 @@ struct HDEVolumeTests {
         let clip = file("A001/A001C001.mxf", 0), proRes = file("A001/A001C002.mov", 900)
         #expect(matches([clip], "x2xfuse", "/Volumes/A001_hde"))
         #expect(matches([clip, proRes], "CODEXFUSE", "/Volumes/A001_HDE 1"))
-        #expect(matches([clip, file("A001/F.arx", 0)], "macfuse", "/Volumes/A001"))
         // CODEX's own marking is enough whatever the mount calls itself.
         #expect(matches([clip], "nfs", "/Volumes/A001", attribute: true))
+        // Any marked clip counts, not only the first empty one.
+        #expect(HDEVolume.matches([clip, file("A001/A001C003.mxf", 0)], mount: nil,
+                                  announcesHDE: { $0.lastPathComponent == "A001C003.mxf" }))
+    }
+
+    // Plant: tag the refusal as a card that could not be read.
+    @Test func aRefusalIsNotACardFault() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hde-run-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let card = root.appendingPathComponent("card"), backup = root.appendingPathComponent("backup")
+        for folder in [card, backup] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let clip = card.appendingPathComponent("A001C001.mxf")
+        try Data().write(to: clip)
+        #expect(setxattr(clip.path, "codex.decodedSize", "9", 1, 0, 0) == 0)
+        do {
+            _ = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared).performFileOperation(
+                sourceURL: card, destinationURLs: [backup], verificationMode: .standard,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            Issue.record("An HDE volume was copied")
+        } catch {
+            #expect((error as NSError).userInfo[ResultFailureReason.userInfoKey] == nil)
+            #expect(error.localizedDescription.contains("CODEX HDE"))
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: backup.path).isEmpty)
     }
 
     // Plant: refuse on FUSE alone, on the name alone, or on one broken clip.
@@ -29,6 +52,8 @@ struct HDEVolumeTests {
         #expect(!matches([good, empty], "x2xfuse", "/Volumes/A001"))
         #expect(!matches([good, empty], "exfat", "/Volumes/A001_hde"))
         #expect(!matches([empty], "udf", "/Volumes/A001"))
+        // An ordinary FUSE volume whose only clip is broken.
+        #expect(!matches([empty, file("A001C003.mov", 900)], "macfuse", "/Volumes/A001"))
         #expect(!matches([file("notes.txt", 0)], "macfuse", "/Volumes/A001"))
         #expect(!HDEVolume.matches([empty], mount: nil, announcesHDE: { _ in false }))
     }

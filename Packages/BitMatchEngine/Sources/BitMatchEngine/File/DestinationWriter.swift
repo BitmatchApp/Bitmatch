@@ -1600,7 +1600,12 @@ public final class DestinationWriter {
             let keepsFirstRead = verificationMode == .thorough
                 || (verificationMode == .paranoid && hooks?.sourceDidRead != nil)
             let firstRead = Mutex(MultiDigestHasher(algorithms: keepsFirstRead ? [.sha256] : []))
-            let sample = Mutex(CardSample(fileSize: sourceSize, enabled: verificationMode == .standard))
+            var samplesCard = verificationMode == .standard
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            // This copy reads a backup, not the card.
+            if hooks?.donor != nil { samplesCard = false }
+            #endif
+            let sample = Mutex(CardSample(fileSize: sourceSize, enabled: samplesCard))
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             let policy = hooks?.buffering ?? .ordinary
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
@@ -1833,10 +1838,19 @@ public final class DestinationWriter {
                 for piece in sample.withLock({ $0.pieces }) {
                     try Task.checkCancellation()
                     if let pauseCheck { try await pauseCheck() }
-                    do { try sourceHandle.seek(toOffset: UInt64(piece.offset)) } catch { throw sourceReadError(error) }
-                    var again = try readSource(sourceHandle, upToCount: piece.count)
-                    again = try hooks?.transformVerificationSourceRead?(relativePath, again) ?? again
-                    guard SHA256.hash(data: again) == piece.digest else { throw sourceChangedError() }
+                    // One read may return less than asked. That is not a difference.
+                    var again = Data()
+                    while again.count < piece.count {
+                        do { try sourceHandle.seek(toOffset: UInt64(piece.offset) + UInt64(again.count)) }
+                        catch { throw sourceReadError(error) }
+                        let part = try readSource(sourceHandle, upToCount: piece.count - again.count)
+                        guard !part.isEmpty else { break }
+                        again.append(try hooks?.transformVerificationSourceRead?(relativePath, part) ?? part)
+                    }
+                    guard SHA256.hash(data: again) == piece.digest else {
+                        recordSourceStabilityFailure(.copySampleChanged, sourceIdentityPresent: true, currentSourceIdentityPresent: true)
+                        throw sourceChangedError()
+                    }
                 }
                 let finalSourceAttributes: [FileAttributeKey: Any]
                 do {

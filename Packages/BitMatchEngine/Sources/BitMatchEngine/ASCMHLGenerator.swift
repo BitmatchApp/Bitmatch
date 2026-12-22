@@ -739,7 +739,10 @@ public enum ASCMHLGenerator: Sendable {
 
     /// A copied file at this path would make `rejectExistingHistory` refuse.
     public static func isInsideHistory(_ relativePath: String) -> Bool {
-        relativePath.split(separator: "/").contains { $0.lowercased() == "ascmhl" }
+        let parts = relativePath.split(separator: "/")
+        // Finder's own files may be left out of a copy, and are no record.
+        guard let name = parts.last, name != ".DS_Store", !name.hasPrefix("._") else { return false }
+        return parts.contains { $0.lowercased() == "ascmhl" }
     }
 
     private static func rejectExistingHistory(_ root: URL) throws {

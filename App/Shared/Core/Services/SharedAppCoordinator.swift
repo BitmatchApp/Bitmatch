@@ -2667,6 +2667,9 @@ class SharedAppCoordinator: ObservableObject {
                 throw CancellationError()
             } catch DriveAccessWorker.WorkerError.busy {
                 throw DriveAccessWorker.WorkerError.busy
+            } catch let error as HDEVolumeError {
+                // The wrong view of the card, not a card that failed to read.
+                throw error
             } catch {
                 // The card could not be enumerated: a source read failure the
                 // record must remember, so a later verified retry still warns.

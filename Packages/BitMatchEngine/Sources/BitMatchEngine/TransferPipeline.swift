@@ -403,6 +403,9 @@ private func taggingSourceReadFailure<T>(_ body: () async throws -> T) async thr
     } catch let error as BoundedBlockingExecutor.ExecutorError {
         // Another drive is holding the executor: not a fault of this card.
         throw error
+    } catch let error as HDEVolumeError {
+        // The wrong view of the card, not a card that failed to read.
+        throw error
     } catch {
         let original = error as NSError
         var info = original.userInfo

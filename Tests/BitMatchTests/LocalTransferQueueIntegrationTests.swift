@@ -1806,6 +1806,37 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.destination.path).isEmpty)
     }
 
+    // Plant: tag the refusal as a card that could not be read.
+    func testQueuedHDEVolumeIsRefusedWithoutBlamingTheCard() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        try FileManager.default.removeItem(at: f.source.appendingPathComponent("clip.mov"))
+        let clip = f.source.appendingPathComponent("A001C001.mxf")
+        try Data().write(to: clip)
+        XCTAssertEqual(setxattr(clip.path, "codex.decodedSize", "9", 1, 0, 0), 0)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(
+            sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), generateASCMHL: false
+        )
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: operations), transferJournal: journal, defaults: f.defaults
+        )
+
+        coordinator.startQueue()
+        let finished = await waitUntil(timeout: .seconds(5)) { @MainActor in
+            !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(finished)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertNotEqual(record.state, .completed)
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
+        XCTAssertTrue(record.summary.contains("CODEX HDE"), record.summary)
+        XCTAssertNil(record.failureReason)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.destination.path).isEmpty)
+    }
+
     func testCompletionExportUsesRetainedRecordWithProvenance() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }

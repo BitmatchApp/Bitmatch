@@ -1482,6 +1482,21 @@ struct FanOutTests {
         }
     }
 
+    /// Plant: hash whatever one read returns.
+    @Test func aSampleReadInPartsIsStillTheSameData() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "card-sample-short")
+            defer { fixture.cleanup() }
+            try fixture.write(Data((0..<(9 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 / 4096) }), to: "clip.bin")
+            let operation = try await fixture.pipeline(hooks: .init(
+                transformVerificationSourceRead: { _, data in data.prefix(max(1, min(data.count, 100_000))) }
+            )).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: .standard,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            #expect(operation.results.allSatisfy { $0.success })
+        }
+    }
+
     /// The card reads right, then wrong for the comparison, then right again.
     /// Plant: blame the good backup, re-copy it and report it repaired.
     @Test(arguments: [false, true], [0, 5 * 1024 * 1024])

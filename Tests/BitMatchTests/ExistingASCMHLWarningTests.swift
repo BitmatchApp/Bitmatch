@@ -9,6 +9,8 @@ struct ExistingASCMHLWarningTests {
     @Test(arguments: [
         ("ascmhl/0001_A001.mhl", true), ("CLIPS/A001/ASCMHL/chain.xml", true), ("ascmhl", true),
         ("CLIPS/A001C001.mxf", false), ("ascmhl_notes/readme.txt", false), ("A001.mhl", false),
+        // Finder's own files are not a record.
+        ("ascmhl/.DS_Store", false),
     ])
     func setupFindsAnExistingRecord(path: String, expected: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ascmhl-warning-\(UUID().uuidString)")
