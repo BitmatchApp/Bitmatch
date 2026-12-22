@@ -257,6 +257,16 @@ final class StressTests: XCTestCase {
                     XCTAssertFalse(verdict(for: operation).success, "\(corruption): \(describe(operation))")
                     XCTAssertFalse(target.success)
                     XCTAssertNil(target.recopyOutcome)
+                } else if corruption == .replaceSameSize {
+                    // A different file at the same name is not ours to move
+                    // or copy over, whatever its size: the row fails and the
+                    // file stays where its writer put it.
+                    XCTAssertFalse(verdict(for: operation).success, "\(corruption): \(describe(operation))")
+                    XCTAssertFalse(target.success)
+                    XCTAssertNil(target.recopyOutcome)
+                    XCTAssertEqual(target.failedOutputMarking, "fileChanged")
+                    XCTAssertEqual(target.destinationURL.lastPathComponent, "target.bin")
+                    XCTAssertTrue(FileManager.default.fileExists(atPath: target.destinationURL.path))
                 } else {
                     // Fail-closed is preserved through recovery, not by
                     // leaving the verdict failed: corrupted bytes never

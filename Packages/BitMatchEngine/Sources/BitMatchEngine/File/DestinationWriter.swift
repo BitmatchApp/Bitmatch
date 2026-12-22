@@ -249,6 +249,10 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// directory or following a substituted symlink. Coverage uses this to
     /// compare the current file with the inode that supplied readback bytes.
     func currentRegularFileIdentity(at relativePath: String) throws -> VerifiedFileIdentity? {
+        try currentRegularFileInfo(at: relativePath).map { VerifiedFileIdentity($0) }
+    }
+
+    func currentRegularFileInfo(at relativePath: String) throws -> stat? {
         let components = PathContainment.splitComponents(relativePath)
         guard !components.isEmpty else { return nil }
         for component in components { try Self.validate(component: component) }
@@ -277,7 +281,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
             throw Self.posixError("Unable to inspect destination file")
         }
         guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
-        return VerifiedFileIdentity(info)
+        return info
     }
 
     /// Outcome of trying to make a failed-readback file unmistakable on disk.
@@ -813,12 +817,19 @@ public final class DestinationWriter {
     struct PublishedFile: Hashable, Sendable {
         let device: UInt64
         let inode: UInt64
+        let created: Int64
         init(_ info: stat) {
             device = UInt64(bitPattern: Int64(info.st_dev))
             inode = UInt64(info.st_ino)
+            created = Int64(info.st_birthtimespec.tv_sec)
         }
-        func isStill(_ identity: VerifiedFileIdentity) -> Bool {
-            identity.device == device && identity.inode == inode
+        /// Some filesystems reuse a deleted file's number, so the creation
+        /// date must agree too, to FAT's two seconds. Never compare size or
+        /// modification date: damage changes both, and a damaged file is
+        /// exactly the one that must still be recognized as ours.
+        func isStill(_ info: stat) -> Bool {
+            let current = Self(info)
+            return current.device == device && current.inode == inode && abs(current.created - created) <= 2
         }
     }
 
@@ -2368,14 +2379,14 @@ public final class DestinationWriter {
                     hooks: hooks,
                     onIOBytes: onIOBytes
                 )
-            } catch is CancellationError {
-                throw CancellationError()
             } catch where !matches && !ResultFailureReason.isCardFault(error) {
-                // The bytes were already seen to differ. A later backup read
-                // error must not turn that into a plain drive problem.
+                // The bytes were already seen to differ. Neither a later
+                // backup read error nor a cancellation may lose that; the
+                // caller still stops at its next cancellation check. A card
+                // fault stays one, which already keeps the card.
                 digest = VerificationResult(
                     sourceChecksum: "", destinationChecksum: "", matches: false, checksumType: .sha256,
-                    processingTime: Date().timeIntervalSince(startTime), fileSize: try sourceFileSize(source))
+                    processingTime: Date().timeIntervalSince(startTime), fileSize: Int64(try destination.snapshot().st_size))
             }
             verification = VerificationResult(
                 sourceChecksum: digest.sourceChecksum,

@@ -1160,6 +1160,53 @@ struct FanOutTests {
         }
     }
 
+    /// Plant: rethrow the cancellation without the difference already seen.
+    @Test(arguments: [true, false])
+    func paranoidKeepsAByteMismatchWhenCancelled(pipelined: Bool) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "paranoid-cancel")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "a.bin")
+            let reads = Mutex(0), mismatches = Mutex(0)
+            let engine = TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, pipelinedVerification: pipelined,
+                fanOutHooks: .init(
+                    sourceDidRead: { _, data in Data(repeating: 0x00, count: data.count) },
+                    beforeDestinationRead: { _, _ in
+                        if reads.withLock({ $0 += 1; return $0 }) > 1 {
+                            withUnsafeCurrentTask { $0?.cancel() }
+                            throw CancellationError()
+                        }
+                    }))
+            await #expect(throws: CancellationError.self) {
+                _ = try await engine.performFileOperation(
+                    sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]], verificationMode: .paranoid,
+                    settings: CameraLabelSettings(), progressCallback: { _ in },
+                    onFileResult: { row in if row.verificationResult?.matches == false { mismatches.withLock { $0 += 1 } } })
+            }
+            #expect(mismatches.withLock { $0 } == 1)
+        }
+    }
+
+    /// Plant: compare only the file number, which FAT and exFAT can reuse, or
+    /// compare the size or date, which damage to our own file changes.
+    @Test func ownershipSurvivesDamageButNotAReusedFileNumber() {
+        var info = stat()
+        info.st_dev = 7; info.st_ino = 42; info.st_size = 100
+        info.st_birthtimespec.tv_sec = 1_000; info.st_mtimespec.tv_sec = 1_000
+        let ours = DestinationWriter.PublishedFile(info)
+        #expect(ours.isStill(info))
+        var damaged = info
+        damaged.st_size = 3; damaged.st_mtimespec.tv_sec = 9_000
+        #expect(ours.isStill(damaged))
+        var replacement = info
+        replacement.st_birthtimespec.tv_sec = 1_100
+        #expect(!ours.isStill(replacement))
+        var other = info
+        other.st_ino = 43
+        #expect(!ours.isStill(other))
+    }
+
     /// One backup fails to open, then the card stops answering. Plant: walk
     /// the card without tagging the error; the backup's rows then explain
     /// the stop and the card's fault is lost.

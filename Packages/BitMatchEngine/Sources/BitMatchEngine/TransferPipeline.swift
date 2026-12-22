@@ -301,17 +301,19 @@ private actor PublishedFileRegistry {
 /// but only when the file at the final name is still byte-identical in
 /// identity to the one present before readback (device, inode, size, mtime,
 /// ctime all compared again inside the mark), and is the very file this run
-/// published. Another app's replacement keeps its name. Read errors never reach here:
-/// they throw out of verification instead of producing a mismatch. Returns
+/// published. Another app's replacement keeps its name. Read errors never
+/// reach here: they throw out of verification instead of producing a mismatch. Returns
 /// the URL the result row should report.
 private func markedDestination(pinnedRoot: PinnedDestinationDirectory, relativePath: String,
                                identityBeforeVerify: VerifiedFileIdentity?,
                                published: DestinationWriter.PublishedFile?, originalURL: URL)
     -> (url: URL, marking: String?) {
-    guard let identityBeforeVerify, let published, published.isStill(identityBeforeVerify),
-          let identityAfterVerify = (try? pinnedRoot.currentRegularFileIdentity(at: relativePath)) ?? nil,
-          identityAfterVerify == identityBeforeVerify
+    guard let identityBeforeVerify, let published,
+          let info = (try? pinnedRoot.currentRegularFileInfo(at: relativePath)) ?? nil,
+          published.isStill(info)
     else { return (originalURL, "fileChanged") }
+    let identityAfterVerify = VerifiedFileIdentity(info)
+    guard identityAfterVerify == identityBeforeVerify else { return (originalURL, "fileChanged") }
     let outcome: PinnedDestinationDirectory.FailedReadbackMarkOutcome
     do {
         outcome = try pinnedRoot.markFailedReadbackOutput(at: relativePath, expectedIdentity: identityAfterVerify)
