@@ -1173,7 +1173,11 @@ public final class DestinationWriter {
                         hooks: ticketHooks, onIOBytes: { index, name, phase, count, time, end in
                             // The donor is a second read, not more card progress.
                             if index >= 0 { meter?(index, name, phase, count, time, end) }
-                        }, onSourceReadEvidence: { _, _ in }, onPublished: published, onProgress: progress,
+                        }, onSourceReadEvidence: { _, _ in }, onPublished: published,
+                        onProgress: { index, path, size, reused in
+                            _ = settled.withLock { $0.insert(index) }
+                            await progress(index, path, size, reused)
+                        },
                         onError: { index, path, error in
                             // The donor stands in for the source here, so a
                             // source fault is its fault. The rest is the
@@ -1186,8 +1190,10 @@ public final class DestinationWriter {
                             }
                         }, spaceExhausted: full)
                 }
-            } catch is CancellationError { throw CancellationError() }
-            catch { stranded.withLock { $0.formUnion(others.map(\.index)) } }
+            } catch is CancellationError {
+                if !stranded.withLock({ $0.isEmpty }) { await hooks.primaryRejected?(ticket.path) }
+                throw CancellationError()
+            } catch { stranded.withLock { $0.formUnion(others.map(\.index)) } }
             let done = settled.withLock { $0 }
             let letDown = stranded.withLock { $0 }
             let waiting = letDown.subtracting(done)
@@ -1824,6 +1830,27 @@ public final class DestinationWriter {
                     ? []
                     : verificationMode.checksumTypes + [.md5]
             )
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            /// Adds the next block. The last one is judged before any backup
+            /// gets it: a direct-final file cannot be taken back once complete.
+            func absorb(_ part: Data) throws {
+                bytesRead += Int64(part.count)
+                sourceHasher.update(part)
+                guard bytesRead == sourceSize else { return }
+                do {
+                    if let (ticket, pinned, root) = hooks?.donor {
+                        try ticket.validateStream(sourceHasher.finalize(), size: sourceSize, opened: initialSourceStat,
+                                                  relativePath: relativePath, pinned: pinned, root: root)
+                    }
+                    if let first = hooks?.firstCardRead, first.digests != sourceHasher.finalize() {
+                        throw sourceChangedError()
+                    }
+                } catch {
+                    cardReadError.withLock { if $0 == nil { $0 = error } }
+                    throw error
+                }
+            }
+            #endif
             @Sendable func writeChunk(_ file: FanOutTemporaryFile, _ chunkData: Data,
                                       _ currentChunkIndex: Int, canSaveCheckpoint: Bool = false) async throws -> TimeInterval {
                 var elapsed: TimeInterval = 0
@@ -1872,18 +1899,7 @@ public final class DestinationWriter {
                         guard let bytes = try await nextRead(amount) else { throw sourceChangedError() }
                         return bytes
                     },
-                    accept: { part in
-                        bytesRead += Int64(part.count)
-                        sourceHasher.update(part)
-                        // A direct-final target cannot retract a complete file.
-                        // No lane may receive the final block before proof.
-                        if bytesRead == sourceSize, let (ticket, pinned, root) = hooks?.donor {
-                            try ticket.validateStream(sourceHasher.finalize(), size: sourceSize,
-                                opened: initialSourceStat, relativePath: relativePath, pinned: pinned, root: root)
-                        }
-                        if bytesRead == sourceSize, let first = hooks?.firstCardRead,
-                           first.digests != sourceHasher.finalize() { throw sourceChangedError() }
-                    },
+                    accept: { try absorb($0) },
                     write: { lane, part, index in
                         _ = try await writeChunk(lanes[lane], part, index, canSaveCheckpoint: recovery == nil)
                     },
@@ -1921,7 +1937,7 @@ public final class DestinationWriter {
                     guard let part = try await nextRead(requested) else { throw sourceChangedError() }
                     data = part
                 }
-                bytesRead += Int64(data.count)
+                try absorb(data)
                 let remaining = Int(sourceSize - bytesRead)
                 let requestAhead = readAhead ? min(remaining, chunkSize) : 0
                 #else
@@ -1942,8 +1958,8 @@ public final class DestinationWriter {
                         throw sourceChangedError()
                     }
                 }
-                #endif
                 sourceHasher.update(data)
+                #endif
                 let filesForChunk = active
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 if bytesRead == sourceSize, let recovery {
@@ -1956,17 +1972,6 @@ public final class DestinationWriter {
                     else { throw sourceChangedError() }
                     try recovery.validate()
                 }
-                // A direct-final destination cannot discard its visible file on
-                // failure. Withhold the last block until the donor stream matches
-                // the verified primary. A short partial still requires the
-                // incomplete marker. Keep the final identity and readback gates.
-                if bytesRead == sourceSize, let (ticket, pinned, root) = hooks?.donor {
-                    try ticket.validateStream(sourceHasher.finalize(), size: sourceSize, opened: initialSourceStat,
-                                              relativePath: relativePath, pinned: pinned, root: root)
-                }
-                // Likewise two reads of the card that differ.
-                if bytesRead == sourceSize, let first = hooks?.firstCardRead,
-                   first.digests != sourceHasher.finalize() { throw sourceChangedError() }
                 let batch: [Data]
                 if adaptive {
                     guard let ready = try window.take(data, last: bytesRead == sourceSize, lanes: active.count) else {
@@ -2052,11 +2057,18 @@ public final class DestinationWriter {
                         try await pauseCheck?()
                         return try await nextRead(requestAhead)
                     }()
-                    active = try await drainWrites()
-                    // Look at the read even when no backup is left: it may
-                    // be the only sign that the card misread.
+                    // Judge the read even when no backup is left, or the run is
+                    // stopping: it may be the only sign that the card misread.
+                    do { active = try await drainWrites() }
+                    catch {
+                        if let part = try? await upcoming { try? absorb(part) }
+                        throw error
+                    }
                     guard let part = try await upcoming else { throw sourceChangedError() }
-                    guard !active.isEmpty else { break }
+                    guard !active.isEmpty else {
+                        try absorb(part)
+                        break
+                    }
                     prefetched = part
                 } else {
                     active = try await drainWrites()

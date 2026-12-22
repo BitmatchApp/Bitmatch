@@ -296,6 +296,72 @@ struct SchedulerTests {
         }
     }
 
+    private func reasons(_ lab: Lab, _ hooks: DestinationWriter.FanOutHooks) async throws -> [String: String?] {
+        let seen = Mutex<[String: String?]>([:])
+        let engine = TransferPipeline(
+            fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+            concurrency: { .init(copyWorkers: 1, verifyWorkers: 1) }, fanOutHooks: hooks)
+        do {
+            _ = try await engine.performFileOperation(
+                sourceURL: lab.source, destinationURLs: lab.output, verificationMode: .standard,
+                settings: .init(), progressCallback: { _ in },
+                onFileResult: { row in
+                    let backup = row.destinationURL.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+                    seen.withLock { $0[backup] = .some(row.success ? "ok" : row.failureReason) }
+                })
+        } catch is CancellationError {}
+        return seen.withLock { $0 }
+    }
+
+    /// The last block of the second card read differs, but arrives only after
+    /// the writers have stopped. Plant: throw that block away unread.
+    @Test(arguments: [false, true], [false, true])
+    func aLateCardDisagreementIsStillReported(independent: Bool, cancelled: Bool) async throws {
+        let lab = try Lab(length: 4 * 1024 * 1024 + 37)
+        defer { lab.close() }
+        let reads = Mutex(0)
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, bytes in
+            guard reads.withLock({ $0 += 1; return $0 }) == 4 else { return bytes }
+            for _ in 0..<20 { usleep(10_000) }
+            return Data(repeating: 9, count: bytes.count)
+        }, beforeWrite: { index, _, _ in
+            guard index != 0 else { return }
+            for _ in 0..<200 where reads.withLock({ $0 }) < 4 { try await Task.sleep(for: .milliseconds(10)) }
+            if cancelled { throw CancellationError() }
+            throw POSIXError(.ENOTCONN)
+        })
+        hooks.useVerifiedRelay = true
+        hooks.useIndependentWriters = independent
+        hooks.readAheadLab = !independent
+        hooks.omitRelayEvidence = { _ in true }
+        let seen = try await reasons(lab, hooks)
+        #expect(reads.withLock { $0 } == 4)
+        #expect(seen["M"] == "sourceUnstable" && seen["S"] == "sourceUnstable")
+    }
+
+    /// Plant: leave the first backup green because the run was stopping.
+    @Test func aBadFirstBackupCountsEvenWhileStopping() async throws {
+        let lab = try Lab(length: 9 * 1024 * 1024)
+        defer { lab.close() }
+        let primary = lab.output[0].path + "/"
+        let reads = Mutex(0)
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { url, bytes in
+            guard url.path.hasPrefix(primary), reads.withLock({ $0 += 1; return $0 }) == 2 else { return bytes }
+            for _ in 0..<20 { usleep(10_000) }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO), userInfo: [
+                ResultFailureReason.userInfoKey: ResultFailureReason.sourceReadFailed.rawValue])
+        }, beforeWrite: { index, _, _ in
+            guard index != 0 else { return }
+            for _ in 0..<200 where reads.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(10)) }
+            throw CancellationError()
+        })
+        hooks.useVerifiedRelay = true
+        hooks.readAheadLab = true
+        let seen = try await reasons(lab, hooks)
+        #expect(reads.withLock { $0 } == 2)
+        #expect(seen["P"] == "destinationReadbackFailed")
+    }
+
     /// Plant: forget a bad first backup because no other backup was left.
     @Test func aBadFirstBackupCountsEvenAfterTheOthersDropOut() async throws {
         let lab = try Lab(length: 9 * 1024 * 1024)

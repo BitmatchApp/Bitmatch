@@ -65,9 +65,13 @@ enum IndependentWriters {
                 switch event {
                 case .read(let result):
                     guard stop == nil, !cursor.isEmpty else {
-                        // No backup is left to write to, but a card that
-                        // could not be read must still be reported.
-                        if stop == nil, case .failure(let error) = result, !(error is CancellationError) { stop = error }
+                        // Nothing will be written, but the block may be the
+                        // only sign that the card misread. It is the next one
+                        // in order, so let the caller hash and judge it.
+                        if stop == nil || stop is CancellationError {
+                            do { try accept(try result.get()) }
+                            catch { if stop == nil, !(error is CancellationError) { stop = error } }
+                        }
                         continue
                     }
                     do {

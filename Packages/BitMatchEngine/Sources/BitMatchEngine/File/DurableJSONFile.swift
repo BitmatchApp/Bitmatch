@@ -26,7 +26,8 @@ enum DurableJSONFile {
         // the caller is the only writer, so none is in use: sweep them here.
         let temporaryPrefix = ".\(fileURL.lastPathComponent).tmp-"
         for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasPrefix(temporaryPrefix) {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            // Ours are plain files. unlink leaves a folder at that name alone.
+            directory.appendingPathComponent(name).withUnsafeFileSystemRepresentation { _ = unlink($0!) }
         }
         let temporary = directory.appendingPathComponent(".\(fileURL.lastPathComponent).tmp-\(UUID().uuidString)")
         let (fd, openFailure) = temporary.withUnsafeFileSystemRepresentation { path -> (Int32, Int32) in
