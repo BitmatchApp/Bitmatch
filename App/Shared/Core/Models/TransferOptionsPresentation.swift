@@ -75,7 +75,7 @@ struct TransferOptionsPresentation: Equatable, Sendable {
     static func existingASCMHLWarning(cardHasHistory: Bool, generateASCMHL: Bool,
                                       mode: VerificationMode) -> String? {
         guard cardHasHistory, generateASCMHL, ascMHLEnabled(for: mode) else { return nil }
-        return "BitMatch can’t add to it yet. Your files will still be copied and checked, but the transfer will end with an ASC MHL error and won’t show the card as safe to erase. Turn off ASC MHL handoff record to avoid this. The card’s own record is copied either way."
+        return "BitMatch can’t add to it yet. Your files will still be copied and checked, but the transfer will end with an ASC MHL error and won’t show the card as safe to erase. To avoid this, turn off ASC MHL handoff record under Advanced. The card’s own record is copied either way."
     }
 
     // MARK: - Report formats

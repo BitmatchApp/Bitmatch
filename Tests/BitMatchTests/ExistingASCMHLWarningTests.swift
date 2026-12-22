@@ -32,7 +32,7 @@ struct ExistingASCMHLWarningTests {
         func warning(_ history: Bool, _ generate: Bool, _ mode: VerificationMode) -> String? {
             TransferOptionsPresentation.existingASCMHLWarning(cardHasHistory: history, generateASCMHL: generate, mode: mode)
         }
-        #expect(warning(true, true, .standard)?.contains("Turn off ASC MHL handoff record") == true)
+        #expect(warning(true, true, .standard)?.contains("turn off ASC MHL handoff record under Advanced") == true)
         #expect(warning(false, true, .standard) == nil)
         #expect(warning(true, false, .standard) == nil)
         #expect(warning(true, true, .quick) == nil)
