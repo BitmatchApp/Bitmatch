@@ -188,7 +188,9 @@ import Testing
                          "<v><status>building</status><old>built</old></v>",
                          "<v><status>built</status><status>building</status></v>", "<v><status>built</status>",
                          "<v><!--<status>built</status>--><status state=\"current\">building</status></v>",
-                         "<v><status>built<old>building</old></status></v>"] as [String?] {
+                         "<v><status>built<old>building</old></status></v>",
+                         "<status>built<![CDATA[building]]></status>", "<status><status>built</status></status>",
+                         "<status>built<old/></status>"] as [String?] {
                 try? FileManager.default.removeItem(at: status)
                 if let text { try Data(text.utf8).write(to: status) }
                 let error = await #expect(throws: HDEVolumeError.self, "\(text ?? "no file")") { _ = try await run(card, backups, encoder) }

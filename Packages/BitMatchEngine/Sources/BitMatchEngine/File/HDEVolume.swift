@@ -82,22 +82,26 @@ enum HDEVolume {
         }
         let xml = StatusReader(), parser = XMLParser(data: bytes)
         parser.delegate = xml
-        if parser.parse() { return xml.values == ["built"] }
+        if parser.parse() { return xml.values == ["built"] && xml.isPlain }
         return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "built"
     }
 
-    /// The text of every `status` element, with anything nested in it.
+    /// The text of every `status` element. One holding anything else, such as
+    /// another element, is not plain.
     private final class StatusReader: NSObject, XMLParserDelegate {
         var values: [String] = []
-        private var depth = 0
+        var isPlain = true
+        private var isInside = false
 
         func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
                     qualifiedName: String?, attributes: [String: String]) {
-            if depth > 0 { depth += 1 } else if name == "status" { depth = 1; values.append("") }
+            if isInside { isPlain = false }
+            if name == "status" { isInside = true; values.append("") }
         }
-        func parser(_ parser: XMLParser, foundCharacters text: String) { if depth > 0 { values[values.count - 1] += text } }
+        func parser(_ parser: XMLParser, foundCharacters text: String) { if isInside { values[values.count - 1] += text } }
+        func parser(_ parser: XMLParser, foundCDATA block: Data) { if isInside { isPlain = false } }
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-            if depth > 0 { depth -= 1 }
+            if name == "status" { isInside = false }
         }
     }
 
