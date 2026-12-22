@@ -940,7 +940,7 @@ struct FanOutTests {
             defer { fixture.cleanup() }
             try fixture.write(Data(repeating: 0x2a, count: 4097), to: "bad.bin")
             try fixture.write(Data(repeating: 0x2b, count: 4097), to: "good.bin")
-            let verified = Mutex(0)
+            let verified = Mutex(0), failures = Mutex(0)
             let operation = try await TransferPipeline(
                 fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, pipelinedVerification: false,
                 fanOutHooks: .init(beforeSourceOpen: { url in
@@ -949,12 +949,17 @@ struct FanOutTests {
             ).performFileOperation(
                 sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: .standard,
                 settings: CameraLabelSettings(), progressCallback: { _ in },
-                onFileResult: { result in if result.success && result.verificationResult != nil { verified.withLock { $0 += 1 } } })
+                onFileResult: { result in 
+                    if !result.success { failures.withLock { $0 += 1 } }
+                    if result.success && result.verificationResult != nil { verified.withLock { $0 += 1 } }
+                })
 
             let failed = operation.results.filter { !$0.success }
             #expect(failed.count == 2)
             #expect(failed.allSatisfy { $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue })
             #expect(verified.withLock { $0 } == 2)
+            // One callback per failed copy: nothing tried to verify it.
+            #expect(failures.withLock { $0 } == 2)
         }
     }
 
@@ -1047,6 +1052,140 @@ struct FanOutTests {
                 settings: settings, progressCallback: { _ in }, onFileResult: nil)
             #expect(operation.results.filter { !$0.success }.map(\.failureReason)
                 == [ResultFailureReason.destinationReadbackFailed.rawValue])
+        }
+    }
+
+    /// Another app swaps its own file in after BitMatch publishes. Plant:
+    /// mark whatever sits at the name, without proving BitMatch wrote it.
+    @Test(arguments: [true, false])
+    func aFileSwappedInAfterPublishingIsNeverMoved(pipelined: Bool) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "foreign-swap")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "clip.bin")
+            let theirs = Data(repeating: 0x55, count: 4097)
+            let operation = try await TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, pipelinedVerification: pipelined,
+                fanOutHooks: .init(afterPublish: { index, root in
+                    if index == 0 { try theirs.write(to: root.appendingPathComponent("clip.bin"), options: .atomic) }
+                })
+            ).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: .standard,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            let failed = try #require(operation.results.first { !$0.success })
+            #expect(operation.results.filter { !$0.success }.count == 1)
+            #expect(failed.destinationURL.lastPathComponent == "clip.bin")
+            #expect(try Data(contentsOf: failed.destinationURL) == theirs)
+            #expect(!FileManager.default.fileExists(atPath: failed.destinationURL.path + ".bitmatch-failed"))
+        }
+    }
+
+    /// Plant: let the publish race accept an existing file during re-copy.
+    @Test func recopyNeverAcceptsAFileItDidNotWrite() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "recopy-race")
+            defer { fixture.cleanup() }
+            let original = Data(repeating: 0x2a, count: 4097)
+            try fixture.write(original, to: "clip.bin")
+            let reads = Mutex(0), publishes = Mutex(0)
+            let operation = try await fixture.pipeline(hooks: .init(
+                sourceDidRead: { _, data in
+                    reads.withLock { $0 += 1; return $0 } == 1 ? Data(repeating: 0x00, count: data.count) : data
+                },
+                beforePublish: { _, root in
+                    if publishes.withLock({ $0 += 1; return $0 }) == 2 {
+                        try original.write(to: root.appendingPathComponent("clip.bin"))
+                    }
+                }
+            )).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]], verificationMode: .thorough,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            #expect(publishes.withLock { $0 } == 2)
+            #expect(operation.results.map(\.success) == [false])
+            #expect(operation.results.first?.recopyOutcome == "stillFailed")
+        }
+    }
+
+    private struct FailingCardChecksum: ChecksumService {
+        func generateChecksum(for fileURL: URL, type: ChecksumAlgorithm, progressCallback: ProgressCallback?) async throws -> String {
+            throw POSIXError(.ENOSPC)
+        }
+        func verifyFileIntegrity(sourceURL: URL, destinationURL: URL, type: ChecksumAlgorithm,
+                                 progressCallback: ProgressCallback?) async throws -> VerificationResult {
+            throw POSIXError(.ENOSPC)
+        }
+        func performByteComparison(sourceURL: URL, destinationURL: URL, progressCallback: ProgressCallback?) async throws -> Bool {
+            throw POSIXError(.ENOSPC)
+        }
+    }
+
+    /// Plant: classify by error code alone. A card error is then reported as
+    /// a full backup, and that backup is paused.
+    @Test func aCardErrorDuringReuseIsNeverCalledAFullBackup() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "reuse-card-error")
+            defer { fixture.cleanup() }
+            let bytes = Data(repeating: 0x2a, count: 4097)
+            try fixture.write(bytes, to: "a.bin")
+            let settings = CameraLabelSettings()
+            let folder = SafetyValidator.resolvedDestinationRoot(
+                source: fixture.source, destination: fixture.destinations[0], settings: settings)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try bytes.write(to: folder.appendingPathComponent("a.bin"))
+            let operation = try await fixture.pipeline(checksum: FailingCardChecksum(), hooks: .init()).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]], verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(operation.results.map(\.failureReason) == [ResultFailureReason.sourceReadFailed.rawValue])
+        }
+    }
+
+    /// Plant: let a later read error replace a byte difference already seen.
+    @Test func paranoidKeepsAByteMismatchWhenTheNextReadFails() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "paranoid-mismatch")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "a.bin")
+            let reads = Mutex(0)
+            let operation = try await fixture.pipeline(hooks: .init(
+                sourceDidRead: { _, data in Data(repeating: 0x00, count: data.count) },
+                beforeDestinationRead: { _, _ in
+                    if reads.withLock({ $0 += 1; return $0 }) > 1 { throw POSIXError(.EIO) }
+                }
+            )).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]], verificationMode: .paranoid,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            let row = try #require(operation.results.first)
+            #expect(!row.success)
+            #expect(row.recopyOutcome == "stillFailed")
+        }
+    }
+
+    /// One backup fails to open, then the card stops answering. Plant: walk
+    /// the card without tagging the error; the backup's rows then explain
+    /// the stop and the card's fault is lost.
+    @Test func aCardThatFailsAfterABackupFailedIsStillACardFault() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "backup-then-card")
+            let source = fixture.source
+            defer {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: source.path)
+                fixture.cleanup()
+            }
+            try fixture.write(Data([1, 2, 3]), to: "a.bin")
+            let first = fixture.destinations[0]
+            let engine = TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                destinationSetupHook: { url in
+                    if url == first { throw POSIXError(.ENOTCONN) }
+                    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: source.path)
+                })
+            var thrown: NSError?
+            do {
+                _ = try await engine.performFileOperation(
+                    sourceURL: source, destinationURLs: fixture.destinations, verificationMode: .standard,
+                    settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            } catch { thrown = error as NSError }
+            #expect(thrown?.userInfo[ResultFailureReason.userInfoKey] as? String == ResultFailureReason.sourceReadFailed.rawValue)
         }
     }
 

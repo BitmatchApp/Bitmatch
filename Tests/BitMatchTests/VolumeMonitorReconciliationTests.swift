@@ -864,5 +864,11 @@ struct VolumeMonitorReconciliationTests {
         #expect(await heldFirstSource.waitUntilCompleted())
         #expect(await monitor.waitForProbeSettlementForTesting())
     }
+
+    /// Plant: convert `dev_t` with a plain `UInt64(...)`; it traps.
+    @Test func aNegativeDeviceNumberStillIdentifiesAVolume() {
+        #expect(VolumeMonitorService.filesystemIdentity(device: 16_777_234, volumeID: "A") == "16777234:A")
+        #expect(VolumeMonitorService.filesystemIdentity(device: -1, volumeID: nil) == "18446744073709551615:")
+    }
 }
 #endif

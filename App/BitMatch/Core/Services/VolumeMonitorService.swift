@@ -599,10 +599,15 @@ final class VolumeMonitorService: ObservableObject {
         current.removeAllCachedResourceValues()
         var info = stat()
         guard stat(current.path, &info) == 0 else { return nil }
-        return "\(UInt64(info.st_dev)):\(volumeID ?? "")"
+        return filesystemIdentity(device: info.st_dev, volumeID: volumeID)
         #else
         return nil
         #endif
+    }
+
+    /// `dev_t` is signed, and a plain `UInt64` conversion traps below zero.
+    nonisolated static func filesystemIdentity(device: dev_t, volumeID: String?) -> String {
+        "\(UInt64(bitPattern: Int64(device))):\(volumeID ?? "")"
     }
 
     private nonisolated static func readMountedPaths() -> [URL]? {

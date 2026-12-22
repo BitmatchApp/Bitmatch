@@ -125,6 +125,10 @@ struct TransferQueueSection: View {
         .onChange(of: presentation.rows.map(QueueRowTransitionState.init)) { oldRows, _ in
             handleRowChanges(from: oldRows, to: presentation.rows)
         }
+        .onReceive(coordinator.$autoEjectFailure.compactMap { $0 }.receive(on: RunLoop.main)) { message in
+            errorMessage = message
+            coordinator.clearAutoEjectFailure()
+        }
         .onChange(of: reduceMotion) { _, reduced in
             if reduced { cancelCommitEffects() }
         }
@@ -1076,7 +1080,7 @@ struct TransferQueueSection: View {
     private func handleRowChanges(from oldRows: [QueueRowTransitionState], to newRows: [QueueSessionRow]) {
         let newlySafeIDs = newRows.compactMap { row -> UUID? in
             // A recheck can restore the display after a reconnect. It must
-            // never replay completion effects, especially automatic eject.
+            // never replay completion effects.
             guard row.showsSafeHero,
                   oldRows.first(where: { $0.id == row.id })?.isFinished != true
             else { return nil }
@@ -1095,13 +1099,6 @@ struct TransferQueueSection: View {
         }
         playCommit(for: newlySafeIDs)
         for row in newRows where newlySafeIDs.contains(row.id) {
-            if QueueEjectPolicy.shouldAutoEject(
-                row: row,
-                platformSupportsEject: ejectSource != nil,
-                preferenceEnabled: coordinator.autoEjectWhenSafe
-            ) {
-                eject(row.id)
-            }
             if QueueHeroPolicy.shouldExpand(
                 row: row, wasSafe: false,
                 otherCardIsRunning: newRows.contains { $0.id != row.id && $0.isRunning }

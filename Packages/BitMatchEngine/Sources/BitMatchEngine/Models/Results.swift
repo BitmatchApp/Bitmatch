@@ -115,6 +115,11 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
 
+    /// Whether an error was tagged as a fault of the card where it was read.
+    static func isCardFault(_ error: any Error) -> Bool {
+        ((error as NSError).userInfo[userInfoKey] as? String).flatMap(Self.init(rawValue:))?.isSourceFault == true
+    }
+
     /// Reasons that say something went wrong reading the card itself.
     public var isSourceFault: Bool { self == .sourceUnstable || self == .sourceReadFailed }
 

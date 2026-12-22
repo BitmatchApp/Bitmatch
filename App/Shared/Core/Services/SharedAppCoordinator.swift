@@ -324,6 +324,9 @@ class SharedAppCoordinator: ObservableObject {
         didSet { scheduleSourceAvailability() }
     }
     @Published private(set) var ejectingQueueSourceIDs: Set<UUID> = []
+    /// Why the last automatic eject did not happen, until the queue shows it.
+    @Published private(set) var autoEjectFailure: String?
+    private var autoEjectWaits: [UUID: AnyCancellable] = [:]
     @Published private(set) var removedQueueSourceIDs: Set<UUID> = []
     @Published private(set) var standaloneAttentionRecordIDsSinceLaunch: Set<UUID> = []
     @Published private(set) var queuePausedRecordID: UUID?
@@ -2593,10 +2596,17 @@ class SharedAppCoordinator: ObservableObject {
                 handleAttemptTerminal(recordID: record.id)
                 return
             }
-            let access = try await withQueueDriveSlot(invocationID) {
-                try await transferJournal.prepareToRun(
-                    id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay.\(invocationID)"
-                )
+            let access: LocalTransferAccess
+            do {
+                access = try await withQueueDriveSlot(invocationID) {
+                    try await transferJournal.prepareToRun(
+                        id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay.\(invocationID)"
+                    )
+                }
+            } catch let error as LocalTransferJournalError where !stale.isEmpty {
+                // The card was there and a backup was not. Nothing was read,
+                // so this attempt says nothing against the card.
+                throw Self.queuePreparationError(error.localizedDescription, reason: .destinationUnavailable, underlying: error)
             }
             defer { access.release() }
             try requireCurrentQueuePreparation(invocationID)
@@ -3690,6 +3700,7 @@ class SharedAppCoordinator: ObservableObject {
         skippedQueueAttentionIDs.removeAll()
         ejectedQueueSourceIDs.removeAll()
         ejectingQueueSourceIDs.removeAll()
+        autoEjectWaits.removeAll()
         removedQueueSourceIDs.removeAll()
         #if os(macOS)
         paraShootNotices.removeAll()
@@ -3743,6 +3754,9 @@ class SharedAppCoordinator: ObservableObject {
             }
         case .safeToErase:
             transferSignals.send(.safeToErase)
+            #if os(macOS)
+            scheduleAutoEject(recordID)
+            #endif
         case .copiedNotVerified:
             // Quick mode completed exactly as requested. It remains amber,
             // but it neither pauses a queue nor requests critical attention.
@@ -3784,6 +3798,7 @@ class SharedAppCoordinator: ObservableObject {
         for record in transferJournal.records where record.source.volumeID == volumeID
             || record.destinations.contains(where: { $0.volumeID == volumeID }) {
             transferJournal.retireCheck(record.id)
+            autoEjectWaits[record.id] = nil
         }
         let matching = transferJournal.records.filter {
             $0.source.volumeID == volumeID
@@ -3825,6 +3840,45 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     #if os(macOS)
+    /// Test seam for automatic eject; production uses the system eject.
+    var autoEjector: @Sendable (URL) async -> String? = { await CardEjectService.eject($0) }
+
+    /// Eject a card whose run just saved a safe verdict, whichever window is
+    /// open. The card is only known to be mounted and ejectable once a drive
+    /// check finishes after the verdict, so wait briefly for that. One try per
+    /// finished run: a later reconnect or recheck never ejects.
+    private func scheduleAutoEject(_ id: UUID) {
+        guard autoEjectWhenSafe else { return }
+        autoEjectWaits[id] = sourceAvailability.$availableIDs
+            .filter { $0.contains(id) }
+            .timeout(.seconds(30), scheduler: DispatchQueue.main)
+            .receive(on: DispatchQueue.main)
+            .sink(receiveCompletion: { [weak self] _ in self?.autoEjectWaits[id] = nil },
+                  receiveValue: { [weak self] _ in self?.autoEjectIfReady(id) })
+    }
+
+    private func autoEjectIfReady(_ id: UUID) {
+        guard autoEjectWaits[id] != nil else { return }
+        guard autoEjectWhenSafe else {
+            autoEjectWaits[id] = nil
+            return
+        }
+        let row = transferJournal.queuePresentation(
+            sessionIDs: [id], progress: nil,
+            mountedSourceIDs: sourceAvailability.availableIDs.subtracting(transferJournal.busySourceIDs),
+            ejectedSourceIDs: ejectedQueueSourceIDs, ejectingSourceIDs: ejectingQueueSourceIDs,
+            removedSourceIDs: removedQueueSourceIDs, requireLiveChecks: true
+        ).rows.first { $0.id == id }
+        guard let row, QueueEjectPolicy.shouldAutoEject(
+            row: row, platformSupportsEject: true, preferenceEnabled: true) else { return }
+        autoEjectWaits[id] = nil
+        Task {
+            if let error = await ejectQueueSource(id, using: autoEjector) { autoEjectFailure = error }
+        }
+    }
+
+    func clearAutoEjectFailure() { autoEjectFailure = nil }
+
     func ejectQueueSource(
         _ id: UUID,
         using ejector: @Sendable (URL) async -> String? = { await CardEjectService.eject($0) }

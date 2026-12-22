@@ -271,7 +271,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Row transitions used by completion heroes and automatic eject.
+/// Row transitions used by completion heroes.
 /// Progress and phase text still render, without rechecking those actions.
 struct QueueRowTransitionState: Equatable, Sendable {
     let id: UUID

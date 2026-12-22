@@ -286,16 +286,29 @@ private actor ReusedFileKeyStore {
     func contains(destinationIndex: Int, relativePath: String) -> Bool { keys.contains("\(destinationIndex)|\(relativePath)") }
 }
 
+/// The exact file objects this run published, by backup and path.
+private actor PublishedFileRegistry {
+    private var files: [FileResultKey: DestinationWriter.PublishedFile] = [:]
+    func record(_ file: DestinationWriter.PublishedFile, destinationIndex: Int, relativePath: String) {
+        files[FileResultKey(sourceRelativePath: relativePath, destinationIndex: destinationIndex)] = file
+    }
+    func file(destinationIndex: Int, relativePath: String) -> DestinationWriter.PublishedFile? {
+        files[FileResultKey(sourceRelativePath: relativePath, destinationIndex: destinationIndex)]
+    }
+}
+
 /// After a checksum mismatch, make the failed file unmistakable on disk —
 /// but only when the file at the final name is still byte-identical in
 /// identity to the one present before readback (device, inode, size, mtime,
-/// ctime all compared again inside the mark). Read errors never reach here:
+/// ctime all compared again inside the mark), and is the very file this run
+/// published. Another app's replacement keeps its name. Read errors never reach here:
 /// they throw out of verification instead of producing a mismatch. Returns
 /// the URL the result row should report.
 private func markedDestination(pinnedRoot: PinnedDestinationDirectory, relativePath: String,
-                               identityBeforeVerify: VerifiedFileIdentity?, originalURL: URL)
+                               identityBeforeVerify: VerifiedFileIdentity?,
+                               published: DestinationWriter.PublishedFile?, originalURL: URL)
     -> (url: URL, marking: String?) {
-    guard let identityBeforeVerify,
+    guard let identityBeforeVerify, let published, published.isStill(identityBeforeVerify),
           let identityAfterVerify = (try? pinnedRoot.currentRegularFileIdentity(at: relativePath)) ?? nil,
           identityAfterVerify == identityBeforeVerify
     else { return (originalURL, "fileChanged") }
@@ -656,15 +669,14 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         onIOBytes: DestinationWriter.IOByteCallback?
     ) async throws -> FileOperationResult {
         let started = Date()
-        var published = false
+        var published: DestinationWriter.PublishedFile?
         do {
             try Task.checkCancellation()
-            try await DestinationWriter.recopyMarkedFile(
+            published = try await DestinationWriter.recopyMarkedFile(
                 from: source, sourceRoot: sourceRoot, relativePath: relativePath,
                 destination: .init(index: destinationIndex, root: pinnedRoot),
                 verificationMode: verificationMode, checksumService: checksumService,
                 pauseCheck: { try await self.waitIfPaused() }, hooks: hooks, onIOBytes: onIOBytes)
-            published = true
             let identityBeforeVerify = (try? pinnedRoot.currentRegularFileIdentity(at: relativePath)) ?? nil
             let checked = try await DestinationWriter.verifyPinnedDestinationFileAndInspectClip(
                 source: source, pinnedRoot: pinnedRoot, relativePath: relativePath,
@@ -682,7 +694,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             }
             let marked = markedDestination(
                 pinnedRoot: pinnedRoot, relativePath: relativePath,
-                identityBeforeVerify: identityBeforeVerify, originalURL: destination)
+                identityBeforeVerify: identityBeforeVerify, published: published, originalURL: destination)
             return FileOperationResult(
                 sourceURL: source, destinationURL: marked.url, success: false, error: nil,
                 fileSize: fileSize, verificationResult: checked.verification,
@@ -699,7 +711,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             // Before publication the only file this attempt can vouch
             // for is the marked first copy. Preserve the underlying error.
             return FileOperationResult(
-                sourceURL: source, destinationURL: published ? destination : mismatch.destinationURL,
+                sourceURL: source, destinationURL: published != nil ? destination : mismatch.destinationURL,
                 success: false, error: error, fileSize: fileSize,
                 verificationResult: nil, processingTime: Date().timeIntervalSince(started),
                 failedOutputMarking: "marked", recopyOutcome: "stillFailed")
@@ -1002,6 +1014,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         let sourceFileURLs = sourceManifest.map(\.url)
         let sourceReadEvidence = SourceReadEvidenceStore()
         let reusedFileKeys = ReusedFileKeyStore()
+        let publishedFiles = PublishedFileRegistry()
         var pinnedDestinations = Array<PinnedDestinationDirectory?>(
             repeating: nil,
             count: destinationCount
@@ -1046,7 +1059,9 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                    await !reusedFileKeys.contains(destinationIndex: job.destinationIndex, relativePath: job.relativePath) {
                     let marked = markedDestination(
                         pinnedRoot: job.pinnedRoot, relativePath: job.relativePath,
-                        identityBeforeVerify: identityBeforeVerify, originalURL: job.destination)
+                        identityBeforeVerify: identityBeforeVerify,
+                        published: await publishedFiles.file(destinationIndex: job.destinationIndex, relativePath: job.relativePath),
+                        originalURL: job.destination)
                     effectiveDestination = marked.url
                     failedOutputMarking = marked.marking
                 }
@@ -1334,6 +1349,9 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 onSourceReadEvidence: { relativePath, evidence in
                     await sourceReadEvidence.record(evidence, for: relativePath)
                 },
+                onPublished: { destIndex, relativePath, file in
+                    await publishedFiles.record(file, destinationIndex: destIndex, relativePath: relativePath)
+                },
                 onProgress: { destIndex, relativePath, fileSize, wasReused in
                     if wasReused { await reusedFileKeys.record(destinationIndex: destIndex, relativePath: relativePath) }
                     guard let pinnedDestination = pinnedByIndex[destIndex] else { return }
@@ -1473,7 +1491,9 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                                    await !reusedFileKeys.contains(destinationIndex: destIndex, relativePath: relativePath) {
                                     let marked = markedDestination(
                                         pinnedRoot: pinnedDestination, relativePath: relativePath,
-                                        identityBeforeVerify: identityBeforeVerify, originalURL: destinationFileURL)
+                                        identityBeforeVerify: identityBeforeVerify,
+                                        published: await publishedFiles.file(destinationIndex: destIndex, relativePath: relativePath),
+                                        originalURL: destinationFileURL)
                                     effectiveDestination = marked.url
                                     failedOutputMarking = marked.marking
                                 }

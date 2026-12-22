@@ -314,6 +314,63 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNil(journal.records.first { $0.id == id }?.pendingWithdrawalPaths)
     }
 
+    /// No view exists here. Plant: decide automatic eject from a view, or
+    /// only at the instant the verdict is saved, before the mount is known.
+    func testAutoEjectRunsOnceWithoutTheQueueOnScreen() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in true })
+        let ejected = Mutex<[String]>([])
+        coordinator.autoEjector = { url in ejected.withLock { $0.append(url.lastPathComponent) }; return "The card is in use." }
+        coordinator.autoEjectWhenSafe = true
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        coordinator.startQueue()
+        let ran = await waitUntil(timeout: .seconds(30)) { !ejected.withLock { $0.isEmpty } && !coordinator.isOperationInProgress }
+        XCTAssertTrue(ran)
+        XCTAssertEqual(journal.records.first { $0.id == id }?.state, .completed)
+        // A refused eject, a reconnect or a recheck must not try again.
+        coordinator.refreshSourceAvailability()
+        _ = await waitUntil(timeout: .seconds(5)) { coordinator.queuePresentation.ejectableCardIDs.contains(id) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(ejected.withLock { $0 }, ["source"])
+    }
+
+    func testAutoEjectStaysOffUnlessChosen() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in true })
+        let calls = Mutex(0)
+        coordinator.autoEjector = { _ in calls.withLock { $0 += 1 }; return nil }
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        coordinator.startQueue()
+        let ready = await waitUntil(timeout: .seconds(30)) { coordinator.queuePresentation.ejectableCardIDs.contains(id) }
+        XCTAssertTrue(ready)
+        // Turning it on later applies to the next card, not this one.
+        coordinator.autoEjectWhenSafe = true
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+    }
+
+    /// Plant: fail the queued record without a reason. The next verified
+    /// retry then says the earlier attempt is unexplained.
+    func testRetryWithABackupStillUnpluggedIsExplained() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults)
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        try FileManager.default.removeItem(at: f.destination)
+        coordinator.startQueue()
+        let failed = await waitUntil(timeout: .seconds(30)) { journal.records.first { $0.id == id }?.state == .failed }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(journal.records.first { $0.id == id }?.failureReason, ResultFailureReason.destinationUnavailable.rawValue)
+    }
+
     func testUnflushedFinishNeverPublishesSafeOrEnablesAutoEject() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let failFlush = JournalFlushGate()
