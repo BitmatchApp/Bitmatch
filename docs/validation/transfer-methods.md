@@ -2,18 +2,14 @@
 
 What matters when a crew hands over a second card? Measure time to a complete verified primary, time to the last verified backup, and what a retry can still prove after a failure. These are separate results. A fast primary cannot clear the card for erasure.
 
-## Implementation comparison
+## Design rules
 
-I read these revisions and inspected their licenses. These are observations from source. The performance and failure tests here exercise BitMatch alone. The Swift implementation is original. No third-party code or assets were imported.
-
-| Reference and license file | Useful behavior | BitMatch decision |
-| --- | --- | --- |
-| [FilmCan](https://github.com/qtld88/FilmCan/blob/b8d8be7291f8293669c7dffba61d47c2c0e67d4c/FilmCan/Sources/Services/FanOutCopier.swift#L1689-L1730) · [GPLv3](https://github.com/qtld88/FilmCan/blob/b8d8be7291f8293669c7dffba61d47c2c0e67d4c/FilmCan/LICENSE) | Each destination has a bounded writer channel. Verification has separate limits. | Keep one cursor per writer over shared immutable blocks. Verify independently. |
-| [Ingesto](https://github.com/noar-justedit/ingesto/blob/a8cb5b3a9ff7ecb7084af2fe0a269c1193bd11b0/src/main/copy-io.js#L321-L466) · [GPLv3](https://github.com/noar-justedit/ingesto/blob/a8cb5b3a9ff7ecb7084af2fe0a269c1193bd11b0/LICENSE) | Bounded writes, backpressure, cancellation and closed streams. | Pause the reader when the oldest block is still needed. Retire only failed writers. Join every writer before cleanup. |
-| [media-offloader](https://github.com/jamespero/media-offloader/blob/8b82a2b34fa4f385ce7f59757f0c49a57405e13c/crates/core/src/pipeline/pump.rs#L45-L111) · [MIT option](https://github.com/jamespero/media-offloader/blob/8b82a2b34fa4f385ce7f59757f0c49a57405e13c/LICENSE-MIT) | Shared buffers and a simpler path for small files. | Skip the rolling queue for one writer or one block. |
-| [DIT Pro](https://github.com/WillZ5/DIT-Pro/blob/ac71d8879d47cb8064ba80104b956d953b9d8a81/src-tauri/src/workflow/mod.rs#L613-L772) · [MIT](https://github.com/WillZ5/DIT-Pro/blob/ac71d8879d47cb8064ba80104b956d953b9d8a81/LICENSE) | Primary-first transfers can signal source release early. | Keep the first destination as primary. Preserve the normal all-backup decision. |
-| [SD Offload](https://github.com/t0nyz0/SD-Offload/blob/4af59628b8225488402ced4f19f9543f5286b527/Sources/OffloadEngine/SessionRunner.swift#L312-L367) · [MIT](https://github.com/t0nyz0/SD-Offload/blob/4af59628b8225488402ced4f19f9543f5286b527/LICENSE) | A staged file is checked before it goes onward. | Bind each relay to the pinned primary file and original checksum. Read the primary once for all followers. Withhold its last block until the stream matches. |
-| [MediaBridge](https://github.com/blackkcold/MediaBridge/blob/637b24aa22485a93d07ddad8d10c2ed13a9a69f9/Sources/MediaBridgeCore/CopyEngine.swift#L232-L357) · [MIT](https://github.com/blackkcold/MediaBridge/blob/637b24aa22485a93d07ddad8d10c2ed13a9a69f9/LICENSE) | A saved offset supports resumption, truncating to the checkpoint. | Preserve the whole old attempt, ignore unsynced tail bytes and verify the full saved prefix. Write exclusively to a fresh destination. Require the original file and a complete new readback. |
+- Keep one cursor per writer over shared immutable blocks. Verify each backup independently.
+- Pause the reader when the oldest block is still needed. Retire only failed writers. Join every writer before cleanup.
+- Skip the rolling queue for one writer or one block.
+- Keep the first destination as primary. Preserve the normal all-backup decision.
+- Bind each relay to the pinned primary file and original checksum. Read the primary once for all followers. Withhold its last block until the stream matches.
+- Preserve the whole old attempt, ignore unsynced tail bytes and verify the full saved prefix. Write exclusively to a fresh destination. Require the original file and a complete new readback.
 
 ## How to challenge this design
 
@@ -151,7 +147,7 @@ These are engine checks under concurrent system load. Forced disk-image detachme
 
 ### A second interruption while checking a partial
 
-[MediaBridge’s tests](https://github.com/blackkcold/MediaBridge/blob/637b24aa22485a93d07ddad8d10c2ed13a9a69f9/Tests/MediaBridgeCoreTests/MediaBridgeCoreTests.swift#L168-L205) and the MIT implementation above informed this check. BitMatch preserves the old attempt. While streaming that attempt into new folders, it must hash each block but withhold new recovery points until the entire saved portion matches its checksum and the open file still matches its recorded identity.
+BitMatch preserves the old attempt. While streaming that attempt into new folders, it must hash each block but withhold new recovery points until the entire saved portion matches its checksum and the open file still matches its recorded identity.
 
 Before the fix, the small regression fixture saved a 4 MiB checkpoint while replaying an 8 MiB partial. After a one-byte change to the partial, a snapshot of the interrupted retry offered another recovery and accepted it into the queue. The failed copy never earned verification. After the fix, the same snapshot refused the request. Tests also change the last saved byte and interrupt writes on either side of the validation boundary.
 
