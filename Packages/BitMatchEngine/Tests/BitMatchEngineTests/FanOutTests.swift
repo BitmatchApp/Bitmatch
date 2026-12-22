@@ -1160,9 +1160,10 @@ struct FanOutTests {
         }
     }
 
-    /// Plant: rethrow the cancellation without the difference already seen.
-    @Test(arguments: [true, false])
-    func paranoidKeepsAByteMismatchWhenCancelled(pipelined: Bool) async throws {
+    /// Plant: rethrow the cancellation without the difference already seen,
+    /// or keep the difference and carry on when only the reader was stopped.
+    @Test(arguments: [true, false], [true, false])
+    func paranoidKeepsAByteMismatchWhenCancelled(pipelined: Bool, taskIsCancelled: Bool) async throws {
         try await FileOperationsTestLock.shared.run {
             let fixture = try FanOutFixture(name: "paranoid-cancel")
             defer { fixture.cleanup() }
@@ -1173,8 +1174,8 @@ struct FanOutTests {
                 fanOutHooks: .init(
                     sourceDidRead: { _, data in Data(repeating: 0x00, count: data.count) },
                     beforeDestinationRead: { _, _ in
-                        if reads.withLock({ $0 += 1; return $0 }) > 1 {
-                            withUnsafeCurrentTask { $0?.cancel() }
+                        if reads.withLock({ $0 += 1; return $0 }) == 2 {
+                            if taskIsCancelled { withUnsafeCurrentTask { $0?.cancel() } }
                             throw CancellationError()
                         }
                     }))
@@ -1200,7 +1201,7 @@ struct FanOutTests {
         damaged.st_size = 3; damaged.st_mtimespec.tv_sec = 9_000
         #expect(ours.isStill(damaged))
         var replacement = info
-        replacement.st_birthtimespec.tv_sec = 1_100
+        replacement.st_birthtimespec.tv_nsec = 30_000_000
         #expect(!ours.isStill(replacement))
         var other = info
         other.st_ino = 43

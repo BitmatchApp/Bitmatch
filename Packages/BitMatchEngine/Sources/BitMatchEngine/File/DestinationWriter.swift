@@ -817,20 +817,21 @@ public final class DestinationWriter {
     struct PublishedFile: Hashable, Sendable {
         let device: UInt64
         let inode: UInt64
-        let created: Int64
+        let createdSeconds: Int64
+        let createdNanoseconds: Int64
         init(_ info: stat) {
             device = UInt64(bitPattern: Int64(info.st_dev))
             inode = UInt64(info.st_ino)
-            created = Int64(info.st_birthtimespec.tv_sec)
+            createdSeconds = Int64(info.st_birthtimespec.tv_sec)
+            createdNanoseconds = Int64(info.st_birthtimespec.tv_nsec)
         }
         /// Some filesystems reuse a deleted file's number, so the creation
-        /// date must agree too, to FAT's two seconds. Never compare size or
-        /// modification date: damage changes both, and a damaged file is
-        /// exactly the one that must still be recognized as ours.
-        func isStill(_ info: stat) -> Bool {
-            let current = Self(info)
-            return current.device == device && current.inode == inode && abs(current.created - created) <= 2
-        }
+        /// date must agree too. It survives closing, damage and a remount
+        /// unchanged on APFS, HFS+, exFAT and FAT32 (measured 2026-12-22);
+        /// FAT32 keeps whole seconds, so a swap within one second there is
+        /// not told apart. Never compare size or modification date: damage
+        /// changes both, and a damaged file must still be recognized as ours.
+        func isStill(_ info: stat) -> Bool { Self(info) == self }
     }
 
     struct FanOutDestination: Sendable {
@@ -2381,12 +2382,14 @@ public final class DestinationWriter {
                 )
             } catch where !matches && !ResultFailureReason.isCardFault(error) {
                 // The bytes were already seen to differ. Neither a later
-                // backup read error nor a cancellation may lose that; the
-                // caller still stops at its next cancellation check. A card
-                // fault stays one, which already keeps the card.
+                // backup read error nor a cancellation may lose that. A card
+                // fault stays one, which already keeps the card. A reader can
+                // be cancelled without its task: cancel the task too, so the
+                // caller records the difference and then stops.
+                if error is CancellationError { withUnsafeCurrentTask { $0?.cancel() } }
                 digest = VerificationResult(
                     sourceChecksum: "", destinationChecksum: "", matches: false, checksumType: .sha256,
-                    processingTime: Date().timeIntervalSince(startTime), fileSize: Int64(try destination.snapshot().st_size))
+                    processingTime: Date().timeIntervalSince(startTime), fileSize: (try? destination.snapshot()).map { Int64($0.st_size) } ?? 0)
             }
             verification = VerificationResult(
                 sourceChecksum: digest.sourceChecksum,

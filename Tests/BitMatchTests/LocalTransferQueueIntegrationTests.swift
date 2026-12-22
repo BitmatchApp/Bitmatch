@@ -490,6 +490,14 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(journal.records.first { $0.id == id }?.failureReason, ResultFailureReason.destinationUnavailable.rawValue)
     }
 
+    /// Plant: blame the backup whenever one was missing at the first look.
+    func testACardThatAlsoWentMissingIsNotBlamedOnTheBackup() {
+        XCTAssertEqual(SharedAppCoordinator.missingDriveReason([1]), .destinationUnavailable)
+        XCTAssertEqual(SharedAppCoordinator.missingDriveReason([0, 1]), .sourceNotConnected)
+        XCTAssertNil(SharedAppCoordinator.missingDriveReason([]))
+        XCTAssertNil(SharedAppCoordinator.missingDriveReason(nil))
+    }
+
     func testUnflushedFinishNeverPublishesSafeOrEnablesAutoEject() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let failFlush = JournalFlushGate()

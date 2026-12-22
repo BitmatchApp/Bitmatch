@@ -2607,10 +2607,16 @@ class SharedAppCoordinator: ObservableObject {
             } catch let error as DriveAccessWorker.WorkerError {
                 throw error
             } catch where !stale.isEmpty {
-                // The card was there and a backup was not. Nothing was read,
-                // so this attempt says nothing against the card. A missing
-                // drive arrives as a system bookmark error, not ours.
-                throw Self.queuePreparationError(error.localizedDescription, reason: .destinationUnavailable, underlying: error)
+                // Look again: the card may have gone since the first look,
+                // and the error alone does not say which drive is missing.
+                let missing = try? await withQueueDriveSlot(invocationID) {
+                    try await transferJournal.staleResourceIndexes(
+                        id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay-stale.\(invocationID)"
+                    )
+                }
+                try requireCurrentQueuePreparation(invocationID)
+                guard let reason = Self.missingDriveReason(missing) else { throw error }
+                throw Self.queuePreparationError(error.localizedDescription, reason: reason, underlying: error)
             }
             defer { access.release() }
             try requireCurrentQueuePreparation(invocationID)
@@ -2767,6 +2773,14 @@ class SharedAppCoordinator: ObservableObject {
     /// The classification an error carried, if the code that threw it knew.
     nonisolated static func taggedFailureReason(of error: Error) -> ResultFailureReason? {
         ((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
+    }
+
+    /// Which drive kept a queued transfer from starting, from indexes into
+    /// `[source] + destinations`. Nil when the look failed or found nothing
+    /// missing: the attempt then stays unexplained.
+    nonisolated static func missingDriveReason(_ missing: [Int]?) -> ResultFailureReason? {
+        guard let missing, !missing.isEmpty else { return nil }
+        return missing.contains(0) ? .sourceNotConnected : .destinationUnavailable
     }
 
     /// A queue-preparation failure that carries its classification.
@@ -3851,16 +3865,17 @@ class SharedAppCoordinator: ObservableObject {
     /// open. One try per finished run: a later reconnect or recheck never
     /// ejects. `ejectCheckedCard` rechecks the card and its files first.
     private func autoEject(_ id: UUID) {
-        autoEjectFailure = nil
         guard autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id) else { return }
         let probe = sourceEjectability ?? { CardEjectService.isEjectable($0) }
         Task {
-            autoEjectFailure = await ejectCheckedCard(id, onlyIf: { [weak self] url in
+            let failure = await ejectCheckedCard(id, onlyIf: { [weak self] url in
                 // An internal folder is not a card, and the choice can change
                 // in Settings while the files are being checked.
                 guard await Task.detached(operation: { probe(url) }).value else { return false }
                 return self?.autoEjectWhenSafe == true
             }, using: autoEjector)
+            // One card's success must not hide another card's failure.
+            if let failure { autoEjectFailure = failure }
         }
     }
 
