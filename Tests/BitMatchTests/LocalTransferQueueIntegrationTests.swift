@@ -314,6 +314,190 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNil(journal.records.first { $0.id == id }?.pendingWithdrawalPaths)
     }
 
+    /// No view exists here. Plant: decide automatic eject from a view, or
+    /// only at the instant the verdict is saved, before the mount is known.
+    func testAutoEjectRunsOnceWithoutTheQueueOnScreen() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in true })
+        let ejected = Mutex<[String]>([])
+        coordinator.autoEjector = { url in ejected.withLock { $0.append(url.lastPathComponent) }; return "The card is in use." }
+        coordinator.autoEjectWhenSafe = true
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        coordinator.startQueue()
+        let ran = await waitUntil(timeout: .seconds(30)) { !ejected.withLock { $0.isEmpty } && !coordinator.isOperationInProgress }
+        XCTAssertTrue(ran)
+        XCTAssertEqual(journal.records.first { $0.id == id }?.state, .completed)
+        // A refused eject, a reconnect or a recheck must not try again.
+        coordinator.refreshSourceAvailability()
+        _ = await waitUntil(timeout: .seconds(5)) { coordinator.queuePresentation.ejectableCardIDs.contains(id) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(ejected.withLock { $0 }, ["source"])
+    }
+
+    private func hdiutil(_ arguments: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        do { try process.run() } catch { return -1 }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    /// Two cards on their own volumes, one backup. Plant: let the next
+    /// card's start cancel or replace the first card's eject.
+    func testAutoEjectCoversEveryCardInAQueueToOneBackup() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        var cards: [URL] = []
+        defer { for card in cards { _ = hdiutil(["detach", "-quiet", "-force", card.path]) } }
+        for name in ["card-1", "card-2"] {
+            let image = f.root.appendingPathComponent("\(name).dmg"), mount = f.root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+            guard hdiutil(["create", "-quiet", "-size", "8m", "-fs", "HFS+", "-volname", name, image.path]) == 0,
+                  hdiutil(["attach", "-quiet", "-nobrowse", "-mountpoint", mount.path, image.path]) == 0 else {
+                throw XCTSkip("hdiutil could not mount a test card")
+            }
+            cards.append(mount)
+            try Data(name.utf8).write(to: mount.appendingPathComponent("clip.mov"))
+        }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in true })
+        let ejected = Mutex<[String]>([])
+        coordinator.autoEjector = { url in ejected.withLock { $0.append(url.lastPathComponent) }; return nil }
+        coordinator.autoEjectWhenSafe = true
+        let ids = try cards.map { try coordinator.enqueue(source: $0, destinations: [f.destination]) }
+        coordinator.startQueue()
+        let done = await waitUntil(timeout: .seconds(30)) { coordinator.ejectedQueueSourceIDs.isSuperset(of: ids) }
+        let states = journal.records.map { "\($0.state) \($0.summary)" }
+        XCTAssertTrue(done, "ejected \(ejected.withLock { $0 }); \(coordinator.autoEjectFailure ?? "no error"); \(states)")
+        XCTAssertEqual(ejected.withLock { $0.sorted() }, ["card-1", "card-2"])
+    }
+
+    /// Two folders on one card. Plant: drop the busy-volume check, which
+    /// would pull the card out from under the second transfer.
+    func testAutoEjectWaitsForTheLastTransferFromTheSameCard() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let second = f.root.appendingPathComponent("source-2")
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        try Data("second folder".utf8).write(to: second.appendingPathComponent("clip.mov"))
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in true })
+        let ejected = Mutex<[String]>([])
+        coordinator.autoEjector = { url in ejected.withLock { $0.append(url.lastPathComponent) }; return nil }
+        coordinator.autoEjectWhenSafe = true
+        _ = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        let last = try coordinator.enqueue(source: second, destinations: [f.destination])
+        coordinator.startQueue()
+        let done = await waitUntil(timeout: .seconds(30)) { coordinator.ejectedQueueSourceIDs.contains(last) }
+        XCTAssertTrue(done, coordinator.autoEjectFailure ?? "no error")
+        XCTAssertEqual(journal.records.filter { $0.state == .completed }.count, 2)
+        XCTAssertEqual(ejected.withLock { $0 }, ["source-2"])
+    }
+
+    /// Plant: read the setting only once, before the files are checked.
+    func testTurningAutoEjectOffDuringTheCheckKeepsTheCard() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        // The finish screen may ask too; answers wait until the test lets go.
+        let gate = Mutex((asked: false, open: false))
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in
+                gate.withLock { $0.asked = true }
+                for _ in 0..<1_000 where !gate.withLock({ $0.open }) { usleep(10_000) }
+                return true
+            })
+        let calls = Mutex(0)
+        coordinator.autoEjector = { _ in calls.withLock { $0 += 1 }; return nil }
+        coordinator.autoEjectWhenSafe = true
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        coordinator.startQueue()
+        let asked = await waitUntil(timeout: .seconds(30)) {
+            gate.withLock { $0.asked } && coordinator.ejectingQueueSourceIDs.contains(id)
+        }
+        XCTAssertTrue(asked)
+        coordinator.autoEjectWhenSafe = false
+        gate.withLock { $0.open = true }
+        let settled = await waitUntil(timeout: .seconds(30)) { coordinator.ejectingQueueSourceIDs.isEmpty }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+        XCTAssertFalse(coordinator.ejectedQueueSourceIDs.contains(id))
+    }
+
+    /// Plant: skip the last question before the eject. A folder that is not a
+    /// card, or a choice changed in Settings meanwhile, must leave it mounted.
+    func testAutoEjectLeavesAFolderThatIsNotACard() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let probed = Mutex(0)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in probed.withLock { $0 += 1 }; return false })
+        let calls = Mutex(0)
+        coordinator.autoEjector = { _ in calls.withLock { $0 += 1 }; return nil }
+        coordinator.autoEjectWhenSafe = true
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        coordinator.startQueue()
+        let done = await waitUntil(timeout: .seconds(30)) {
+            journal.records.first { $0.id == id }?.state == .completed && !coordinator.isOperationInProgress
+                && probed.withLock { $0 } > 0 && coordinator.ejectingQueueSourceIDs.isEmpty
+        }
+        XCTAssertTrue(done)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+        XCTAssertFalse(coordinator.ejectedQueueSourceIDs.contains(id))
+        XCTAssertNil(coordinator.autoEjectFailure)
+    }
+
+    func testAutoEjectStaysOffUnlessChosen() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in true })
+        let calls = Mutex(0)
+        coordinator.autoEjector = { _ in calls.withLock { $0 += 1 }; return nil }
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        coordinator.startQueue()
+        let ready = await waitUntil(timeout: .seconds(30)) { coordinator.queuePresentation.ejectableCardIDs.contains(id) }
+        XCTAssertTrue(ready)
+        // Turning it on later applies to the next card, not this one.
+        coordinator.autoEjectWhenSafe = true
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+    }
+
+    /// Plant: fail the queued record without a reason. The next verified
+    /// retry then says the earlier attempt is unexplained.
+    func testRetryWithABackupStillUnpluggedIsExplained() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults)
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        try FileManager.default.removeItem(at: f.destination)
+        coordinator.startQueue()
+        let failed = await waitUntil(timeout: .seconds(30)) { journal.records.first { $0.id == id }?.state == .failed }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(journal.records.first { $0.id == id }?.failureReason, ResultFailureReason.destinationUnavailable.rawValue)
+    }
+
+    /// Plant: blame the backup whenever one was missing at the first look.
+    func testACardThatAlsoWentMissingIsNotBlamedOnTheBackup() {
+        XCTAssertEqual(SharedAppCoordinator.missingDriveReason([1]), .destinationUnavailable)
+        XCTAssertEqual(SharedAppCoordinator.missingDriveReason([0, 1]), .sourceNotConnected)
+        XCTAssertNil(SharedAppCoordinator.missingDriveReason([]))
+        XCTAssertNil(SharedAppCoordinator.missingDriveReason(nil))
+    }
+
     func testUnflushedFinishNeverPublishesSafeOrEnablesAutoEject() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let failFlush = JournalFlushGate()

@@ -327,6 +327,8 @@ class SharedAppCoordinator: ObservableObject {
         didSet { scheduleSourceAvailability() }
     }
     @Published private(set) var ejectingQueueSourceIDs: Set<UUID> = []
+    /// Why the last automatic eject did not happen, until the queue shows it.
+    @Published private(set) var autoEjectFailure: String?
     @Published private(set) var removedQueueSourceIDs: Set<UUID> = []
     @Published private(set) var standaloneAttentionRecordIDsSinceLaunch: Set<UUID> = []
     @Published private(set) var queuePausedRecordID: UUID?
@@ -2597,10 +2599,28 @@ class SharedAppCoordinator: ObservableObject {
                 handleAttemptTerminal(recordID: record.id)
                 return
             }
-            let access = try await withQueueDriveSlot(invocationID) {
-                try await transferJournal.prepareToRun(
-                    id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay.\(invocationID)"
-                )
+            let access: LocalTransferAccess
+            do {
+                access = try await withQueueDriveSlot(invocationID) {
+                    try await transferJournal.prepareToRun(
+                        id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay.\(invocationID)"
+                    )
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as DriveAccessWorker.WorkerError {
+                throw error
+            } catch where !stale.isEmpty {
+                // Look again: the card may have gone since the first look,
+                // and the error alone does not say which drive is missing.
+                let missing = try? await withQueueDriveSlot(invocationID) {
+                    try await transferJournal.staleResourceIndexes(
+                        id: record.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".replay-stale.\(invocationID)"
+                    )
+                }
+                try requireCurrentQueuePreparation(invocationID)
+                guard let reason = Self.missingDriveReason(missing) else { throw error }
+                throw Self.queuePreparationError(error.localizedDescription, reason: reason, underlying: error)
             }
             defer { access.release() }
             try requireCurrentQueuePreparation(invocationID)
@@ -2757,6 +2777,14 @@ class SharedAppCoordinator: ObservableObject {
     /// The classification an error carried, if the code that threw it knew.
     nonisolated static func taggedFailureReason(of error: Error) -> ResultFailureReason? {
         ((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
+    }
+
+    /// Which drive kept a queued transfer from starting, from indexes into
+    /// `[source] + destinations`. Nil when the look failed or found nothing
+    /// missing: the attempt then stays unexplained.
+    nonisolated static func missingDriveReason(_ missing: [Int]?) -> ResultFailureReason? {
+        guard let missing, !missing.isEmpty else { return nil }
+        return missing.contains(0) ? .sourceNotConnected : .destinationUnavailable
     }
 
     /// A queue-preparation failure that carries its classification.
@@ -3750,6 +3778,9 @@ class SharedAppCoordinator: ObservableObject {
             }
         case .safeToErase:
             transferSignals.send(.safeToErase)
+            #if os(macOS)
+            autoEject(recordID)
+            #endif
         case .copiedNotVerified:
             // Quick mode completed exactly as requested. It remains amber,
             // but it neither pauses a queue nor requests critical attention.
@@ -3779,6 +3810,8 @@ class SharedAppCoordinator: ObservableObject {
             persistQueueSession()
         }
     }
+
+    func clearAutoEjectFailure() { autoEjectFailure = nil }
 
     func markQueueSourceEjected(_ id: UUID) {
         ejectedQueueSourceIDs.insert(id)
@@ -3832,9 +3865,40 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     #if os(macOS)
+    /// Test seam for automatic eject; production uses the system eject.
+    var autoEjector: @Sendable (URL) async -> String? = { await CardEjectService.eject($0) }
+
+    /// Eject a card whose run just saved a safe verdict, whichever window is
+    /// open. One try per finished run: a later reconnect or recheck never
+    /// ejects. `ejectCheckedCard` rechecks the card and its files first.
+    private func autoEject(_ id: UUID) {
+        guard autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id) else { return }
+        let probe = sourceEjectability ?? { CardEjectService.isEjectable($0) }
+        Task {
+            let failure = await ejectCheckedCard(id, onlyIf: { [weak self] url in
+                // An internal folder is not a card, and the choice can change
+                // in Settings while the files are being checked.
+                guard await Task.detached(operation: { probe(url) }).value else { return false }
+                return self?.autoEjectWhenSafe == true
+            }, using: autoEjector)
+            // One card's success must not hide another card's failure.
+            if let failure { autoEjectFailure = failure }
+        }
+    }
+
     func ejectQueueSource(
         _ id: UUID,
         using ejector: @Sendable (URL) async -> String? = { await CardEjectService.eject($0) }
+    ) async -> String? {
+        await ejectCheckedCard(id, onlyIf: { _ in true }, using: ejector)
+    }
+
+    /// `proceed` is asked last, just before the eject; false leaves the card
+    /// mounted without an error.
+    private func ejectCheckedCard(
+        _ id: UUID,
+        onlyIf proceed: @MainActor (URL) async -> Bool,
+        using ejector: @Sendable (URL) async -> String?
     ) async -> String? {
         // An unmount for this card is already running; a second one would
         // clear its ejecting flag early.
@@ -3882,6 +3946,8 @@ class SharedAppCoordinator: ObservableObject {
               latest.revision == record.revision,
               TransferLibraryPresentation.safetyState(for: latest, in: transferJournal.records) == .safeToErase
         else { return changed }
+        guard await proceed(access.sourceURL) else { return nil }
+        guard hasLiveCardCheck(id) else { return changed }
         if let error = await ejector(access.sourceURL) { return error }
         markQueueSourceEjected(id)
         return nil

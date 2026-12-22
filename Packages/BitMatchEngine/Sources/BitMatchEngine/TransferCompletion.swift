@@ -14,7 +14,8 @@ public enum TransferCompletion: Sendable {
             path: result.sourceURL.path,
             status: result.statusDescription,
             size: result.fileSize,
-            checksum: result.skippedFinderMetadata ? nil : result.verificationResult?.sourceChecksum,
+            checksum: result.skippedFinderMetadata || result.verificationResult?.sourceChecksum.isEmpty == true
+                ? nil : result.verificationResult?.sourceChecksum,
             destination: destinationLabel(for: result.destinationURL, roots: destinationRoots),
             destinationPath: result.destinationURL.path,
             clipIntegrity: result.clipIntegrity,
@@ -826,6 +827,8 @@ public enum TransferCompletion: Sendable {
                     failedMessage += "; a backup could not be checked at the end of the run. Keep the source"
                 case .destinationReadbackFailed:
                     failedMessage += "; a backup file could not be read during verification. Keep the source"
+                case .destinationUnavailable:
+                    failedMessage += "; a backup could not be opened or written. Keep the source"
                 }
             }
             fileResultsMessage = failedMessage

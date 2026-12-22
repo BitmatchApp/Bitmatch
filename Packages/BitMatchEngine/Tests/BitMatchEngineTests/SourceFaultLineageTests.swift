@@ -71,6 +71,20 @@ struct SourceFaultLineageTests {
                   size: 4, checksum: "abc", destination: "backup")
     }
 
+    /// A drive that dropped out explains its own rows, and a verified retry
+    /// is clean. It never explains why a whole attempt stopped. Plant: count
+    /// its rows as the explanation for an interrupted attempt.
+    @Test(arguments: [LocalTransferState.issues, .failed, .interrupted])
+    func aDisconnectedBackupExplainsOnlyItsOwnRows(state: LocalTransferState) throws {
+        let first = try record(rows: [successRow(), faultRow(.destinationUnavailable)], state: state)
+        let retry = try record(retryOf: first.id, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first])
+            == (state == .issues ? .noFaultObserved : .lineageIncomplete([])))
+        var named = first
+        named.failureReason = ResultFailureReason.destinationUnavailable.rawValue
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, named]) == .noFaultObserved)
+    }
+
     @Test func aFailedRecopyDoesNotExplainAwayTheInitialMismatch() throws {
         // Older journals keep the second error but give this row the generic failure status.
         for status in [ResultOutcome.failed, .checksumMismatch] {

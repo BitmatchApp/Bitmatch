@@ -286,6 +286,10 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// directory or following a substituted symlink. Coverage uses this to
     /// compare the current file with the inode that supplied readback bytes.
     func currentRegularFileIdentity(at relativePath: String) throws -> VerifiedFileIdentity? {
+        try currentRegularFileInfo(at: relativePath).map { VerifiedFileIdentity($0) }
+    }
+
+    func currentRegularFileInfo(at relativePath: String) throws -> stat? {
         let components = PathContainment.splitComponents(relativePath)
         guard !components.isEmpty else { return nil }
         for component in components { try Self.validate(component: component) }
@@ -314,7 +318,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
             throw Self.posixError("Unable to inspect destination file")
         }
         guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
-        return VerifiedFileIdentity(info)
+        return info
     }
 
     /// Outcome of trying to make a failed-readback file unmistakable on disk.
@@ -845,6 +849,28 @@ public final class DestinationWriter {
         let identity: VerifiedFileIdentity
     }
 
+    /// The file object a copy created. A replacement at the same name is a
+    /// different object, however alike its bytes, size and dates are.
+    struct PublishedFile: Hashable, Sendable {
+        let device: UInt64
+        let inode: UInt64
+        let createdSeconds: Int64
+        let createdNanoseconds: Int64
+        init(_ info: stat) {
+            device = UInt64(bitPattern: Int64(info.st_dev))
+            inode = UInt64(info.st_ino)
+            createdSeconds = Int64(info.st_birthtimespec.tv_sec)
+            createdNanoseconds = Int64(info.st_birthtimespec.tv_nsec)
+        }
+        /// Some filesystems reuse a deleted file's number, so the creation
+        /// date must agree too. It survives closing, damage and a remount
+        /// unchanged on APFS, HFS+, exFAT and FAT32 (measured 2026-12-22);
+        /// FAT32 keeps whole seconds, so a swap within one second there is
+        /// not told apart. Never compare size or modification date: damage
+        /// changes both, and a damaged file must still be recognized as ours.
+        func isStill(_ info: stat) -> Bool { Self(info) == self }
+    }
+
     struct FanOutDestination: Sendable {
         let index: Int
         let root: PinnedDestinationDirectory
@@ -1028,6 +1054,7 @@ public final class DestinationWriter {
         pause: (@Sendable () async throws -> Void)?, hooks: FanOutHooks,
         meter: IOByteCallback?,
         evidence: @escaping @Sendable (String, SourceReadEvidence) async -> Void,
+        published: @escaping @Sendable (Int, String, PublishedFile) async -> Void,
         progress: @escaping @Sendable (Int, String, Int64, Bool) async -> Void,
         failure: @escaping @Sendable (Int, String, Error) async -> Void,
         full: SpacePauseTracker
@@ -1083,7 +1110,7 @@ public final class DestinationWriter {
                         hooks: ticketHooks, onIOBytes: { index, name, phase, count, time, end in
                             // The donor is a second read, not more card progress.
                             if index >= 0 { meter?(index, name, phase, count, time, end) }
-                        }, onSourceReadEvidence: { _, _ in }, onProgress: progress, onError: failure,
+                        }, onSourceReadEvidence: { _, _ in }, onPublished: published, onProgress: progress, onError: failure,
                         spaceExhausted: full)
                 }
             } catch is CancellationError { throw CancellationError() }
@@ -1114,7 +1141,7 @@ public final class DestinationWriter {
                                             destinations: [primary], allowReuse: false,
                                             verificationMode: .standard, checksumService: checksumService, pauseCheck: pause,
                                             hooks: hooks, onIOBytes: meter, onSourceReadEvidence: evidence,
-                                            onProgress: progress, onError: failure, spaceExhausted: full)
+                                            onPublished: published, onProgress: progress, onError: failure, spaceExhausted: full)
                                     }
                                     guard let ticket = try await readback(path), ticket.path.utf8.elementsEqual(path.utf8) else {
                                         for target in others { await failure(target.index, path, failed) }
@@ -1164,6 +1191,7 @@ public final class DestinationWriter {
         hooks: FanOutHooks? = nil,
         onIOBytes: IOByteCallback? = nil,
         onSourceReadEvidence: @escaping @Sendable (String, SourceReadEvidence) async -> Void = { _, _ in },
+        onPublished: @escaping @Sendable (Int, String, PublishedFile) async -> Void = { _, _, _ in },
         onProgress: @escaping @Sendable (Int, String, Int64, Bool) async -> Void,
         onError: @escaping @Sendable (Int, String, Error) async -> Void
     ) async throws {
@@ -1171,7 +1199,9 @@ public final class DestinationWriter {
         let sourcePaths = try preEnumeratedFiles.map { try sourceResolver.resolve($0) }
         // Root directories are also source names. A marker must not take one
         // of those names on a case-insensitive backup filesystem.
-        let sourceRootNames = try FileManager.default.contentsOfDirectory(atPath: src.path)
+        let sourceRootNames: [String]
+        do { sourceRootNames = try FileManager.default.contentsOfDirectory(atPath: src.path) }
+        catch { throw sourceReadError(error) }
         var prepared: [FanOutDestination] = []
         for destination in destinations {
             try Task.checkCancellation()
@@ -1188,7 +1218,8 @@ public final class DestinationWriter {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                for path in sourcePaths { await onError(destination.index, path, error) }
+                let failure = ResultFailureReason.taggingBackupFault(error)
+                for path in sourcePaths { await onError(destination.index, path, failure) }
             }
         }
         for destination in prepared {
@@ -1215,7 +1246,8 @@ public final class DestinationWriter {
                 try await relayFiles(source: src, files: ordinaryFiles,
                     paths: try ordinaryFiles.map { try sourceResolver.resolve($0) }, prepared: prepared,
                     workers: workers, checksumService: checksumService, pause: pauseCheck, hooks: hooks,
-                    meter: onIOBytes, evidence: onSourceReadEvidence, progress: onProgress, failure: onError,
+                    meter: onIOBytes, evidence: onSourceReadEvidence, published: onPublished,
+                    progress: onProgress, failure: onError,
                     full: spaceExhausted)
             }
             // Companions are always read from the card, after the relay has
@@ -1285,7 +1317,7 @@ public final class DestinationWriter {
                                     pauseCheck: pauseCheck,
                                     hooks: hooks,
                                     onIOBytes: onIOBytes,
-                                    onSourceReadEvidence: onSourceReadEvidence,
+                                    onSourceReadEvidence: onSourceReadEvidence, onPublished: onPublished,
                                     onProgress: onProgress,
                                     onError: onError,
                                     spaceExhausted: spaceExhausted
@@ -1368,11 +1400,11 @@ public final class DestinationWriter {
         func closeTemporaryFile() throws {
             guard temporaryFD >= 0 else { return }
             let fd = temporaryFD
-            if directFinal {
+            do {
                 var info = stat()
                 guard fstat(fd, &info) == 0 else {
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
-                                  userInfo: [NSLocalizedDescriptionKey: "Unable to inspect direct destination file"])
+                                  userInfo: [NSLocalizedDescriptionKey: "Unable to inspect destination file"])
                 }
                 flushedIdentity = info
             }
@@ -1390,6 +1422,8 @@ public final class DestinationWriter {
         }
 
         func markPublished() { published = true }
+
+        var publishedFile: PublishedFile? { published ? flushedIdentity.map(PublishedFile.init) : nil }
 
         func checkDirectFinalName() throws {
             guard directFinal, let flushedIdentity else { return }
@@ -1431,7 +1465,11 @@ public final class DestinationWriter {
     /// new attempt, which revalidates space and identity from scratch.
     private static func isOutOfSpace(_ error: Error) -> Bool {
         let failure = error as NSError
+        // The code alone is not enough: a card error can carry it too, and
+        // was tagged where the card was read.
+        let reason = failure.userInfo[ResultFailureReason.userInfoKey] as? String
         return failure.domain == NSPOSIXErrorDomain && failure.code == Int(ENOSPC)
+            && (reason == nil || reason == ResultFailureReason.outOfSpace.rawValue)
     }
 
     /// The first ENOSPC on a destination arrives as the raw system error;
@@ -1463,7 +1501,7 @@ public final class DestinationWriter {
         destination: FanOutDestination, verificationMode: VerificationMode,
         checksumService: any ChecksumService, pauseCheck: @escaping @Sendable () async throws -> Void,
         hooks: FanOutHooks?, onIOBytes: IOByteCallback?
-    ) async throws {
+    ) async throws -> PublishedFile {
         try await pauseCheck()
         let resolved = try RelativePathResolver(base: sourceRoot).resolve(source)
         guard resolved.utf8.elementsEqual(relativePath.utf8),
@@ -1473,14 +1511,20 @@ public final class DestinationWriter {
             throw FileOperationError.unsafeOperation("The source path changed before re-copy. Keep the card.")
         }
         let failure = Mutex<(any Error)?>(nil)
+        let published = Mutex<PublishedFile?>(nil)
         try await copyFileFanOut(
             from: source, relativePath: relativePath, components: components,
             destinations: [destination], allowReuse: false, verificationMode: verificationMode,
             checksumService: checksumService, pauseCheck: pauseCheck, hooks: hooks,
-            onIOBytes: onIOBytes, onSourceReadEvidence: { _, _ in }, onProgress: { _, _, _, _ in },
+            onIOBytes: onIOBytes, onSourceReadEvidence: { _, _ in },
+            onPublished: { _, _, file in published.withLock { $0 = file } }, onProgress: { _, _, _, _ in },
             onError: { _, _, error in failure.withLock { $0 = error } },
             spaceExhausted: SpacePauseTracker())
         if let error = failure.withLock({ $0 }) { throw error }
+        guard let file = published.withLock({ $0 }) else {
+            throw FileOperationError.unsafeOperation("The re-copy could not be confirmed. Keep the card.")
+        }
+        return file
     }
 
     private static func copyFileFanOut(
@@ -1495,6 +1539,7 @@ public final class DestinationWriter {
         hooks: FanOutHooks?,
         onIOBytes: IOByteCallback?,
         onSourceReadEvidence: @escaping @Sendable (String, SourceReadEvidence) async -> Void,
+        onPublished: @escaping @Sendable (Int, String, PublishedFile) async -> Void = { _, _, _ in },
         onProgress: @escaping @Sendable (Int, String, Int64, Bool) async -> Void,
         onError: @escaping @Sendable (Int, String, Error) async -> Void,
         spaceExhausted: SpacePauseTracker
@@ -1521,6 +1566,9 @@ public final class DestinationWriter {
                 await onError(destination.index, relativePath, Self.outOfSpaceError())
                 continue
             }
+            // The reuse proof reads the card as well as the backup; its card
+            // errors are tagged where they are thrown.
+            var failure = ResultFailureReason.destinationUnavailable
             do {
                 let parentFD = try destination.root.openOrCreateDirectory(at: Array(components.dropLast()))
                 var parentOwnedByTemporaryFile = false
@@ -1532,6 +1580,7 @@ public final class DestinationWriter {
                         throw FileOperationError.unsafeOperation("Another file appeared before re-copy. Keep the card.")
                     }
                     let destinationFile = try PinnedDestinationFile.open(named: filename, relativeTo: parentFD)
+                    failure = .destinationReadbackFailed
                     // Reuse either proves the existing file or throws. It never
                     // returns false: a conflicting file must not be overwritten.
                     try await validateReusableExistingDestinationFile(
@@ -1561,7 +1610,8 @@ public final class DestinationWriter {
                 if Self.isOutOfSpace(error) {
                     spaceExhausted.pause(destination.index)
                 }
-                await onError(destination.index, relativePath, Self.classifyingOutOfSpace(error))
+                await onError(destination.index, relativePath,
+                              ResultFailureReason.taggingBackupFault(Self.classifyingOutOfSpace(error), as: failure))
             }
         }
 
@@ -1866,7 +1916,9 @@ public final class DestinationWriter {
                                 spaceExhausted.pause(result.file.destination.index)
                             }
                             result.file.cleanup()
-                            await onError(result.file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
+                            // Only the backup is touched in a write lane.
+                            await onError(result.file.destination.index, relativePath,
+                                          ResultFailureReason.taggingBackupFault(Self.classifyingOutOfSpace(error)))
                         } else {
                             survivors.append(result.file)
                         }
@@ -2019,6 +2071,7 @@ public final class DestinationWriter {
             await onProgress(destination.index, relativePath, sourceSize, true)
         }
         for file in active {
+            var reason = ResultFailureReason.destinationUnavailable
             do {
                 try Task.checkCancellation()
                 if let pauseCheck { try await pauseCheck() }
@@ -2061,12 +2114,13 @@ public final class DestinationWriter {
                     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                     if hooks?.useVerifiedRelay == true { throw error }
                     #endif
-                    guard verificationMode != .quick,
+                    guard allowReuse, verificationMode != .quick,
                           failure.domain == NSPOSIXErrorDomain, failure.code == Int(EEXIST) else { throw error }
                     // A matching file may appear after the initial exists check
                     // (including filesystem-created AppleDouble metadata). Never
                     // replace it: use the same pinned, uncached reuse proof as a
                     // file that was already present at the start of this copy.
+                    reason = .destinationReadbackFailed
                     let existing = try file.destination.root.openRegularFile(at: components)
                     try await validateReusableExistingDestinationFile(
                         source: source, destination: existing, sourceSize: sourceSize,
@@ -2085,6 +2139,9 @@ public final class DestinationWriter {
                 try file.checkDirectFinalName()
                 try hooks?.afterPublish?(file.destination.index, file.destination.root.logicalRootURL)
                 try file.checkDirectFinalName()
+                if let output = file.publishedFile {
+                    await onPublished(file.destination.index, relativePath, output)
+                }
                 await onProgress(file.destination.index, relativePath, sourceSize, false)
             } catch is CancellationError {
                 file.cleanup()
@@ -2094,7 +2151,8 @@ public final class DestinationWriter {
                     spaceExhausted.pause(file.destination.index)
                 }
                 file.cleanup()
-                await onError(file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
+                await onError(file.destination.index, relativePath,
+                              ResultFailureReason.taggingBackupFault(Self.classifyingOutOfSpace(error), as: reason))
             }
         }
     }
@@ -2270,7 +2328,11 @@ public final class DestinationWriter {
         in pinnedRoot: PinnedDestinationDirectory,
         onError: @escaping @Sendable (String, Error) async -> Void
     ) async throws {
-        for entry in try CardSource.enumerateTree(base: sourceRoot) where entry.kind == .directory {
+        let entries: [CardSource.TreeEntry]
+        do { entries = try CardSource.enumerateTree(base: sourceRoot) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw sourceReadError(error) }
+        for entry in entries where entry.kind == .directory {
             try Task.checkCancellation()
             let relative = entry.relativePath
             guard let components = safeRelativeComponents(relative) else {
@@ -2285,7 +2347,7 @@ public final class DestinationWriter {
                 let fd = try pinnedRoot.openOrCreateDirectory(at: components)
                 _ = Darwin.close(fd)
             } catch {
-                await onError(relative, error)
+                await onError(relative, ResultFailureReason.taggingBackupFault(error))
             }
         }
     }
@@ -2472,17 +2534,30 @@ public final class DestinationWriter {
             // fan-out read, destination via the pinned readback handle)
             // so MHL files carry a usable checksum instead of a
             // "byte-comparison" placeholder.
-            let digest = try await multiDigestVerification(
-                source: source,
-                pinnedDestination: destination,
-                requiredTypes: checksumTypes,
-                checksumService: checksumService,
-                sourceReadEvidence: sourceReadEvidence,
-                destinationIndex: destinationIndex,
-                relativePath: relativePath,
-                hooks: hooks,
-                onIOBytes: onIOBytes
-            )
+            let digest: VerificationResult
+            do {
+                digest = try await multiDigestVerification(
+                    source: source,
+                    pinnedDestination: destination,
+                    requiredTypes: checksumTypes,
+                    checksumService: checksumService,
+                    sourceReadEvidence: sourceReadEvidence,
+                    destinationIndex: destinationIndex,
+                    relativePath: relativePath,
+                    hooks: hooks,
+                    onIOBytes: onIOBytes
+                )
+            } catch where !matches && !ResultFailureReason.isCardFault(error) {
+                // The bytes were already seen to differ. Neither a later
+                // backup read error nor a cancellation may lose that. A card
+                // fault stays one, which already keeps the card. A reader can
+                // be cancelled without its task: cancel the task too, so the
+                // caller records the difference and then stops.
+                if error is CancellationError { withUnsafeCurrentTask { $0?.cancel() } }
+                digest = VerificationResult(
+                    sourceChecksum: "", destinationChecksum: "", matches: false, checksumType: .sha256,
+                    processingTime: Date().timeIntervalSince(startTime), fileSize: (try? destination.snapshot()).map { Int64($0.st_size) } ?? 0)
+            }
             verification = VerificationResult(
                 sourceChecksum: digest.sourceChecksum,
                 destinationChecksum: digest.destinationChecksum,
