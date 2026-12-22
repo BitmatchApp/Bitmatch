@@ -277,7 +277,7 @@ import Testing
             #expect(try ASCMHLChainValidator.validate(directory: folder).names.count == 2)
             let names = try manifests(left)
             #expect(names.count == 3, "\(names)")
-            if step != "staged" { #expect(again.lastPathComponent == name, "the entry was finished, not repeated") }
+            #expect(try manifests(left).contains(again.lastPathComponent))
         }
     }
 
@@ -305,6 +305,39 @@ import Testing
                 #expect(issues.isEmpty, "\(issues)")
                 #expect(try manifests(copy).count == 4)
             }
+        }
+    }
+
+    /// Leftovers are only ever removed, never put in place: a stale or odd one
+    /// cannot replace a record that is intact.
+    @Test func aStagedChainThatNamesAnEntryTwiceChangesNothing() async throws {
+        try await copiedCard { root in
+            let copied = try everyFile(in: root)
+            let name = try extend(root).lastPathComponent
+            let url = root.appendingPathComponent(Self.chain)
+            let before = try Data(contentsOf: url)
+            let manifest = try Data(contentsOf: root.appendingPathComponent("ascmhl/\(name)"))
+            let odd = try #require(ASCMHLExtension.adding(name, c4: ASCMHLGenerator.c4(manifest), to: before))
+            try odd.write(to: root.appendingPathComponent("ascmhl/.bitmatch-chain-odd"))
+            _ = try extend(root, copied)
+            #expect(try Data(contentsOf: url) == before)
+            #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("ascmhl/\(name)").path))
+            #expect(try ASCMHLChainValidator.validate(directory: root.appendingPathComponent("ascmhl")).names.count == 2)
+        }
+    }
+
+    @Test func aManifestRemovedBeforeTheLastStepLeavesTheRecordAsItWas() async throws {
+        try await copiedCard { root in
+            let folder = root.appendingPathComponent("ascmhl")
+            let before = try Data(contentsOf: root.appendingPathComponent(Self.chain))
+            #expect(throws: (any Error).self) {
+                _ = try extend(root, hooks: .init(beforeReplacingChain: {
+                    let name = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path).first { $0.hasPrefix("0002_BitMatch") })
+                    try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+                }))
+            }
+            #expect(try Data(contentsOf: root.appendingPathComponent(Self.chain)) == before)
+            _ = try ASCMHLChainValidator.validate(directory: folder)
         }
     }
 
@@ -343,6 +376,7 @@ import Testing
                     let backup = drive(for: card).appendingPathComponent("one")
                     try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
                     let (first, _) = try await run(card, to: [backup], mode: .standard)
+                    let report = try await savedReport(first, backup: backup, card: card)
                     let copy = backup.appendingPathComponent("card")
                     let added = copy.appendingPathComponent("ascmhl/\(try #require(try manifests(copy).first { $0.hasPrefix("0002") }))")
                     if damage == "manifest" { try FileManager.default.removeItem(at: added) } else {
@@ -357,11 +391,40 @@ import Testing
                     let live = try first.liveEvidence?.unchanged(source: LocalTransferResource(url: card),
                                                                  destinations: [LocalTransferResource(url: backup)], checkCancellation: {})
                     #expect(live == false, "\(damage)")
+                    // Check from the saved report, which knows the longer chain.
+                    if let report {
+                        try FileManager.default.createDirectory(at: backup.appendingPathComponent("Reports"), withIntermediateDirectories: true)
+                        try report.write(to: backup.appendingPathComponent("Reports/BitMatch_Report_test.json"))
+                        let checker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                        let checked = try await checker.check(try await checker.discover(under: backup)) { _ in }
+                        #expect(checked.changedPaths == ["card/" + Self.chain], "\(damage)")
+                    }
+                    try? FileManager.default.removeItem(at: backup.appendingPathComponent("Reports"))
                     let (again, _) = try await run(card, to: [backup], mode: .standard)
                     #expect(again.results.filter { !$0.success }.map(\.sourceURL.lastPathComponent) == ["ascmhl_chain.xml"], "\(damage)")
                 }
             }
         }
+    }
+
+    /// The report a run saves, checked once while the backup is intact.
+    private func savedReport(_ operation: FileOperation, backup: URL, card: URL) async throws -> Data? {
+        struct Report: Encodable {
+            let timestamp = "2026-12-22T20:00:00Z", mode = "copy-and-verify"
+            let verification = ["algorithm": "SHA-256"]
+            let destinations: [[String: String]]
+            let results: [JSONReportItem]
+        }
+        let data = try JSONEncoder().encode(Report(destinations: [["path": backup.path]],
+                                                   results: TransferCompletion.rows(from: operation).map(JSONReportItem.init)))
+        let folder = backup.appendingPathComponent("Reports")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try data.write(to: folder.appendingPathComponent("BitMatch_Report_test.json"))
+        let checker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+        let checked = try await checker.check(try await checker.discover(under: backup)) { _ in }
+        #expect(checked.isIntact, "\(checked.changedPaths) \(checked.missingPaths)")
+        try FileManager.default.removeItem(at: folder)
+        return data
     }
 
     /// Someone can check the exported list with any other checksum tool.
@@ -387,12 +450,14 @@ import Testing
     }
 
     /// The new manifest is part of what makes the backup safe to rely on.
-    @Test func deletingTheNewEntryIsNoticedStraightAway() async throws {
+    @Test(arguments: [false, true])
+    func deletingTheNewEntryIsNoticedStraightAway(again: Bool) async throws {
         try await FileOperationsTestLock.shared.run {
             try await card { card in
                 let backup = drive(for: card).appendingPathComponent("one")
                 try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
-                let (operation, _) = try await run(card, to: [backup], mode: .standard)
+                var (operation, _) = try await run(card, to: [backup], mode: .standard)
+                if again { (operation, _) = try await run(card, to: [backup], mode: .standard) }
                 let copy = backup.appendingPathComponent("card")
                 try FileManager.default.removeItem(at: copy.appendingPathComponent("ascmhl/\(try #require(try manifests(copy).first { $0.hasPrefix("0002") }))"))
                 let evidence = try #require(operation.liveEvidence)
@@ -435,7 +500,9 @@ import Testing
             try finished.liveEvidence?.unchanged(source: resources.0, destinations: resources.1, checkCancellation: {})
         }
         if finished.liveEvidence != nil {
-            #expect(try live() == extended.isEmpty, "a changed chain is noticed until BitMatch says the change was its own")
+            if operation.results.contains(where: { !$0.wasReused }) {
+                #expect(try live() == false, "a changed chain is noticed until BitMatch says the change was its own")
+            }
             finished.accept(extended)
             #expect(try live() == true)
         }

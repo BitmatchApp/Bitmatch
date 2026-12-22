@@ -930,15 +930,23 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             files: [.init(relativePath: "clip.mov", size: 4, expectedSHA256: recorded)], startTime: Date(), toolVersion: "first")
         try Data("CARD".utf8).write(to: clip)
 
-        func run(_ journal: LocalTransferJournal) async throws {
+        @discardableResult
+        func run(_ journal: LocalTransferJournal, retrying id: UUID? = nil) async throws -> UUID? {
             let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(
                 fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
                 transferJournal: journal, defaults: f.defaults)
-            coordinator.startQueue()
+            var retryID: UUID?
+            if let id {
+                // The button the results offer: "Retry without ASC MHL".
+                retryID = await coordinator.retryTransferPrepared(id, generateASCMHL: false)
+                XCTAssertNotNil(retryID, coordinator.queueMessage ?? "")
+            }
+            if !coordinator.queueIsRunning { coordinator.startQueue() }
             let finished = await waitUntil(timeout: .seconds(20)) { @MainActor in
                 !coordinator.queueIsRunning && !coordinator.isOperationInProgress
             }
             XCTAssertTrue(finished, coordinator.queueMessage ?? "Queue did not finish")
+            return retryID
         }
         func safeInReports() throws -> [Bool?] {
             let folder = f.destination.appendingPathComponent("Reports")
@@ -947,18 +955,27 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
                 .map { (try JSONSerialization.jsonObject(with: Data(contentsOf: $0)) as? [String: Any])?["safeToErase"] as? Bool }
         }
 
-        let first = LocalTransferJournal(fileURL: f.journalURL)
-        let id = try first.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
-            cameraSettings: .init(), reportSettings: ReportPrefs(makeReport: true), generateASCMHL: true)
-        try await run(first)
-        let failed = try XCTUnwrap(first.storedRecord(id: id))
-        XCTAssertEqual(failed.state, .issues)
-        XCTAssertTrue(failed.results.allSatisfy(\.isSuccessStatus), "the copy itself is good")
-        XCTAssertTrue(failed.sourceMediaConcern?.contains("clip.mov") == true, failed.summary)
+        let id: UUID
+        weak var closed: LocalTransferJournal?
+        do {
+            let first = LocalTransferJournal(fileURL: f.journalURL)
+            closed = first
+            id = try first.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+                cameraSettings: .init(), reportSettings: ReportPrefs(makeReport: true), generateASCMHL: true)
+            try await run(first)
+            let failed = try XCTUnwrap(first.storedRecord(id: id))
+            XCTAssertEqual(failed.state, .issues)
+            XCTAssertTrue(failed.results.allSatisfy(\.isSuccessStatus), "the copy itself is good")
+            XCTAssertTrue(failed.sourceMediaConcern?.contains("clip.mov") == true, failed.summary)
+        }
+        let released = await waitUntil(timeout: .seconds(10)) { closed == nil }
+        XCTAssertTrue(released, "the first run still has History open")
 
         let reopened = LocalTransferJournal(fileURL: f.journalURL)
-        let retryID = try reopened.requeue(id: id, generateASCMHL: false)
-        try await run(reopened)
+        XCTAssertNil(reopened.persistenceError)
+        XCTAssertEqual(reopened.records.map(\.id), [id])
+        let retried = try await run(reopened, retrying: id)
+        let retryID = try XCTUnwrap(retried)
         let retry = try XCTUnwrap(reopened.storedRecord(id: retryID))
         XCTAssertFalse(retry.results.isEmpty)
         XCTAssertTrue(retry.results.allSatisfy(\.isSuccessStatus))

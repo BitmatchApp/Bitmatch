@@ -744,6 +744,9 @@ final class CopyVerifyExecutor {
             return (issues, extended.withLock { $0 }, concern.withLock { $0 })
         } catch {
             await consumer.value
+            // Stopping during a later backup does not unlearn what an earlier
+            // one showed about the card.
+            if let text = concern.withLock({ $0 }) { try callbacks.onCardConcern(text) }
             throw error
         }
     }
