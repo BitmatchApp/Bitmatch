@@ -269,7 +269,11 @@ struct SchedulerTests {
         hooks.useVerifiedRelay = true
         let op = try await lab.execute(hooks)
         #expect(op.results.count == 3)
-        #expect(op.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        // It could not give its own copy back, so it loses its green check.
+        #expect(rows(op, lab, 0).allSatisfy { !$0.success && $0.failureReason == "destinationReadbackFailed" })
+        for index in 1...2 {
+            #expect(rows(op, lab, index).allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        }
     }
 
     /// The first backup failed, so the card is read again for the others.
@@ -289,6 +293,130 @@ struct SchedulerTests {
         #expect(!op.results.contains { $0.success })
         for index in 1...2 {
             #expect(rows(op, lab, index).allSatisfy { $0.failureReason == "sourceUnstable" })
+        }
+    }
+
+    /// Plant: forget a bad first backup because no other backup was left.
+    @Test func aBadFirstBackupCountsEvenAfterTheOthersDropOut() async throws {
+        let lab = try Lab(length: 9 * 1024 * 1024)
+        defer { lab.close() }
+        let primary = lab.output[0].path + "/"
+        let reads = Mutex(0)
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { url, bytes in
+            guard url.path.hasPrefix(primary), reads.withLock({ $0 += 1; return $0 }) == 2 else { return bytes }
+            // Both followers fail before this read does.
+            try? await Task.sleep(for: .milliseconds(200))
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO), userInfo: [
+                ResultFailureReason.userInfoKey: ResultFailureReason.sourceReadFailed.rawValue])
+        }, beforeWrite: { index, _, _ in if index != 0 { throw POSIXError(.ENOTCONN) } })
+        hooks.useVerifiedRelay = true
+        hooks.readAheadLab = true
+        let op = try await lab.execute(hooks)
+        #expect(reads.withLock { $0 } == 2)
+        #expect(op.results.count == 3 && !op.results.contains { $0.success })
+        #expect(rows(op, lab, 0).allSatisfy { $0.failureReason == "destinationReadbackFailed" })
+        for index in 1...2 {
+            #expect(rows(op, lab, index).allSatisfy { $0.failureReason == "destinationUnavailable" })
+        }
+    }
+
+    /// The first backup fails on the only block, after the card was read whole.
+    /// Plant: forget a complete card read because no backup took it.
+    @Test func aCompleteCardReadIsComparedEvenWhenItsBackupFailed() async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        let reads = Mutex(0)
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, bytes in
+            guard reads.withLock({ $0 += 1; return $0 }) == 2 else { return bytes }
+            return Data(repeating: 9, count: bytes.count)
+        }, beforeWrite: { index, _, _ in if index == 0 { throw POSIXError(.EIO) } })
+        hooks.useVerifiedRelay = true
+        let op = try await lab.execute(hooks)
+        #expect(op.results.count == 3 && !op.results.contains { $0.success })
+        for index in 1...2 {
+            #expect(rows(op, lab, index).allSatisfy { $0.failureReason == "sourceUnstable" })
+        }
+    }
+
+    /// Plant: report two differing card reads only after publishing the copy.
+    @Test(arguments: [false, true])
+    func aCardDisagreementSurvivesABackupFailureAndPublishesNothing(directFinal: Bool) async throws {
+        let lab = try Lab(length: 4 * 1024 * 1024 + 37)
+        defer { lab.close() }
+        let reads = Mutex(0)
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, bytes in
+            // Each read of the clip takes two blocks.
+            guard reads.withLock({ $0 += 1; return $0 }) == 3 else { return bytes }
+            return Data(repeating: 9, count: bytes.count)
+        }, beforeFlush: { index, _ in if index != 0 { throw POSIXError(.EIO) } },
+           forceDirectFinalPublication: { $0 != 0 && directFinal })
+        hooks.useVerifiedRelay = true
+        hooks.omitRelayEvidence = { _ in true }
+        let op = try await lab.execute(hooks)
+        #expect(op.results.count == 3 && !op.results.contains { $0.success })
+        for index in 1...2 {
+            #expect(rows(op, lab, index).allSatisfy { $0.failureReason == "sourceUnstable" })
+            let bytes = try? Data(contentsOf: lab.output[index].appendingPathComponent("CARD/1.mov"))
+            #expect((bytes?.count ?? 0) < lab.data.count)
+        }
+    }
+
+    private func nest(_ lab: Lab) throws -> URL {
+        let folder = lab.source.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.moveItem(at: lab.source.appendingPathComponent("1.mov"), to: folder.appendingPathComponent("1.mov"))
+        return folder
+    }
+
+    /// Plant: let a thrown donor lookup reach the followers as their failure.
+    @Test func aDonorLookupErrorSendsTheOthersToTheCard() async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        _ = try nest(lab)
+        let primary = lab.output[0].appendingPathComponent("CARD/sub")
+        let moved = lab.root.appendingPathComponent("moved")
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { url, bytes in
+            if url.path.hasPrefix(primary.path + "/"), !FileManager.default.fileExists(atPath: moved.path) {
+                try FileManager.default.moveItem(at: primary, to: moved)
+                try Data([1]).write(to: primary)
+            }
+            return bytes
+        })
+        hooks.useVerifiedRelay = true
+        let op = try await lab.execute(hooks)
+        #expect(FileManager.default.fileExists(atPath: moved.path))
+        #expect(op.results.count == 3)
+        #expect(rows(op, lab, 0).allSatisfy { !$0.success })
+        for index in 1...2 {
+            #expect(rows(op, lab, index).count == 1)
+            #expect(rows(op, lab, index).allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        }
+    }
+
+    /// Plant: reuse the card path for the second read without checking it again.
+    @Test func aCardFolderSwappedForALinkIsNeverCopiedFrom() async throws {
+        let lab = try Lab(length: 5 * 1024 * 1024)
+        defer { lab.close() }
+        let folder = try nest(lab)
+        let outside = lab.root.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+        let foreign = Data(repeating: 99, count: lab.data.count)
+        try foreign.write(to: outside.appendingPathComponent("1.mov"))
+        let kept = lab.root.appendingPathComponent("kept")
+        var hooks = DestinationWriter.FanOutHooks(beforeWrite: { index, _, _ in
+            guard index == 0 else { return }
+            try FileManager.default.moveItem(at: folder, to: kept)
+            try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: outside)
+            throw POSIXError(.EIO)
+        })
+        hooks.useVerifiedRelay = true
+        do {
+            let op = try await lab.execute(hooks)
+            #expect(!op.results.contains { $0.success })
+        } catch is CancellationError { Issue.record("Unexpected cancellation") } catch {}
+        #expect(FileManager.default.fileExists(atPath: kept.path))
+        for index in 1...2 {
+            #expect(!FileManager.default.fileExists(atPath: lab.output[index].appendingPathComponent("CARD/sub/1.mov").path))
         }
     }
 
@@ -363,6 +491,9 @@ struct SchedulerTests {
         let result = try await lab.execute(hooks)
         #expect(attempted.withLock { $0 })
         #expect(result.results.count == 3)
+        // Plant: keep the first backup green after it returned other bytes.
+        #expect(rows(result, lab, 0).count == 1)
+        #expect(rows(result, lab, 0).allSatisfy { !$0.success && $0.failureReason == "destinationReadbackFailed" })
         for target in lab.output.dropFirst() {
             let url = target.appendingPathComponent(path)
             let row = try #require(

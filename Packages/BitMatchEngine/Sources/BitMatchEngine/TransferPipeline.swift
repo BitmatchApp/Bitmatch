@@ -1363,6 +1363,19 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             // A backup that did not open has already failed on its own. Without
             // the first one the rest copy straight from the card.
             if usesRelay, let primary = pinnedByIndex[0] {
+                configured?.primaryRejected = { path in
+                    guard let verified = await ledger.result(relativePath: path, destination: 0),
+                          verified.success else { return }
+                    var failure = FileOperationResult(sourceURL: verified.sourceURL,
+                        destinationURL: verified.destinationURL, success: false,
+                        error: completionGateError(
+                            "\(verified.destinationURL.lastPathComponent) passed its check, but the first backup could not give the same data back for the others. Keep the source media.",
+                            reason: .destinationReadbackFailed),
+                        fileSize: verified.fileSize, verificationResult: nil, processingTime: 0)
+                    failure.recordedChecksumBeforeFailure = verified.verifiedChecksum
+                    await ledger.record(failure, relativePath: path, destination: 0)
+                    await onFileResult?(failure)
+                }
                 configured?.primaryReadback = { path in
                     try Task.checkCancellation()
                     // A copy failure already has a terminal result. A tentative

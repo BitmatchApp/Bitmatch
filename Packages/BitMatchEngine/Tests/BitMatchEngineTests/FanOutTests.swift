@@ -95,6 +95,63 @@ struct FanOutTests {
         }
     }
 
+    /// Plant: write a running transfer's recovery points into History, where
+    /// they outlive the point being cleared.
+    @Test func aClearedRecoveryPointNeverComesBackAfterACrash() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "recovery-point-cleared")
+            defer { f.cleanup() }
+            try f.write(Data(repeating: 37, count: 9 * 1024 * 1024 + 17), to: "DCIM/A.mov")
+            let url = f.root.appendingPathComponent("history.json")
+            do {
+                let store = TransferJournal(fileURL: url)
+                let token = UUID()
+                let id = try store.enqueue(sourceURL: f.source, destinationURLs: f.destinations,
+                    verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+                try store.markRunning(id: id, operationID: token, reserveOutputFolders: true)
+                let bound = store.reviewingSource(try #require(store.records.first).runCameraSettings, id: id,
+                                                  operationID: token, savePrefixes: true)
+                let save = try #require(bound.savePrefix)
+                let point = Mutex<(String, String)?>(nil)
+                var settings = bound
+                settings.savePrefix = { path, ticket, card in
+                    if ticket != nil { point.withLock { $0 = (path, card) } }
+                    try save(path, ticket, card)
+                }
+                var hooks = DestinationWriter.FanOutHooks()
+                hooks.forceDirectFinalPublication = { _ in true }
+                hooks.checkpointStride = 4 * 1024 * 1024
+                hooks.beforeWrite = { index, _, block in if index == 0 && block == 1 { throw POSIXError(.EIO) } }
+                _ = try await f.pipeline(hooks: hooks).performFileOperation(
+                    sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                    settings: settings, progressCallback: { _ in }, onFileResult: nil)
+                // Any other change to the running record saves History.
+                try store.recordPlan(id: id, fileCounts: [1, 1])
+                let (path, card) = try #require(point.withLock { $0 })
+                try save(path, nil, card)
+            }
+            let record = try #require(TransferJournal(fileURL: url).records.first)
+            #expect(record.state == .interrupted && !record.offersFreshRecovery)
+        }
+    }
+
+    /// Plant: remove whatever is at the recovery point's name, folder and all.
+    @Test func aFolderAtTheRecoveryPointNameIsLeftAlone() throws {
+        let f = try FanOutFixture(name: "recovery-point-folder")
+        defer { f.cleanup() }
+        let url = f.root.appendingPathComponent("history.json")
+        do {
+            _ = try TransferJournal(fileURL: url).enqueue(sourceURL: f.source, destinationURLs: f.destinations,
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        }
+        let folder = f.root.appendingPathComponent(".history.json.recovery-points")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let kept = folder.appendingPathComponent("someone-elses.txt")
+        try Data("keep".utf8).write(to: kept)
+        #expect(TransferJournal(fileURL: url).historyAvailable)
+        #expect(try Data(contentsOf: kept) == Data("keep".utf8))
+    }
+
     /// Plant: adopt a recovery point without checking which run wrote it.
     @Test(arguments: ["same", "otherRun", "damaged"])
     func onlyThisRunsRecoveryPointsSurviveACrash(_ scenario: String) async throws {
@@ -354,6 +411,43 @@ struct FanOutTests {
             #expect(secondReadStarted.withLock { $0 })
             #expect(op.results.count == 2)
             #expect(op.results.allSatisfy { !$0.success && $0.failureReason == "sourceReadFailed" })
+        }
+    }
+
+    /// Plant: drop a real card error because the run was stopping anyway.
+    @Test(arguments: [OffloadBuffering.readAhead, .independent])
+    func aCardErrorSurvivesCancellation(_ policy: OffloadBuffering) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "cancel-card-error")
+            defer { f.cleanup() }
+            try f.write(Data(repeating: 65, count: 12 * 1024 * 1024), to: "roll.mxf")
+            let reads = Mutex(0), secondReadStarted = Mutex(false), stopping = Mutex(false)
+            let reasons = Mutex<[String?]>([])
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = policy
+            do {
+                _ = try await f.pipeline(hooks: .init(
+                    sourceDidRead: { _, data in
+                        guard reads.withLock({ $0 += 1; return $0 }) == 2 else { return data }
+                        secondReadStarted.withLock { $0 = true }
+                        for _ in 0..<200 where !stopping.withLock({ $0 }) { usleep(10_000) }
+                        // The stop is handled before the card error arrives.
+                        usleep(200_000)
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO), userInfo: [
+                            ResultFailureReason.userInfoKey: ResultFailureReason.sourceReadFailed.rawValue])
+                    },
+                    beforeWrite: { _, _, _ in
+                        for _ in 0..<200 where !secondReadStarted.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+                        stopping.withLock { $0 = true }
+                        throw CancellationError()
+                    })).performFileOperation(
+                    sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                    settings: settings, progressCallback: { _ in },
+                    onFileResult: { row in reasons.withLock { $0.append(row.failureReason) } })
+                Issue.record("Cancelled transfer returned a result")
+            } catch is CancellationError {}
+            #expect(secondReadStarted.withLock { $0 } && stopping.withLock { $0 })
+            #expect(reasons.withLock { $0 } == ["sourceReadFailed", "sourceReadFailed"])
         }
     }
 

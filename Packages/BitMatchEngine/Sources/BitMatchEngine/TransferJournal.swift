@@ -578,6 +578,15 @@ public final class TransferJournal: Sendable {
         let hints: Data
     }
 
+    /// Only ever a plain file. Anything else at that name is not ours.
+    private static func removeRecoveryPoints(_ url: URL) throws {
+        try url.withUnsafeFileSystemRepresentation { path in
+            var info = stat()
+            guard let path, lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
+            guard unlink(path) == 0 || errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+    }
+
     private static func recoveryPointsURL(for journal: URL) -> URL {
         journal.deletingLastPathComponent().appendingPathComponent(".\(journal.lastPathComponent).recovery-points")
     }
@@ -675,9 +684,9 @@ public final class TransferJournal: Sendable {
                 for index in recovered.indices {
                     // Points saved during a run that never ended. They belong
                     // to exactly that attempt, and move into History here.
-                    if let saved, recovered[index].state == .running, recovered[index].id == saved.record,
-                       recovered[index].operationID == saved.operation {
-                        recovered[index].prefixHints = saved.hints
+                    if recovered[index].state == .running {
+                        let own = saved?.record == recovered[index].id && saved?.operation == recovered[index].operationID
+                        recovered[index].prefixHints = own ? saved?.hints : nil
                     }
                     // Project cards have no ordinary queue runner. A crash in
                     // the gap before markRunning needs a fresh project review.
@@ -726,7 +735,7 @@ public final class TransferJournal: Sendable {
                     try beforeRecoveryPersist?()
                     try Self.persist(recovered, to: fileURL)
                 }
-                try? FileManager.default.removeItem(at: points)
+                try? Self.removeRecoveryPoints(points)
                 for id in markerIDs {
                     let marker = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + id.uuidString)
                     let witness = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + "witness-" + id.uuidString)
@@ -2364,8 +2373,8 @@ public final class TransferJournal: Sendable {
 
     /// Only the first backup provides prefixes. Retain at most one per active file,
     /// with a fixed ceiling even if a drive repeatedly fails during a long job.
-    /// They change every 256 MiB, so they go to a small file of their own; the
-    /// record in memory carries them into History whenever it is next saved.
+    /// They change every 256 MiB, so they go to a small file of their own. The
+    /// record in memory carries them into History only once the run settles.
     private func savePrefix(id: UUID, operation: UUID, path: String, ticket: PartialCheckpoint?, fingerprint: String) throws {
         try recoveryPoints.withLock { _ in
             let hints: Data? = try state.withLock { state in
@@ -2383,12 +2392,16 @@ public final class TransferJournal: Sendable {
             }
             let points = Self.recoveryPointsURL(for: fileURL)
             if let hints {
-                try DurableJSONFile.write(
-                    try JSONEncoder().encode(RecoveryPoints(record: id, operation: operation, hints: hints)),
-                    to: points, what: "the recovery point", folder: "the history folder")
-            } else if FileManager.default.fileExists(atPath: points.path) {
-                try FileManager.default.removeItem(at: points)
-            }
+                do {
+                    try DurableJSONFile.write(
+                        try JSONEncoder().encode(RecoveryPoints(record: id, operation: operation, hints: hints)),
+                        to: points, what: "the recovery point", folder: "the history folder")
+                } catch {
+                    // An older set may name a file that has since finished.
+                    try? Self.removeRecoveryPoints(points)
+                    throw error
+                }
+            } else { try Self.removeRecoveryPoints(points) }
         }
     }
 
@@ -3168,7 +3181,11 @@ public final class TransferJournal: Sendable {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try DurableJSONFile.write(try encoder.encode(updated), to: fileURL,
+        // A running attempt's recovery points live only in their own file. A
+        // copy here could outlive the point being cleared.
+        var saved = updated
+        for index in saved.indices where saved[index].state == .running { saved[index].prefixHints = nil }
+        try DurableJSONFile.write(try encoder.encode(saved), to: fileURL,
                                   what: "the journal", folder: "the history folder", afterRename: afterRename)
     }
 }
