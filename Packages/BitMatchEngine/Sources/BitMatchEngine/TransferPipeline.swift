@@ -1802,8 +1802,15 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     relativePath: entry.relativePath,
                     destination: destIndex
                 ) { continue }
+                // An ASC MHL chain an earlier run added to is longer than the
+                // card's. The identity check below still has to match.
+                var extendedSize: Int64?
+                if ASCMHLExtension.isChain(entry.relativePath) {
+                    extendedSize = await ledger.result(relativePath: entry.relativePath, destination: destIndex)?
+                        .verificationResult?.destinationReadIdentity?.size
+                }
                 guard let destinationEntry = actual[entry.relativePath],
-                      destinationEntry.size == entry.size else {
+                      destinationEntry.size == entry.size || destinationEntry.size == extendedSize else {
                     let present = actual[entry.relativePath] != nil
                     let reason = present
                         ? "\(destinationURL.lastPathComponent)'s \(entry.relativePath) changed size after BitMatch checked it. Keep the source media."

@@ -484,6 +484,7 @@ final class CopyVerifyExecutor {
         config: CopyVerifyConfig,
         callbacks: CopyVerifyCallbacks
     ) async throws -> FileOperation {
+        var operation = operation
         // Close the final pipeline stage before report work begins. The
         // report itself is not copy or verify time.
         timingService.updateStage(.completed)
@@ -504,7 +505,8 @@ final class CopyVerifyExecutor {
         let provenSkippedSourcePaths = finderSkipsProven
             ? Set(allResults.filter(\.isSkippedFinderMetadata).map(\.path)) : []
         try checkCancellation()
-        let manifestIssues = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
+        let (manifestIssues, extended) = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
+        operation.accept(extended)
         try checkCancellation()
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let handoffIssues = manifestIssues + [operation.sourceMediaConcern].compactMap { $0 }
@@ -663,8 +665,8 @@ final class CopyVerifyExecutor {
     }
 
     private func createASCMHLHistories(operation: FileOperation, config: CopyVerifyConfig,
-                                       callbacks: CopyVerifyCallbacks) async throws -> [String] {
-        guard config.generateASCMHL, config.verificationMode != .quick else { return [] }
+                                       callbacks: CopyVerifyCallbacks) async throws -> ([String], [ASCMHLChainExtension]) {
+        guard config.generateASCMHL, config.verificationMode != .quick else { return ([], []) }
         let plan = TransferCompletion.ascmhlPlan(
             results: operation.results,
             sourceFiles: operation.sourceManifest,
@@ -702,13 +704,15 @@ final class CopyVerifyExecutor {
         let run = config.operationId
         let toolVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0"
         let reportSettings = config.reportSettings
+        let extended = Mutex<[ASCMHLChainExtension]>([])
         let work = Task.detached(priority: .utility) { () throws -> [String] in
             defer { channel.continuation.finish() }
             return try TransferCompletion.writeASCMHL(
                 plan.jobs, planIssues: plan.issues, startTime: startTime,
                 source: sourceURL, toolVersion: toolVersion,
                 progress: { channel.continuation.yield($0) }, diagnosticRun: run,
-                operatorName: reportSettings.operatorName, notes: reportSettings.notes
+                operatorName: reportSettings.operatorName, notes: reportSettings.notes,
+                chainExtended: { item in extended.withLock { $0.append(item) } }
             )
         }
         handoffTask = work
@@ -720,7 +724,7 @@ final class CopyVerifyExecutor {
             })
             await consumer.value
             SharedLogger.transferEvent(.mhlFinished, run: run, code: issues.count)
-            return issues
+            return (issues, extended.withLock { $0 })
         } catch {
             await consumer.value
             throw error

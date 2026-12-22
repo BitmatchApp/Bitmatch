@@ -48,11 +48,25 @@ public struct RecordedBackupFile: Codable, Sendable, Equatable {
         let file = try root.openExistingRegularFile(at: relative)
         let info = try file.snapshot()
         let identity = VerifiedFileIdentity(info)
-        guard info.st_size == size, expected == nil || identity == expected else {
+        let mayBeExtended = ASCMHLExtension.isChain(path) && info.st_size > size
+        guard info.st_size == size || mayBeExtended, expected == nil || identity == expected else {
             throw BackupRecoveryError.changed(path)
         }
         let handle = try file.readingHandle()
         defer { try? handle.close() }
+        if mayBeExtended {
+            // Give back the card's own record, without BitMatch's later entry.
+            guard let bytes = try ASCMHLExtension.bytes(handle, size: Int64(info.st_size)),
+                  let original = ASCMHLExtension.original(in: bytes, size: size, sha256: sha256) else {
+                throw BackupRecoveryError.changed(path)
+            }
+            try consume(original)
+            try inspect(handle)
+            guard file.nameStillMatchesPinnedFile(info),
+                  try root.currentRegularFileIdentity(at: relative) == identity,
+                  root.logicalRootStillMatchesPinnedDirectory() else { throw BackupRecoveryError.changed(path) }
+            return identity
+        }
         var hash = SHA256()
         var remaining = size
         while remaining > 0 {

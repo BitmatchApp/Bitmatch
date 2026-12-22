@@ -522,7 +522,8 @@ public enum TransferCompletion: Sendable {
         startTime: Date,
         source: URL,
         toolVersion: String, progress: ASCMHLGenerator.ProgressHandler? = nil, diagnosticRun: UUID? = nil,
-        operatorName: String = "", notes: String = ""
+        operatorName: String = "", notes: String = "",
+        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil
     ) throws -> [String] {
         var failures = planIssues
         let totalBytes = jobs.flatMap(\.files).reduce(Int64(0)) { $0 + max(0, $1.size) }
@@ -537,7 +538,7 @@ public enum TransferCompletion: Sendable {
             let observed = Mutex<(bytes: Int64, files: Int)>((0, 0))
             try Task.checkCancellation()
             do {
-                _ = try ASCMHLGenerator.generateInitialHistory(
+                _ = try ASCMHLGenerator.generateHistory(
                     destinationURL: job.root, files: job.files, startTime: startTime,
                     sourceURL: source, toolVersion: toolVersion,
                     progress: { update in
@@ -546,7 +547,8 @@ public enum TransferCompletion: Sendable {
                             bytesProcessed: byteOffset + update.bytesProcessed, totalBytes: totalBytes,
                             filesProcessed: fileOffset + update.filesProcessed, totalFiles: totalFiles,
                             published: precedingJobsSucceeded && update.published && fileOffset + update.filesProcessed == totalFiles))
-                    }, diagnosticRun: diagnosticRun, operatorName: operatorName, notes: notes
+                    }, diagnosticRun: diagnosticRun, operatorName: operatorName, notes: notes,
+                    chainExtended: { chainExtended?(ASCMHLChainExtension(root: job.root, identity: $0)) }
                 )
                 saved.append(job.label)
             } catch is CancellationError {

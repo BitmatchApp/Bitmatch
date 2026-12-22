@@ -1,4 +1,5 @@
 // FolderComparer.swift - Compares two folders, file by file.
+import CryptoKit
 import Foundation
 import Darwin
 
@@ -91,7 +92,9 @@ public struct FolderComparer: Sendable {
             try Task.checkCancellation()
             guard let src = sourceMap[key], let dst = destMap[key] else { throw FoldersChanged() }
 
-            if src.size != dst.size {
+            if src.size < dst.size, ASCMHLExtension.isChain(key), try Self.isExtendedRecord(src, dst) {
+                // The backup holds the card's record with BitMatch's entry added.
+            } else if src.size != dst.size {
                 mismatched.insert(key)
             } else if !(try await contentsMatch(src.url, dst.url, plan: plan)) {
                 mismatched.insert(key)
@@ -145,6 +148,17 @@ public struct FolderComparer: Sendable {
     }
 
     // MARK: - Private Helpers
+
+    private static func isExtendedRecord(_ source: FileEntry, _ destination: FileEntry) throws -> Bool {
+        let left = try FileHandle(forReadingFrom: source.url)
+        defer { try? left.close() }
+        let right = try FileHandle(forReadingFrom: destination.url)
+        defer { try? right.close() }
+        guard let card = try ASCMHLExtension.bytes(left, size: source.size),
+              let backup = try ASCMHLExtension.bytes(right, size: destination.size) else { return false }
+        return ASCMHLExtension.original(in: backup, size: source.size,
+                                        sha256: ASCMHLExtension.hex(SHA256.hash(data: card))) == card
+    }
 
     /// Runs every check in `plan` and stops at the first one that fails.
     /// An empty plan (Quick) reads no contents and reports a match; the

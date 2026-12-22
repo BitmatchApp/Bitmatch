@@ -294,10 +294,10 @@ struct CoordinatorSetupLocations: View {
         }
         if let info = coordinator.sourceFolderInfo, info.url == coordinator.sourceURL, !coordinator.isAnalysingSource,
            let warning = TransferOptionsPresentation.existingASCMHLWarning(
-               cardHasHistory: info.hasASCMHLHistory, generateASCMHL: coordinator.generateASCMHL,
+               problem: info.ascMHLProblem, generateASCMHL: coordinator.generateASCMHL,
                mode: coordinator.verificationMode) {
             VStack(alignment: .leading, spacing: 4) {
-                Label("This card already has an ASC MHL record", systemImage: "exclamationmark.triangle.fill")
+                Label("BitMatch can’t add to this card’s ASC MHL record", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.bold()).foregroundStyle(.orange)
                 Text(warning).font(.caption).fixedSize(horizontal: false, vertical: true)
             }.accessibilityElement(children: .combine)

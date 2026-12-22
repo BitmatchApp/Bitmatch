@@ -3,7 +3,8 @@ import CryptoKit
 import Darwin
 
 /// Writes an initial ASC MHL 2.0 file inventory and its C4-protected chain.
-/// Existing histories are intentionally never replaced or extended. SHA-256 remains
+/// A complete history the card brought with it, copied and verified by the same
+/// run, gets one new generation. Any other existing history is left alone. SHA-256 remains
 /// the copy-verification algorithm; an independent MD5 digest provides ASC compatibility.
 /// No directory/root hashes are claimed: only the supplied files are inventoried.
 public enum ASCMHLGenerator: Sendable {
@@ -106,21 +107,27 @@ public enum ASCMHLGenerator: Sendable {
         var beforePublishingCompletion: (@Sendable () throws -> Void)?
         var afterPublishingCompletion: (@Sendable () throws -> Void)?
         var beforeExclusiveRename: (@Sendable () throws -> Void)?
+        var beforeReplacingChain: (@Sendable () throws -> Void)?
     }
 
     public enum GenerationError: LocalizedError, Sendable {
         case sourceOverlap
         case emptyInventory, existingHistory, invalidPath(String), duplicatePath(String)
         case changedFile(String), invalidChecksum(String), unsupportedFile(String)
+        case differsFromRecord(String, count: Int), missingFromCard(String, count: Int)
         public var errorDescription: String? {
             switch self {
             case .sourceOverlap: return "ASC MHL cannot write inside the source or to a destination containing the source."
             case .emptyInventory: return "ASC MHL needs at least one verified file."
-            case .existingHistory: return "Existing ASC MHL history was preserved. Extending or nesting histories is not supported yet."
+            case .existingHistory: return "The existing ASC MHL record was kept as it is. BitMatch can add to one complete record at the top of a card, and not to this one."
             case .invalidPath(let path): return "Unsafe ASC MHL file path: \(path)"
             case .duplicatePath(let path): return "Duplicate ASC MHL file path: \(path)"
             case .changedFile(let path): return "File changed or did not match its verified copy: \(path)"
             case .invalidChecksum(let path): return "Missing or invalid SHA-256 verification checksum: \(path)"
+            case .differsFromRecord(let path, let count):
+                return "\(count == 1 ? "1 file does" : "\(count) files do") not match the ASC MHL record already on the card: \(path)\(count == 1 ? "" : " and more"). The copy matches the card, so the card changed after that record was made. Nothing was added to it."
+            case .missingFromCard(let path, let count):
+                return "The ASC MHL record already on the card lists \(count == 1 ? "a file" : "\(count) files") the card no longer has: \(path)\(count == 1 ? "" : " and more"). Nothing was added to it."
             case .unsupportedFile(let path): return "ASC MHL requires a regular file without symbolic links: \(path)"
             }
         }
@@ -151,6 +158,20 @@ public enum ASCMHLGenerator: Sendable {
         readHooks: ReadHooks?, progress: ProgressHandler? = nil, diagnosticRun: UUID? = nil,
         operatorName: String = "", notes: String = ""
     ) throws -> URL {
+        try generateHistory(
+            destinationURL: destinationURL, files: files, startTime: startTime, sourceURL: sourceURL,
+            toolVersion: toolVersion, readHooks: readHooks, progress: progress, diagnosticRun: diagnosticRun,
+            operatorName: operatorName, notes: notes)
+    }
+
+    /// Starts a history, or adds a generation to the one the card brought.
+    static func generateHistory(
+        destinationURL: URL, files: [VerifiedFile], startTime: Date, sourceURL: URL? = nil,
+        toolVersion: String,
+        readHooks: ReadHooks? = nil, progress: ProgressHandler? = nil, diagnosticRun: UUID? = nil,
+        operatorName: String = "", notes: String = "",
+        chainExtended: ((VerifiedFileIdentity) -> Void)? = nil
+    ) throws -> URL {
         guard !files.isEmpty else { throw GenerationError.emptyInventory }
         let sourceFD: Int32
         if let sourceURL {
@@ -177,7 +198,15 @@ public enum ASCMHLGenerator: Sendable {
             fileSystemType: destinationFileSystemType
         )
         try rejectSourceOverlap(rootFD: rootFD, sourceFD: sourceFD, initialSourcePath: initialSourcePath)
-        try rejectExistingHistory(root)
+        let existing = try cardHistory(root, files: files)
+        let files = files.filter { existing == nil || !$0.relativePath.hasPrefix("ascmhl/") }
+        guard !files.isEmpty else { throw GenerationError.emptyInventory }
+        if let existing {
+            let present = Set(files.map(\.relativePath))
+            let missing = existing.recorded.keys.filter { !present.contains($0) && !$0.hasSuffix(".DS_Store") }.sorted()
+            if let path = missing.first { throw GenerationError.missingFromCard(path, count: missing.count) }
+        }
+        var differing: [String] = []
         let totalBytes = files.reduce(Int64(0)) { $0 + max(0, $1.size) }
         var processedBytes: Int64 = 0
         var processedFiles = 0
@@ -228,8 +257,11 @@ public enum ASCMHLGenerator: Sendable {
                 && file.verifiedSHA256?.allSatisfy({ $0.isASCII && $0.isHexDigit }) == true
                 && file.verifiedMD5?.count == 32
                 && file.verifiedMD5?.allSatisfy({ $0.isASCII && $0.isHexDigit }) == true
+            let recorded = existing?.recorded[path].flatMap(ASCMHLRecordedDigest.init)
+            var recordedKind: String?
+            let reusesReadback = canReuseReadback && recorded?.needsRead != true
             let digestsAndCount: (sha256: String, md5: String, count: Int64)
-            if canReuseReadback,
+            if reusesReadback,
                let verifiedSHA256 = file.verifiedSHA256,
                let verifiedMD5 = file.verifiedMD5 {
                 digestsAndCount = (
@@ -242,6 +274,7 @@ public enum ASCMHLGenerator: Sendable {
                 readHooks?.didOpenForRead?(path)
                 var sha = SHA256()
                 var md5 = Insecure.MD5()
+                let extra = try recorded.map { try ASCMHLRecordedDigest.Hasher($0.algorithm) }
                 var count: Int64 = 0
                 while true {
                     try Task.checkCancellation()
@@ -253,6 +286,7 @@ public enum ASCMHLGenerator: Sendable {
                         if !data.isEmpty {
                             sha.update(data: data)
                             md5.update(data: data)
+                            try extra?.update(data)
                         }
                         return data.count
                     }
@@ -267,8 +301,9 @@ public enum ASCMHLGenerator: Sendable {
                     md5: hex(md5.finalize()),
                     count: count
                 )
+                recordedKind = extra?.finish()
             }
-            if canReuseReadback { processedBytes += file.size }
+            if reusesReadback { processedBytes += file.size }
             var finishedIdentity = stat()
             guard fstat(fileFD, &finishedIdentity) == 0,
                   readIdentity.st_size == finishedIdentity.st_size,
@@ -287,8 +322,17 @@ public enum ASCMHLGenerator: Sendable {
             processedFiles += 1
             emit()
             let modified = after.contentModificationDate.map { " lastmodificationdate=\"\(date.string(from: $0))\"" } ?? ""
-            entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escape(actualParts.joined(separator: "/")))</path><md5 action=\"original\" hashdate=\"\(date.string(from: Date()))\">\(digestsAndCount.md5)</md5></hash>")
+            var element = "md5"
+            var value = digestsAndCount.md5
+            if let recorded {
+                let current = recorded.algorithm == .sha256 ? digestsAndCount.sha256 : (recordedKind ?? digestsAndCount.md5)
+                // C4 is case-sensitive; hexadecimal is stored in lowercase.
+                guard recorded.value == current else { differing.append(path); continue }
+                if recorded.needsRead { (element, value) = (recorded.element, current) }
+            }
+            entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escape(actualParts.joined(separator: "/")))</path><\(element) action=\"\(recorded == nil ? "original" : "verified")\" hashdate=\"\(date.string(from: Date()))\">\(value)</\(element)></hash>")
         }
+        if let path = differing.first { throw GenerationError.differsFromRecord(path, count: differing.count) }
         let xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <hashlist xmlns="urn:ASC:MHL:v2.0" version="2.0">
@@ -296,7 +340,7 @@ public enum ASCMHLGenerator: Sendable {
             <creationdate>\(date.string(from: startTime))</creationdate>
             <hostname>\(escape(ProcessInfo.processInfo.hostName))</hostname>
             <tool version="\(escape(toolVersion))">BitMatch</tool>
-            <comment>\(escape(creatorComment(operatorName: operatorName, notes: notes)))</comment>
+            <comment>\(escape(creatorComment(extending: existing != nil, operatorName: operatorName, notes: notes)))</comment>
           </creatorinfo>
           <processinfo><process>in-place</process></processinfo>
           <hashes>
@@ -311,6 +355,16 @@ public enum ASCMHLGenerator: Sendable {
         timestamp.dateFormat = "yyyy-MM-dd_HHmmss'Z'"
         let fileSystemType = destinationFileSystemType?.lowercased() ?? ""
         let fatFamily = DirectPublicationFilesystems.fatFamily.contains(fileSystemType)
+        if let existing {
+            try rejectSourceOverlap(rootFD: rootFD, sourceFD: sourceFD, initialSourcePath: initialSourcePath)
+            try requireCurrentRoot(root, expected: rootIdentity)
+            let name = String(format: "%04d", existing.snapshot.names.count + 1) + "_BitMatch_\(timestamp.string(from: Date())).mhl"
+            let identity = try extend(existing, rootFD: rootFD, name: name, manifest: Data(xml.utf8), readHooks: readHooks)
+            try requireCurrentRoot(root, expected: rootIdentity)
+            chainExtended?(identity)
+            emit(true)
+            return root.appendingPathComponent("ascmhl").appendingPathComponent(name)
+        }
         // Deliberately name-based: every SMB volume claims the history
         // folder directly, even one that says it can hard link, where the
         // file writer (`PinnedDestinationDirectory.publishesDirectly`) would
@@ -737,25 +791,148 @@ public enum ASCMHLGenerator: Sendable {
         }
     }
 
-    /// A copied file at this path would make `rejectExistingHistory` refuse.
-    public static func isInsideHistory(_ relativePath: String) -> Bool {
-        let parts = relativePath.split(separator: "/")
-        // Finder's own files may be left out of a copy, and are no record.
-        guard let name = parts.last, name != ".DS_Store", !name.hasPrefix("._") else { return false }
-        return parts.contains { $0.lowercased() == "ascmhl" }
+    private struct CardHistory {
+        let snapshot: ASCMHLChainValidator.Snapshot
+        /// Every file the card's record lists, with the first checksum of each
+        /// kind it holds. ASC compares later generations with the first.
+        let recorded: [String: [SavedChecksumCheck.Digest]]
     }
 
-    private static func rejectExistingHistory(_ root: URL) throws {
+    /// Nil when the destination has no history. A history is only extended
+    /// when it is the one at the top of the copy, its chain is intact, and this
+    /// run copied and verified the card's part of it.
+    private static func cardHistory(_ root: URL, files: [VerifiedFile]) throws -> CardHistory? {
+        let copied = files.filter { $0.relativePath.hasPrefix("ascmhl/") }
+        guard !copied.isEmpty else { try rejectExistingHistory(root); return nil }
+        let directory = root.appendingPathComponent("ascmhl", isDirectory: true)
+        try rejectExistingHistory(root, except: directory)
+        guard let chain = copied.first(where: { $0.relativePath == "ascmhl/ascmhl_chain.xml" }) else { throw GenerationError.existingHistory }
+        do {
+            let snapshot = try ASCMHLChainValidator.validate(directory: directory)
+            let status = directory.appendingPathComponent(publicationStatusName)
+            if FileManager.default.fileExists(atPath: status.path) || snapshot.names.contains(where: isGeneratedFATManifestName) {
+                guard try publicationIsComplete(at: status) else { throw GenerationError.existingHistory }
+            }
+            let cardChain: Data
+            let handle = try FileHandle(forReadingFrom: directory.appendingPathComponent("ascmhl_chain.xml"))
+            defer { try? handle.close() }
+            guard let identity = snapshot.evidence["ascmhl_chain.xml"],
+                  let bytes = try ASCMHLExtension.bytes(handle, size: identity.size),
+                  hex(SHA256.hash(data: bytes)) == identity.sha256 else { throw GenerationError.existingHistory }
+            if identity.size == chain.size, identity.sha256 == chain.expectedSHA256.lowercased() {
+                cardChain = bytes
+            } else if let original = ASCMHLExtension.original(in: bytes, size: chain.size, sha256: chain.expectedSHA256) {
+                cardChain = original
+            } else { throw GenerationError.existingHistory }
+            // The card's records must be this run's verified copies, not
+            // merely files that happen to be in the folder.
+            let verified = Dictionary(copied.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
+            for item in try ASCMHLChainValidator.items(in: cardChain) {
+                guard let file = verified["ascmhl/" + item.path], let evidence = snapshot.evidence[item.path],
+                      file.size == evidence.size, file.expectedSHA256.lowercased() == evidence.sha256 else {
+                    throw GenerationError.existingHistory
+                }
+            }
+            var recorded: [String: [SavedChecksumCheck.Digest]] = [:]
+            for (path, digest) in try SavedChecksumCheck.recordedDigests(in: snapshot, root: root)
+            where recorded[path]?.contains(where: { $0.algorithm == digest.algorithm }) != true {
+                recorded[path, default: []].append(digest)
+            }
+            return CardHistory(snapshot: snapshot, recorded: recorded)
+        } catch is SavedChecksumCheck.CheckError {
+            throw GenerationError.existingHistory
+        }
+    }
+
+    /// Adds one manifest, then swaps in the longer chain with a single rename.
+    /// Until that rename the card's own chain is untouched, and a failure takes
+    /// back only the two files created here.
+    private static func extend(_ existing: CardHistory, rootFD: Int32, name: String, manifest: Data,
+                               readHooks: ReadHooks?) throws -> VerifiedFileIdentity {
+        let directory = existing.snapshot.directory
+        let historyFD = openat(rootFD, "ascmhl", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard historyFD >= 0 else { throw posixError() }
+        defer { close(historyFD) }
+        try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
+        guard let bytes = try boundedFile("ascmhl_chain.xml", directoryFD: historyFD, maxBytes: ASCMHLChainValidator.maxChainBytes),
+              hex(SHA256.hash(data: bytes)) == existing.snapshot.evidence["ascmhl_chain.xml"]?.sha256,
+              let chain = ASCMHLExtension.adding(name, c4: c4(manifest), to: bytes) else { throw GenerationError.existingHistory }
+        let temporary = ".bitmatch-chain-\(UUID().uuidString)"
+        var created: [String] = []
+        do {
+            try write(chain, name: temporary, directoryFD: historyFD, durable: true)
+            created.append(temporary)
+            try write(manifest, name: name, directoryFD: historyFD, durable: true)
+            created.append(name)
+            try synchronizeDirectory(historyFD)
+            try requireWrittenFile(chain, name: temporary, directoryFD: historyFD)
+            try requireWrittenFile(manifest, name: name, directoryFD: historyFD)
+            try readHooks?.beforeReplacingChain?()
+            try Task.checkCancellation()
+            try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
+            try requireWrittenFile(bytes, name: "ascmhl_chain.xml", directoryFD: historyFD)
+            guard renameat(historyFD, temporary, historyFD, "ascmhl_chain.xml") == 0 else { throw posixError() }
+        } catch {
+            for name in created { unlinkat(historyFD, name, 0) }
+            throw error
+        }
+        try synchronizeDirectory(historyFD)
+        try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
+        let finished = try ASCMHLChainValidator.validate(directory: directory)
+        var info = stat()
+        guard finished.names == existing.snapshot.names + [name],
+              existing.snapshot.evidence.allSatisfy({ $0.key == "ascmhl_chain.xml" || finished.evidence[$0.key] == $0.value }),
+              finished.evidence["ascmhl_chain.xml"]?.sha256 == hex(SHA256.hash(data: chain)),
+              fstatat(historyFD, "ascmhl_chain.xml", &info, AT_SYMLINK_NOFOLLOW) == 0,
+              finished.evidence["ascmhl_chain.xml"]?.inode == UInt64(info.st_ino) else { throw GenerationError.existingHistory }
+        return verifiedIdentity(from: info)
+    }
+
+    /// Why a card's own record could not be continued, checked before copying.
+    /// Nil when there is no record or BitMatch can add to it. Checksums are
+    /// compared after the copy, from the backup.
+    public static func problemContinuingRecord(on card: URL, paths: [String]) throws -> String? {
+        let histories = Set(paths.compactMap { path -> String? in
+            let parts = path.split(separator: "/")
+            // Finder's own files may be left out of a copy, and are no record.
+            guard let name = parts.last, name != ".DS_Store", !name.hasPrefix("._"),
+                  let index = parts.dropLast().firstIndex(where: { $0.lowercased() == "ascmhl" }) else { return nil }
+            return parts[...index].joined(separator: "/")
+        })
+        guard let history = histories.first else { return nil }
+        guard histories.count == 1, history == "ascmhl" else {
+            return "It is inside a folder, or there is more than one. BitMatch can add to a single record at the top of the card."
+        }
+        do {
+            let directory = card.appendingPathComponent("ascmhl", isDirectory: true)
+            let snapshot = try ASCMHLChainValidator.validate(directory: directory)
+            let present = Set(paths)
+            var missing = Set(try SavedChecksumCheck.recordedDigests(in: snapshot, root: card).map(\.0))
+            missing = missing.filter { !present.contains($0) && !$0.hasSuffix(".DS_Store") }
+            guard let path = missing.min() else { return nil }
+            return missing.count == 1 ? "It lists a file the card no longer has: \(path)."
+                : "It lists \(missing.count) files the card no longer has, starting with \(path)."
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch SavedChecksumCheck.CheckError.unsupportedEvidence {
+            return "It uses an ASC MHL feature BitMatch does not support yet."
+        } catch {
+            return "It is damaged or incomplete."
+        }
+    }
+
+    private static func rejectExistingHistory(_ root: URL, except allowed: URL? = nil) throws {
         let fm = FileManager.default
         var ancestor = root
         while ancestor.path != "/" {
-            if fm.fileExists(atPath: ancestor.appendingPathComponent("ascmhl").path) {
+            let candidate = ancestor.appendingPathComponent("ascmhl")
+            if candidate.path != allowed?.path, fm.fileExists(atPath: candidate.path) {
                 throw GenerationError.existingHistory
             }
             ancestor.deleteLastPathComponent()
         }
         for entry in try CardSource.enumerateTree(base: root) {
-            if entry.url.lastPathComponent.lowercased() == "ascmhl" {
+            if entry.url.lastPathComponent.lowercased() == "ascmhl", allowed == nil || entry.relativePath != "ascmhl" {
                 throw GenerationError.existingHistory
             }
         }
@@ -802,8 +979,10 @@ public enum ASCMHLGenerator: Sendable {
 
     /// Keep user-entered context in the schema's existing free-text comment.
     /// Replace characters XML 1.0 cannot represent; never insert raw XML markup.
-    private static func creatorComment(operatorName: String, notes: String) -> String {
-        var parts = ["Initial destination inventory. MD5 computed after checking destination bytes against the transfer SHA-256. Includes listed files only; no inherited history or directory hashes."]
+    private static func creatorComment(extending: Bool, operatorName: String, notes: String) -> String {
+        var parts = [extending
+            ? "Generation added after an offload. Every file was checked against the transfer SHA-256 and, where the earlier record lists it, against that record. No directory hashes."
+            : "Initial destination inventory. MD5 computed after checking destination bytes against the transfer SHA-256. Includes listed files only; no inherited history or directory hashes."]
         if let name = EvidenceWriter.normalizedNotes(operatorName) { parts.append("Operator: \(name)") }
         if let notes = EvidenceWriter.normalizedNotes(notes) { parts.append("Notes: \(notes)") }
         return String(String.UnicodeScalarView(parts.joined(separator: "\n").unicodeScalars.map { scalar in

@@ -2280,6 +2280,9 @@ public final class DestinationWriter {
         hooks: FanOutHooks?,
         onIOBytes: IOByteCallback?
     ) async throws {
+        if verificationMode != .quick, try await extendedRecordVerification(
+            source: source, pinnedDestination: destination, relativePath: relativePath,
+            checksumService: checksumService, sourceReadEvidence: nil) != nil { return }
         let destinationInfo = try destination.snapshot()
         guard Int64(destinationInfo.st_size) == sourceSize else {
             throw reuseConflict("Existing destination file differs in size", relativePath: relativePath)
@@ -2407,6 +2410,9 @@ public final class DestinationWriter {
         guard !checksumTypes.isEmpty else {
             throw FileOperationError.unsafeOperation("Verification mode does not provide a checksum")
         }
+        if let extended = try await extendedRecordVerification(
+            source: source, pinnedDestination: destination, relativePath: relativePath,
+            checksumService: checksumService, sourceReadEvidence: sourceReadEvidence) { return (extended, nil) }
         if verificationMode == .paranoid {
             let matches = try await byteComparison(
                 source: source,
@@ -2494,6 +2500,47 @@ public final class DestinationWriter {
             clipIntegrity = nil
         }
         return (verification, clipIntegrity)
+    }
+
+    /// An earlier run added its entry to the card's ASC MHL chain on this
+    /// backup. It still holds the card's file exactly, so copying the card
+    /// again must accept it. Nil for every other file, which takes the usual
+    /// checks. A chain is a few kilobytes, so both sides are compared whole.
+    private static func extendedRecordVerification(
+        source: URL, pinnedDestination: PinnedDestinationFile, relativePath: String,
+        checksumService: any ChecksumService, sourceReadEvidence: SourceReadEvidence?
+    ) async throws -> VerificationResult? {
+        guard ASCMHLExtension.isChain(relativePath) else { return nil }
+        let started = Date()
+        let sourceSize = try sourceFileSize(source)
+        let before = try pinnedDestination.snapshot()
+        guard Int64(before.st_size) > sourceSize else { return nil }
+        let card: Data?
+        do {
+            let handle = try uncachedSourceHandle(for: source)
+            defer { try? handle.close() }
+            card = try ASCMHLExtension.bytes(handle, size: sourceSize)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw sourceReadError(error)
+        }
+        guard let card else { return nil }
+        let digest = ASCMHLExtension.hex(SHA256.hash(data: card))
+        if let first = sourceReadEvidence?.digests.sha256, first.lowercased() != digest { throw sourceChangedError() }
+        let handle = try pinnedDestination.readingHandle()
+        defer { try? handle.close() }
+        _ = UncachedReads.begin(handle.fileDescriptor)
+        guard let bytes = try ASCMHLExtension.bytes(handle, size: Int64(before.st_size)),
+              ASCMHLExtension.original(in: bytes, size: sourceSize, sha256: digest) == card else { return nil }
+        let identity = VerifiedFileIdentity(before)
+        guard VerifiedFileIdentity(try pinnedDestination.snapshot()) == identity,
+              pinnedDestination.nameStillMatchesPinnedFile(before) else { return nil }
+        let digests = VerifiedDigests(sha256: digest)
+        return VerificationResult(
+            sourceChecksum: digest, destinationChecksum: digest, matches: true, checksumType: .sha256,
+            processingTime: Date().timeIntervalSince(started), fileSize: sourceSize,
+            sourceDigests: digests, destinationDigests: digests, destinationReadIdentity: identity)
     }
 
     private static func checksumsMatch(

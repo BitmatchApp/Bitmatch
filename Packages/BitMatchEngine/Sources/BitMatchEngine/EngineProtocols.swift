@@ -110,6 +110,11 @@ public struct FileOperation: Sendable {
     public let sourceFingerprint: String?
     /// Bound to this verification, never reconstructed from a History row.
     public internal(set) var liveEvidence: LiveTransferEvidence?
+
+    /// Keep the live check valid across BitMatch's own ASC MHL entries.
+    public mutating func accept(_ extensions: [ASCMHLChainExtension]) {
+        for item in extensions { liveEvidence?.acceptExtendedChain(on: item.root, identity: item.identity) }
+    }
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     public internal(set) var sourceMediaConcern: String? = nil
     #endif

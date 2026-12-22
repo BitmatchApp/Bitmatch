@@ -216,7 +216,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         defer { fixture.restoreGlobalPreferences() }
         let coordinator = fixture.sharedCoordinator
         let size = CGSize(width: WindowPresentationPolicy.initialWidth, height: WindowPresentationPolicy.initialHeight)
-        for (name, path, expected) in [("ascmhl", "ascmhl/0001_A001.mhl", "already has an ASC MHL record"),
+        for (name, path, expected) in [("ascmhl", "ascmhl/0001_A001.mhl", "add to this card’s ASC MHL record"),
                                        ("hde", "A001C001.mxf", "CODEX HDE")] {
             let card = fixture.root.appendingPathComponent("Card \(name)")
             let file = card.appendingPathComponent(path)

@@ -1,5 +1,11 @@
 import Foundation
 
+/// The copied card's ASC MHL chain after BitMatch added its entry to it.
+public struct ASCMHLChainExtension: Sendable {
+    let root: URL
+    let identity: VerifiedFileIdentity
+}
+
 /// A short-lived change detector for a successful readback. These identities
 /// can *revoke* a verified result, never verify a transfer on their own.
 /// Keep no open descriptors or security scopes between checks. In particular,
@@ -8,7 +14,8 @@ public struct LiveTransferEvidence: Sendable {
     private let paths: [String]
     private let source: [String: VerifiedFileIdentity]
     private let roots: [[String]]
-    private let readback: [[VerifiedFileIdentity]]
+    private var readback: [[VerifiedFileIdentity]]
+    private let rootURLs: [URL]
     private let skipFinderFiles: Bool
 
     init?(files: [FileEntry], readback: [[VerifiedFileIdentity]], destinations: [URL],
@@ -30,7 +37,16 @@ public struct LiveTransferEvidence: Sendable {
         self.source = identities
         self.roots = components
         self.readback = readback
+        self.rootURLs = roots.map(\.standardizedFileURL)
         self.skipFinderFiles = skipFinderFiles
+    }
+
+    /// BitMatch itself just added its entry to the card's ASC MHL chain on this
+    /// backup and proved the result. Only that file's identity moves on.
+    mutating func acceptExtendedChain(on root: URL, identity: VerifiedFileIdentity) {
+        guard let backup = rootURLs.firstIndex(of: root.standardizedFileURL),
+              let file = paths.firstIndex(of: "ascmhl/ascmhl_chain.xml") else { return }
+        readback[backup][file] = identity
     }
 
     /// Blocking. Run on the bounded drive worker. Reopen the original

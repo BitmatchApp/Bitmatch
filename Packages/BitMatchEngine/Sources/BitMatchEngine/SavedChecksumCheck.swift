@@ -388,13 +388,14 @@ public struct SavedChecksumCheck: Sendable {
                 catch let error as CheckError { throw error }
                 catch { throw CheckError.unreadableMedia(path) }
                 checkedMedia[mediaURL] = (checked.identity, .changedDuringCheck)
-                if checked.matches { matching.append(path) }
+                if try checked.matches || Self.isExtendedRecord(file, path: path, entry: entry) { matching.append(path) }
                 else { changed.append(path) }
             } else {
                 let identity = try ClassicMHLFile.currentIdentity(at: file)
                 let actualChecksum = try await checksumForFile(file, algorithm: entry.algorithm)
                 checkedMedia[file] = (identity, .changedDuringCheck)
-                if actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame {
+                if try actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame
+                    || Self.isExtendedRecord(file, path: path, entry: entry) {
                     matching.append(path)
                 } else {
                     changed.append(path)
@@ -1027,6 +1028,24 @@ public struct SavedChecksumCheck: Sendable {
             let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             guard digest == evidence.sha256 else { throw CheckError.unreadableEvidence }
         }
+    }
+
+    /// What a validated history says about each file, oldest generation first.
+    static func recordedDigests(in snapshot: ASCMHLChainValidator.Snapshot, root: URL) throws -> [(String, Digest)] {
+        let root = root.standardizedFileURL.resolvingSymlinksKeepingCase()
+        let directory = root.appendingPathComponent("ascmhl", isDirectory: true)
+        return try snapshot.names.enumerated().flatMap { index, name in
+            try readMHL(directory.appendingPathComponent(name), root: root, generation: index + 1,
+                        expectedDigest: snapshot.evidence[name]?.sha256)
+                .entries.flatMap { entry in entry.requiredDigests.map { (entry.relativePath, $0) } }
+        }
+    }
+
+    /// The report recorded the card's ASC MHL chain, and BitMatch then added
+    /// its own entry to the copy. The card's part must still be exact.
+    private static func isExtendedRecord(_ file: URL, path: String, entry: ExpectedFile) throws -> Bool {
+        guard entry.algorithm == .sha256, let size = entry.expectedSize else { return false }
+        return try ASCMHLExtension.original(at: file, relativePath: path, size: size, sha256: entry.checksum) != nil
     }
 
     private static func isMHLMetadataCompanion(_ url: URL) throws -> Bool {

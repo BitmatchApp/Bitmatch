@@ -121,6 +121,44 @@ struct RemoteBackupCoordinatorTests {
         }
     }
 
+    /// BitMatch adds its own entry to the backup's ASC MHL chain, so the file
+    /// is longer than the card's. The upload still sends the card's record.
+    @Test func anExtendedASCMHLChainUploadsTheCardsOwnRecord() async throws {
+        let package = FileManager.default.temporaryDirectory.appendingPathComponent("remote-record-\(UUID())")
+        let file = package.appendingPathComponent("ascmhl/ascmhl_chain.xml")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: package) }
+        func chain(_ count: Int) -> Data {
+            let entries = (1...count).map { "  <hashlist sequencenr=\"\($0)\"><path>000\($0)_A.mhl</path><c4>c4\($0)</c4></hashlist>\n" }.joined()
+            return Data("<ascmhldirectory xmlns=\"urn:ASC:MHL:DIRECTORY:v2.0\">\n\(entries)</ascmhldirectory>\n".utf8)
+        }
+        let card = chain(1)
+        try card.write(to: file)
+        let digest = try await ChecksumEngine.shared.generateChecksum(for: file, type: .sha256)
+        let fixture = try CoordinatorFixture(
+            fileSize: { Int64(try Data(contentsOf: $0).count) },
+            sha256: { try await ChecksumEngine.shared.generateChecksum(for: $0, type: .sha256) })
+        let row = ResultRow(
+            path: fixture.sourceCard.appendingPathComponent("ascmhl/ascmhl_chain.xml").path, status: "✅ Verified",
+            size: Int64(card.count), checksum: digest, destination: "Archive",
+            destinationPath: fixture.destinationPackage.appendingPathComponent("ascmhl/ascmhl_chain.xml").path)
+        let item = try #require(try fixture.coordinator.queueRemoteBackup(for: fixture.card.id, in: fixture.job.id, results: [row]).first)
+        try fixture.bookmarks.save(Data(package.path.utf8), for: item.localArtifactBookmarkReference)
+
+        try chain(2).write(to: file)
+        let lease = try await fixture.coordinator.resolveLocalArtifact(for: item)
+        #expect(try Data(contentsOf: lease.url) == card)
+        lease.release()
+        #expect(!FileManager.default.fileExists(atPath: lease.url.path))
+        #expect(try Data(contentsOf: file) == chain(2))
+        #expect(fixture.scopeStarts == fixture.scopeStops)
+
+        try Data(String(decoding: chain(2), as: UTF8.self).replacingOccurrences(of: "c41", with: "c49").utf8).write(to: file)
+        await #expect(throws: RemoteBackupError.localArtifactNotVerified) {
+            _ = try await fixture.coordinator.resolveLocalArtifact(for: item)
+        }
+    }
+
     @Test func resolverScopesAccessUntilItsLeaseIsReleased() async throws {
         let fixture = try CoordinatorFixture()
         let item = try #require(try fixture.coordinator.queueRemoteBackup(for: fixture.card.id, in: fixture.job.id, results: fixture.rows).first)

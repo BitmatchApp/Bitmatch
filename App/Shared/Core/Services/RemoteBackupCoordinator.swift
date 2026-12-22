@@ -274,6 +274,21 @@ final class RemoteBackupCoordinator: ProjectRemoteCoordinator {
         }
         let file = root.appendingPathComponent(entry.relativePath.description, isDirectory: false)
             .standardizedFileURL.resolvingSymlinksKeepingCase()
+        // BitMatch adds its own entry to the backup's ASC MHL chain. Upload the
+        // card's exact record, as the upload's own manifest lists it.
+        if contains(file, in: root), let original = try? ASCMHLExtension.original(
+            at: file, relativePath: entry.relativePath.description, size: entry.byteCount, sha256: entry.sha256) {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bitmatch-record-\(UUID().uuidString)")
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                let copy = folder.appendingPathComponent(file.lastPathComponent)
+                try original.write(to: copy)
+                return RemoteBackupArtifactLease(url: copy) { try? FileManager.default.removeItem(at: folder) }
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw RemoteBackupError.localArtifactNotVerified
+            }
+        }
         guard contains(file, in: root),
               (try? fileSize(file)) == entry.byteCount,
               let digest = try? await sha256(file),
