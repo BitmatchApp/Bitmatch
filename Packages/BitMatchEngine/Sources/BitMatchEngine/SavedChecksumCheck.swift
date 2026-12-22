@@ -885,7 +885,7 @@ public struct SavedChecksumCheck: Sendable {
         let xxh128 = try entry.requiredDigests.contains { $0.algorithm == .xxh128 } ? ASCXXHash(.long) : nil
         // Preserve the existing cache policy for each reader. Classic and
         // xxHash checks require this flag; SHA/MD5 ASC checks use best effort.
-        if fcntl(file.handle.fileDescriptor, F_NOCACHE, 1) == -1,
+        if !UncachedReads.begin(file.handle.fileDescriptor),
            entry.record.kind == .classicMHL || needsXXH64 || xxh3 != nil || xxh128 != nil {
             throw CheckError.unreadableMedia(entry.relativePath)
         }
@@ -1360,7 +1360,7 @@ enum XXH64 {
         let handle = try FileHandle.openRegularFile(at: url)
         defer { try? handle.close() }
         #if canImport(Darwin)
-        guard fcntl(handle.fileDescriptor, F_NOCACHE, 1) != -1 else {
+        guard UncachedReads.begin(handle.fileDescriptor) else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         #endif

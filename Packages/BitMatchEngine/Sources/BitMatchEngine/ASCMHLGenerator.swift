@@ -238,7 +238,7 @@ public enum ASCMHLGenerator: Sendable {
                     count: file.size
                 )
             } else {
-                guard fcntl(fileFD, F_NOCACHE, 1) != -1 else { throw posixError() }
+                guard UncachedReads.begin(fileFD) else { throw posixError() }
                 readHooks?.didOpenForRead?(path)
                 var sha = SHA256()
                 var md5 = Insecure.MD5()

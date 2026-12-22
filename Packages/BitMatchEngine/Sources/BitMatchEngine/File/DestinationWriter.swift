@@ -773,7 +773,7 @@ public final class PinnedDestinationFile: @unchecked Sendable {
             throw DestinationWriter.existingDestinationConflictError("Pinned destination file changed before reading")
         }
         // Verification reads the drive, not pages another reader cached.
-        guard fcntl(readerFD, F_NOCACHE, 1) != -1 else {
+        guard UncachedReads.begin(readerFD) else {
             let failure = errno
             _ = Darwin.close(readerFD)
             let message = "This drive would not let BitMatch bypass the system cache, so the copy could not be checked on the drive itself: " + String(cString: strerror(failure))
@@ -1412,7 +1412,7 @@ public final class DestinationWriter {
         destination: FanOutDestination, verificationMode: VerificationMode,
         checksumService: any ChecksumService, pauseCheck: @escaping @Sendable () async throws -> Void,
         hooks: FanOutHooks?, onIOBytes: IOByteCallback?
-    ) async throws -> PublishedFile {
+    ) async throws -> (file: PublishedFile, card: SourceReadEvidence?) {
         try await pauseCheck()
         let resolved = try RelativePathResolver(base: sourceRoot).resolve(source)
         guard resolved.utf8.elementsEqual(relativePath.utf8),
@@ -1423,11 +1423,12 @@ public final class DestinationWriter {
         }
         let failure = Mutex<(any Error)?>(nil)
         let published = Mutex<PublishedFile?>(nil)
+        let card = Mutex<SourceReadEvidence?>(nil)
         try await copyFileFanOut(
             from: source, relativePath: relativePath, components: components,
             destinations: [destination], allowReuse: false, verificationMode: verificationMode,
             checksumService: checksumService, pauseCheck: pauseCheck, hooks: hooks,
-            onIOBytes: onIOBytes, onSourceReadEvidence: { _, _ in },
+            onIOBytes: onIOBytes, onSourceReadEvidence: { _, read in card.withLock { $0 = read } },
             onPublished: { _, _, file in published.withLock { $0 = file } }, onProgress: { _, _, _, _ in },
             onError: { _, _, error in failure.withLock { $0 = error } },
             spaceExhausted: SpacePauseTracker())
@@ -1435,7 +1436,7 @@ public final class DestinationWriter {
         guard let file = published.withLock({ $0 }) else {
             throw FileOperationError.unsafeOperation("The re-copy could not be confirmed. Keep the card.")
         }
-        return file
+        return (file, card.withLock { $0 })
     }
 
     private static func copyFileFanOut(
@@ -1577,6 +1578,9 @@ public final class DestinationWriter {
             let chunkSize = 4 * 1024 * 1024
             var bytesRead: Int64 = 0
             var chunkIndex = 0
+            // Thorough judges the backups by its second card read. Keep one
+            // digest of the first, so two reads that differ blame the card.
+            let firstRead = Mutex(MultiDigestHasher(algorithms: verificationMode == .thorough ? [.sha256] : []))
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             let policy = hooks?.buffering ?? .ordinary
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
@@ -1598,6 +1602,7 @@ public final class DestinationWriter {
                 guard amount > 0 else { return nil }
                 try Task.checkCancellation()
                 let part = try readSource(sourceHandle, upToCount: amount)
+                firstRead.withLock { $0.update(part) }
                 guard !part.isEmpty, part.count <= amount else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true, currentSourceIdentityPresent: false)
                     throw sourceChangedError()
@@ -1634,6 +1639,7 @@ public final class DestinationWriter {
                 let requestAhead = readAhead ? min(remaining, chunkSize) : 0
                 #else
                 var data = try readSource(sourceHandle, upToCount: requested)
+                firstRead.withLock { [data] in $0.update(data) }
                 guard !data.isEmpty else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true,
                                                  currentSourceIdentityPresent: false)
@@ -1865,15 +1871,14 @@ public final class DestinationWriter {
                     throw sourceChangedError()
                 }
                 if verificationMode == .thorough {
-                    await onSourceReadEvidence(
-                        relativePath,
-                        try await uncachedSourceDigests(
-                            source,
-                            algorithms: verificationMode.checksumTypes + [.md5],
-                            relativePath: relativePath,
-                            hooks: hooks, onIOBytes: onIOBytes
-                        )
+                    let second = try await uncachedSourceDigests(
+                        source,
+                        algorithms: verificationMode.checksumTypes + [.md5],
+                        relativePath: relativePath,
+                        hooks: hooks, onIOBytes: onIOBytes
                     )
+                    guard second.digests.sha256 == firstRead.withLock({ $0.finalize().sha256 }) else { throw sourceChangedError() }
+                    await onSourceReadEvidence(relativePath, second)
                 } else if verificationMode != .quick {
                     let hash = sourceHasher.finalize()
                     #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
@@ -2028,7 +2033,7 @@ public final class DestinationWriter {
             _ = Darwin.close(fd)
             throw sourceReadError(FileOperationError.unsafeOperation("Source item is not a regular file"))
         }
-        guard fcntl(fd, F_NOCACHE, 1) != -1 else {
+        guard UncachedReads.begin(fd) else {
             let failure = errno
             _ = Darwin.close(fd)
             throw sourceReadError(NSError(domain: NSPOSIXErrorDomain, code: Int(failure), userInfo: [NSLocalizedDescriptionKey: "Unable to bypass the source read cache"]))
@@ -2079,7 +2084,7 @@ public final class DestinationWriter {
         }
     }
 
-    private static func sourceChangedError() -> NSError {
+    static func sourceChangedError() -> NSError {
         NSError(
             domain: "DestinationWriter",
             code: -4,

@@ -409,7 +409,7 @@ public final class ChecksumEngine: ChecksumService, Sendable {
         // system allows it. The copy's own read-back already insists on
         // this (DestinationWriter.readingHandle); a checksum of a file on a
         // file system that refuses the flag is still a correct checksum.
-        if fcntl(handle.fileDescriptor, F_NOCACHE, 1) == -1 {
+        if !UncachedReads.begin(handle.fileDescriptor) {
             SharedLogger.debug("Uncached reads unavailable for \(url.lastPathComponent): errno \(errno)", category: .transfer)
         }
         #endif

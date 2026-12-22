@@ -21,6 +21,45 @@ struct ReadBackFromDiskTests {
         #expect(try Self.residentFraction(of: copied) < 0.02)
     }
 
+    /// Asking for uncached reads does not drop pages that another app already
+    /// cached: macOS still answers from them. Plant: only set F_NOCACHE.
+    @Test(arguments: ["readback", "checksum", "savedChecksum"])
+    func aFileAnotherAppJustReadIsCheckedOnTheDrive(_ reader: String) async throws {
+        let fixture = try Fixture(files: ["A001C001.MXF": 16 * 1024 * 1024 + 123])
+        defer { fixture.remove() }
+        try await fixture.copy()
+        let copied = fixture.destinationFile("A001C001.MXF")
+        let expected = try Data(contentsOf: copied)
+        #expect(try Self.residentFraction(of: copied) > 0.9)
+
+        switch reader {
+        case "readback":
+            let root = try PinnedDestinationDirectory.open(destination: fixture.destination, rootComponents: ["CARD"])
+            let handle = try root.openRegularFile(at: ["A001C001.MXF"]).readingHandle()
+            #expect(try Self.residentFraction(of: copied) < 0.02)
+            #expect(try handle.readToEnd() == expected)
+        case "checksum":
+            _ = try await ChecksumEngine.shared.generateChecksum(for: copied, type: .sha256, progressCallback: nil)
+        default:
+            _ = try await XXH64.checksum(of: copied)
+        }
+        #expect(try Self.residentFraction(of: copied) < 0.02)
+        #expect(try Data(contentsOf: copied) == expected)
+    }
+
+    /// A second run over the same card reuses the backup, and must prove it on
+    /// the drive even right after another app read every byte of it.
+    @Test func aReusedFileIsCheckedOnTheDrive() async throws {
+        let fixture = try Fixture(files: ["A001C001.MXF": 16 * 1024 * 1024 + 123])
+        defer { fixture.remove() }
+        try await fixture.copy()
+        let copied = fixture.destinationFile("A001C001.MXF")
+        _ = try Data(contentsOf: copied)
+        #expect(try Self.residentFraction(of: copied) > 0.9)
+        try await fixture.copy()
+        #expect(try Self.residentFraction(of: copied) < 0.02)
+    }
+
     /// Byte-exact copies at page and chunk boundaries, where cache-bypassing
     /// writes of unaligned lengths could go wrong.
     @Test func boundarySizesCopyExactly() async throws {

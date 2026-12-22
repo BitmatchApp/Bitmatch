@@ -674,11 +674,12 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         var published: DestinationWriter.PublishedFile?
         do {
             try Task.checkCancellation()
-            published = try await DestinationWriter.recopyMarkedFile(
+            let recopied = try await DestinationWriter.recopyMarkedFile(
                 from: source, sourceRoot: sourceRoot, relativePath: relativePath,
                 destination: .init(index: destinationIndex, root: pinnedRoot),
                 verificationMode: verificationMode, checksumService: checksumService,
                 pauseCheck: { try await self.waitIfPaused() }, hooks: hooks, onIOBytes: onIOBytes)
+            published = recopied.file
             let identityBeforeVerify = (try? pinnedRoot.currentRegularFileIdentity(at: relativePath)) ?? nil
             let checked = try await DestinationWriter.verifyPinnedDestinationFileAndInspectClip(
                 source: source, pinnedRoot: pinnedRoot, relativePath: relativePath,
@@ -697,8 +698,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             let marked = markedDestination(
                 pinnedRoot: pinnedRoot, relativePath: relativePath,
                 identityBeforeVerify: identityBeforeVerify, published: published, originalURL: destination)
+            // The card gave the re-copy other data than it gave the first
+            // copy: that is the card's fault, not this backup's.
+            let first = sourceReadEvidence?.digests.sha256, again = recopied.card?.digests.sha256
+            let cardChanged = first != nil && again != nil && first != again
             return FileOperationResult(
-                sourceURL: source, destinationURL: marked.url, success: false, error: nil,
+                sourceURL: source, destinationURL: marked.url, success: false,
+                error: cardChanged ? DestinationWriter.sourceChangedError() : nil,
                 fileSize: fileSize, verificationResult: checked.verification,
                 processingTime: Date().timeIntervalSince(started),
                 clipIntegrity: checked.clipIntegrity,
