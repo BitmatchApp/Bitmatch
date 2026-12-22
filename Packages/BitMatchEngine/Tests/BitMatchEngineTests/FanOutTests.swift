@@ -1160,6 +1160,31 @@ struct FanOutTests {
         }
     }
 
+    /// Plant: finish the row in the background worker without looking for a stop.
+    @Test(arguments: [true, false])
+    func aStopDuringTheSecondCheckOfARecopyEndsTheRun(pipelined: Bool) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "recopy-cancel")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "a.bin")
+            // Reads 1 and 2 check the first copy, 3 and 4 the re-copy.
+            let reads = Mutex(0)
+            let engine = TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, pipelinedVerification: pipelined,
+                fanOutHooks: .init(
+                    sourceDidRead: { _, data in Data(repeating: 0x00, count: data.count) },
+                    beforeDestinationRead: { _, _ in
+                        if reads.withLock({ $0 += 1; return $0 }) == 4 { throw CancellationError() }
+                    }))
+            await #expect(throws: CancellationError.self) {
+                _ = try await engine.performFileOperation(
+                    sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]], verificationMode: .paranoid,
+                    settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            }
+            #expect(reads.withLock { $0 } == 4)
+        }
+    }
+
     /// Plant: rethrow the cancellation without the difference already seen,
     /// or keep the difference and carry on when only the reader was stopped.
     @Test(arguments: [true, false], [true, false])

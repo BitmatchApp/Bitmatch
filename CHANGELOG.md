@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- With "Verify while copying" off, a backup file BitMatch refused to overwrite is left exactly as it was. It could be renamed and copied over.
+- A card that cannot be read stays marked as a card problem in every verification mode, and a backup that cannot be opened or written is named as the reason in the results. Retrying with the backup reconnected no longer leaves a good card flagged as unexplained.
+- After a failed check, BitMatch renames and re-copies only a file it wrote itself, recognized by its file number and creation date. A file another app put at the same name is left alone and the row fails.
+- A difference found just before a transfer is stopped is kept, so a later retry still knows about it.
+- Mac: Automatic eject works whichever screen is open. It tries once per finished card, checks the card and backups again first, and waits for the last queued transfer from the same card.
+- Mac: Fixed a crash that some drives with unusual device numbers could cause.
+
 ## [0.3.3] - 2026-12-20
 
 - Mac 0.3.3 (39) and iPhone/iPad TestFlight 0.3.1 (38) preserve failure details across interrupted transfers, retries and drive reconnections.

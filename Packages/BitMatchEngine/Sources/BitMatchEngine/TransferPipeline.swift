@@ -1100,6 +1100,9 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     )
                 }
                 await onFileResult?(verified)
+                // A difference found just before a stop is recorded above;
+                // the stop itself must still reach the run.
+                try Task.checkCancellation()
             } catch is CancellationError {
                 diagnosticOutcome = .cancelled
                 // Propagate interruption even when a verifier throws it without
