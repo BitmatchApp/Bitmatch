@@ -317,6 +317,7 @@ final class FolderInfoService: ObservableObject {
             var largestFile: (name: String, size: Int64)? = nil
             var oldestFile: Date? = nil
             var newestFile: Date? = nil
+            var hasASCMHLHistory = false
 
             // The same enumeration the transfer uses, so a card that holds a link
             // or pipe cannot match the fingerprint of an earlier verified run.
@@ -331,6 +332,7 @@ final class FolderInfoService: ObservableObject {
                 preview.observe(entry)
                 #endif
                 fileCount += 1
+                if !hasASCMHLHistory { hasASCMHLHistory = ASCMHLGenerator.isInsideHistory(entry.relativePath) }
                 totalSize = try TransferByteCount.adding(entry.size, to: totalSize)
                 let fileExtension = entry.url.pathExtension.uppercased()
                 let displayExtension = fileExtension.isEmpty ? "No Extension" : fileExtension
@@ -361,7 +363,8 @@ final class FolderInfoService: ObservableObject {
                 fileTypeBreakdown: fileTypeBreakdown,
                 largestFile: largestFile,
                 oldestFileDate: oldestFile,
-                newestFileDate: newestFile
+                newestFileDate: newestFile,
+                hasASCMHLHistory: hasASCMHLHistory
             )
             let fingerprint = SourceFingerprint.make(entries, unsupported: enumeration.unsupported)
             try checkCancellation()

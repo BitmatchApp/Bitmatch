@@ -737,6 +737,11 @@ public enum ASCMHLGenerator: Sendable {
         }
     }
 
+    /// A copied file at this path would make `rejectExistingHistory` refuse.
+    public static func isInsideHistory(_ relativePath: String) -> Bool {
+        relativePath.split(separator: "/").contains { $0.lowercased() == "ascmhl" }
+    }
+
     private static func rejectExistingHistory(_ root: URL) throws {
         let fm = FileManager.default
         var ancestor = root

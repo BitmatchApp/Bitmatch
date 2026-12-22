@@ -88,6 +88,8 @@ struct EnhancedFolderInfo: Identifiable, Equatable {
     let largestFile: (name: String, size: Int64)?
     let oldestFileDate: Date?
     let newestFileDate: Date?
+    /// The card brings an ASC MHL record of its own.
+    var hasASCMHLHistory = false
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     var emptyRecordings = EmptyRecordingPreview()
     #endif
