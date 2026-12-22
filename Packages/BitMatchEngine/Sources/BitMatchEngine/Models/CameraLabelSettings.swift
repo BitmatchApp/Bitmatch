@@ -20,7 +20,7 @@ public struct CameraLabelSettings: Codable, Sendable {
 
     /// Copies a CODEX HDE volume instead of refusing it. Never saved and never
     /// set by the app: it has not been tried with a real CODEX drive.
-    var copiesHDE = false
+    var copiesHDE: HDECopying? = nil
 
     // Only the journal owns reservations. Never encode one in a preset or preference.
     var outputReservation: OffloadFolderReservation? = nil

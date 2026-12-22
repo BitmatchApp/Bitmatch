@@ -270,7 +270,16 @@ public enum CardSource: Sendable {
     /// backed up while a link or pipe on it was never mentioned.
     public static func enumerateSource(
         base: URL,
-        copiesHDE: Bool = false,
+        checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
+        isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile,
+        mount: (@Sendable (URL) -> (type: String, path: String)?)? = nil
+    ) throws -> SourceEnumeration {
+        try enumerateSource(base: base, copiesHDE: nil, checkCancellation: checkCancellation, isDataless: isDataless, mount: mount)
+    }
+
+    static func enumerateSource(
+        base: URL,
+        copiesHDE: HDECopying?,
         checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
         isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile,
         mount: (@Sendable (URL) -> (type: String, path: String)?)? = nil
@@ -308,8 +317,8 @@ public enum CardSource: Sendable {
         let volume = mount.map { $0(base).map { HDEVolume.Mount(type: $0.type, path: $0.path) } }
             ?? HDEVolume.mount(of: base)
         if HDEVolume.matches(entries, mount: volume) {
-            guard copiesHDE else { throw HDEVolumeError() }
-            entries = try HDEVolume.prepared(entries, root: base)
+            guard let copiesHDE, let root = copiesHDE.volumeRoot ?? volume.map({ URL(fileURLWithPath: $0.path) }) else { throw HDEVolumeError() }
+            entries = try HDEVolume.prepared(entries, volumeRoot: root)
         }
         try checkCancellation()
         return SourceEnumeration(files: entries, unsupported: unsupported)

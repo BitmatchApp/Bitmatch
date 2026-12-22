@@ -45,6 +45,27 @@ struct HDEVolumeTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: backup.path).isEmpty)
     }
 
+    #if !(BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
+    /// Without the features that say to keep the card, it can't be turned on.
+    @Test func aBuildThatCannotSayKeepTheCardRefuses() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hde-off-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let card = root.appendingPathComponent("card"), backup = root.appendingPathComponent("backup")
+        for folder in [card, backup] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let clip = card.appendingPathComponent("A001C001.mxf")
+        try Data().write(to: clip)
+        #expect(setxattr(clip.path, "codex.decodedSize", "9", 1, 0, 0) == 0)
+        try Data("built".utf8).write(to: card.appendingPathComponent(".codexvfs"))
+        var settings = CameraLabelSettings()
+        settings.copiesHDE = .init(volumeRoot: card)
+        await #expect(throws: HDEVolumeError.self) {
+            _ = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared).performFileOperation(
+                sourceURL: card, destinationURLs: [backup], verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+        }
+    }
+    #endif
+
     // Plant: refuse on FUSE alone, on the name alone, or on one broken clip.
     @Test func ordinaryCardsAreNotRefused() {
         let good = file("A001C001.mxf", 900), empty = file("A001C002.mxf", 0)

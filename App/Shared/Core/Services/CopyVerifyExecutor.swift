@@ -509,10 +509,6 @@ final class CopyVerifyExecutor {
         let provenSkippedSourcePaths = finderSkipsProven
             ? Set(allResults.filter(\.isSkippedFinderMetadata).map(\.path)) : []
         try checkCancellation()
-        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        // What the copy itself showed about the card outlives a later stop.
-        if let concern = operation.sourceMediaConcern { try callbacks.onCardConcern(concern) }
-        #endif
         let (manifestIssues, extended, cardConcern) = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
         operation.accept(extended)
         if !extended.isEmpty {

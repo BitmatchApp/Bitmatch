@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 @testable import BitMatchEngine
 
+#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
 /// Copying a CODEX HDE volume. Off in the app until it has been tried with a
 /// real CODEX drive. The clips here announce no size and are produced while
 /// they are read, with other bytes on every read, which is the hardest case.
@@ -51,6 +52,7 @@ import Testing
             let clip = card.appendingPathComponent("A001/A001C001.mxf")
             try Data().write(to: clip)
             try mark(clip, "15000000", "9000000")
+            try Data(#"{"status": "built"}"#.utf8).write(to: card.appendingPathComponent(".codexvfs"))
             try Data("report".utf8).write(to: card.appendingPathComponent("A001/report.txt"))
             try await body(card, backups)
         }
@@ -64,11 +66,11 @@ import Testing
     }
 
     private func run(_ card: URL, _ backups: [URL], _ encoder: Encoder, mode: VerificationMode = .standard, pipelined: Bool = true,
-                     hooks: DestinationWriter.FanOutHooks = .init()) async throws -> FileOperation {
+                     volumeRoot: URL? = nil, hooks: DestinationWriter.FanOutHooks = .init()) async throws -> FileOperation {
         var hooks = hooks
         hooks.readStream = { try encoder.read($0, $1, $2) }
         var settings = CameraLabelSettings()
-        settings.copiesHDE = true
+        settings.copiesHDE = .init(volumeRoot: volumeRoot ?? card)
         return try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
                                           pipelinedVerification: pipelined, fanOutHooks: hooks).performFileOperation(
             sourceURL: card, destinationURLs: backups, verificationMode: mode,
@@ -84,7 +86,7 @@ import Testing
         try await volume { card, backups in
             let encoder = Encoder()
             let operation = try await run(card, backups, encoder, pipelined: pipelined)
-            #expect(operation.results.count == 4)
+            #expect(operation.results.count == 6)
             #expect(operation.results.allSatisfy { $0.success }, "\(operation.results.compactMap { $0.error?.localizedDescription })")
             #expect(encoder.opens.withLock { $0 } == ["A001C001.mxf": 1])
             let expected = try #require(encoder.encoded.withLock { $0["A001C001.mxf"] })
@@ -132,6 +134,7 @@ import Testing
             #expect(hit.withLock { $0 })
             #expect(clips(operation).map(\.success).filter { $0 }.count == 1, "the other backup is unaffected")
             #expect(clips(operation).first { !$0.success }?.failedOutputMarking == "marked")
+            #expect(operation.sourceMediaConcern?.contains("match") == false, "one of them does not")
             #expect(encoder.opens.withLock { $0 } == ["A001C001.mxf": 1])
         }
     }
@@ -180,17 +183,78 @@ import Testing
         try await volume { card, backups in
             let encoder = Encoder(), status = card.appendingPathComponent(".codexvfs")
             let clip = card.appendingPathComponent("A001/A001C001.mxf")
-            try Data(#"{"status": "building"}"#.utf8).write(to: status)
-            let error = await #expect(throws: HDEVolumeError.self) { _ = try await run(card, backups, encoder) }
-            #expect(error?.localizedDescription.contains("still preparing") == true)
-            try Data(#"{"status": "built"}"#.utf8).write(to: status)
+            for text in [nil, "", "not built", #"{"status": "building", "previous": "built"}"#, #"{"previous": {"status": "built"}}"#,
+                         "<v><status>building</status><old>built</old></v>",
+                         "<v><status>built</status><status>building</status></v>"] as [String?] {
+                try? FileManager.default.removeItem(at: status)
+                if let text { try Data(text.utf8).write(to: status) }
+                let error = await #expect(throws: HDEVolumeError.self, "\(text ?? "no file")") { _ = try await run(card, backups, encoder) }
+                #expect(error?.localizedDescription.contains("ready") == true)
+            }
+            try Data("<v><status>built</status></v>".utf8).write(to: status)
             // No usable size means no way to tell whether the backups have room.
-            for (decoded, estimate) in [(nil, "9"), ("0", "0"), ("junk", "9"), ("-4", "9")] as [(String?, String?)] {
+            for (decoded, estimate) in [(nil, "9"), ("0", "0"), ("junk", "9"), ("-4", "9"), ("+4", "9"), ("9\0junk", "9"), ("99999999999999999999", "9")] as [(String?, String?)] {
                 try mark(clip, decoded, estimate)
                 await #expect(throws: HDEVolumeError.self) { _ = try await run(card, backups, encoder) }
             }
             try mark(clip, "15000000", nil)
             #expect(try await run(card, backups, encoder).results.allSatisfy { $0.success })
+        }
+    }
+
+    /// The status is the volume's, wherever in it the source folder is.
+    @Test func aFolderInsideTheVolumeNeedsTheVolumeToBeReady() async throws {
+        try await volume { card, backups in
+            let folder = card.appendingPathComponent("A001")
+            #expect(try await run(folder, [backups[0]], Encoder(), volumeRoot: card).results.allSatisfy { $0.success })
+            try Data(#"{"status": "building"}"#.utf8).write(to: card.appendingPathComponent(".codexvfs"))
+            await #expect(throws: HDEVolumeError.self) { _ = try await run(folder, [backups[1]], Encoder(), volumeRoot: card) }
+        }
+    }
+
+    /// Any file can be made while it is read, not only the two clip kinds.
+    /// Copied as an empty file it would look complete.
+    @Test func everyMarkedFileIsReadAsAStream() async throws {
+        try await volume { card, backups in
+            let sound = card.appendingPathComponent("A001/A001C001.wav")
+            try Data().write(to: sound)
+            try mark(sound, "15000000", nil)
+            let encoder = Encoder()
+            let operation = try await run(card, backups, encoder)
+            #expect(operation.results.allSatisfy { $0.success })
+            #expect(operation.results.filter { $0.sourceURL.lastPathComponent == "A001C001.wav" }.map(\.fileSize) == [5_000_001, 5_000_001])
+            #expect(encoder.opens.withLock { $0 } == ["A001C001.mxf": 1, "A001C001.wav": 1])
+            try FileManager.default.removeItem(at: card.appendingPathComponent("A001/A001C001.mxf"))
+            #expect(throws: HDEVolumeError.self) { _ = try CardSource.enumerateSource(base: card) }
+        }
+    }
+
+    @Test func aStopLeavesNoClipBehind() async throws {
+        try await volume { card, backups in
+            var hooks = DestinationWriter.FanOutHooks()
+            hooks.beforeWrite = { _, root, index in
+                if index == 1, root.path.contains("one") || root.path.contains("two") { throw CancellationError() }
+            }
+            await #expect(throws: CancellationError.self) { _ = try await run(card, backups, Encoder(), hooks: hooks) }
+            for backup in backups {
+                let names = FileManager.default.enumerator(at: backup, includingPropertiesForKeys: nil)?.compactMap { ($0 as? URL)?.lastPathComponent } ?? []
+                #expect(!names.contains("A001C001.mxf"), "\(names)")
+            }
+        }
+    }
+
+    /// History says it from the start, and does not call the clip empty.
+    @Test func historyKeepsTheCardBeforeAnythingIsCopied() async throws {
+        try await volume { card, backups in
+            let journal = TransferJournal(fileURL: card.deletingLastPathComponent().appendingPathComponent("journal.json"))
+            let id = try journal.enqueue(sourceURL: card, destinationURLs: backups, verificationMode: .standard,
+                                         cameraSettings: .init(), reportSettings: ReportPrefs())
+            let operationID = UUID()
+            try journal.markRunning(id: id, operationID: operationID)
+            let review = try #require(journal.reviewingSource(.init(), id: id, operationID: operationID).reviewSource)
+            let source = try CardSource.enumerateSource(base: card, copiesHDE: .init(volumeRoot: card))
+            #expect(try review(source) == HDEVolume.concern)
+            #expect(journal.records.first?.sourceMediaConcern == HDEVolume.concern)
         }
     }
 
@@ -203,3 +267,4 @@ import Testing
         }
     }
 }
+#endif

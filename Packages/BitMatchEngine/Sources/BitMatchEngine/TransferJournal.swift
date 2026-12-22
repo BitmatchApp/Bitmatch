@@ -2272,7 +2272,9 @@ public final class TransferJournal: Sendable {
         var bound = settings
         bound.reviewSource = { [weak self] source in
             guard let self else { throw LocalTransferJournalError.invalidState }
-            let concern = try SourceMediaReview(attempt: operationID, source: source).concern
+            // An HDE clip announces no bytes, so the review would call it empty.
+            let concern = source.files.contains { $0.plannedStreamSize != nil } ? HDEVolume.concern
+                : try SourceMediaReview(attempt: operationID, source: source).concern
             guard let concern else {
                 guard let current = self.records.first(where: { $0.id == id }),
                       current.state == .running, current.operationID == operationID else {
