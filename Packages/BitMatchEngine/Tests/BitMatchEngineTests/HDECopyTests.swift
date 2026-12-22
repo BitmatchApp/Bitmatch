@@ -175,6 +175,7 @@ import Testing
             let encoder = Encoder()
             let error = await #expect(throws: HDEVolumeError.self) { _ = try await run(card, backups, encoder, mode: mode) }
             #expect(error?.localizedDescription.contains("Standard") == true)
+            #expect(!HDEVolume.concern.contains("copied"), "History keeps this even when nothing was")
             #expect(encoder.opens.withLock { $0.isEmpty })
         }
     }
@@ -185,7 +186,9 @@ import Testing
             let clip = card.appendingPathComponent("A001/A001C001.mxf")
             for text in [nil, "", "not built", #"{"status": "building", "previous": "built"}"#, #"{"previous": {"status": "built"}}"#,
                          "<v><status>building</status><old>built</old></v>",
-                         "<v><status>built</status><status>building</status></v>"] as [String?] {
+                         "<v><status>built</status><status>building</status></v>", "<v><status>built</status>",
+                         "<v><!--<status>built</status>--><status state=\"current\">building</status></v>",
+                         "<v><status>built<old>building</old></status></v>"] as [String?] {
                 try? FileManager.default.removeItem(at: status)
                 if let text { try Data(text.utf8).write(to: status) }
                 let error = await #expect(throws: HDEVolumeError.self, "\(text ?? "no file")") { _ = try await run(card, backups, encoder) }

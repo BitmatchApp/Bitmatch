@@ -57,7 +57,7 @@ enum HDEVolume {
 
     /// Kept with every HDE copy, whatever became of it: the checks reach back
     /// to what CODEX gave, not to everything on the card.
-    static let concern = "These clips were encoded by CODEX while they were copied. BitMatch can check the backups only against that, not against the original clips. Keep the original card."
+    static let concern = "CODEX encodes these clips while they are read. BitMatch can check backups only against that, not against the original clips. Keep the original card."
 
     /// Marks the clips that are encoded while they are read and gives each the
     /// size to plan with. The unencoded size is used: the encoded one is only
@@ -80,9 +80,25 @@ enum HDEVolume {
         if let json = try? JSONSerialization.jsonObject(with: bytes) {
             return (json as? [String: Any])?["status"] as? String == "built"
         }
-        let text = String(decoding: bytes, as: UTF8.self)
-        let statuses = text.matches(of: /<status>([^<]*)<\/status>/).map { $0.output.1 }
-        return statuses == ["built"] || text.trimmingCharacters(in: .whitespacesAndNewlines) == "built"
+        let xml = StatusReader(), parser = XMLParser(data: bytes)
+        parser.delegate = xml
+        if parser.parse() { return xml.values == ["built"] }
+        return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "built"
+    }
+
+    /// The text of every `status` element, with anything nested in it.
+    private final class StatusReader: NSObject, XMLParserDelegate {
+        var values: [String] = []
+        private var depth = 0
+
+        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
+                    qualifiedName: String?, attributes: [String: String]) {
+            if depth > 0 { depth += 1 } else if name == "status" { depth = 1; values.append("") }
+        }
+        func parser(_ parser: XMLParser, foundCharacters text: String) { if depth > 0 { values[values.count - 1] += text } }
+        func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+            if depth > 0 { depth -= 1 }
+        }
     }
 
     /// A positive whole number written as text, with or without the zero byte
