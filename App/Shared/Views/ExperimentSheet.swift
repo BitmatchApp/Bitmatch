@@ -40,7 +40,7 @@ private extension OffloadExperiment {
                   detail: "On one-time transfers, faster drives can keep writing while a slower drive catches up. They wait only when the shared buffer fills.")
         case .cascade:
             .init(category: .speed, symbol: "arrow.triangle.branch", title: "Cascading transfers",
-                  detail: "For one-time transfers, put a fast local SSD first. As each file verifies there, the SSD feeds the other drives. Leave verification while copying on and keep the card connected.")
+                  detail: "For one-time transfers, put a fast local SSD first. As each file verifies there, the SSD feeds the other drives. If the SSD can’t supply a file, the card does. Leave verification while copying on and keep the card connected.")
         case .adaptiveWrites:
             .init(category: .speed, symbol: "speedometer", title: "Adaptive writes",
                   detail: "Copying to a mix of fast and slow drives? A small buffer lets the faster drive write a few blocks ahead. Every backup still has to finish and verify.")

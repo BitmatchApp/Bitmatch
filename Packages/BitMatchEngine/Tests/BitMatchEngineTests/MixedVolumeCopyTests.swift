@@ -115,8 +115,8 @@ final class MixedVolumeCopyTests: XCTestCase {
         }
 
         // Lose the primary warning after readback, while its bytes feed two
-        // followers. The atomic target must not publish, and the direct target
-        // must not receive the final block.
+        // followers. The atomic target must take its copy from the card, and
+        // the direct target must not receive the final block.
         let targets = [2, 1, 3].map { images[$0].mount.appendingPathComponent("lostMarker") }
         for target in targets { try fm.createDirectory(at: target, withIntermediateDirectories: false) }
         let primary = SafetyValidator.resolvedDestinationRoot(source: source, destination: targets[0], settings: .init())
@@ -141,16 +141,21 @@ final class MixedVolumeCopyTests: XCTestCase {
         XCTAssertNil(op.liveEvidence)
         let rows = op.results.filter { $0.sourceURL.lastPathComponent == "clip.mov" }
         XCTAssertEqual(rows.count, 3)
-        XCTAssertTrue(rows.filter(\.success).count <= 1)
+        XCTAssertTrue(rows.filter(\.success).count <= 2)
         for (index, target) in targets.enumerated().dropFirst() {
             let root = SafetyValidator.resolvedDestinationRoot(source: source, destination: target, settings: .init())
             let url = root.appendingPathComponent("DCIM/001/clip.mov")
             let row = try XCTUnwrap(rows.first { $0.destinationURL.standardizedFileURL == url.standardizedFileURL })
-            XCTAssertFalse(row.success)
-            XCTAssertNotEqual(row.verificationResult?.isValid, true)
             if index == 1 {
-                XCTAssertFalse(fm.fileExists(atPath: url.path))
+                // Nothing was published here, so the card supplied the copy.
+                XCTAssertTrue(row.success)
+                XCTAssertEqual(row.verificationResult?.isValid, true)
+                XCTAssertEqual(try Data(contentsOf: url), original)
             } else {
+                // Its partial file already has the final name: never rewritten.
+                XCTAssertFalse(row.success)
+                XCTAssertNotEqual(row.verificationResult?.isValid, true)
+                XCTAssertEqual(row.failureReason, "destinationUnavailable")
                 XCTAssertLessThan(try Data(contentsOf: url).count, original.count)
                 let marker = try XCTUnwrap(fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
                     .first { TransferStatusMarker.hasExactName($0.lastPathComponent) })

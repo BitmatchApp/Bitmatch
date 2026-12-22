@@ -81,7 +81,8 @@ struct SchedulerTests {
         let op = try await lab.execute(h)
         #expect(try Data(contentsOf: collision) == other)
         #expect(op.results.count == 3)
-        #expect(op.results.filter(\.success).count == (primary ? 0 : 2))
+        // Whichever backup collides, the other two still get their copies.
+        #expect(op.results.filter(\.success).count == 2)
         #expect(try Data(contentsOf: lab.source.appendingPathComponent("1.mov")) == lab.data)
     }
 
@@ -140,10 +141,10 @@ struct SchedulerTests {
         h.readAheadLab = true
         let op = try await lab.execute(h)
         #expect(op.results.count == 6)
-        #expect(op.results.filter(\.success).count == 3)
+        #expect(op.results.filter(\.success).count == 5)
         for dir in lab.output.dropFirst() {
             #expect(try Data(contentsOf: dir.appendingPathComponent("CARD/1.mov")) == lab.data)
-            #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("CARD/nested/1.mov").path))
+            #expect(try Data(contentsOf: dir.appendingPathComponent("CARD/nested/1.mov")) == Data(repeating: 52, count: 1024))
         }
     }
 
@@ -211,7 +212,110 @@ struct SchedulerTests {
         #expect(v.opened < 40)
     }
 
-    @Test func missingPrimaryProofStopsEveryLaneForOnlyThatFile() async throws {
+    private func rows(_ op: FileOperation, _ lab: Lab, _ index: Int) -> [FileOperationResult] {
+        op.results.filter { $0.destinationURL.path.hasPrefix(lab.output[index].path + "/") }
+    }
+
+    /// Plant: fail every follower when the first backup cannot be written.
+    @Test func aLostFirstBackupLeavesTheOthersCopyingFromTheCard() async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        try lab.data.write(to: lab.source.appendingPathComponent("2.mov"), options: .withoutOverwriting)
+        var hooks = DestinationWriter.FanOutHooks(beforeWrite: { index, _, _ in
+            if index == 0 { throw POSIXError(.EIO) }
+        })
+        hooks.useVerifiedRelay = true
+        let op = try await lab.execute(hooks)
+        #expect(rows(op, lab, 0).count == 2)
+        #expect(rows(op, lab, 0).allSatisfy { !$0.success && $0.failureReason == "destinationUnavailable" })
+        for index in 1...2 {
+            #expect(rows(op, lab, index).count == 2)
+            #expect(rows(op, lab, index).allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        }
+    }
+
+    /// Plant: stop the whole run when one backup cannot save its warning file.
+    @Test(arguments: [0, 1])
+    func aBackupThatCannotBePreparedOnlyFailsItself(_ broken: Int) async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        // Only a direct-final backup has a warning file to save.
+        var hooks = DestinationWriter.FanOutHooks(
+            forceDirectFinalPublication: { $0 == broken },
+            beforeMarkerFileFlush: { if $0 == broken { throw POSIXError(.EIO) } })
+        hooks.useVerifiedRelay = true
+        let op = try await lab.execute(hooks)
+        #expect(rows(op, lab, broken).allSatisfy { !$0.success })
+        #expect(rows(op, lab, broken).count == 1)
+        for index in 0...2 where index != broken {
+            #expect(rows(op, lab, index).count == 1)
+            #expect(rows(op, lab, index).allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        }
+    }
+
+    /// Plant: tag a read error on the first backup as a card fault.
+    @Test func anUnreadableFirstBackupIsNeverBlamedOnTheCard() async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        let primary = lab.output[0].path + "/"
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { url, bytes in
+            // As a real read of the donor reports it.
+            if url.path.hasPrefix(primary) {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO), userInfo: [
+                    ResultFailureReason.userInfoKey: ResultFailureReason.sourceReadFailed.rawValue])
+            }
+            return bytes
+        })
+        hooks.useVerifiedRelay = true
+        let op = try await lab.execute(hooks)
+        #expect(op.results.count == 3)
+        #expect(op.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+    }
+
+    /// The first backup failed, so the card is read again for the others.
+    /// Plant: accept a second read that differs from the first.
+    @Test func aCardThatReadsDifferentlyTheSecondTimeIsACardFault() async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        let reads = Mutex(0)
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, bytes in
+            guard reads.withLock({ $0 += 1; return $0 }) == 2 else { return bytes }
+            return Data(repeating: 9, count: bytes.count)
+        })
+        hooks.useVerifiedRelay = true
+        hooks.omitRelayEvidence = { _ in true }
+        let op = try await lab.execute(hooks)
+        #expect(op.results.count == 3)
+        #expect(!op.results.contains { $0.success })
+        for index in 1...2 {
+            #expect(rows(op, lab, index).allSatisfy { $0.failureReason == "sourceUnstable" })
+        }
+    }
+
+    /// Plant: let one unreadable card file throw out of the relay.
+    @Test func oneUnreadableCardFileNeverAbortsTheRun() async throws {
+        let lab = try Lab()
+        defer { lab.close() }
+        let gone = lab.source.appendingPathComponent("2.mov")
+        try lab.data.write(to: gone, options: .withoutOverwriting)
+        var hooks = DestinationWriter.FanOutHooks(beforeSourceOpen: { url in
+            // The card stops answering for the second file only.
+            if url.lastPathComponent == "1.mov" { try? FileManager.default.removeItem(at: gone) }
+        })
+        hooks.useVerifiedRelay = true
+        // The run must finish and report. Its last look at the card then
+        // refuses every copy, because a file really did disappear.
+        let op = try await lab.execute(hooks)
+        for target in lab.output {
+            #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent("CARD/1.mov").path))
+            #expect(!FileManager.default.fileExists(atPath: target.appendingPathComponent("CARD/2.mov").path))
+        }
+        #expect(op.results.count == 6)
+        #expect(op.results.allSatisfy { !$0.success
+            && $0.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault == true })
+    }
+
+    @Test func missingPrimaryProofSendsOnlyThatFileBackToTheCard() async throws {
         let lab = try Lab()
         defer { lab.close() }
         try lab.data.write(to: lab.source.appendingPathComponent("2.mov"), options: .withoutOverwriting)
@@ -222,16 +326,17 @@ struct SchedulerTests {
         let denied = op.results.filter { $0.sourceURL.lastPathComponent == "1.mov" }
         let verified = op.results.filter { $0.sourceURL.lastPathComponent == "2.mov" }
         #expect(denied.count == 3)
-        #expect(denied.allSatisfy { !$0.success && $0.verificationResult == nil })
+        #expect(denied.filter { !$0.success }.map(\.destinationURL.path) == [lab.output[0].appendingPathComponent("CARD/1.mov").path])
+        #expect(denied.filter(\.success).allSatisfy { $0.verificationResult?.isValid == true })
         #expect(verified.count == 3)
         #expect(verified.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
         for destination in lab.output.dropFirst() {
-            #expect(!FileManager.default.fileExists(atPath: destination.appendingPathComponent("CARD/1.mov").path))
+            #expect(try Data(contentsOf: destination.appendingPathComponent("CARD/1.mov")) == lab.data)
         }
     }
 
     @Test(arguments: [false, true])
-    func corruptOrReplacedDonorNeverPublishesDownstream(replace: Bool) async throws {
+    func corruptOrReplacedDonorIsReplacedByTheCard(replace: Bool) async throws {
         let lab = try Lab(length: 5 * 1024 * 1024 + 37)
         defer { lab.close() }
         let path = "CARD/1.mov"
@@ -262,8 +367,8 @@ struct SchedulerTests {
             let url = target.appendingPathComponent(path)
             let row = try #require(
                 result.results.first { $0.destinationURL.standardizedFileURL == url.standardizedFileURL })
-            #expect(!row.success)
-            #expect(!FileManager.default.fileExists(atPath: url.path))
+            #expect(row.success && row.verificationResult?.isValid == true)
+            #expect(try Data(contentsOf: url) == lab.data)
         }
         #expect(try Data(contentsOf: lab.source.appendingPathComponent("1.mov")) == lab.data)
     }

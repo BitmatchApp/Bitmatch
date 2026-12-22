@@ -85,7 +85,10 @@ public actor RunLedger {
         relativePath: String,
         destination: Int
     ) {
+        // A second failure for the same file only refines the reason.
+        let counted = alreadyFailed(relativePath: relativePath, destination: destination)
         store(row, relativePath: relativePath, destination: destination)
+        guard !counted else { return }
         filesCopied += 1
         completeOne(on: destination)
     }
@@ -1337,8 +1340,11 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             if let save = operation.settings.savePrefix, operation.verificationMode == .standard,
                buffering == .ordinary, pinnedByIndex[0]?.supportsPrefixCapture == true {
                 if configured == nil { configured = DestinationWriter.FanOutHooks() }
-                configured?.saveCheckpoint = { _, ticket in try save(ticket.path, ticket, sourceFingerprint) }
-                configured?.retireCheckpoint = { path in try save(path, nil, sourceFingerprint) }
+                // Only a hint for a later recovery, which checks it against
+                // the card and the old backup before using a byte. Failing to
+                // save or clear one says nothing about this copy.
+                configured?.saveCheckpoint = { _, ticket in try? save(ticket.path, ticket, sourceFingerprint) }
+                configured?.retireCheckpoint = { path in try? save(path, nil, sourceFingerprint) }
             }
             if let read = operation.settings.readPrefix {
                 guard buffering == .ordinary, operation.verificationMode == .standard,
@@ -1350,10 +1356,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             }
             let usesRelay = configured?.useVerifiedRelay == true
             if usesRelay {
-                guard shouldPipelineVerify, operation.verificationMode == .standard, destinationCount >= 2,
-                      let primary = pinnedByIndex[0], pinnedByIndex.count == destinationCount else {
-                    throw FileOperationError.unsafeOperation("Cascading requires Standard verification and every backup drive.")
+                guard shouldPipelineVerify, operation.verificationMode == .standard, destinationCount >= 2 else {
+                    throw FileOperationError.unsafeOperation("Cascading requires Standard verification and at least two backups.")
                 }
+            }
+            // A backup that did not open has already failed on its own. Without
+            // the first one the rest copy straight from the card.
+            if usesRelay, let primary = pinnedByIndex[0] {
                 configured?.primaryReadback = { path in
                     try Task.checkCancellation()
                     // A copy failure already has a terminal result. A tentative

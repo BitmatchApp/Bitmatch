@@ -64,7 +64,12 @@ enum IndependentWriters {
                 guard let event = await group.next() else { break }
                 switch event {
                 case .read(let result):
-                    guard stop == nil, !cursor.isEmpty else { continue }
+                    guard stop == nil, !cursor.isEmpty else {
+                        // No backup is left to write to, but a card that
+                        // could not be read must still be reported.
+                        if stop == nil, case .failure(let error) = result, !(error is CancellationError) { stop = error }
+                        continue
+                    }
                     do {
                         let data = try result.get()
                         guard !data.isEmpty, data.count <= requested else {

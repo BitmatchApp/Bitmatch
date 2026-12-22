@@ -70,6 +70,73 @@ struct FanOutTests {
         }
     }
 
+    /// Plant: let a full History disk fail, or pause, a healthy backup.
+    @Test func aRecoveryPointThatCannotBeSavedNeverFailsTheCopy() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "recovery-point-full")
+            defer { f.cleanup() }
+            try f.write(Data(repeating: 37, count: 13 * 1024 * 1024 + 17), to: "DCIM/A.mov")
+            try f.write(Data(repeating: 38, count: 4097), to: "DCIM/B.mov")
+            let attempts = Mutex(0)
+            var hooks = DestinationWriter.FanOutHooks()
+            hooks.forceDirectFinalPublication = { _ in true }
+            hooks.checkpointStride = 4 * 1024 * 1024
+            var settings = CameraLabelSettings()
+            settings.savePrefix = { _, _, _ in
+                attempts.withLock { $0 += 1 }
+                throw POSIXError(.ENOSPC)
+            }
+            let result = try await f.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(attempts.withLock { $0 } > 0)
+            #expect(result.results.count == 4)
+            #expect(result.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true })
+        }
+    }
+
+    /// Plant: adopt a recovery point without checking which run wrote it.
+    @Test(arguments: ["same", "otherRun", "damaged"])
+    func onlyThisRunsRecoveryPointsSurviveACrash(_ scenario: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "recovery-point-owner")
+            defer { f.cleanup() }
+            try f.write(Data(repeating: 37, count: 9 * 1024 * 1024 + 17), to: "DCIM/A.mov")
+            let url = f.root.appendingPathComponent("history.json")
+            do {
+                let store = TransferJournal(fileURL: url)
+                let token = UUID()
+                let id = try store.enqueue(sourceURL: f.source, destinationURLs: f.destinations,
+                    verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+                try store.markRunning(id: id, operationID: token, reserveOutputFolders: true)
+                let bound = store.reviewingSource(try #require(store.records.first).runCameraSettings, id: id,
+                                                  operationID: token, savePrefixes: true)
+                var hooks = DestinationWriter.FanOutHooks()
+                hooks.forceDirectFinalPublication = { _ in true }
+                hooks.checkpointStride = 4 * 1024 * 1024
+                hooks.beforeWrite = { index, _, block in if index == 0 && block == 1 { throw POSIXError(.EIO) } }
+                _ = try await f.pipeline(hooks: hooks).performFileOperation(
+                    sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                    settings: bound, progressCallback: { _ in }, onFileResult: nil)
+            }
+            let points = f.root.appendingPathComponent(".history.json.recovery-points")
+            if scenario == "otherRun" {
+                var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: points)) as? [String: Any])
+                saved["operation"] = UUID().uuidString
+                try JSONSerialization.data(withJSONObject: saved).write(to: points)
+            } else if scenario == "damaged" {
+                try Data("not a recovery point".utf8).write(to: points)
+            }
+            let reopened = TransferJournal(fileURL: url)
+            #expect(reopened.historyAvailable)
+            let record = try #require(reopened.records.first)
+            #expect(record.state == .interrupted)
+            #expect(record.offersFreshRecovery == (scenario == "same"))
+            // Adopted or refused, the points are spent and now live in History.
+            #expect(!FileManager.default.fileExists(atPath: points.path))
+        }
+    }
+
     @Test(arguments: ["recover", "changed", "replaced", "normal", "differentRoll", "corruptReplay"])
     func journalRecoveryUsesOnlyReviewedFreshFolders(scenario: String) async throws {
         try await FileOperationsTestLock.shared.run {
@@ -99,10 +166,13 @@ struct FanOutTests {
                 hooks.beforeWrite = { index, _, block in
                     if index == 0 && block == prefixBlocks { throw POSIXError(.EIO) }
                 }
+                let history = try Data(contentsOf: url)
                 let failed = try await f.pipeline(hooks: hooks).performFileOperation(
                     sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
                     settings: bound, progressCallback: { _ in }, onFileResult: nil)
                 #expect(!f.verdict(for: failed, settings: bound).success)
+                // Plant: rewrite all of History for every recovery point.
+                #expect(try Data(contentsOf: url) == history)
                 #expect(try Data(contentsOf: old) == clip.prefix(stride * prefixBlocks))
                 // Leave the row running. The next journal must restore it as interrupted.
             }
@@ -172,6 +242,10 @@ struct FanOutTests {
                 // Simulate a second exit before recording the failed operation.
                 let snapshot = f.root.appendingPathComponent("snapshot.json")
                 try FileManager.default.copyItem(at: url, to: snapshot)
+                let points = f.root.appendingPathComponent(".history.json.recovery-points")
+                if FileManager.default.fileExists(atPath: points.path) {
+                    try FileManager.default.copyItem(at: points, to: f.root.appendingPathComponent(".snapshot.json.recovery-points"))
+                }
                 let reopened = TransferJournal(fileURL: snapshot)
                 let interrupted = try #require(reopened.records.first(where: { $0.id == child }))
                 #expect(interrupted.state == .interrupted)
@@ -251,6 +325,38 @@ struct FanOutTests {
         }
     }
 
+    /// Every backup drops out while the next block is being read, and that
+    /// read fails too. Plant: leave the loop without looking at the read.
+    @Test(arguments: [OffloadBuffering.readAhead, .independent])
+    func aCardErrorSurvivesTheLastBackupDroppingOut(_ policy: OffloadBuffering) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try FanOutFixture(name: "last-backup-card-error")
+            defer { f.cleanup() }
+            try f.write(Data(repeating: 65, count: 12 * 1024 * 1024), to: "roll.mxf")
+            let reads = Mutex(0), secondReadStarted = Mutex(false)
+            var settings = CameraLabelSettings()
+            settings.offloadBuffering = policy
+            let op = try await f.pipeline(hooks: .init(
+                sourceDidRead: { _, data in
+                    guard reads.withLock({ $0 += 1; return $0 }) == 2 else { return data }
+                    secondReadStarted.withLock { $0 = true }
+                    // Both backups fail before the card error arrives.
+                    try? await Task.sleep(for: .milliseconds(200))
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO), userInfo: [
+                        ResultFailureReason.userInfoKey: ResultFailureReason.sourceReadFailed.rawValue])
+                },
+                beforeWrite: { _, _, _ in
+                    for _ in 0..<200 where !secondReadStarted.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+                    throw POSIXError(.ENOTCONN)
+                })).performFileOperation(
+                sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(secondReadStarted.withLock { $0 })
+            #expect(op.results.count == 2)
+            #expect(op.results.allSatisfy { !$0.success && $0.failureReason == "sourceReadFailed" })
+        }
+    }
+
     // Exercise the same nonpersistent choice that the app applies at start.
     // No lab-only writer switch or observer activates the optimization here.
     // Cascading deliberately waits for a verified primary. No read-ahead
@@ -267,7 +373,8 @@ struct FanOutTests {
                 if lane == 0 {
                     if scenario == "primaryFailed" { throw POSIXError(.ENOSPC) }
                 } else {
-                    #expect(proof.withLock { $0 })
+                    // Without a first backup to wait for, the card feeds it.
+                    if scenario != "primaryFailed" { #expect(proof.withLock { $0 }) }
                     secondaryWrites.withLock { $0 += 1 }
                     if scenario == "secondaryFailed" { throw POSIXError(.ENOTCONN) }
                 }
@@ -282,7 +389,7 @@ struct FanOutTests {
                     }
                 })
             #expect(proof.withLock { $0 } == (scenario != "primaryFailed"))
-            #expect((secondaryWrites.withLock { $0 } > 0) == (scenario != "primaryFailed"))
+            #expect(secondaryWrites.withLock { $0 } > 0)
             #expect(f.verdict(for: op, settings: settings).success == (scenario == "verified"))
         }
     }

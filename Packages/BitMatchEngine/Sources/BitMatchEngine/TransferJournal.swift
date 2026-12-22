@@ -571,6 +571,17 @@ public final class TransferJournal: Sendable {
         let digest = SHA256.hash(data: try encoder.encode(record)).map { String(format: "%02x", $0) }.joined()
         return SettlementMarker(id: record.id, state: record.state, digest: digest, phase: phase)
     }
+    /// Recovery points of the one running attempt, beside the journal.
+    private struct RecoveryPoints: Codable {
+        let record: UUID
+        let operation: UUID
+        let hints: Data
+    }
+
+    private static func recoveryPointsURL(for journal: URL) -> URL {
+        journal.deletingLastPathComponent().appendingPathComponent(".\(journal.lastPathComponent).recovery-points")
+    }
+
     private struct State {
         var records: [LocalTransferRecord] = []
         var persistenceError: String?
@@ -580,6 +591,8 @@ public final class TransferJournal: Sendable {
     }
 
     private let state: Mutex<State>
+    /// Serializes the recovery point file, never held with drive work.
+    private let recoveryPoints = Mutex(())
     private let fileURL: URL
     private let lockDescriptor: Int32
     private let afterJournalRename: (@Sendable () throws -> Void)?
@@ -657,7 +670,15 @@ public final class TransferJournal: Sendable {
                     return marker.phase != .flushed || marker.state != expected.state || marker.digest != expected.digest
                 })
                 var recoveredInterruption = false
+                let points = Self.recoveryPointsURL(for: fileURL)
+                let saved = try? JSONDecoder().decode(RecoveryPoints.self, from: Data(contentsOf: points))
                 for index in recovered.indices {
+                    // Points saved during a run that never ended. They belong
+                    // to exactly that attempt, and move into History here.
+                    if let saved, recovered[index].state == .running, recovered[index].id == saved.record,
+                       recovered[index].operationID == saved.operation {
+                        recovered[index].prefixHints = saved.hints
+                    }
                     // Project cards have no ordinary queue runner. A crash in
                     // the gap before markRunning needs a fresh project review.
                     let abandonedProject = recovered[index].state == .queued
@@ -705,6 +726,7 @@ public final class TransferJournal: Sendable {
                     try beforeRecoveryPersist?()
                     try Self.persist(recovered, to: fileURL)
                 }
+                try? FileManager.default.removeItem(at: points)
                 for id in markerIDs {
                     let marker = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + id.uuidString)
                     let witness = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + "witness-" + id.uuidString)
@@ -2342,14 +2364,31 @@ public final class TransferJournal: Sendable {
 
     /// Only the first backup provides prefixes. Retain at most one per active file,
     /// with a fixed ceiling even if a drive repeatedly fails during a long job.
+    /// They change every 256 MiB, so they go to a small file of their own; the
+    /// record in memory carries them into History whenever it is next saved.
     private func savePrefix(id: UUID, operation: UUID, path: String, ticket: PartialCheckpoint?, fingerprint: String) throws {
-        try update(id: id) { record in
-            guard record.state == .running, record.operationID == operation else { throw LocalTransferJournalError.invalidState }
-            var entries = Self.hints(record).filter { !$0.ticket.path.utf8.elementsEqual(path.utf8) }
-            if let ticket {
-                entries.append(PrefixHint(record: id, operation: operation, fingerprint: fingerprint, ticket: ticket))
+        try recoveryPoints.withLock { _ in
+            let hints: Data? = try state.withLock { state in
+                guard !state.loadFailed, let index = state.records.firstIndex(where: { $0.id == id }),
+                      state.records[index].state == .running, state.records[index].operationID == operation else {
+                    throw LocalTransferJournalError.invalidState
+                }
+                var entries = Self.hints(state.records[index]).filter { !$0.ticket.path.utf8.elementsEqual(path.utf8) }
+                if let ticket {
+                    entries.append(PrefixHint(record: id, operation: operation, fingerprint: fingerprint, ticket: ticket))
+                }
+                let hints = entries.isEmpty ? nil : try JSONEncoder().encode(Array(entries.suffix(16)))
+                state.records[index].prefixHints = hints
+                return hints
             }
-            record.prefixHints = entries.isEmpty ? nil : try JSONEncoder().encode(Array(entries.suffix(16)))
+            let points = Self.recoveryPointsURL(for: fileURL)
+            if let hints {
+                try DurableJSONFile.write(
+                    try JSONEncoder().encode(RecoveryPoints(record: id, operation: operation, hints: hints)),
+                    to: points, what: "the recovery point", folder: "the history folder")
+            } else if FileManager.default.fileExists(atPath: points.path) {
+                try FileManager.default.removeItem(at: points)
+            }
         }
     }
 
@@ -2411,6 +2450,20 @@ public final class TransferJournal: Sendable {
                             sourceURL: URL? = nil, destinationURLs: [URL]? = nil,
                             sessionRecordIDs: Set<UUID> = [], operationID: UUID? = nil,
                             reserveOutputFolders: Bool = false, projectRetryID: UUID? = nil) throws {
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        // Opens and reads both drives, so it must not hold up History. The
+        // commit below requires the very points that were checked here.
+        var checkedHints: Data?
+        let snapshot = records
+        if let record = snapshot.first(where: { $0.id == id }), record.recoveryOperation != nil {
+            guard let parent = snapshot.first(where: { $0.id == record.retryOf }) else {
+                throw LocalTransferJournalError.invalidState
+            }
+            try Self.validateRecovery(parent, source: sourceURL ?? record.source.url,
+                                      destinations: destinationURLs ?? record.destinations.map(\.url))
+            checkedHints = parent.prefixHints
+        }
+        #endif
         try commit { records in
             guard !records.contains(where: { $0.state == .running }) else { throw LocalTransferJournalError.invalidState }
             return try Self.updated(records, id: id) { record in
@@ -2441,10 +2494,10 @@ public final class TransferJournal: Sendable {
                     guard reserveOutputFolders, record.state == .queued, record.outputReservation == nil,
                           record.projectID == nil, record.projectCardID == nil, record.verificationMode == .standard,
                           let parent = records.first(where: { $0.id == record.retryOf }),
-                          parent.operationID == prior, parent.offersFreshRecovery else {
+                          parent.operationID == prior, parent.offersFreshRecovery,
+                          checkedHints != nil, parent.prefixHints == checkedHints else {
                         throw LocalTransferJournalError.invalidState
                     }
-                    try Self.validateRecovery(parent, source: source, destinations: destinations)
                     #else
                     throw LocalTransferJournalError.invalidState
                     #endif

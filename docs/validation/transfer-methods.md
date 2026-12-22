@@ -137,6 +137,8 @@ The Mac preview engine at `ee3e8650` ran in an isolated command-line host with S
 | Primary detached **after** readback | The first verification callback succeeded. The engine read 24 MiB from the primary before losing it. The final check withdrew that success. All three movie results failed. APFS left no movie. exFAT retained a 16 MiB prefix with an incomplete status marker. |
 | Source detached during independent copying or during relay | Both threw a source read failure. In the relay run, even two complete byte-matching movies could not satisfy the final source check. Neither run marked the transfer verified. |
 
+Since December 22, 2026, a primary that cannot supply a file no longer fails the others: they copy that file from the card, and two card reads that differ fail as a card fault. A follower that already holds part of the file under its final name still fails and is never rewritten. The primary rows above describe the earlier behavior.
+
 A fresh cascade of the same clip to three physical destinations (external exFAT, internal APFS and a second external exFAT SSD) passed independent checks on all three. Both surviving folders from the failed relay were byte-for-byte unchanged. The driver selected fresh output folders. The Retry button was outside this test. A normal filename in an exFAT transfer folder does not establish that a clip finished. Check the transfer verdict.
 
 ### Partial recovery with the normal checkpoint interval
