@@ -1136,7 +1136,8 @@ public final class DestinationWriter {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                for path in sourcePaths { await onError(destination.index, path, error) }
+                let failure = ResultFailureReason.taggingBackupFault(error)
+                for path in sourcePaths { await onError(destination.index, path, failure) }
             }
         }
         for destination in prepared {
@@ -1433,6 +1434,9 @@ public final class DestinationWriter {
                 await onError(destination.index, relativePath, Self.outOfSpaceError())
                 continue
             }
+            // The reuse proof reads the card as well as the backup; its card
+            // errors are tagged where they are thrown.
+            var failure = ResultFailureReason.destinationUnavailable
             do {
                 let parentFD = try destination.root.openOrCreateDirectory(at: Array(components.dropLast()))
                 var parentOwnedByTemporaryFile = false
@@ -1444,6 +1448,7 @@ public final class DestinationWriter {
                         throw FileOperationError.unsafeOperation("Another file appeared before re-copy. Keep the card.")
                     }
                     let destinationFile = try PinnedDestinationFile.open(named: filename, relativeTo: parentFD)
+                    failure = .destinationReadbackFailed
                     // Reuse either proves the existing file or throws. It never
                     // returns false: a conflicting file must not be overwritten.
                     try await validateReusableExistingDestinationFile(
@@ -1473,7 +1478,8 @@ public final class DestinationWriter {
                 if Self.isOutOfSpace(error) {
                     spaceExhausted.pause(destination.index)
                 }
-                await onError(destination.index, relativePath, Self.classifyingOutOfSpace(error))
+                await onError(destination.index, relativePath,
+                              ResultFailureReason.taggingBackupFault(Self.classifyingOutOfSpace(error), as: failure))
             }
         }
 
@@ -1704,7 +1710,9 @@ public final class DestinationWriter {
                                 spaceExhausted.pause(result.file.destination.index)
                             }
                             result.file.cleanup()
-                            await onError(result.file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
+                            // Only the backup is touched in a write lane.
+                            await onError(result.file.destination.index, relativePath,
+                                          ResultFailureReason.taggingBackupFault(Self.classifyingOutOfSpace(error)))
                         } else {
                             survivors.append(result.file)
                         }
@@ -1856,6 +1864,7 @@ public final class DestinationWriter {
             await onProgress(destination.index, relativePath, sourceSize, true)
         }
         for file in active {
+            var reason = ResultFailureReason.destinationUnavailable
             do {
                 try Task.checkCancellation()
                 if let pauseCheck { try await pauseCheck() }
@@ -1904,6 +1913,7 @@ public final class DestinationWriter {
                     // (including filesystem-created AppleDouble metadata). Never
                     // replace it: use the same pinned, uncached reuse proof as a
                     // file that was already present at the start of this copy.
+                    reason = .destinationReadbackFailed
                     let existing = try file.destination.root.openRegularFile(at: components)
                     try await validateReusableExistingDestinationFile(
                         source: source, destination: existing, sourceSize: sourceSize,
@@ -1928,7 +1938,8 @@ public final class DestinationWriter {
                     spaceExhausted.pause(file.destination.index)
                 }
                 file.cleanup()
-                await onError(file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
+                await onError(file.destination.index, relativePath,
+                              ResultFailureReason.taggingBackupFault(Self.classifyingOutOfSpace(error), as: reason))
             }
         }
     }
@@ -2119,7 +2130,7 @@ public final class DestinationWriter {
                 let fd = try pinnedRoot.openOrCreateDirectory(at: components)
                 _ = Darwin.close(fd)
             } catch {
-                await onError(relative, error)
+                await onError(relative, ResultFailureReason.taggingBackupFault(error))
             }
         }
     }

@@ -440,6 +440,7 @@ extension ResultFailureReason {
         case .existingDestinationContentDiffers: return "\(name) already had files with different contents at those names"
         case .destinationCheckFailed: return "\(name) could not be checked at the end of the run"
         case .destinationReadbackFailed: return "A file on \(name) could not be read during verification"
+        case .destinationUnavailable: return "\(name) could not be opened or written"
         }
     }
 }
@@ -649,6 +650,8 @@ struct TransferRecoverySummary: Identifiable {
             return "This backup ran out of space. Make room here before retrying, or start a new transfer to another drive."
         case .destinationReadbackFailed, .destinationCheckFailed:
             return "BitMatch couldn’t check this backup. Check the drive and its connection before retrying."
+        case .destinationUnavailable:
+            return "BitMatch couldn’t write to this backup. Check the drive and its connection before retrying."
         case .destinationChangedAfterCheck, .destinationSizeChangedAfterCheck, .destinationMissingAfterCheck:
             return "Files changed or disappeared after verification. Stop other writes to this folder and check the backup again."
         default:

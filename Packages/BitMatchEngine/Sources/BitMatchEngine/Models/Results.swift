@@ -74,6 +74,9 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
     /// saved, or a fresh empty-file proof failed.
     case destinationCheckFailed
     case destinationReadbackFailed
+    /// The backup could not be opened or written: a system I/O error on the
+    /// backup itself, such as a drive unplugged mid-copy.
+    case destinationUnavailable
     /// NSError userInfo key the writer sets on the errors it classifies.
     public static let userInfoKey = "BitMatchFailureReason"
 
@@ -93,7 +96,23 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         case .existingDestinationContentDiffers: "a file already at that name on the backup has different contents; it was not overwritten, and the card is not proven"
         case .destinationCheckFailed: "the backup could not be checked at the end of the run"
         case .destinationReadbackFailed: "the backup file could not be read during verification"
+        case .destinationUnavailable: "the backup could not be opened or written"
         }
+    }
+
+    /// Tag a system I/O error raised by an operation on a backup. Call this
+    /// only where the card is not being read: a classified backup failure
+    /// tells retry lineage nothing went wrong with the card. A reason already
+    /// set wins, and any other kind of error stays unexplained.
+    static func taggingBackupFault(_ error: any Error, as reason: Self = .destinationUnavailable) -> any Error {
+        let original = error as NSError
+        guard original.userInfo[userInfoKey] == nil,
+              original.domain == NSPOSIXErrorDomain || original.domain == NSCocoaErrorDomain,
+              // Another file took the name: not a fault of the drive.
+              !(original.domain == NSPOSIXErrorDomain && original.code == Int(EEXIST)) else { return error }
+        var info = original.userInfo
+        info[userInfoKey] = reason.rawValue
+        return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
 
     /// Reasons that say something went wrong reading the card itself.

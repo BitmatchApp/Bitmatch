@@ -899,6 +899,157 @@ struct FanOutTests {
         }
     }
 
+    /// Plant: verify every manifest entry in the sequential pass, including
+    /// ones whose copy already failed. The refused file is then renamed
+    /// `.bitmatch-failed` and the card's file takes its place.
+    @Test(arguments: [VerificationMode.standard, .thorough, .paranoid])
+    func sequentialVerifyNeverMovesAnExistingFileItRefusedToOverwrite(mode: VerificationMode) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "sequential-conflict")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "clip.bin")
+            let settings = CameraLabelSettings()
+            let folder = SafetyValidator.resolvedDestinationRoot(
+                source: fixture.source, destination: fixture.destinations[0], settings: settings)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let existing = folder.appendingPathComponent("clip.bin")
+            let theirs = Data(repeating: 0x55, count: 4097)
+            try theirs.write(to: existing)
+
+            let operation = try await TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, pipelinedVerification: false
+            ).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: mode,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+
+            #expect(try Data(contentsOf: existing) == theirs)
+            #expect(!FileManager.default.fileExists(atPath: existing.path + ".bitmatch-failed"))
+            let failed = operation.results.filter { !$0.success }
+            #expect(failed.count == 1)
+            #expect(failed.first?.failureReason == ResultFailureReason.existingDestinationContentDiffers.rawValue)
+            #expect(failed.first?.failedOutputMarking == nil)
+            #expect(operation.results.filter { $0.success && $0.verificationResult?.isValid == true }.count == 1)
+        }
+    }
+
+    /// Plant: let the sequential pass replace a failed copy's row. The
+    /// missing backup file then hides that the card could not be read.
+    @Test func sequentialVerifyKeepsACardReadFailure() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "sequential-card-read")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "bad.bin")
+            try fixture.write(Data(repeating: 0x2b, count: 4097), to: "good.bin")
+            let verified = Mutex(0)
+            let operation = try await TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, pipelinedVerification: false,
+                fanOutHooks: .init(beforeSourceOpen: { url in
+                    if url.lastPathComponent == "bad.bin" { throw POSIXError(.EIO) }
+                })
+            ).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: .standard,
+                settings: CameraLabelSettings(), progressCallback: { _ in },
+                onFileResult: { result in if result.success && result.verificationResult != nil { verified.withLock { $0 += 1 } } })
+
+            let failed = operation.results.filter { !$0.success }
+            #expect(failed.count == 2)
+            #expect(failed.allSatisfy { $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue })
+            #expect(verified.withLock { $0 } == 2)
+        }
+    }
+
+    /// Plant: drop the source-fault guard in `RunLedger.store`.
+    @Test func ledgerNeverReplacesACardFaultWithABackupFailure() async throws {
+        func row(_ reason: ResultFailureReason) -> FileOperationResult {
+            FileOperationResult(
+                sourceURL: URL(fileURLWithPath: "/card/a.mov"), destinationURL: URL(fileURLWithPath: "/backup/a.mov"),
+                success: false, error: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO), userInfo: [
+                    ResultFailureReason.userInfoKey: reason.rawValue]),
+                fileSize: 1, verificationResult: nil, processingTime: 0)
+        }
+        let ledger = RunLedger(destinationCount: 1, filesPerDestination: 1, throttle: 0)
+        await ledger.recordCopyFailure(row(.sourceReadFailed), relativePath: "a.mov", destination: 0)
+        await ledger.record(row(.destinationReadbackFailed), relativePath: "a.mov", destination: 0)
+        #expect(await ledger.results().map(\.failureReason) == ["sourceReadFailed"])
+        await ledger.record(row(.sourceUnstable), relativePath: "a.mov", destination: 0)
+        #expect(await ledger.results().map(\.failureReason) == ["sourceUnstable"])
+    }
+
+    /// Plant: pass the raw system error through at any one of these stages.
+    /// The row then explains nothing and a verified retry stays unsafe.
+    @Test(arguments: ["open", "marker", "write", "flush", "close", "publish", "sync"])
+    func aDisconnectedBackupIsNamedAndTheOtherFinishes(stage: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "unplugged-\(stage)")
+            defer { fixture.cleanup() }
+            for name in ["a.bin", "b.bin"] { try fixture.write(Data(repeating: 0x2a, count: 4097), to: name) }
+            @Sendable func unplug(_ index: Int, _ at: String) throws {
+                if index == 1, stage == at { throw POSIXError(.ENXIO) }
+            }
+            let hooks = DestinationWriter.FanOutHooks(
+                beforeWrite: { index, _, _ in try unplug(index, "write") },
+                beforeFlush: { index, _ in try unplug(index, "flush") },
+                beforeClose: { index, _ in try unplug(index, "close") },
+                beforePublish: { index, _ in try unplug(index, "publish") },
+                forceDirectFinalPublication: { _ in stage == "marker" },
+                beforeMarkerFileFlush: { index in try unplug(index, "marker") },
+                afterPublish: { index, _ in try unplug(index, "sync") })
+            let second = fixture.destinations[1]
+            let operation = try await TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                destinationSetupHook: { if $0 == second, stage == "open" { throw POSIXError(.ENOTCONN) } },
+                fanOutHooks: hooks
+            ).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: .standard,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+
+            let failed = operation.results.filter { !$0.success }
+            #expect(failed.count == 2)
+            #expect(failed.allSatisfy { $0.failureReason == "destinationUnavailable" })
+            #expect(operation.results.filter { $0.success && $0.verificationResult?.isValid == true }.count == 2)
+        }
+    }
+
+    /// An unclassified non-I/O error must stay unexplained: it says nothing
+    /// about the card. Plant: tag every backup-side error.
+    @Test func anUnknownBackupErrorStaysUnexplained() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "unknown-backup-error")
+            defer { fixture.cleanup() }
+            try fixture.write(Data([1, 2, 3]), to: "a.bin")
+            struct Unknown: Error {}
+            let operation = try await fixture.pipeline(hooks: .init(beforeFlush: { index, _ in
+                if index == 1 { throw Unknown() }
+            })).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: .standard,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            #expect(operation.results.filter { !$0.success }.map(\.failureReason) == [nil])
+        }
+    }
+
+    /// Plant: leave the reuse check's backup read error untagged. A drive
+    /// that drops out while Retry checks existing files is a backup fault.
+    @Test func aBackupThatCannotBeReadDuringReuseIsNamed() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "reuse-read")
+            defer { fixture.cleanup() }
+            let bytes = Data(repeating: 0x2a, count: 4097)
+            try fixture.write(bytes, to: "a.bin")
+            let settings = CameraLabelSettings()
+            let folder = SafetyValidator.resolvedDestinationRoot(
+                source: fixture.source, destination: fixture.destinations[1], settings: settings)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try bytes.write(to: folder.appendingPathComponent("a.bin"))
+            let operation = try await fixture.pipeline(hooks: .init(beforeDestinationRead: { index, _ in
+                if index == 1 { throw POSIXError(.EIO) }
+            })).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: .standard,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(operation.results.filter { !$0.success }.map(\.failureReason)
+                == [ResultFailureReason.destinationReadbackFailed.rawValue])
+        }
+    }
+
     /// Plant: one destination reports ENOSPC on every write. It must be
     /// paused after the first failure — later files fail fast for that
     /// destination with no further write attempts — while the healthy

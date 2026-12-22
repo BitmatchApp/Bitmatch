@@ -169,6 +169,11 @@ public actor RunLedger {
             // turn a failed copy (e.g. a folder that failed to save after
             // publish) back into a success.
             if !rows[index].success && row.success { return }
+            // Nor may a later backup failure hide that the card misread.
+            func isCardFault(_ row: FileOperationResult) -> Bool {
+                row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault == true
+            }
+            if !rows[index].success, isCardFault(rows[index]), !isCardFault(row) { return }
             rows[index] = row.preservingReuse(rows[index].wasReused)
         } else {
             rowIndex[key] = rows.count
@@ -1187,6 +1192,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     // transfer. Report every planned file for this destination as
                     // failed and move on to the next one.
                     SharedLogger.error("Unable to open destination #\(destIndex + 1): \(error.localizedDescription)", category: .transfer)
+                    let failure = ResultFailureReason.taggingBackupFault(error)
                     let fallbackRoot = SafetyValidator.resolvedDestinationRoot(
                         source: operation.sourceURL,
                         destination: destinationURL,
@@ -1197,7 +1203,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                             sourceURL: entry.url,
                             destinationURL: fallbackRoot.appendingPathComponent(entry.relativePath),
                             success: false,
-                            error: error,
+                            error: failure,
                             fileSize: entry.size,
                             verificationResult: nil,
                             processingTime: 0
@@ -1413,6 +1419,14 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                             try await waitIfPaused()
                             let fileURL = entry.url
                             let relativePath = entry.relativePath
+                            // A failed copy left nothing of ours to verify. What
+                            // is at that name may be a file BitMatch refused to
+                            // overwrite; checking it could mark and replace it.
+                            if await ledger.alreadyFailed(relativePath: relativePath, destination: destIndex) {
+                                let event = await ledger.beginSequentialVerify(now: Date())
+                                if event.emit { emitProgress(.verifying, fileURL.lastPathComponent, event.snapshot, Date(), nil) }
+                                continue
+                            }
                             let destinationFileURL = destFolder.appendingPathComponent(relativePath)
                             let fileStartTime = Date()
                             let ordinal = fileOrdinals[relativePath] ?? 0
