@@ -83,7 +83,7 @@ final class TransferWorkMeter: Sendable {
         let plannedFiles = Dictionary(files.map {
             // Empty files need a scheduling unit, never a fabricated byte of
             // copy/read evidence.
-            ($0.relativePath, FileWork(size: Double(max(1, $0.size)),
+            ($0.relativePath, FileWork(size: Double(max(1, $0.plannedSize)),
                 copied: Array(repeating: 0, count: destinationCount),
                 verified: Array(repeating: 0, count: destinationCount),
                 verificationSucceeded: Array(repeating: false, count: destinationCount),

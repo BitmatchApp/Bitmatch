@@ -14,6 +14,10 @@ public struct FileEntry: Sendable {
     public let modificationDate: Date?
     // From the directory walk itself. Never rebaseline a file after it verified.
     var identity: VerifiedFileIdentity?
+    /// Set for a CODEX HDE clip: it announces no bytes, has no size until it
+    /// has been read, and must be read only once. This is the room to plan for.
+    var plannedStreamSize: Int64?
+    var plannedSize: Int64 { max(0, plannedStreamSize ?? size) }
 
     public init(url: URL, relativePath: String, size: Int64, modificationDate: Date? = nil) {
         self.url = url
@@ -41,7 +45,7 @@ public enum SourceFingerprint: Sendable {
         canonical.reserveCapacity(sorted.count * 80)
         for entry in sorted {
             let pathBytes = entry.relativePath.lengthOfBytes(using: .utf8)
-            canonical += "\(pathBytes):\(entry.relativePath)\u{0}\(entry.size)\u{0}\(dateBits(entry.modificationDate))\n"
+            canonical += "\(pathBytes):\(entry.relativePath)\u{0}\(entry.plannedSize)\u{0}\(dateBits(entry.modificationDate))\n"
         }
         if !unsupported.isEmpty {
             canonical += "\u{0}unsupported\n"
@@ -266,6 +270,7 @@ public enum CardSource: Sendable {
     /// backed up while a link or pipe on it was never mentioned.
     public static func enumerateSource(
         base: URL,
+        copiesHDE: Bool = false,
         checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
         isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile,
         mount: (@Sendable (URL) -> (type: String, path: String)?)? = nil
@@ -303,7 +308,8 @@ public enum CardSource: Sendable {
         let volume = mount.map { $0(base).map { HDEVolume.Mount(type: $0.type, path: $0.path) } }
             ?? HDEVolume.mount(of: base)
         if HDEVolume.matches(entries, mount: volume) {
-            throw HDEVolumeError()
+            guard copiesHDE else { throw HDEVolumeError() }
+            entries = try HDEVolume.prepared(entries, root: base)
         }
         try checkCancellation()
         return SourceEnumeration(files: entries, unsupported: unsupported)

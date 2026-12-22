@@ -18,6 +18,10 @@ public struct CameraLabelSettings: Codable, Sendable {
     /// saved before this existed decode as on.
     public var skipFinderViewFiles: Bool = true
 
+    /// Copies a CODEX HDE volume instead of refusing it. Never saved and never
+    /// set by the app: it has not been tried with a real CODEX drive.
+    var copiesHDE = false
+
     // Only the journal owns reservations. Never encode one in a preset or preference.
     var outputReservation: OffloadFolderReservation? = nil
 
