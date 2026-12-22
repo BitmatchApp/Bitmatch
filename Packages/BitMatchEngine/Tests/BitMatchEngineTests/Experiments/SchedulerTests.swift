@@ -339,6 +339,30 @@ struct SchedulerTests {
         #expect(seen["M"] == "sourceUnstable" && seen["S"] == "sourceUnstable")
     }
 
+    /// Every write finished and the differing block was read, then the run
+    /// stopped. Plant: check for the stop before judging that block.
+    @Test func aReadAheadDisagreementSurvivesAStopBeforeItsWrite() async throws {
+        let lab = try Lab(length: 4 * 1024 * 1024 + 37)
+        defer { lab.close() }
+        let reads = Mutex(0), run = Mutex<Task<[String: String?], any Error>?>(nil)
+        var hooks = DestinationWriter.FanOutHooks(sourceDidRead: { _, bytes in
+            guard reads.withLock({ $0 += 1; return $0 }) == 4 else { return bytes }
+            // The followers' first block is on disk long before this ends.
+            for _ in 0..<50 { usleep(10_000) }
+            run.withLock { $0?.cancel() }
+            return Data(repeating: 9, count: bytes.count)
+        })
+        hooks.useVerifiedRelay = true
+        hooks.readAheadLab = true
+        hooks.omitRelayEvidence = { _ in true }
+        let ready = hooks
+        let task = Task { try await reasons(lab, ready) }
+        run.withLock { $0 = task }
+        let seen = try await task.value
+        #expect(reads.withLock { $0 } == 4)
+        #expect(seen["M"] == "sourceUnstable" && seen["S"] == "sourceUnstable")
+    }
+
     /// Plant: leave the first backup green because the run was stopping.
     @Test func aBadFirstBackupCountsEvenWhileStopping() async throws {
         let lab = try Lab(length: 9 * 1024 * 1024)

@@ -1914,8 +1914,16 @@ public final class DestinationWriter {
             }
             #endif
             while bytesRead < sourceSize && !active.isEmpty {
-                try Task.checkCancellation()
-                if let pauseCheck { try await pauseCheck() }
+                do {
+                    try Task.checkCancellation()
+                    if let pauseCheck { try await pauseCheck() }
+                } catch {
+                    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                    // A block read ahead still says whether the card misread.
+                    if let part = prefetched { try? absorb(part) }
+                    #endif
+                    throw error
+                }
                 let requested = min(chunkSize, Int(sourceSize - bytesRead))
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 let data: Data
