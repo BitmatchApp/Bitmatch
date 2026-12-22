@@ -267,7 +267,8 @@ public enum CardSource: Sendable {
     public static func enumerateSource(
         base: URL,
         checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
-        isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile
+        isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile,
+        mount: (@Sendable (URL) -> (type: String, path: String)?)? = nil
     ) throws -> SourceEnumeration {
         try checkCancellation()
         if BackupTargetPolicy.isCloudManagedPath(base.standardizedFileURL.path) {
@@ -298,6 +299,11 @@ public enum CardSource: Sendable {
                 count: datalessPaths.count,
                 firstFileName: first
             )
+        }
+        let volume = mount.map { $0(base).map { HDEVolume.Mount(type: $0.type, path: $0.path) } }
+            ?? HDEVolume.mount(of: base)
+        if HDEVolume.matches(entries, mount: volume) {
+            throw HDEVolumeError()
         }
         try checkCancellation()
         return SourceEnumeration(files: entries, unsupported: unsupported)

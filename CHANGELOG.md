@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 - A difference found just before a transfer is stopped is kept, so a later retry still knows about it.
 - Before a check, BitMatch asks macOS to clear the file from memory, so a file another app just opened is read from the drive again. This matters most for files already on a backup and for Check. Some drives and network shares may not allow it, and a drive's own internal cache is outside BitMatch's control.
 - Thorough and Paranoid compare their reads of the card. If they differ, the file fails as a card problem and BitMatch says to keep the card. It could show as a repaired backup. The same applies when the card reads differently during an automatic re-copy.
+- Standard reads three small pieces of each new file of 8 MB or more from the card a second time. If they differ, the file fails as a card problem. This is a sample. Thorough still reads the whole card twice.
+- BitMatch recognizes CODEX HDE volumes (ARRI cards shown a second time as "_hde") and stops before copying, with a note to choose the original card volume. Those files are made while they are read, so every one would have failed and the card would have been blamed. This follows CODEX's documentation and has not been tried with a real HDE volume.
 - Setup warns when a card already has an ASC MHL record and BitMatch is set to write one. Until now you found out after the copy, when the transfer ended with an error even though every file was verified.
 - Mac: Automatic eject works whichever screen is open. When a card is safe to erase, it checks the card and backups again and tries once, unless another queued transfer still needs the card.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.

@@ -1451,6 +1451,37 @@ struct FanOutTests {
         }
     }
 
+    /// Plant: skip the sample, or compare it with itself.
+    @Test(arguments: [VerificationMode.quick, .standard, .thorough], [false, true])
+    func standardReadsSmallSamplesOfTheCardAgain(mode: VerificationMode, cardMisreads: Bool) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "card-sample")
+            defer { fixture.cleanup() }
+            try fixture.write(Data((0..<(12 * 1024 * 1024 + 7)).map { UInt8(truncatingIfNeeded: $0 / 4096) }), to: "clip.bin")
+            try fixture.write(Data(repeating: 0x33, count: 65_536), to: "small.bin")
+            let sampled = Mutex<[String: Int]>([:])
+            let operation = try await fixture.pipeline(hooks: .init(
+                transformVerificationSourceRead: { path, data in
+                    sampled.withLock { $0[path, default: 0] += data.count }
+                    return cardMisreads ? Data(data.map { $0 ^ 0xff }) : data
+                })).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: mode,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            let clips = operation.results.filter { $0.sourceURL.lastPathComponent == "clip.bin" }
+            #expect(clips.count == fixture.destinations.count)
+            if mode == .standard {
+                #expect(clips.allSatisfy { $0.success == !cardMisreads })
+                if cardMisreads { #expect(clips.allSatisfy { $0.failureReason == "sourceUnstable" }) }
+                let read = sampled.withLock { $0 }
+                #expect((1...(3 * 256 * 1024)).contains(read["clip.bin"] ?? 0))
+                // Small files would mostly be read twice, so they are left out.
+                #expect(read["small.bin"] == nil)
+            } else if mode == .quick {
+                #expect(clips.allSatisfy(\.success) && sampled.withLock { $0.isEmpty })
+            }
+        }
+    }
+
     /// The card reads right, then wrong for the comparison, then right again.
     /// Plant: blame the good backup, re-copy it and report it repaired.
     @Test(arguments: [false, true], [0, 5 * 1024 * 1024])

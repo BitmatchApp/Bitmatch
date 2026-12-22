@@ -1600,6 +1600,7 @@ public final class DestinationWriter {
             let keepsFirstRead = verificationMode == .thorough
                 || (verificationMode == .paranoid && hooks?.sourceDidRead != nil)
             let firstRead = Mutex(MultiDigestHasher(algorithms: keepsFirstRead ? [.sha256] : []))
+            let sample = Mutex(CardSample(fileSize: sourceSize, enabled: verificationMode == .standard))
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             let policy = hooks?.buffering ?? .ordinary
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
@@ -1623,6 +1624,7 @@ public final class DestinationWriter {
                 let read = try readSource(sourceHandle, upToCount: amount)
                 let part = hooks?.transformCopySourceRead?(read) ?? read
                 firstRead.withLock { $0.update(part) }
+                sample.withLock { $0.observe(part) }
                 guard !part.isEmpty, part.count <= amount else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true, currentSourceIdentityPresent: false)
                     throw sourceChangedError()
@@ -1661,6 +1663,7 @@ public final class DestinationWriter {
                 var data = try readSource(sourceHandle, upToCount: requested)
                 data = hooks?.transformCopySourceRead?(data) ?? data
                 firstRead.withLock { [data] in $0.update(data) }
+                sample.withLock { [data] in $0.observe(data) }
                 guard !data.isEmpty else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true,
                                                  currentSourceIdentityPresent: false)
@@ -1827,6 +1830,14 @@ public final class DestinationWriter {
             #endif
             if !active.isEmpty {
                 let trailingData = try readSource(sourceHandle, upToCount: 1)
+                for piece in sample.withLock({ $0.pieces }) {
+                    try Task.checkCancellation()
+                    if let pauseCheck { try await pauseCheck() }
+                    do { try sourceHandle.seek(toOffset: UInt64(piece.offset)) } catch { throw sourceReadError(error) }
+                    var again = try readSource(sourceHandle, upToCount: piece.count)
+                    again = try hooks?.transformVerificationSourceRead?(relativePath, again) ?? again
+                    guard SHA256.hash(data: again) == piece.digest else { throw sourceChangedError() }
+                }
                 let finalSourceAttributes: [FileAttributeKey: Any]
                 do {
                     finalSourceAttributes = try fm.attributesOfItem(atPath: source.path)
