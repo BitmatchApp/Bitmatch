@@ -677,12 +677,25 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         var published: DestinationWriter.PublishedFile?
         do {
             try Task.checkCancellation()
-            published = try await DestinationWriter.recopyMarkedFile(
+            let recopied = try await DestinationWriter.recopyMarkedFile(
                 from: source, sourceRoot: sourceRoot, relativePath: relativePath,
                 destination: .init(index: destinationIndex, root: pinnedRoot),
                 verificationMode: verificationMode, checksumService: checksumService,
-                pauseCheck: { try await self.waitIfPaused() }, hooks: hooks, onIOBytes: onIOBytes)
+                pauseCheck: { try await self.waitIfPaused() }, firstCardRead: sourceReadEvidence,
+                hooks: hooks, onIOBytes: onIOBytes)
+            published = recopied.file
             let identityBeforeVerify = (try? pinnedRoot.currentRegularFileIdentity(at: relativePath)) ?? nil
+            if recopied.cardChanged {
+                // Nothing the backup says now can settle which read was right.
+                let marked = markedDestination(
+                    pinnedRoot: pinnedRoot, relativePath: relativePath,
+                    identityBeforeVerify: identityBeforeVerify, published: published, originalURL: destination)
+                return FileOperationResult(
+                    sourceURL: source, destinationURL: marked.url, success: false,
+                    error: DestinationWriter.sourceChangedError(), fileSize: fileSize,
+                    verificationResult: nil, processingTime: Date().timeIntervalSince(started),
+                    failedOutputMarking: marked.marking, recopyOutcome: "stillFailed")
+            }
             let checked = try await DestinationWriter.verifyPinnedDestinationFileAndInspectClip(
                 source: source, pinnedRoot: pinnedRoot, relativePath: relativePath,
                 verificationMode: verificationMode, checksumService: checksumService,

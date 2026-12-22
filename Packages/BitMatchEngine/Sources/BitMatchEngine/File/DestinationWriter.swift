@@ -810,7 +810,7 @@ public final class PinnedDestinationFile: @unchecked Sendable {
             throw DestinationWriter.existingDestinationConflictError("Pinned destination file changed before reading")
         }
         // Verification reads the drive, not pages another reader cached.
-        guard fcntl(readerFD, F_NOCACHE, 1) != -1 else {
+        guard UncachedReads.begin(readerFD) else {
             let failure = errno
             _ = Darwin.close(readerFD)
             let message = "This drive would not let BitMatch bypass the system cache, so the copy could not be checked on the drive itself: " + String(cString: strerror(failure))
@@ -847,6 +847,10 @@ public final class DestinationWriter {
     struct SourceReadEvidence: Sendable {
         let digests: VerifiedDigests
         let identity: VerifiedFileIdentity
+        /// Set only when a test damages bytes between the card and the copy:
+        /// what the card itself gave.
+        var rawSHA256: String? = nil
+        var cardSHA256: String? { rawSHA256 ?? digests.sha256 }
     }
 
     /// The file object a copy created. A replacement at the same name is a
@@ -912,6 +916,8 @@ public final class DestinationWriter {
         // CancellationError always means the whole operation was cancelled.
         public var beforeSourceOpen: (@Sendable (URL) throws -> Void)?
         public var sourceDidOpen: (@Sendable (URL) -> Void)?
+        /// Test hook for a card that misreads during the copy itself.
+        var transformCopySourceRead: (@Sendable (Data) -> Data)?
         /// Test hook. Returning different bytes simulates corruption between
         /// the card read and every destination write.
         public var sourceDidRead: (@Sendable (URL, Data) async throws -> Data)?
@@ -1602,8 +1608,8 @@ public final class DestinationWriter {
         from source: URL, sourceRoot: URL, relativePath: String,
         destination: FanOutDestination, verificationMode: VerificationMode,
         checksumService: any ChecksumService, pauseCheck: @escaping @Sendable () async throws -> Void,
-        hooks: FanOutHooks?, onIOBytes: IOByteCallback?
-    ) async throws -> PublishedFile {
+        firstCardRead: SourceReadEvidence?, hooks: FanOutHooks?, onIOBytes: IOByteCallback?
+    ) async throws -> (file: PublishedFile, cardChanged: Bool) {
         try await pauseCheck()
         let resolved = try RelativePathResolver(base: sourceRoot).resolve(source)
         guard resolved.utf8.elementsEqual(relativePath.utf8),
@@ -1614,19 +1620,30 @@ public final class DestinationWriter {
         }
         let failure = Mutex<(any Error)?>(nil)
         let published = Mutex<PublishedFile?>(nil)
-        try await copyFileFanOut(
+        // The card gave this copy other data than it gave the first one.
+        // That is the card's fault, whatever the backup does next.
+        let cardChanged = Mutex(false)
+        do { try await copyFileFanOut(
             from: source, relativePath: relativePath, components: components,
             destinations: [destination], allowReuse: false, verificationMode: verificationMode,
             checksumService: checksumService, pauseCheck: pauseCheck, hooks: hooks,
-            onIOBytes: onIOBytes, onSourceReadEvidence: { _, _ in },
+            onIOBytes: onIOBytes, onSourceReadEvidence: { _, read in
+                guard let first = firstCardRead?.cardSHA256, let again = read.cardSHA256 else { return }
+                cardChanged.withLock { $0 = first != again }
+            },
             onPublished: { _, _, file in published.withLock { $0 = file } }, onProgress: { _, _, _, _ in },
             onError: { _, _, error in failure.withLock { $0 = error } },
             spaceExhausted: SpacePauseTracker())
-        if let error = failure.withLock({ $0 }) { throw error }
+        } catch is CancellationError where cardChanged.withLock({ $0 }) {
+            // Record the card fault, then stop.
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw sourceChangedError()
+        }
+        if let error = failure.withLock({ $0 }) { throw cardChanged.withLock { $0 } ? sourceChangedError() : error }
         guard let file = published.withLock({ $0 }) else {
             throw FileOperationError.unsafeOperation("The re-copy could not be confirmed. Keep the card.")
         }
-        return file
+        return (file, cardChanged.withLock { $0 })
     }
 
     private static func copyFileFanOut(
@@ -1775,6 +1792,12 @@ public final class DestinationWriter {
             let chunkSize = 4 * 1024 * 1024
             var bytesRead: Int64 = 0
             var chunkIndex = 0
+            // Thorough judges the backups by its second card read. Keep one
+            // digest of the first, so two reads that differ blame the card.
+            // Paranoid's own digest serves, unless a test damages the stream.
+            let keepsFirstRead = verificationMode == .thorough
+                || (verificationMode == .paranoid && hooks?.sourceDidRead != nil)
+            let firstRead = Mutex(MultiDigestHasher(algorithms: keepsFirstRead ? [.sha256] : []))
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             let policy = hooks?.buffering ?? .ordinary
             let openedIdentity = VerifiedFileIdentity(initialSourceStat)
@@ -1811,7 +1834,9 @@ public final class DestinationWriter {
                 }
             }
             @Sendable func readBlock(_ amount: Int) async throws -> Data {
-                let part = try readSource(sourceHandle, upToCount: amount)
+                let read = try readSource(sourceHandle, upToCount: amount)
+                let part = hooks?.transformCopySourceRead?(read) ?? read
+                firstRead.withLock { $0.update(part) }
                 guard !part.isEmpty, part.count <= amount else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true, currentSourceIdentityPresent: false)
                     throw sourceChangedError()
@@ -1950,6 +1975,8 @@ public final class DestinationWriter {
                 let requestAhead = readAhead ? min(remaining, chunkSize) : 0
                 #else
                 var data = try readSource(sourceHandle, upToCount: requested)
+                data = hooks?.transformCopySourceRead?(data) ?? data
+                firstRead.withLock { [data] in $0.update(data) }
                 guard !data.isEmpty else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true,
                                                  currentSourceIdentityPresent: false)
@@ -2171,15 +2198,14 @@ public final class DestinationWriter {
                     throw sourceChangedError()
                 }
                 if verificationMode == .thorough {
-                    await onSourceReadEvidence(
-                        relativePath,
-                        try await uncachedSourceDigests(
-                            source,
-                            algorithms: verificationMode.checksumTypes + [.md5],
-                            relativePath: relativePath,
-                            hooks: hooks, onIOBytes: onIOBytes
-                        )
+                    let second = try await uncachedSourceDigests(
+                        source,
+                        algorithms: verificationMode.checksumTypes + [.md5],
+                        relativePath: relativePath,
+                        hooks: hooks, onIOBytes: onIOBytes
                     )
+                    guard second.digests.sha256 == firstRead.withLock({ $0.finalize().sha256 }) else { throw sourceChangedError() }
+                    await onSourceReadEvidence(relativePath, second)
                 } else if verificationMode != .quick {
                     let hash = sourceHasher.finalize()
                     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -2197,7 +2223,8 @@ public final class DestinationWriter {
                     }
                     #endif
                     await onSourceReadEvidence(relativePath, SourceReadEvidence(
-                        digests: hash, identity: verifiedIdentity(from: finalSourceStat)))
+                        digests: hash, identity: verifiedIdentity(from: finalSourceStat),
+                        rawSHA256: firstRead.withLock { $0.finalize().sha256 }))
                 }
             }
         } catch is CancellationError {
@@ -2352,7 +2379,7 @@ public final class DestinationWriter {
             _ = Darwin.close(fd)
             throw sourceReadError(FileOperationError.unsafeOperation("Source item is not a regular file"))
         }
-        guard fcntl(fd, F_NOCACHE, 1) != -1 else {
+        guard UncachedReads.begin(fd) else {
             let failure = errno
             _ = Darwin.close(fd)
             throw sourceReadError(NSError(domain: NSPOSIXErrorDomain, code: Int(failure), userInfo: [NSLocalizedDescriptionKey: "Unable to bypass the source read cache"]))
@@ -2403,7 +2430,7 @@ public final class DestinationWriter {
         }
     }
 
-    private static func sourceChangedError() -> NSError {
+    static func sourceChangedError() -> NSError {
         NSError(
             domain: "DestinationWriter",
             code: -4,
@@ -2681,6 +2708,7 @@ public final class DestinationWriter {
             let matches = try await byteComparison(
                 source: source,
                 pinnedDestination: destination,
+                firstCardRead: sourceReadEvidence,
                 destinationIndex: destinationIndex,
                 relativePath: relativePath,
                 hooks: hooks,
@@ -3185,6 +3213,7 @@ public final class DestinationWriter {
     private static func byteComparison(
         source: URL,
         pinnedDestination: PinnedDestinationFile,
+        firstCardRead: SourceReadEvidence? = nil,
         destinationIndex: Int = -1,
         relativePath: String = "",
         hooks: FanOutHooks? = nil,
@@ -3214,6 +3243,12 @@ public final class DestinationWriter {
             closeFileHandle(destinationHandle, context: "pinned destination")
         }
 
+        // A difference alone cannot say which side misread. Digest what the
+        // card gives here, and hold it to what it gave the copy.
+        let expected = firstCardRead?.cardSHA256
+        let cardRead = Mutex(MultiDigestHasher(algorithms: expected == nil ? [] : [.sha256]))
+        func cardAgrees() -> Bool { expected == nil || cardRead.withLock { $0.finalize().sha256 } == expected }
+
         var bytesRead: Int64 = 0
         while bytesRead < sourceSize {
             try Task.checkCancellation()
@@ -3228,6 +3263,7 @@ public final class DestinationWriter {
                                                  currentSourceIdentityPresent: false)
                     throw sourceChangedError()
                 }
+                cardRead.withLock { $0.update(sourceData) }
                 let readStarted = ProcessInfo.processInfo.systemUptime
                 let destinationData = try destinationHandle.read(upToCount: 4 * 1024 * 1024) ?? Data()
                 let readEnded = ProcessInfo.processInfo.systemUptime
@@ -3248,9 +3284,26 @@ public final class DestinationWriter {
             hooks?.destinationDidRead?(destinationIndex, relativePath, destinationCount)
             onIOBytes?(destinationIndex, relativePath, .readingBack, destinationCount, readSeconds, readEnded)
             onIOBytes?(destinationIndex, relativePath, .sourceVerifying, sourceCount, 0, readEnded)
-            if !same { return false }
             bytesRead += Int64(sourceCount)
+            guard !same else { continue }
+            // Finish the card's side. A stop keeps the difference already seen.
+            while expected != nil, bytesRead < sourceSize {
+                guard !Task.isCancelled, (try? await PauseGate.waitIfCurrentIsPaused()) != nil else { return false }
+                let count = try autoreleasepool { () throws -> Int in
+                    let read = try readSource(sourceHandle, upToCount: 4 * 1024 * 1024)
+                    let data = try hooks?.transformVerificationSourceRead?(relativePath, read) ?? read
+                    cardRead.withLock { $0.update(data) }
+                    return data.count
+                }
+                guard count > 0 else { throw sourceChangedError() }
+                hooks?.verificationSourceDidRead?(relativePath, count)
+                onIOBytes?(destinationIndex, relativePath, .sourceVerifying, count, 0, ProcessInfo.processInfo.systemUptime)
+                bytesRead += Int64(count)
+            }
+            guard cardAgrees() else { throw sourceChangedError() }
+            return false
         }
+        guard cardAgrees() else { throw sourceChangedError() }
 
         let sourceTrailingData = try readSource(sourceHandle, upToCount: 1)
         let destinationTrailingData = try destinationHandle.read(upToCount: 1) ?? Data()

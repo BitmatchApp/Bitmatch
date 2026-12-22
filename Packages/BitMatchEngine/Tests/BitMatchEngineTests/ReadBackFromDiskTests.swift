@@ -21,6 +21,68 @@ struct ReadBackFromDiskTests {
         #expect(try Self.residentFraction(of: copied) < 0.02)
     }
 
+    /// Asking for uncached reads does not drop pages that another app already
+    /// cached: macOS still answers from them. Plant: only set F_NOCACHE.
+    @Test(arguments: ["readback", "checksum", "savedChecksum"])
+    func aFileAnotherAppJustReadIsCheckedOnTheDrive(_ reader: String) async throws {
+        let fixture = try Fixture(files: ["A001C001.MXF": 16 * 1024 * 1024 + 123])
+        defer { fixture.remove() }
+        try await fixture.copy()
+        let copied = fixture.destinationFile("A001C001.MXF")
+        let expected = try Data(contentsOf: copied)
+        #expect(try Self.residentFraction(of: copied) > 0.9)
+
+        switch reader {
+        case "readback":
+            let root = try PinnedDestinationDirectory.open(destination: fixture.destination, rootComponents: ["CARD"])
+            let handle = try root.openRegularFile(at: ["A001C001.MXF"]).readingHandle()
+            #expect(try Self.residentFraction(of: copied) < 0.02)
+            #expect(try handle.readToEnd() == expected)
+        case "checksum":
+            _ = try await ChecksumEngine.shared.generateChecksum(for: copied, type: .sha256, progressCallback: nil)
+        default:
+            _ = try await XXH64.checksum(of: copied)
+        }
+        #expect(try Self.residentFraction(of: copied) < 0.02)
+        #expect(try Data(contentsOf: copied) == expected)
+    }
+
+    /// Clearing cached pages must never cost another app its unsaved changes.
+    /// Plant: discard dirty pages (MS_KILLPAGES) instead of saving them.
+    @Test func anotherAppsUnsavedChangesSurviveACheck() async throws {
+        let size = 8 * 1024 * 1024
+        let fixture = try Fixture(files: ["A001C001.MXF": size])
+        defer { fixture.remove() }
+        try await fixture.copy()
+        let copied = fixture.destinationFile("A001C001.MXF")
+        let fd = open(copied.path, O_RDWR)
+        #expect(fd >= 0)
+        defer { close(fd) }
+        let pages = try #require(mmap(nil, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0))
+        #expect(pages != MAP_FAILED)
+        defer { munmap(pages, size) }
+        memset(pages, 0x5a, size)
+        // The check may refuse a file that is still changing. Either way the
+        // changes must be on the drive afterwards.
+        _ = try? await ChecksumEngine.shared.generateChecksum(for: copied, type: .sha256, progressCallback: nil)
+        let handle = try FileHandle(forReadingFrom: copied)
+        #expect(fcntl(handle.fileDescriptor, F_NOCACHE, 1) != -1)
+        #expect(try handle.readToEnd() == Data(repeating: 0x5a, count: size))
+    }
+
+    /// A second run over the same card reuses the backup, and must prove it on
+    /// the drive even right after another app read every byte of it.
+    @Test func aReusedFileIsCheckedOnTheDrive() async throws {
+        let fixture = try Fixture(files: ["A001C001.MXF": 16 * 1024 * 1024 + 123])
+        defer { fixture.remove() }
+        try await fixture.copy()
+        let copied = fixture.destinationFile("A001C001.MXF")
+        _ = try Data(contentsOf: copied)
+        #expect(try Self.residentFraction(of: copied) > 0.9)
+        try await fixture.copy()
+        #expect(try Self.residentFraction(of: copied) < 0.02)
+    }
+
     /// Byte-exact copies at page and chunk boundaries, where cache-bypassing
     /// writes of unaligned lengths could go wrong.
     @Test func boundarySizesCopyExactly() async throws {

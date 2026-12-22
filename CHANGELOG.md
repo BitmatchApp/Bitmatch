@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 - A card that cannot be read stays marked as a card problem in every verification mode, and the results say when a backup could not be opened or written. Retrying after a backup dropped out no longer leaves the card flagged when that backup explains the failure.
 - After a failed check, BitMatch renames and re-copies only a file it wrote itself, recognized by its file number and creation date. If another app replaced the file, BitMatch leaves it alone and the row fails. On FAT32, a replacement within the same second may not be noticed.
 - A difference found just before a transfer is stopped is kept, so a later retry still knows about it.
+- Before a check, BitMatch asks macOS to clear the file from memory, so a file another app just opened is read from the drive again. This matters most for files already on a backup and for Check. Some drives and network shares may not allow it, and a drive's own internal cache is outside BitMatch's control.
+- Thorough and Paranoid compare their reads of the card. If they differ, the file fails as a card problem and BitMatch says to keep the card. It could show as a repaired backup. The same applies when the card reads differently during an automatic re-copy.
 - Mac: Automatic eject works whichever screen is open. When a card is safe to erase, it checks the card and backups again and tries once, unless another queued transfer still needs the card.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 
