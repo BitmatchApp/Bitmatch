@@ -1600,10 +1600,11 @@ public final class DestinationWriter {
             let keepsFirstRead = verificationMode == .thorough
                 || (verificationMode == .paranoid && hooks?.sourceDidRead != nil)
             let firstRead = Mutex(MultiDigestHasher(algorithms: keepsFirstRead ? [.sha256] : []))
-            var samplesCard = verificationMode == .standard
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-            // This copy reads a backup, not the card.
-            if hooks?.donor != nil { samplesCard = false }
+            // A relayed copy reads a backup, not the card.
+            let samplesCard = verificationMode == .standard && hooks?.donor == nil
+            #else
+            let samplesCard = verificationMode == .standard
             #endif
             let sample = Mutex(CardSample(fileSize: sourceSize, enabled: samplesCard))
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -1843,9 +1844,10 @@ public final class DestinationWriter {
                     while again.count < piece.count {
                         do { try sourceHandle.seek(toOffset: UInt64(piece.offset) + UInt64(again.count)) }
                         catch { throw sourceReadError(error) }
-                        let part = try readSource(sourceHandle, upToCount: piece.count - again.count)
+                        let read = try readSource(sourceHandle, upToCount: piece.count - again.count)
+                        let part = try hooks?.transformVerificationSourceRead?(relativePath, read) ?? read
                         guard !part.isEmpty else { break }
-                        again.append(try hooks?.transformVerificationSourceRead?(relativePath, part) ?? part)
+                        again.append(part)
                     }
                     guard SHA256.hash(data: again) == piece.digest else {
                         recordSourceStabilityFailure(.copySampleChanged, sourceIdentityPresent: true, currentSourceIdentityPresent: true)
