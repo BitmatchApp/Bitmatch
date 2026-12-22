@@ -1451,6 +1451,76 @@ struct FanOutTests {
         }
     }
 
+    /// The card reads right, then wrong for the comparison, then right again.
+    /// Plant: blame the good backup, re-copy it and report it repaired.
+    @Test(arguments: [false, true], [0, 5 * 1024 * 1024])
+    func aCardThatMisreadsOnlyForParanoidsComparisonIsNamed(pipelined: Bool, badByte: Int) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "paranoid-card-disagrees")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x33, count: 9 * 1024 * 1024 + 7), to: "clip.bin")
+            let seen = Mutex(0), probe = FanOutProbe()
+            let settings = CameraLabelSettings()
+            let operation = try await TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, pipelinedVerification: pipelined,
+                fanOutHooks: .init(transformVerificationSourceRead: { _, data in
+                    let start = seen.withLock { total in defer { total += data.count }; return total }
+                    guard badByte >= start, badByte < start + data.count, probe.takeOnce() else { return data }
+                    var other = data
+                    other[other.startIndex + badByte - start] ^= 0xff
+                    return other
+                })).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]], verificationMode: .paranoid,
+                settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            let row = try #require(operation.results.first)
+            #expect(!row.success && row.failureReason == "sourceUnstable")
+            // The backup is good. It must not be marked as the failed file.
+            #expect(row.failedOutputMarking == nil && row.recopyOutcome == nil)
+            #expect(!fixture.verdict(for: operation, settings: settings).success)
+        }
+    }
+
+    /// Plant: keep only the backup's error when both the card and the backup
+    /// failed the re-copy.
+    @Test(arguments: ["publish", "readback", "stop"])
+    func aCardDisagreementInARecopySurvivesABackupFailure(_ scenario: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "recopy-card-and-backup")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x33, count: 4096), to: "clip.bin")
+            let reads = Mutex(0), publishes = Mutex(0), readbacks = Mutex(0), damaged = Mutex(false)
+            let reasons = Mutex<[String?]>([])
+            let hooks = DestinationWriter.FanOutHooks(
+                sourceDidRead: { _, data in
+                    reads.withLock { $0 += 1; return $0 } == 1 ? data : Data(repeating: 0x44, count: data.count)
+                },
+                beforePublish: { _, _ in
+                    guard publishes.withLock({ $0 += 1; return $0 }) == 2 else { return }
+                    if scenario == "publish" { throw POSIXError(.EIO) }
+                    if scenario == "stop" { throw CancellationError() }
+                },
+                beforeDestinationRead: { _, _ in
+                    if readbacks.withLock({ $0 += 1; return $0 }) == 2, scenario == "readback" { throw POSIXError(.EIO) }
+                })
+            do {
+                _ = try await TransferPipeline(
+                    fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, pipelinedVerification: false,
+                    fanOutHooks: hooks).performFileOperation(
+                    sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]], verificationMode: .standard,
+                    settings: CameraLabelSettings(), progressCallback: { _ in },
+                    onFileResult: { row in
+                        reasons.withLock { $0.append(row.failureReason) }
+                        guard row.verificationResult == nil, damaged.withLock({ let first = !$0; $0 = true; return first }),
+                              let file = try? FileHandle(forWritingTo: row.destinationURL) else { return }
+                        try? file.write(contentsOf: Data([0]))
+                        try? file.close()
+                    })
+            } catch is CancellationError { #expect(scenario == "stop") }
+            #expect(reads.withLock { $0 } == 2 && publishes.withLock { $0 } == 2)
+            #expect(reasons.withLock { $0.last } == "sourceUnstable")
+        }
+    }
+
     @Test func recopyRetainsSourceInstabilityReason() async throws {
         try await FileOperationsTestLock.shared.run {
             let fixture = try FanOutFixture(name: "recopy-source-unstable")
@@ -2071,10 +2141,10 @@ struct FanOutTests {
                     wrong[wrong.startIndex] ^= 0xff
                     return wrong
                 }
-                let operation = try await fixture.pipeline(hooks: .init(
-                    sourceDidRead: { _, data in corrupt(data) },
-                    transformVerificationSourceRead: { _, data in corrupt(data) }
-                )).performFileOperation(
+                var hooks = DestinationWriter.FanOutHooks(
+                    transformVerificationSourceRead: { _, data in corrupt(data) })
+                hooks.transformCopySourceRead = corrupt
+                let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
                     sourceURL: fixture.source,
                     destinationURLs: fixture.destinations,
                     verificationMode: mode,

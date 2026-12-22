@@ -12,9 +12,11 @@ enum UncachedReads {
         return true
     }
 
-    /// Best effort: some file systems cannot map a file. Unsaved writes are
-    /// written out, not lost, and no page is read here. This cannot clear a
-    /// cache inside the drive itself.
+    /// Best effort: some file systems cannot map a file, and another app can
+    /// cache it again at any moment. A file with nothing in memory, the usual
+    /// case, is left alone. Another app's unsaved changes are saved first
+    /// (checked on APFS, HFS+, exFAT and FAT32). No page is read here, and
+    /// this cannot clear a cache inside the drive itself.
     private static func dropCachedPages(_ fd: Int32) {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_size > 0 else { return }
@@ -24,8 +26,11 @@ enum UncachedReads {
         while offset < info.st_size {
             let length = Int(min(off_t(part), info.st_size - offset))
             guard let pages = mmap(nil, length, PROT_READ, MAP_SHARED, fd, offset), pages != MAP_FAILED else { return }
-            _ = msync(pages, length, MS_INVALIDATE)
-            munmap(pages, length)
+            defer { munmap(pages, length) }
+            var resident = [CChar](repeating: 0, count: (length + Int(getpagesize()) - 1) / Int(getpagesize()))
+            if mincore(pages, length, &resident) != 0 || resident.contains(where: { $0 & 1 != 0 }) {
+                _ = msync(pages, length, MS_SYNC | MS_INVALIDATE)
+            }
             offset += off_t(length)
         }
     }

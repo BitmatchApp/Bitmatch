@@ -47,6 +47,29 @@ struct ReadBackFromDiskTests {
         #expect(try Data(contentsOf: copied) == expected)
     }
 
+    /// Clearing cached pages must never cost another app its unsaved changes.
+    /// Plant: discard dirty pages (MS_KILLPAGES) instead of saving them.
+    @Test func anotherAppsUnsavedChangesSurviveACheck() async throws {
+        let size = 8 * 1024 * 1024
+        let fixture = try Fixture(files: ["A001C001.MXF": size])
+        defer { fixture.remove() }
+        try await fixture.copy()
+        let copied = fixture.destinationFile("A001C001.MXF")
+        let fd = open(copied.path, O_RDWR)
+        #expect(fd >= 0)
+        defer { close(fd) }
+        let pages = try #require(mmap(nil, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0))
+        #expect(pages != MAP_FAILED)
+        defer { munmap(pages, size) }
+        memset(pages, 0x5a, size)
+        // The check may refuse a file that is still changing. Either way the
+        // changes must be on the drive afterwards.
+        _ = try? await ChecksumEngine.shared.generateChecksum(for: copied, type: .sha256, progressCallback: nil)
+        let handle = try FileHandle(forReadingFrom: copied)
+        #expect(fcntl(handle.fileDescriptor, F_NOCACHE, 1) != -1)
+        #expect(try handle.readToEnd() == Data(repeating: 0x5a, count: size))
+    }
+
     /// A second run over the same card reuses the backup, and must prove it on
     /// the drive even right after another app read every byte of it.
     @Test func aReusedFileIsCheckedOnTheDrive() async throws {

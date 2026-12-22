@@ -678,9 +678,21 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 from: source, sourceRoot: sourceRoot, relativePath: relativePath,
                 destination: .init(index: destinationIndex, root: pinnedRoot),
                 verificationMode: verificationMode, checksumService: checksumService,
-                pauseCheck: { try await self.waitIfPaused() }, hooks: hooks, onIOBytes: onIOBytes)
+                pauseCheck: { try await self.waitIfPaused() }, firstCardRead: sourceReadEvidence,
+                hooks: hooks, onIOBytes: onIOBytes)
             published = recopied.file
             let identityBeforeVerify = (try? pinnedRoot.currentRegularFileIdentity(at: relativePath)) ?? nil
+            if recopied.cardChanged {
+                // Nothing the backup says now can settle which read was right.
+                let marked = markedDestination(
+                    pinnedRoot: pinnedRoot, relativePath: relativePath,
+                    identityBeforeVerify: identityBeforeVerify, published: published, originalURL: destination)
+                return FileOperationResult(
+                    sourceURL: source, destinationURL: marked.url, success: false,
+                    error: DestinationWriter.sourceChangedError(), fileSize: fileSize,
+                    verificationResult: nil, processingTime: Date().timeIntervalSince(started),
+                    failedOutputMarking: marked.marking, recopyOutcome: "stillFailed")
+            }
             let checked = try await DestinationWriter.verifyPinnedDestinationFileAndInspectClip(
                 source: source, pinnedRoot: pinnedRoot, relativePath: relativePath,
                 verificationMode: verificationMode, checksumService: checksumService,
@@ -698,13 +710,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             let marked = markedDestination(
                 pinnedRoot: pinnedRoot, relativePath: relativePath,
                 identityBeforeVerify: identityBeforeVerify, published: published, originalURL: destination)
-            // The card gave the re-copy other data than it gave the first
-            // copy: that is the card's fault, not this backup's.
-            let first = sourceReadEvidence?.digests.sha256, again = recopied.card?.digests.sha256
-            let cardChanged = first != nil && again != nil && first != again
             return FileOperationResult(
-                sourceURL: source, destinationURL: marked.url, success: false,
-                error: cardChanged ? DestinationWriter.sourceChangedError() : nil,
+                sourceURL: source, destinationURL: marked.url, success: false, error: nil,
                 fileSize: fileSize, verificationResult: checked.verification,
                 processingTime: Date().timeIntervalSince(started),
                 clipIntegrity: checked.clipIntegrity,
