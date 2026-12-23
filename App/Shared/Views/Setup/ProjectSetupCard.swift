@@ -616,6 +616,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
         guard !coordinator.isProjectRunInProgress,
               canSetUp,
               let sourceURL = coordinator.sourceURL else { return }
+        viewModel.noteSetupCameraName(cameraName)
         viewModel.startPreparingDraftCard(sourceURL: sourceURL, setupSignature: setupSignature)
     }
 
@@ -634,7 +635,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
         }
         if let card = viewModel.activeCard {
             contributorName = card.provenance.photographerName
-            cameraName = card.provenance.cameraName
+            cameraName = viewModel.restoredSetupCameraName(for: card)
             isExpanded = viewModel.pendingProjectRetry != nil
         } else {
             cameraName = viewModel.setupCameraName(

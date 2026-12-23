@@ -33,6 +33,8 @@ final class PhotographerJobViewModel: ObservableObject {
     /// The last camera name the setup form filled in by itself. Kept here
     /// because the form's own state is lost when its screen is replaced.
     private var automaticSetupCameraName: String?
+    /// The name the person typed for the last card they set up here, if any.
+    private var typedSetupCameraName: String?
     @Published private(set) var activeCardDraft: CardIngest?
     @Published private(set) var pendingProjectRetry: LocalTransferRecord.ProjectRetry?
     @Published private(set) var renderedRecipe: RenderedFolderRecipe?
@@ -497,6 +499,24 @@ final class PhotographerJobViewModel: ObservableObject {
         guard current.isEmpty || current == automaticSetupCameraName else { return current }
         automaticSetupCameraName = detected
         return detected ?? ""
+    }
+
+    /// Called when the person sets up a card from the form, so a name they
+    /// typed still counts as typed after the form is recreated.
+    func noteSetupCameraName(_ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        typedSetupCameraName = name == automaticSetupCameraName ? nil : name
+    }
+
+    /// The Camera field for the card the form is showing. A finished or
+    /// retried card's name belongs to that card, so the next card replaces it
+    /// unless the person typed it. A card still waiting to start keeps its name.
+    func restoredSetupCameraName(for card: CardIngest) -> String {
+        let name = card.provenance.cameraName
+        if card.localState != .notStarted || pendingProjectRetry != nil, name != typedSetupCameraName {
+            automaticSetupCameraName = name
+        }
+        return name
     }
 
     func proposedCardNumber(cameraName: String) -> Int {
