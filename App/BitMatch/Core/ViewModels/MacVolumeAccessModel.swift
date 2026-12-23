@@ -68,6 +68,27 @@ enum DriveAccessPolicy {
         return chosen == volumes
     }
 
+    enum GrantError: Error { case notVolumesFolder }
+
+    /// Only the Volumes folder covers the next card too. Checked before
+    /// anything is saved, so a wrong pick cannot replace a good grant.
+    static func requireVolumesFolder(_ url: URL) throws {
+        guard isVolumesPath(url.path) else { throw GrantError.notVolumesFolder }
+    }
+
+    static let grantFailedMessage = "BitMatch could not get access to your drives. Try again."
+
+    /// What to tell the person after they clicked Allow and it did not work.
+    /// Nil when the request was simply replaced or cancelled.
+    static func grantFailureMessage(_ error: Error) -> String? {
+        if error is CancellationError { return nil }
+        if case GrantError.notVolumesFolder = error {
+            return "Choose the Volumes folder itself, not a drive or another folder."
+        }
+        if let busy = error as? DriveAccessWorker.WorkerError { return busy.localizedDescription }
+        return grantFailedMessage
+    }
+
     @MainActor
     static func resolveMenuChoice(
         needsAccess: Bool,
@@ -449,8 +470,13 @@ final class MacVolumeAccessModel: ObservableObject {
         dismissedDestinationPaths.insert(url.path)
     }
 
+    /// `explain` gets the reason when Allow was clicked but access was not
+    /// granted. Cancelling the panel is the person's own choice: no message.
     @MainActor
-    func requestVolumeAccess(completion: ((Bool) -> Void)? = nil) {
+    func requestVolumeAccess(
+        explain: (@MainActor (String) -> Void)? = nil,
+        completion: ((Bool) -> Void)? = nil
+    ) {
         #if os(macOS)
         accessRequestGeneration &+= 1
         let generation = accessRequestGeneration
@@ -480,6 +506,7 @@ final class MacVolumeAccessModel: ObservableObject {
             self.grantTask = Task { [weak self] in
                 do {
                     let result = try await worker.perform(mountKey: mountKey, jobKey: jobKey) {
+                        try DriveAccessPolicy.requireVolumesFolder(selectedURL)
                         let bookmarkData = try selectedURL.bookmarkData(
                             options: [.withSecurityScope],
                             includingResourceValuesForKeys: nil,
@@ -501,12 +528,15 @@ final class MacVolumeAccessModel: ObservableObject {
                         self.volumeMonitor.refreshVolumes()
                     }
                     SharedLogger.info("Saved volumes directory bookmark for selected folder", category: .transfer)
-                    completion?(DriveAccessPolicy.grantsAccess(
+                    let granted = DriveAccessPolicy.grantsAccess(
                         isVolumesDirectory: result.isVolumesDirectory,
-                        hasActiveVolumesScope: self.hasActiveVolumesScope))
+                        hasActiveVolumesScope: self.hasActiveVolumesScope)
+                    if !granted { explain?(DriveAccessPolicy.grantFailedMessage) }
+                    completion?(granted)
                 } catch {
                     guard let self, self.accessRequestGeneration == generation else { return }
                     SharedLogger.error("Could not create volumes directory access bookmark", category: .transfer)
+                    if let message = DriveAccessPolicy.grantFailureMessage(error) { explain?(message) }
                     completion?(false)
                 }
             }

@@ -167,6 +167,8 @@ final class ReturningCardCheck: ObservableObject {
 struct ReturningCardPanel: View {
     let input: ReturningCardCheck.Selection
     @ObservedObject var check: ReturningCardCheck
+    /// "Backed up before to … on …", when it describes this same transfer.
+    var priorBackupLine: String? = nil
     @ObservedObject private var experiments = ExperimentPreferences.shared
     @Environment(\.scenePhase) private var scenePhase
     private struct Review: Identifiable {
@@ -204,6 +206,7 @@ struct ReturningCardPanel: View {
                     BackupReviewWarning(message: warning)
                 }
                 if let issue = input.attemptIssue { Text(issue) }
+                if let priorBackupLine { Text(priorBackupLine) }
                 if !input.eligible {
                     Text(input.record.verificationMode == .quick
                          ? "The last transfer used Quick. Use Standard or Paranoid to record checksums."
@@ -217,7 +220,8 @@ struct ReturningCardPanel: View {
                     case .stale: Text("The previous check is no longer current. Choose Check backups to run it again.")
                     case .changed: Text("Files may have changed. Recheck when the card and backups are idle.")
                     case .unavailable: Text("Couldn’t finish checking. Make sure the card and backup folders are available and idle, then recheck.")
-                    default: Text("Previous transfer found in History.")
+                    default:
+                        if priorBackupLine == nil { Text("Previous transfer found in History.") }
                     }
                 }
             }

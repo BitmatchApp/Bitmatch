@@ -350,32 +350,17 @@ extension TransferPlanStatusTone {
 }
 
 
-/// The soft pulse behind a ready Start button. It animates only its own
-/// opacity and blur, never the layout around it.
+/// The steady glow behind a ready Start button.
 private struct StartGlow: View {
     let isActive: Bool
-    let reduceMotion: Bool
-    @State private var bright = false
 
     var body: some View {
         RoundedRectangle(cornerRadius: 8)
             .fill(Color.accentColor)
-            .blur(radius: bright ? 14 : 8)
-            .opacity(isActive ? (reduceMotion ? 0.30 : (bright ? 0.38 : 0.18)) : 0)
+            .blur(radius: 8)
+            .opacity(isActive ? 0.30 : 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onAppear(perform: update)
-            .onChange(of: isActive) { _, _ in update() }
-            .onChange(of: reduceMotion) { _, _ in update() }
-    }
-
-    private func update() {
-        guard isActive, !reduceMotion else {
-            bright = false
-            return
-        }
-        bright = false
-        withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { bright = true }
     }
 }
 
@@ -396,7 +381,6 @@ struct SetupStartControl: View {
     let start: StartButtonPresentation
     let action: () -> Void
     var usesBottomBar = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var button: some View {
         Button(action: action) {
@@ -431,10 +415,7 @@ struct SetupStartControl: View {
             .controlSize(.regular)
             .buttonBorderShape(.roundedRectangle(radius: usesBottomBar ? 12 : 8))
             .disabled(!start.canStart)
-            // The glow lives in its own layer with its own state: a
-            // repeating animation on the button itself swept every layout
-            // change (the queue appearing) into it, and the button bobbed.
-            .background { StartGlow(isActive: start.canStart, reduceMotion: reduceMotion) }
+            .background { StartGlow(isActive: start.canStart) }
             .accessibilityLabel(start.title)
             .accessibilityHint(start.accessibilityHint)
             .workflowActionBounds(.primary, enabled: usesBottomBar)

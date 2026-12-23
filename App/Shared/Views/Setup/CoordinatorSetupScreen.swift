@@ -68,6 +68,7 @@ extension SetupPresentation {
             isOperationInProgress: coordinator.isOperationInProgress || coordinator.queueIsRunning,
             isProjectRunInProgress: coordinator.isProjectRunInProgress,
             isQueuePaused: coordinator.hasUnresolvedQueueRecords,
+            isEditing: isEditingStagedTransfer,
             hasComposerCard: !isEditingStagedTransfer
                 && coordinator.sourceURL != nil && !coordinator.destinationURLs.isEmpty,
             composerDestinationNames: composerDestinationNames,
@@ -82,11 +83,29 @@ extension SetupPresentation {
             hasProjectEvidence: !(jobs.dashboardJob?.cardIngests.isEmpty ?? true),
             physicalSeparationNote: independence.physicalSeparationNote,
             sharesStorage: independence.independentCopyCount < independence.selectedDestinationCount,
-            informationalLines: [coordinator.alreadyBackedUpLine].compactMap { $0 },
+            informationalLines: returningCardLine(coordinator: coordinator) == nil
+                ? [coordinator.alreadyBackedUpLine].compactMap { $0 } : [],
             projectName: (jobs.dashboardJob ?? jobs.activeJob)?.jobName,
             projectDay: (jobs.dashboardJob ?? jobs.activeJob)?.eventDate
                 .formatted(date: .abbreviated, time: .omitted)
         )
+    }
+
+    /// The "Backed up before…" line when the returning-card panel is showing
+    /// that same transfer, so the panel says it once. Nil when the two found
+    /// different transfers; each then keeps its own message.
+    @MainActor
+    static func returningCardLine(coordinator: SharedAppCoordinator) -> String? {
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        guard case .previous(let selection) = coordinator.coveragePrompt,
+              let line = coordinator.alreadyBackedUpLine,
+              let fingerprint = coordinator.folderInfoService.sourceFingerprint,
+              coordinator.transferJournal.matchingVerifiedRecord(sourceFingerprint: fingerprint)?.id
+                == selection.record.id else { return nil }
+        return line
+        #else
+        return nil
+        #endif
     }
 }
 

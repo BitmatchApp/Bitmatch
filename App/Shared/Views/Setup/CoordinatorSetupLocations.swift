@@ -70,7 +70,7 @@ struct SetupLocationSelection {
             $0.id != coordinator.editingSetupTransferID &&
             BackupTargetPolicy.canonicalPath($0.source.url) == path
         }) {
-            return ["This card is already staged."]
+            return ["This card is already in the queue."]
         }
         let decision = DestinationSelectionPolicy.evaluateSource(
             url,
@@ -143,7 +143,7 @@ struct SetupLocationSelection {
         ) { () -> String? in
             let selectedPath = BackupTargetPolicy.canonicalPath(url)
             if stagedSources.contains(where: { BackupTargetPolicy.canonicalPath($0) == selectedPath }) {
-                return "This card is already staged."
+                return "This card is already in the queue."
             }
             return DestinationSelectionPolicy.evaluateSource(url, backups: expectedDestinations).reason
         }
@@ -226,6 +226,194 @@ struct SetupLocationSelection {
         didApproveBackup([url], old)
         return []
     }
+
+    // MARK: Setup's own choices
+
+    /// Shown when a choice was checked twice and the selection changed under
+    /// it both times, so it is never dropped without a word.
+    static let selectionChangedReason = "The selection changed while that folder was being checked. Choose it again."
+    static let selectionLockedReason = "A project card is waiting to start, so the card and backups can’t change yet."
+
+    /// `chooseSourcePrepared`, checked once more when only the backups
+    /// changed meanwhile. A newer card, or a queued card opened for editing,
+    /// replaces this choice instead.
+    func chooseSourceRechecking(_ url: URL, worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
+        let source = coordinator.sourceURL
+        let editingID = coordinator.editingSetupTransferID
+        return try await rechecking(
+            editingID: editingID,
+            stillWanted: { coordinator.sourceURL == source && coordinator.editingSetupTransferID == editingID }
+        ) {
+            try await chooseSourcePrepared(url, worker: worker, jobKey: jobKey)
+        }
+    }
+
+    /// `addBackupsPrepared`, checked once more against the latest selection
+    /// when the card or the other backups changed meanwhile. `editingID` is the
+    /// queued card open for editing when the user made the choice.
+    func addBackupsRechecking(
+        _ urls: [URL], editingID: UUID?, worker: DriveAccessWorker, jobKey: String
+    ) async throws -> [String] {
+        try await rechecking(editingID: editingID) {
+            try await addBackupsPrepared(urls, worker: worker, jobKey: jobKey)
+        }
+    }
+
+    /// `replaceBackupPrepared` for the backup `old`, wherever it is in the
+    /// list by the time the check runs.
+    func replaceBackupRechecking(
+        _ old: URL, with url: URL, editingID: UUID?, worker: DriveAccessWorker, jobKey: String
+    ) async throws -> [String] {
+        try await rechecking(editingID: editingID) {
+            guard let index = coordinator.destinationURLs.firstIndex(of: old) else {
+                return [Self.selectionChangedReason]
+            }
+            return try await replaceBackupPrepared(at: index, with: url, worker: worker, jobKey: jobKey)
+        }
+    }
+
+    /// The prepared checks throw `CancellationError` when the selection they
+    /// were made against is gone. Every attempt runs the full check again.
+    private func rechecking(
+        editingID: UUID?,
+        stillWanted: @MainActor () -> Bool = { true },
+        _ check: @MainActor () async throws -> [String]
+    ) async throws -> [String] {
+        for _ in 0..<2 {
+            // Never carry a choice into or out of a queued card's edit.
+            guard coordinator.editingSetupTransferID == editingID else {
+                return [Self.selectionChangedReason]
+            }
+            do {
+                return try await check()
+            } catch is CancellationError {
+                try Task.checkCancellation()
+                if coordinator.isDestinationSelectionLocked { return [Self.selectionLockedReason] }
+                guard stillWanted() else { throw CancellationError() }
+            }
+        }
+        return [Self.selectionChangedReason]
+    }
+
+    // MARK: A backup choice in its turn
+
+    /// Touches the same parts of a chosen drive that the full check reads.
+    /// The answer is not used: only the full check can accept a backup.
+    nonisolated static let readDrive: @Sendable (URL) -> Void = { url in
+        _ = DestinationSelectionPolicy.evaluateBackup(url, source: nil, existing: [])
+    }
+
+    /// `addBackupsRechecking` once the drives have answered.
+    func addBackupsInTurn(
+        _ urls: [URL], editingID: UUID?, queue: BackupSelectionQueue,
+        worker: DriveAccessWorker, jobKey: String,
+        limit: Duration = .seconds(10), readDrive: @escaping @Sendable (URL) -> Void = SetupLocationSelection.readDrive
+    ) async throws -> [String] {
+        guard try await drivesAnswer(
+            urls, queue: queue, worker: worker, jobKey: jobKey, limit: limit, readDrive: readDrive
+        ) else { return [Self.noAnswerReason(urls)] }
+        return try await addBackupsRechecking(urls, editingID: editingID, worker: worker, jobKey: jobKey)
+    }
+
+    /// `replaceBackupRechecking` once the new drive has answered.
+    func replaceBackupInTurn(
+        _ old: URL, with url: URL, editingID: UUID?, queue: BackupSelectionQueue,
+        worker: DriveAccessWorker, jobKey: String,
+        limit: Duration = .seconds(10), readDrive: @escaping @Sendable (URL) -> Void = SetupLocationSelection.readDrive
+    ) async throws -> [String] {
+        guard try await drivesAnswer(
+            [url], queue: queue, worker: worker, jobKey: jobKey, limit: limit, readDrive: readDrive
+        ) else { return [Self.noAnswerReason([url])] }
+        return try await replaceBackupRechecking(old, with: url, editingID: editingID, worker: worker, jobKey: jobKey)
+    }
+
+    /// Reads the chosen drives before the full check. A read that hangs keeps
+    /// its drives reserved in the worker, so this reserves only the chosen
+    /// ones: the card and the other backups stay free for the next choice.
+    /// Returns false when the read passed `limit` while another choice waited.
+    /// With nothing waiting, a slow drive has all the time it needs.
+    private func drivesAnswer(
+        _ urls: [URL], queue: BackupSelectionQueue, worker: DriveAccessWorker, jobKey: String,
+        limit: Duration, readDrive: @escaping @Sendable (URL) -> Void
+    ) async throws -> Bool {
+        let watchdog = Task { @MainActor () -> Bool in
+            // Does not count time the computer spent asleep.
+            let clock = SuspendingClock()
+            let start = clock.now
+            while !(queue.hasWaiting && start.duration(to: clock.now) >= limit) {
+                try? await Task.sleep(for: .milliseconds(100))
+                if Task.isCancelled { return false }
+            }
+            worker.cancel(jobKey: jobKey)
+            return true
+        }
+        defer { watchdog.cancel() }
+        do {
+            try await worker.perform(
+                mountKeys: Set(urls.map(DriveAccessWorker.mountKey(for:))), jobKey: jobKey
+            ) {
+                for url in urls { readDrive(url) }
+            }
+            return true
+        } catch is CancellationError {
+            watchdog.cancel()
+            try Task.checkCancellation()
+            guard await watchdog.value else { throw CancellationError() }
+            return false
+        }
+    }
+
+    /// Names the drive from its path alone: asking the drive could hang too.
+    static func noAnswerReason(_ urls: [URL]) -> String {
+        guard urls.count == 1, let url = urls.first else {
+            return "BitMatch could not check those folders. A drive may be busy or not responding. Choose them again when it is ready."
+        }
+        let name = URL(fileURLWithPath: DriveAccessWorker.mountKey(for: url), isDirectory: true).lastPathComponent
+        return "BitMatch could not check “\(name)”. The drive may be busy or not responding. Choose it again when it is ready."
+    }
+}
+
+/// Runs backup choices one at a time, in the order they were made. Each one
+/// gets its own check, and a later click never cancels an earlier one.
+@MainActor
+final class BackupSelectionQueue {
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var last: Task<Void, Never>?
+    private var pendingPaths: Set<String> = []
+
+    /// Whether another choice waits behind the one being checked.
+    var hasWaiting: Bool { tasks.count > 1 }
+
+    /// Adds folders. A second click on a drive still being checked is ignored.
+    func add(_ urls: [URL], operation: @escaping @MainActor ([URL]) async -> Void) {
+        let waiting = urls.filter { !pendingPaths.contains($0.standardizedFileURL.path) }
+        guard !waiting.isEmpty else { return }
+        let paths = Set(waiting.map { $0.standardizedFileURL.path })
+        pendingPaths.formUnion(paths)
+        run { [weak self] in
+            await operation(waiting)
+            self?.pendingPaths.subtract(paths)
+        }
+    }
+
+    func run(_ operation: @escaping @MainActor () async -> Void) {
+        let id = UUID()
+        let previous = last
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            if !Task.isCancelled { await operation() }
+            self?.tasks[id] = nil
+        }
+        tasks[id] = task
+        last = task
+    }
+
+    func cancelAll() {
+        tasks.values.forEach { $0.cancel() }
+        tasks = [:]
+        last = nil
+        pendingPaths = []
+    }
 }
 
 private struct PreparedBackupSelection: Sendable {
@@ -253,9 +441,8 @@ struct CoordinatorSetupLocations: View {
     let platform: SetupLocationsPlatform
     let transferTransitionContext: QueueTransferTransitionContext?
     @State private var sourceSelectionTask: Task<Void, Never>?
-    @State private var backupSelectionTask: Task<Void, Never>?
+    @State private var backupSelectionQueue = BackupSelectionQueue()
     @State private var sourceSelectionGeneration = UUID()
-    @State private var backupSelectionGeneration = UUID()
     @State private var selectionJobNamespace = UUID().uuidString
 
     init(
@@ -288,7 +475,7 @@ struct CoordinatorSetupLocations: View {
         )
         .onDisappear {
             sourceSelectionTask?.cancel()
-            backupSelectionTask?.cancel()
+            backupSelectionQueue.cancelAll()
             coordinator.selectionWorker.cancel(jobKey: sourceSelectionJobKey)
             coordinator.selectionWorker.cancel(jobKey: backupSelectionJobKey)
         }
@@ -308,14 +495,12 @@ struct CoordinatorSetupLocations: View {
         }
         if let prompt = coordinator.coveragePrompt {
             switch prompt {
-            case .unknownIdentity:
-                Label("Can’t reliably identify this source to check earlier backups.", systemImage: "questionmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-            case .noLocalMatch:
-                Label("No matching transfer in this device’s History.", systemImage: "clock.arrow.circlepath")
-                    .font(.caption).foregroundStyle(.secondary)
+            case .unknownIdentity, .noLocalMatch:
+                // Nothing to act on, and not a warning.
+                EmptyView()
             case .previous(let selection):
-                ReturningCardPanel(input: selection, check: coordinator.returningCardCheck)
+                ReturningCardPanel(input: selection, check: coordinator.returningCardCheck,
+                                   priorBackupLine: SetupPresentation.returningCardLine(coordinator: coordinator))
             }
         }
         #endif
@@ -442,7 +627,7 @@ struct CoordinatorSetupLocations: View {
         sourceSelectionTask = Task { @MainActor in
             defer { if sourceSelectionGeneration == request { sourceSelectionTask = nil } }
             do {
-                let refusals = try await selection.chooseSourcePrepared(
+                let refusals = try await selection.chooseSourceRechecking(
                     url, worker: worker, jobKey: sourceSelectionJobKey
                 )
                 guard !Task.isCancelled, sourceSelectionGeneration == request else { return }
@@ -457,51 +642,32 @@ struct CoordinatorSetupLocations: View {
     }
 
     private func addBackupsPrepared(_ urls: [URL]) {
-        backupSelectionTask?.cancel()
-        coordinator.selectionWorker.cancel(jobKey: backupSelectionJobKey)
-        let request = UUID()
-        backupSelectionGeneration = request
         let selection = self.selection
         let platform = self.platform
         let worker = coordinator.selectionWorker
-        backupSelectionTask = Task { @MainActor in
-            defer { if backupSelectionGeneration == request { backupSelectionTask = nil } }
-            do {
-                let refusals = try await selection.addBackupsPrepared(
-                    urls, worker: worker, jobKey: backupSelectionJobKey
-                )
-                guard !Task.isCancelled, backupSelectionGeneration == request else { return }
-                presentRefusals(refusals, platform: platform)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard backupSelectionGeneration == request else { return }
-                presentRefusals([error.localizedDescription], platform: platform)
+        let jobKey = backupSelectionJobKey
+        let queue = backupSelectionQueue
+        // Read now, not when this choice's turn comes.
+        let editingID = coordinator.editingSetupTransferID
+        queue.add(urls) { waiting in
+            await presentBackupSelection(platform: platform) {
+                try await selection.addBackupsInTurn(
+                    waiting, editingID: editingID, queue: queue, worker: worker, jobKey: jobKey)
             }
         }
     }
 
-    private func replaceBackupPrepared(at index: Int, with url: URL) {
-        backupSelectionTask?.cancel()
-        coordinator.selectionWorker.cancel(jobKey: backupSelectionJobKey)
-        let request = UUID()
-        backupSelectionGeneration = request
+    private func replaceBackupPrepared(_ old: URL, with url: URL) {
         let selection = self.selection
         let platform = self.platform
         let worker = coordinator.selectionWorker
-        backupSelectionTask = Task { @MainActor in
-            defer { if backupSelectionGeneration == request { backupSelectionTask = nil } }
-            do {
-                let refusals = try await selection.replaceBackupPrepared(
-                    at: index, with: url, worker: worker, jobKey: backupSelectionJobKey
-                )
-                guard !Task.isCancelled, backupSelectionGeneration == request else { return }
-                presentRefusals(refusals, platform: platform)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard backupSelectionGeneration == request else { return }
-                presentRefusals([error.localizedDescription], platform: platform)
+        let jobKey = backupSelectionJobKey
+        let queue = backupSelectionQueue
+        let editingID = coordinator.editingSetupTransferID
+        queue.run {
+            await presentBackupSelection(platform: platform) {
+                try await selection.replaceBackupInTurn(
+                    old, with: url, editingID: editingID, queue: queue, worker: worker, jobKey: jobKey)
             }
         }
     }
@@ -559,9 +725,8 @@ struct CoordinatorSetupLocations: View {
                 Task { @MainActor in
                     let startingAt = containingVolumeURL(for: oldURL, in: platform.connectedDestinations) ?? oldURL
                     guard await platform.ensureDriveAccess(),
-                          let url = await platform.pickFolderOnDrive(startingAt),
-                          let index = coordinator.destinationURLs.firstIndex(of: oldURL) else { return }
-                    replaceBackupPrepared(at: index, with: url)
+                          let url = await platform.pickFolderOnDrive(startingAt) else { return }
+                    replaceBackupPrepared(oldURL, with: url)
                 }
             },
             editStagedCard: { id in
@@ -632,12 +797,14 @@ struct CoordinatorSetupLocations: View {
                     presentRefusals(["Drop one folder onto a destination to replace it"], platform: platform)
                     return false
                 }
+                guard coordinator.destinationURLs.indices.contains(index) else { return false }
+                let old = coordinator.destinationURLs[index]
                 loadDroppedURLs(providers) { urls in
                     guard let url = urls.first else {
                         presentRefusals(["Could not read the dropped folder"], platform: platform)
                         return
                     }
-                    replaceBackupPrepared(at: index, with: url)
+                    replaceBackupPrepared(old, with: url)
                 }
                 return true
             }
@@ -695,4 +862,22 @@ private final class DroppedURLs: @unchecked Sendable {
 private func presentRefusals(_ refusals: [String], platform: SetupLocationsPlatform) {
     guard !refusals.isEmpty else { return }
     platform.showRefusals(refusals)
+}
+
+/// Runs one backup choice and shows why it was refused, if it was.
+@MainActor
+private func presentBackupSelection(
+    platform: SetupLocationsPlatform,
+    _ choose: @MainActor () async throws -> [String]
+) async {
+    do {
+        let refusals = try await choose()
+        guard !Task.isCancelled else { return }
+        presentRefusals(refusals, platform: platform)
+    } catch is CancellationError {
+        return
+    } catch {
+        guard !Task.isCancelled else { return }
+        presentRefusals([error.localizedDescription], platform: platform)
+    }
 }

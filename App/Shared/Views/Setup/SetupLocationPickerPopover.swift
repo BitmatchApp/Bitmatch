@@ -1,5 +1,38 @@
 import SwiftUI
 
+/// What a row in the drive picker means for the current selection.
+struct SetupPickerRowState: Equatable {
+    enum Activation: Equatable {
+        case select
+        /// The card is already chosen exactly as listed: just close.
+        case dismiss
+        /// The drive already holds a chosen backup; its row offers the folder.
+        case nothing
+    }
+
+    /// Shown as chosen, with a checkmark. For the card this means the whole
+    /// card: a folder on it is a different choice.
+    let isSelected: Bool
+    /// The selection is this volume or a folder on it.
+    let containsSelection: Bool
+    let activation: Activation
+
+    static func make(
+        purpose: SetupLocationPickerPopover.Purpose, volume: URL, selectedURLs: [URL]
+    ) -> Self {
+        let root = volume.standardizedFileURL.path
+        let selected = selectedURLs.map { $0.standardizedFileURL.path }
+        let isExact = selected.contains(root)
+        let contains = isExact || selected.contains { $0.hasPrefix(root + "/") }
+        switch purpose {
+        case .source:
+            return Self(isSelected: isExact, containsSelection: contains, activation: isExact ? .dismiss : .select)
+        case .destinations:
+            return Self(isSelected: contains, containsSelection: contains, activation: contains ? .nothing : .select)
+        }
+    }
+}
+
 /// The shared connected-volume picker used by the source and destination
 /// boxes. The caller still owns all selection, access, and open-panel work.
 struct SetupLocationPickerPopover: View {
@@ -36,28 +69,34 @@ struct SetupLocationPickerPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    if purpose == .source, !cards.isEmpty {
-                        sectionHeader("Cards")
-                        volumeRows(cards, startingAt: 0)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        if purpose == .source, !cards.isEmpty {
+                            sectionHeader("Cards")
+                            volumeRows(cards, startingAt: 0)
+                        }
+                        if !drives.isEmpty {
+                            sectionHeader("Drives")
+                                .padding(.top, purpose == .source && !cards.isEmpty ? 8 : 0)
+                            volumeRows(drives, startingAt: purpose == .source ? cards.count : 0)
+                        }
+                        if orderedVolumes.isEmpty {
+                            Text("No connected drives")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 12)
+                        }
                     }
-                    if !drives.isEmpty {
-                        sectionHeader("Drives")
-                            .padding(.top, purpose == .source && !cards.isEmpty ? 8 : 0)
-                        volumeRows(drives, startingAt: purpose == .source ? cards.count : 0)
-                    }
-                    if orderedVolumes.isEmpty {
-                        Text("No connected drives")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 12)
-                    }
+                    .padding(8)
                 }
-                .padding(8)
+                .frame(maxHeight: 360)
+                .onChange(of: highlightedIndex) { _, index in
+                    guard orderedVolumes.indices.contains(index) else { return }
+                    proxy.scrollTo(orderedVolumes[index].id)
+                }
             }
-            .frame(maxHeight: 360)
 
             Divider()
 
@@ -76,7 +115,9 @@ struct SetupLocationPickerPopover: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 9)
                 .contentShape(Rectangle())
-                .background(rowBackground(isActive: highlightedIndex == folderIndex || folderIsHovered))
+                .background(rowBackground(
+                    isHovered: folderIsHovered, isHighlighted: highlightedIndex == folderIndex
+                ))
             }
             .buttonStyle(.plain)
             .onHover { folderIsHovered = $0 }
@@ -134,14 +175,10 @@ struct SetupLocationPickerPopover: View {
     }
 
     private func volumeRow(_ volume: SetupConnectedVolume, index: Int) -> some View {
-        let selected = isSelected(volume)
+        let selected = rowState(volume).isSelected
         return Button {
             highlightedIndex = index
-            guard !selected else {
-                if purpose == .source { dismiss() }
-                return
-            }
-            select(volume)
+            activate(volume)
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: iconName(for: volume))
@@ -172,13 +209,21 @@ struct SetupLocationPickerPopover: View {
                 }
 
                 Spacer(minLength: 8)
+
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .background(rowBackground(
-                isActive: highlightedIndex == index || hoveredID == volume.id,
+                isHovered: hoveredID == volume.id,
+                isHighlighted: highlightedIndex == index,
                 isSelected: selected
             ))
         }
@@ -188,16 +233,24 @@ struct SetupLocationPickerPopover: View {
         .accessibilityLabel(accessibilityLabel(for: volume, selected: selected))
     }
 
-    private func rowBackground(isActive: Bool, isSelected: Bool = false) -> some View {
+    /// The outline marks the row Return will use. It stays visible on a
+    /// chosen row, which the fill alone did not.
+    private func rowBackground(isHovered: Bool, isHighlighted: Bool, isSelected: Bool = false) -> some View {
         RoundedRectangle(cornerRadius: 8)
             .fill(
                 isSelected ? Color.accentColor.opacity(0.12)
-                    : (isActive ? Color.primary.opacity(0.07) : Color.clear)
+                    : (isHovered || isHighlighted ? Color.primary.opacity(0.07) : Color.clear)
             )
+            .overlay {
+                if isHighlighted {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                }
+            }
     }
 
     private var initialHighlightedIndex: Int {
-        orderedVolumes.firstIndex(where: isSelected) ?? 0
+        orderedVolumes.firstIndex { rowState($0).containsSelection } ?? 0
     }
 
     private func moveHighlight(by offset: Int) {
@@ -211,20 +264,19 @@ struct SetupLocationPickerPopover: View {
             chooseFolder()
             return
         }
-        let volume = orderedVolumes[highlightedIndex]
-        if isSelected(volume) {
-            if purpose == .source { dismiss() }
-        } else {
-            select(volume)
+        activate(orderedVolumes[highlightedIndex])
+    }
+
+    private func activate(_ volume: SetupConnectedVolume) {
+        switch rowState(volume).activation {
+        case .select: select(volume)
+        case .dismiss: dismiss()
+        case .nothing: break
         }
     }
 
-    private func isSelected(_ volume: SetupConnectedVolume) -> Bool {
-        let root = volume.url.standardizedFileURL.path
-        return selectedURLs.contains { url in
-            let selected = url.standardizedFileURL.path
-            return selected == root || selected.hasPrefix(root + "/")
-        }
+    private func rowState(_ volume: SetupConnectedVolume) -> SetupPickerRowState {
+        .make(purpose: purpose, volume: volume.url, selectedURLs: selectedURLs)
     }
 
     private func accessibilityLabel(for volume: SetupConnectedVolume, selected: Bool) -> String {

@@ -79,7 +79,6 @@ struct ContentView: View {
 struct MacMainView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @ObservedObject var remoteBackups: MacRemoteBackupController
-    @ObservedObject private var errorHandler = GlobalErrorHandler.shared
     @State private var showingTransfers = false
     @State private var isEditingText = false
     @State private var transferToReviewID: UUID?
@@ -107,6 +106,7 @@ struct MacMainView: View {
     @State private var showCancelNotice = false
     @State private var showDropRejection = false
     @State private var dropRejectionMessage = ""
+    @State private var dropRejectionTask: Task<Void, Never>?
     @Namespace private var queueTransition
     /// Cancel asks once (thesis decision), from the button or ⌘.
     @State private var confirmingTransferCancel = false
@@ -116,7 +116,7 @@ struct MacMainView: View {
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     @State private var showingExperiments = false
     private var canInvite: Bool {
-        !showingTransfers && !isEditingText && !confirmingTransferCancel && !errorHandler.showErrorAlert
+        !showingTransfers && !isEditingText && !confirmingTransferCancel
             && remoteBackups.hostTrustPrompt == nil && coordinator.canOfferExperiments
     }
     #endif
@@ -169,24 +169,6 @@ struct MacMainView: View {
             .onChange(of: coordinator.currentMode) { _, mode in
                 guard mode != .copyAndVerify else { return }
                 cancelQueueFlight()
-            }
-            .alert("Error", isPresented: $errorHandler.showErrorAlert) {
-                if errorHandler.currentError?.canRetry == true {
-                    Button("Retry") {
-                        errorHandler.retry()
-                    }
-                }
-                Button("OK", role: .cancel) {
-                    errorHandler.clearError()
-                }
-            } message: {
-                let description = errorHandler.currentError?.localizedDescription ?? "An unknown error occurred"
-                let recovery = errorHandler.currentError?.recoverySuggestion
-                if let recovery {
-                    Text("\(description)\n\n\(recovery)")
-                } else {
-                    Text(description)
-                }
             }
             .confirmationDialog(
                 TransferProgressPresentation.cancelConfirmationTitle,
@@ -1047,6 +1029,14 @@ extension Notification.Name {
     // operationCancelledByUser is defined in Shared/Core/Models/SharedModels.swift
 }
 
+/// How long a refusal stays up: long enough to read, several reasons included.
+enum RefusalToastTiming {
+    static func duration(for message: String) -> Duration {
+        let words = message.split(whereSeparator: \.isWhitespace).count
+        return .seconds(min(15, max(2.5, 1.5 + 0.4 * Double(words))))
+    }
+}
+
 // MARK: - Helpers
 private extension MacMainView {
     func showUserCancelToast() {
@@ -1067,9 +1057,13 @@ private extension MacMainView {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
             showDropRejection = true
         }
-        // Audit M10: the rejection reason is otherwise only on screen for 2.5s.
+        // Audit M10: the rejection reason is otherwise only on screen briefly.
         AccessibilityNotification.Announcement(reason).post()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+        // An earlier message's timer must not hide this one.
+        dropRejectionTask?.cancel()
+        dropRejectionTask = Task { @MainActor in
+            try? await Task.sleep(for: RefusalToastTiming.duration(for: reason))
+            guard !Task.isCancelled else { return }
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 showDropRejection = false
             }
