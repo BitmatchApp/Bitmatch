@@ -202,12 +202,13 @@ import Testing
         }
     }
 
-    /// Finder and other tools write and remove these on their own. One that is
-    /// gone is not lost footage, so it may not hold the card.
+    /// Finder, Windows and other systems write and remove these on their own.
+    /// One that is gone is not lost footage, so it may not hold the card.
     @Test func aFinderFileThatIsGoneDoesNotHoldTheCard() async throws {
         try await FileOperationsTestLock.shared.run {
-            let run = try await copy(recording: ["._A001.mov": appleDouble, "Clips/.DS_Store": Data("view".utf8)], change: { card in
-                for path in ["._A001.mov", "Clips/.DS_Store"] { try FileManager.default.removeItem(at: card.appendingPathComponent(path)) }
+            let own = ["._A001.mov": appleDouble, "Clips/.DS_Store": Data("view".utf8), "Clips/Thumbs.db": Data("pictures".utf8)]
+            let run = try await copy(recording: own, change: { card in
+                for path in own.keys { try FileManager.default.removeItem(at: card.appendingPathComponent(path)) }
             })
             #expect(run.concern == nil)
             #expect(run.issues.contains { $0.contains("not in this copy") }, "\(run.issues)")
@@ -279,9 +280,11 @@ import Testing
     }
 
     /// With ASC MHL off, cards with these records were always fine. One that
-    /// cannot be read, or that is only wrong about files BitMatch never copies,
-    /// must not start holding them. Every record here also lists a lost file.
-    @Test(arguments: ["damaged", "unsupported", "inside a folder", "two records", "macOS folder", "Finder files", "backslash"])
+    /// cannot be read, or that is only wrong about files a system makes for
+    /// itself, must not start holding them. Every record here also lists a
+    /// file the card does not have.
+    @Test(arguments: ["damaged", "unsupported", "inside a folder", "two records", "macOS folder", "Finder files",
+                      "files of other systems", "backslash"])
     func aRecordThatProvesNothingHoldsNoCard(kind: String) throws {
         let lost = [[Self.good, entry("lost.mov", "0")]]
         let concern: String?
@@ -303,6 +306,10 @@ import Testing
             concern = try savedConcern([[Self.good, entry(".fseventsd/log", "0")], [entry(".fseventsd/log", "1")]])
         case "Finder files":
             let names = ["._A001.mov", "Clips/.DS_Store"]
+            concern = try savedConcern([[Self.good] + names.map { entry($0, "0") }, names.map { entry($0, "1") }])
+        case "files of other systems":
+            let names = ["System Volume Information/IndexerVolumeGuid", "$RECYCLE.BIN/S-1/A002.mov", ".Trash-1000/files/A002.mov",
+                         "Clips/Thumbs.db", "desktop.ini"]
             concern = try savedConcern([[Self.good] + names.map { entry($0, "0") }, names.map { entry($0, "1") }])
         default:
             concern = try savedConcern([[Self.good, entry("Clips\\A002.mov", "0")]])
