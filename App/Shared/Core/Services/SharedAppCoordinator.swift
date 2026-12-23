@@ -404,7 +404,8 @@ class SharedAppCoordinator: ObservableObject {
     }
     private(set) var activeRunContext: TransferRunContext?
     private var queueFinishNotificationWasPosted = false
-    /// Cards that already had their own finish notice this launch.
+    /// Cards that already had their own finish notice this launch, or get one
+    /// when a check of them ends.
     private var noticedRecordIDs: Set<UUID> = []
     private var queueStopWasRequested = false
     private var queueSessionSourceVolumeIDs: Set<String> = []
@@ -1512,8 +1513,29 @@ class SharedAppCoordinator: ObservableObject {
 
     // MARK: - Finish notification
 
+    /// A card's row does not say "Safe to erase" while a check of it runs. Its
+    /// notice and sound wait for that check too, and then use what it found.
+    private func afterRunningChecks(of ids: Set<UUID>, _ announce: @escaping @MainActor () -> Void) {
+        guard isChecking(ids) else { return announce() }
+        Task {
+            // Clearing a row stops its check without an answer.
+            while ids.isSubset(of: queueSessionRecordIDs) {
+                guard isChecking(ids) else {
+                    announce()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func isChecking(_ ids: Set<UUID>) -> Bool {
+        ids.contains { transferJournal.pendingChecks[$0] != nil }
+    }
+
     private func notifyIfTransferEnded(record: LocalTransferRecord) {
         guard currentMode == .copyAndVerify else { return }
+        // Decided now, because the queue can end while the notice waits.
         guard let kind = TransferNotificationDecision.kind(
             record: record,
             in: transferJournal.records,
@@ -1523,7 +1545,8 @@ class SharedAppCoordinator: ObservableObject {
             notifyFinish: generalSettings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
         ) else { return }
-        postFinishNotice(for: record, kind: kind)
+        noticedRecordIDs.insert(record.id)
+        afterRunningChecks(of: [record.id]) { self.postFinishNotice(for: record, kind: kind) }
     }
 
     private func postFinishNotice(for record: LocalTransferRecord, kind: TransferNotificationKind) {
@@ -3910,7 +3933,7 @@ class SharedAppCoordinator: ObservableObject {
                 notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
               ) == .standaloneFinish else { return }
         queueFinishNotificationWasPosted = true
-        postFinishNotice(for: record, kind: .standaloneFinish)
+        afterRunningChecks(of: [id]) { self.postFinishNotice(for: record, kind: .standaloneFinish) }
     }
 
     private func finishQueueSessionIfNeeded() {
@@ -4024,7 +4047,9 @@ class SharedAppCoordinator: ObservableObject {
             }
         case .safeToErase:
             // A check may have found a change since the verdict was saved.
-            transferSignals.send(transferJournal.changedIDs.contains(recordID) ? .attention : .safeToErase)
+            afterRunningChecks(of: [recordID]) {
+                self.transferSignals.send(self.transferJournal.changedIDs.contains(recordID) ? .attention : .safeToErase)
+            }
             #if os(macOS)
             autoEject(recordID)
             #endif

@@ -36,6 +36,9 @@ struct SingleCardQueueNoticeTests {
             coordinator.queueSessionEnded && !coordinator.isOperationInProgress
         })
         #expect(coordinator.transferJournal.records.filter { $0.state == .completed }.count == cards)
+        // A file event can start a check, and then the notice waits for it.
+        if notifyFinish || eachCard { await waitUntil(timeout: .seconds(20)) { !notices.isEmpty } }
+        try await Task.sleep(for: .milliseconds(300))
         return notices
     }
 
@@ -73,11 +76,7 @@ struct SingleCardQueueNoticeTests {
             physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks()
         )
         coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
-        var notices: [TransferFinishNotice] = []
-        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
-        var signals: [TransferSignal] = []
-        let heard = coordinator.transferSignals.sink { signals.append($0) }
-        defer { heard.cancel() }
+        let heard = HeardAnnouncements(coordinator)
         // What a check records when it finds a change, at the moment the
         // verdict is saved.
         let change = journal.$records.sink { records in
@@ -93,9 +92,10 @@ struct SingleCardQueueNoticeTests {
         })
         await coordinator.startOperation()
         #expect(journal.records.map(\.state) == [.completed])
-        #expect(signals == [.attention])
-        #expect(notices.count == 1)
-        #expect(!notices.contains { $0.title.contains("safe to erase") })
+        try await heard.settle()
+        #expect(heard.signals == [.attention])
+        #expect(heard.notices.count == 1)
+        #expect(!heard.notices.contains { $0.title.contains("safe to erase") })
     }
 
     /// How the run of one card starts. "Notify for each card in a queue" is on
