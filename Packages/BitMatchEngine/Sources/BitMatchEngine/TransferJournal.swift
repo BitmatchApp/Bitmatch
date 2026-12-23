@@ -2273,15 +2273,18 @@ public final class TransferJournal: Sendable {
         bound.reviewSource = { [weak self] source in
             guard let self else { throw LocalTransferJournalError.invalidState }
             // An HDE clip announces no bytes, so the review would call it empty.
-            let concern = source.files.contains { $0.plannedStreamSize != nil } ? HDEVolume.concern
+            let media = source.files.contains { $0.plannedStreamSize != nil } ? HDEVolume.concern
                 : try SourceMediaReview(attempt: operationID, source: source).concern
-            guard let concern else {
+            // A run with ASC MHL off reads the card's own record nowhere else.
+            let concerns = try [media, ASCMHLGenerator.concernAboutCard(source)].compactMap { $0 }
+            guard !concerns.isEmpty else {
                 guard let current = self.records.first(where: { $0.id == id }),
                       current.state == .running, current.operationID == operationID else {
                     throw LocalTransferJournalError.invalidState
                 }
                 return current.sourceMediaConcern
             }
+            let concern = concerns.joined(separator: " ")
             try self.recordCardConcern(concern, id: id, operationID: operationID)
             return concern
         }

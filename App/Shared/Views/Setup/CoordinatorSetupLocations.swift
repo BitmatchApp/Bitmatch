@@ -484,7 +484,8 @@ struct CoordinatorSetupLocations: View {
                problem: info.ascMHLProblem, generateASCMHL: coordinator.generateASCMHL,
                mode: coordinator.verificationMode) {
             VStack(alignment: .leading, spacing: 4) {
-                Label("BitMatch can’t add to this card’s ASC MHL record", systemImage: "exclamationmark.triangle.fill")
+                Label(info.ascMHLProblem?.cardConcern == nil ? "BitMatch can’t add to this card’s ASC MHL record"
+                          : "This card doesn’t match its ASC MHL record", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.bold()).foregroundStyle(.orange)
                 Text(warning).font(.caption).fixedSize(horizontal: false, vertical: true)
             }.accessibilityElement(children: .combine)

@@ -71,11 +71,17 @@ struct TransferOptionsPresentation: Equatable, Sendable {
     }
 
     /// BitMatch adds to the card's own record. When it cannot, the copy still
-    /// verifies but the transfer ends unfinished. Say so beforehand.
-    static func existingASCMHLWarning(problem: String?, generateASCMHL: Bool,
+    /// verifies but the transfer ends unfinished. Say so beforehand. When the
+    /// record shows a lost or changed file, every run keeps the card, so no
+    /// setting is offered as a way around it.
+    static func existingASCMHLWarning(problem: ASCMHLGenerator.RecordProblem?, generateASCMHL: Bool,
                                       mode: VerificationMode) -> String? {
-        guard let problem, generateASCMHL, ascMHLEnabled(for: mode) else { return nil }
-        return "\(problem) Your files will still be copied and checked, but the transfer will end with an ASC MHL error and won’t show the card as safe to erase. To avoid this, turn off ASC MHL handoff record under Advanced. The card’s own record is copied either way."
+        guard let problem else { return nil }
+        guard problem.cardConcern == nil else {
+            return "\(problem.text) Keep the card. Your files will still be copied, but BitMatch won’t show this card as safe to erase."
+        }
+        guard generateASCMHL, ascMHLEnabled(for: mode) else { return nil }
+        return "\(problem.text) Your files will still be copied and checked, but the transfer will end with an ASC MHL error and won’t show the card as safe to erase. To avoid this, turn off ASC MHL handoff record under Advanced. The card’s own record is copied either way."
     }
 
     // MARK: - Report formats

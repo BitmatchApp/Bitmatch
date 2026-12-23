@@ -15,7 +15,7 @@ struct ExistingASCMHLWarningTests {
     ] as [(String, String?)])
     func setupExplainsARecordItCannotAddTo(path: String, expected: String?) async throws {
         try await scan([path, "CLIPS/A001C002.mxf"]) { info, _ in
-            if let expected { #expect(info.ascMHLProblem?.contains(expected) == true) }
+            if let expected { #expect(info.ascMHLProblem?.text.contains(expected) == true) }
             else { #expect(info.ascMHLProblem == nil) }
         }
     }
@@ -26,7 +26,7 @@ struct ExistingASCMHLWarningTests {
             #expect(info.ascMHLProblem == nil)
         }
         try await scan(["CLIPS/A001C001.mxf", "CLIPS/A001C002.mxf"], record: true, removing: "CLIPS/A001C001.mxf") { info, _ in
-            #expect(info.ascMHLProblem?.contains("CLIPS/A001C001.mxf") == true)
+            #expect(info.ascMHLProblem?.text.contains("CLIPS/A001C001.mxf") == true)
         }
     }
 
@@ -70,7 +70,7 @@ struct ExistingASCMHLWarningTests {
     // Plant: warn when no record will be written.
     @Test func theWarningAppearsOnlyWhenARecordWillBeWritten() {
         func warning(_ history: Bool, _ generate: Bool, _ mode: VerificationMode) -> String? {
-            TransferOptionsPresentation.existingASCMHLWarning(problem: history ? "It is damaged." : nil, generateASCMHL: generate, mode: mode)
+            TransferOptionsPresentation.existingASCMHLWarning(problem: history ? .init(text: "It is damaged.") : nil, generateASCMHL: generate, mode: mode)
         }
         #expect(warning(true, true, .standard)?.contains("turn off ASC MHL handoff record under Advanced") == true)
         #expect(warning(false, true, .standard) == nil)
