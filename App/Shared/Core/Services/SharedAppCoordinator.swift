@@ -4317,16 +4317,6 @@ class SharedAppCoordinator: ObservableObject {
     func resumeOperation() async {
         guard stateService.currentState.canResume else { return }
         
-        // Check if resume is recommended
-        if let recommendation = stateService.getResumeRecommendation(),
-           !recommendation.shouldResume {
-            await platformManager.presentAlert(
-                title: "Resume Not Recommended",
-                message: recommendation.reason
-            )
-            return
-        }
-        
         // Resume the active engine operation.
         if currentMode == .compareFolders {
             comparisonCoordinator.resume()

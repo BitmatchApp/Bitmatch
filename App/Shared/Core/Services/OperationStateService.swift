@@ -57,6 +57,27 @@ class OperationStateService: ObservableObject {
         automaticPauseHandler(reason)
     }
 
+    // MARK: - Low battery
+
+    private static let lowBatteryLevel: Float = 0.15
+    private var batteryIsLow = false
+    private var isPowered: Bool?
+    /// The person resumed on a low battery. Their choice holds until power
+    /// is connected or the battery is no longer low.
+    private var resumedOnLowBattery = false
+
+    /// A low battery pauses the copy, but never while charging and never
+    /// again after the person chose to resume. A negative level is unknown.
+    /// `isPowered` is nil when the device cannot tell; it can still pause.
+    func batteryChanged(level: Float, isPowered: Bool?) {
+        self.isPowered = isPowered
+        if level > 0 { batteryIsLow = level < Self.lowBatteryLevel }
+        if isPowered == true || !batteryIsLow { resumedOnLowBattery = false }
+        guard level > 0, batteryIsLow, isPowered != true, !resumedOnLowBattery, currentState.canPause else { return }
+        SharedLogger.warning("StateService: requesting pause (battery=\(Int(level * 100))%)", category: .transfer)
+        requestAutomaticPause(reason: .lowBattery)
+    }
+
     /// Record a state reported by the coordinator or the engine.
     func adopt(_ newState: OperationState) {
         guard currentState != newState else { return }
@@ -94,6 +115,7 @@ class OperationStateService: ObservableObject {
     func resumeOperation() -> Bool {
         guard currentState.canResume, currentOperationId != nil else { return false }
         
+        if batteryIsLow && isPowered != true { resumedOnLowBattery = true }
         applyTransition(.resuming)
         
         // Transition to active state after brief resuming state
@@ -178,6 +200,12 @@ class OperationStateService: ObservableObject {
             name: UIDevice.batteryLevelDidChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(batteryLevelChanged),
+            name: UIDevice.batteryStateDidChangeNotification,
+            object: nil
+        )
         #endif
 
     }
@@ -202,11 +230,13 @@ class OperationStateService: ObservableObject {
     }
     
     @objc private func batteryLevelChanged() {
-        let batteryLevel = UIDevice.current.batteryLevel
-        if batteryLevel < 0.15 && batteryLevel > 0 && currentState.canPause {
-            SharedLogger.warning("StateService: requesting pause (battery=\(Int(batteryLevel * 100))%)", category: .transfer)
-            requestAutomaticPause(reason: .lowBattery)
+        let powered: Bool?
+        switch UIDevice.current.batteryState {
+        case .charging, .full: powered = true
+        case .unplugged: powered = false
+        default: powered = nil
         }
+        batteryChanged(level: UIDevice.current.batteryLevel, isPowered: powered)
     }
     #endif
 
@@ -220,30 +250,6 @@ class OperationStateService: ObservableObject {
             estimatedPauseTime: estimatedPauseTime
         )
     }
-    
-    func getResumeRecommendation() -> ResumeRecommendation? {
-        guard currentState.isPaused else { return nil }
-        
-        #if os(iOS)
-        let batteryLevel = UIDevice.current.batteryLevel
-        let isCharging = UIDevice.current.batteryState == .charging
-        
-        if batteryLevel < 0.20 && !isCharging {
-            return ResumeRecommendation(
-                shouldResume: false,
-                reason: "Low battery (\(Int(batteryLevel * 100))%) - Consider charging before resuming",
-                priority: .high
-            )
-        }
-        #endif
-        
-        return ResumeRecommendation(
-            shouldResume: true,
-            reason: "Ready to resume",
-            priority: .normal
-        )
-    }
-
 }
 
 // MARK: - Supporting Types
@@ -257,16 +263,6 @@ struct PauseResumeCapabilities {
         self.canPause = canPause
         self.canResume = canResume
         self.estimatedPauseTime = estimatedPauseTime
-    }
-}
-
-struct ResumeRecommendation {
-    let shouldResume: Bool
-    let reason: String
-    let priority: Priority
-    
-    enum Priority {
-        case low, normal, high
     }
 }
 
