@@ -433,6 +433,7 @@ struct SettingsSheetView: View {
                         Text("Clear Project Details")
                     }
                 }
+                .disabled(coordinator.settingsLockReason != nil)
             }
 
             Section("Off-site") {

@@ -429,10 +429,11 @@ struct PreferencesWindow: View {
                     Button("Clear Project Details", role: .destructive) {
                         clearReportMetadata()
                     }
+                    .disabled(coordinator.settingsLockReason != nil)
                 } header: {
                     Text("Project details")
                 } footer: {
-                    Text("These details appear on every report until you clear them.")
+                    Text(coordinator.projectDetailsNote)
                 }
 
                 Section {

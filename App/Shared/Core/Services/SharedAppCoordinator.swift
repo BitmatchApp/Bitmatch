@@ -382,11 +382,21 @@ class SharedAppCoordinator: ObservableObject {
     private var composerSkipFinderViewFiles: Bool {
         editingSkipFinderViewFiles ?? generalSettings.skipFinderViewFiles
     }
-    /// Why the controls in Settings that share a value with Setup are off. An
-    /// edit fills these values from the queued card and then puts the earlier
-    /// ones back, so a change made there meanwhile would be lost.
+    /// Why some controls in Settings are off during an edit. The edit fills
+    /// their values from the queued card and then puts the earlier ones back,
+    /// so a change made there meanwhile would be lost. Off are ._ files, clip
+    /// thumbnails, folder naming, Clear Project Details and, on the Mac,
+    /// camera detection. The verification mode, ASC MHL, the report switch and
+    /// the project details stay on, because an edit may change them for the
+    /// queued card.
     var settingsLockReason: String? {
         editingSetupTransferID == nil ? nil : "Finish editing the queued card to change this."
+    }
+    /// Stands beside the project details in Settings on the Mac.
+    var projectDetailsNote: String {
+        editingSetupTransferID == nil
+            ? "These details appear on every report until you clear them."
+            : "These details are for the queued card you are editing."
     }
     private(set) var queueSessionRecordOrder: [UUID] = []
     private var isProcessingQueue = false {
