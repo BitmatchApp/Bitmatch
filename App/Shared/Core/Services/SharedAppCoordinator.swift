@@ -1127,7 +1127,8 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
     @Published var rightURL: URL? { // For folder comparison
-        didSet { if oldValue != rightURL { clearCompareOutcome() } }
+        // The same rule as the first folder: choosing it again is a refresh.
+        didSet { if oldValue != rightURL || (rightURL != nil && !isOperationInProgress) { clearCompareOutcome() } }
     }
     
     // MARK: - Camera Detection State
