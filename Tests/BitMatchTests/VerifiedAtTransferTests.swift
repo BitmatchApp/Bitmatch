@@ -225,6 +225,32 @@ struct VerifiedAtTransferTests {
         #expect(csv.contains("\"verdictNote\"") == changed)
     }
 
+    /// The queue and History get their reports from the journal, which knows
+    /// the changed cards. The screens pass nothing on that they could forget.
+    /// Plant: in `historyDocument` or `historyPDF` of `LocalTransferJournal`,
+    /// leave `cardChanged` out.
+    @Test(arguments: [false, true])
+    func aReportFromTheQueueOrHistorySaysWhenTheCardChanged(changed: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        if changed { run.journal.changedIDs = [run.id] }
+        let record = try #require(run.journal.records.first)
+        let verdict = changed ? "Keep the card" : "Safe to erase"
+
+        let csv = String(decoding: try run.journal.historyDocument(for: record, asCSV: true).data, as: UTF8.self)
+        #expect(csv.contains("\"savedVerdict\",\"\(verdict)\""))
+        #expect(csv.contains("\"savedSafeToErase\",\"\(!changed)\""))
+
+        let json = try run.journal.historyDocument(for: record, asCSV: false).data
+        let object = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        #expect(object["savedVerdict"] as? String == verdict)
+        #expect(object["savedSafeToErase"] as? Bool == !changed)
+
+        let pdf = try await run.journal.historyPDF(for: record, includeThumbnails: false)
+        let text = try #require(PDFDocument(data: pdf)?.string)
+        #expect(text.contains("NOT SAFE TO ERASE") == changed)
+    }
+
     /// Plant: in `QueueResultAnnouncements`, require `liveHold == nil` again.
     @Test func voiceOverHearsThatASafeCardWasUnplugged() async throws {
         let run = try await verifiedRun()
