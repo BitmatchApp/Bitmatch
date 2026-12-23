@@ -1025,6 +1025,23 @@ class SharedAppCoordinator: ObservableObject {
         provider: any PhysicalDiskIdentityProviding
     ) async -> BackupIndependenceAssessment {
         do {
+            return try await resolveDestinationIndependenceUnlessBusy(
+                destinations: destinations, names: names, provider: provider
+            )
+        } catch {
+            return BackupIndependencePolicy.assess(destinations: destinations, names: names,
+                provider: UnresolvedPhysicalDiskIdentityProvider())
+        }
+    }
+
+    /// A queued card waits for a free slot instead of recording that its
+    /// drives could not be told apart. Only a busy worker is thrown.
+    private func resolveDestinationIndependenceUnlessBusy(
+        destinations: [URL],
+        names: [String],
+        provider: any PhysicalDiskIdentityProviding
+    ) async throws -> BackupIndependenceAssessment {
+        do {
             return try await driveAccessWorker.perform(
                 mountKeys: Set(destinations.map { DriveAccessWorker.mountKey(for: $0) }),
                 jobKey: driveJobNamespace + ".independence." + UUID().uuidString
@@ -1032,6 +1049,8 @@ class SharedAppCoordinator: ObservableObject {
                 try Task.checkCancellation()
                 return BackupIndependencePolicy.assess(destinations: destinations, names: names, provider: provider)
             }
+        } catch let error as DriveAccessWorker.WorkerError {
+            throw error
         } catch {
             return BackupIndependencePolicy.assess(destinations: destinations, names: names,
                 provider: UnresolvedPhysicalDiskIdentityProvider())
@@ -2730,11 +2749,13 @@ class SharedAppCoordinator: ObservableObject {
             }
             let sourceBytes = try sourceManifest.reduce(Int64(0)) { try TransferByteCount.adding($1.size, to: $0) }
             let destinationNames = access.destinationURLs.map { DestinationIdentityPresentation.title(for: $0) }
-            let independence = await resolveDestinationIndependence(
-                destinations: access.destinationURLs,
-                names: destinationNames,
-                provider: physicalDiskIdentityProvider
-            )
+            let independence = try await withQueueDriveSlot(invocationID) {
+                try await resolveDestinationIndependenceUnlessBusy(
+                    destinations: access.destinationURLs,
+                    names: destinationNames,
+                    provider: physicalDiskIdentityProvider
+                )
+            }
             try requireCurrentQueuePreparation(invocationID)
             let context = TransferRunContext(
                 sourceURL: access.sourceURL,
@@ -2757,7 +2778,7 @@ class SharedAppCoordinator: ObservableObject {
         } catch DriveAccessWorker.WorkerError.busy {
             guard queueIsRunning, cancelledQueueInvocationID != invocationID else { return }
             queueIsRunning = false
-            queueMessage = "Drive checks are busy. The card is still queued. Choose Resume Queue to try again."
+            queueMessage = Self.busyQueueMessage
         } catch is CancellationError where cancelledQueueInvocationID == invocationID {
             // No engine attempt was admitted. Keep its record and bookmarks
             // queued; an intentional stop is not a failed transfer.
@@ -2800,6 +2821,21 @@ class SharedAppCoordinator: ObservableObject {
             }
         }
         throw DriveAccessWorker.WorkerError.busy
+    }
+
+    private static let busyQueueMessage = "Drive checks are busy. The card is still queued. Choose Resume Queue to try again."
+
+    /// The same wait for a transfer started directly, until it is cancelled.
+    private func withStartDriveSlot<Value>(_ startID: UUID,
+                                           _ work: @MainActor () async throws -> Value) async throws -> Value {
+        for attempt in 0..<12 {
+            do { return try await work() }
+            catch DriveAccessWorker.WorkerError.busy {
+                try await Task.sleep(for: .milliseconds(min(500, 50 << attempt)))
+                guard activeStartID == startID, !startCancellationRequested else { throw CancellationError() }
+            }
+        }
+        return try await work()
     }
 
     private func requireCurrentQueuePreparation(_ invocationID: UUID) throws {
@@ -3083,11 +3119,22 @@ class SharedAppCoordinator: ObservableObject {
             // Admission already superseded the parent. If reservation fails,
             // the catch below fails this child. Review it to try again.
             if let projectRetry { photographerJobViewModel.consumeProjectRetry(projectRetry) }
-            let admitted = try await transferJournal.reserveAndStart(
-                id: recordID, independentDestinationCount: initialContext.independentDestinationCount,
-                source: sourceURL, destinations: destinationURLs, sessionIDs: Set(queueSessionRecordIDs),
-                operationID: startID, projectRetryID: projectRetry?.id, using: driveAccessWorker, jobKey: driveJobNamespace + ".reserve-output"
-            )
+            // A busy worker refuses before History is touched, so asking
+            // again is safe.
+            let reserve: @MainActor () async throws -> LocalTransferRecord = {
+                try await self.transferJournal.reserveAndStart(
+                    id: recordID, independentDestinationCount: initialContext.independentDestinationCount,
+                    source: sourceURL, destinations: destinationURLs, sessionIDs: Set(self.queueSessionRecordIDs),
+                    operationID: startID, projectRetryID: projectRetry?.id, using: self.driveAccessWorker,
+                    jobKey: self.driveJobNamespace + ".reserve-output"
+                )
+            }
+            let admitted: LocalTransferRecord
+            if let queuedInvocationID {
+                admitted = try await withQueueDriveSlot(queuedInvocationID, reserve)
+            } else {
+                admitted = try await withStartDriveSlot(startID, reserve)
+            }
             context = initialContext.recording(in: recordID, settings: admitted.runCameraSettings)
             if let components = admitted.outputReservation?.components,
                components != SafetyValidator.destinationRootComponents(source: sourceURL, settings: initialContext.cameraLabelSettings) {
@@ -3107,8 +3154,33 @@ class SharedAppCoordinator: ObservableObject {
                 persistQueueSession()
             }
         } catch {
+            let queueWasRunning = queueIsRunning
             queueIsRunning = false
             let startError = error
+            let isBusy = startError is DriveAccessWorker.WorkerError
+            if let id = admittingID, transferJournal.storedRecord(id: id)?.state == .queued {
+                // Nothing was started. A failed attempt here would make every
+                // later retry of this card look unsafe.
+                if let queuedInvocationID {
+                    let stopped = cancelledQueueInvocationID == queuedInvocationID
+                    if isBusy || (stopped && startError is CancellationError) {
+                        if isBusy, queueWasRunning, !stopped { queueMessage = Self.busyQueueMessage }
+                        liveProgress.updateActivity(.reset)
+                        return
+                    }
+                } else if startCancellationRequested, isBusy || startError is CancellationError {
+                    do {
+                        try transferJournal.stopBeforeCopy(id: id, summary: Self.cancellationSummary(cancellationOrigin), cancelled: true)
+                        handleAttemptTerminal(recordID: id, belongsToQueueSession: queueSessionRecordIDs.contains(id))
+                    } catch {
+                        queueMessage = "Could not save transfer results: \(error.localizedDescription)"
+                    }
+                    liveProgress.updateActivity(.reset)
+                    operationState = .cancelled
+                    updateProjectLifecycle(for: .cancelled, context: initialContext)
+                    return
+                }
+            }
             queueMessage = startError.localizedDescription
             if let journalRecordID = admittingID {
                 do {
