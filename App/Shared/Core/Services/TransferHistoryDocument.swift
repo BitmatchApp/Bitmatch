@@ -16,17 +16,16 @@ struct TransferHistoryDocument: FileDocument {
     /// `history` is the whole journal: an exported verdict must see the
     /// record's lineage, like every other surface. `cardChanged` is what
     /// BitMatch saw later: it takes back a saved "Safe to erase", as the row
-    /// and the PDF do.
+    /// and the PDF do, and any other verdict gets a note about it.
     init(record: LocalTransferRecord, history: [LocalTransferRecord], asCSV: Bool, cardChanged: Bool = false) throws {
         let scope = VerificationScopeEvidence(record: record)
         let savedVerdict = TransferLibraryPresentation.safetyState(for: record, in: history)
-        let changed = savedVerdict.isSafe && cardChanged
         let safe = savedVerdict.isSafe && !cardChanged
-        let verdictTitle = changed ? "Keep the card"
+        let verdictTitle = savedVerdict.isSafe && cardChanged ? "Keep the card"
             : CardFolderScope.isSubfolder(record)
             ? TransferLibraryPresentation.stateLabel(for: record, in: history).title
             : savedVerdict.title
-        let verdictNote = changed ? ReportSummary.LaterCopy.changedGuidance : nil
+        let verdictNote = cardChanged ? ReportSummary.LaterCopy.changedGuidance : nil
         if asCSV {
             func quote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
             let header = "source,destination,status,bytes,checksum,verification,transfer_state,transfer_summary,project,asc_mhl,client,reused,recorded_status,saved_verdict,saved_safe_to_erase\n"
@@ -109,7 +108,7 @@ struct TransferHistoryDocument: FileDocument {
                 let totalBytesProcessed: Int64
                 let savedVerdict: String
                 let savedSafeToErase: Bool
-                /// Why a verified transfer says to keep the card, omitted otherwise.
+                /// Set when BitMatch saw a change after the transfer, omitted otherwise.
                 let verdictNote: String?
                 let verificationScope: VerificationScopeEvidence
                 /// Proof-aware skipped-row summary, omitted with no skips.

@@ -51,8 +51,9 @@ struct ReportSummary {
     enum LaterCopy {
         case unchecked, cardChanged
 
-        /// Why a later PDF, CSV or JSON takes back "Safe to erase". On the
-        /// Mac a check that could not read a drive ends up here as well.
+        /// Why a later PDF, CSV or JSON takes back "Safe to erase", or what
+        /// it adds to a verdict that was never safe. On the Mac a check that
+        /// could not read a drive ends up here as well.
         static let changedGuidance = "The card or a backup changed or could not be read after this transfer. Keep the card and run it again."
     }
 }

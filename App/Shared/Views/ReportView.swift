@@ -491,9 +491,11 @@ struct ReportView: View {
         let safe = Self.shouldShowSuccessBadge(safetyState: s.safetyState, photographyJob: s.photographyJob)
         if safe, let later = s.laterCopy { return AnyView(laterCopySection(later)) }
         let selected = selectedFilesVerified
-        let color: Color = safe ? .green : selected ? .secondary : .orange
+        let changed = s.laterCopy == .cardChanged
+        let quiet = selected && !changed
+        let color: Color = safe ? .green : quiet ? .secondary : .orange
         return AnyView(HStack(alignment: .top, spacing: 8) {
-            Image(systemName: safe ? "checkmark.circle.fill" : selected ? "checkmark.circle" : "exclamationmark.triangle.fill")
+            Image(systemName: safe ? "checkmark.circle.fill" : quiet ? "checkmark.circle" : "exclamationmark.triangle.fill")
             VStack(alignment: .leading, spacing: 3) {
                 Text(safe ? "Safe to erase" : selected ? "Selected files verified" : "NOT SAFE TO ERASE")
                     .font(.system(size: 12, weight: .semibold))
@@ -501,6 +503,7 @@ struct ReportView: View {
                     ? (CardFolderScope.isSubfolder(URL(fileURLWithPath: s.source))
                        ? CardFolderScope.guidance : "Every selected file verified on each destination.") : reportUnsafeReason)
                     .font(.system(size: 10))
+                if changed { Text(ReportSummary.LaterCopy.changedGuidance).font(.system(size: 10)) }
             }
             Spacer(minLength: 0)
         }.foregroundColor(color).padding(10)
