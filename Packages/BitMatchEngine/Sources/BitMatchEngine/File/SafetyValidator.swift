@@ -12,10 +12,14 @@ public final class SafetyValidator {
 
     // MARK: - Pre-Operation Safety Checks
 
+    /// `bytesAlreadyOnBackup` is asked, by destination index, only when the
+    /// whole source does not fit. It must count nothing that could still be
+    /// written: too high a number could fill the drive.
     public static func performSafetyChecks(
         source: URL,
         destinations: [URL],
-        sourceSizeBytes: Int64
+        sourceSizeBytes: Int64,
+        bytesAlreadyOnBackup: @Sendable (Int) async throws -> Int64 = { _ in 0 }
     ) async throws {
         // Validate source exists and is accessible
         guard FileManager.default.fileExists(atPath: source.path) else {
@@ -42,7 +46,8 @@ public final class SafetyValidator {
         }
 
         // Check for sufficient space
-        try await validateAvailableSpace(sourceSizeBytes: sourceSizeBytes, destinations: destinations)
+        try await validateAvailableSpace(sourceSizeBytes: sourceSizeBytes, destinations: destinations,
+                                         bytesAlreadyOnBackup: bytesAlreadyOnBackup)
 
         SharedLogger.info("Safety checks passed for \(destinations.count) destinations", category: .transfer)
     }
@@ -119,15 +124,23 @@ public final class SafetyValidator {
         }
     }
 
-    static func validateAvailableSpace(sourceSizeBytes: Int64, destinations: [URL]) async throws {
-        let requiredSpace = try checkedRequiredSpace(
+    static func validateAvailableSpace(
+        sourceSizeBytes: Int64,
+        destinations: [URL],
+        bytesAlreadyOnBackup: @Sendable (Int) async throws -> Int64 = { _ in 0 },
+        freeSpace: @Sendable (URL) -> Int64 = { SafetyValidator.getAvailableSpace(at: $0) }
+    ) async throws {
+        let wholeSource = try checkedRequiredSpace(
             sourceBytes: sourceSizeBytes,
             headroomBytes: requiredHeadroomBytes
         )
 
-        for destination in destinations {
-            let availableSpace = getAvailableSpace(at: destination)
+        for (index, destination) in destinations.enumerated() {
+            let availableSpace = freeSpace(destination)
+            if availableSpace > wholeSource { continue }
 
+            let present = try await bytesAlreadyOnBackup(index)
+            let requiredSpace = wholeSource - min(max(0, present), sourceSizeBytes)
             guard availableSpace > requiredSpace else {
                 let availableGB = Double(availableSpace) / 1_000_000_000
                 let requiredGB = Double(requiredSpace) / 1_000_000_000
@@ -453,7 +466,7 @@ public final class SafetyValidator {
 
     // MARK: - Utility Functions
 
-    private static func getAvailableSpace(at url: URL) -> Int64 {
+    static func getAvailableSpace(at url: URL) -> Int64 {
         do {
             let resourceValues = try url.resourceValues(forKeys: [
                 .volumeAvailableCapacityForImportantUsageKey,
