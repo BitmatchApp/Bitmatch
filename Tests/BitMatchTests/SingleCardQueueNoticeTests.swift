@@ -98,10 +98,6 @@ struct SingleCardQueueNoticeTests {
         #expect(!heard.notices.contains { $0.title.contains("safe to erase") })
     }
 
-    /// How the run of one card starts. "Notify for each card in a queue" is on
-    /// only for the last.
-    enum Start: CaseIterable, Sendable { case direct, queued, queuedWithEachCard }
-
     private func app(_ folders: CoordinatorFolders) -> SharedAppCoordinator {
         SharedAppCoordinator(
             platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(
@@ -109,38 +105,17 @@ struct SingleCardQueueNoticeTests {
             transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
             projectStore: InMemoryPhotographerJobStore(),
             defaults: folders.defaults,
-            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks()
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks(),
+            sourceEjectability: { _ in true }
         )
-    }
-
-    /// Returns when the run, or its queue of one card, has ended.
-    private func runOneCard(_ coordinator: SharedAppCoordinator, _ folders: CoordinatorFolders, _ start: Start) async throws {
-        coordinator.generalSettings.notifyForEachCardInQueue = start == .queuedWithEachCard
-        coordinator.destinationURLs = [folders.primary]
-        coordinator.verificationMode = .standard
-        coordinator.generateASCMHL = false
-        coordinator.reportSettings.makeReport = false
-        coordinator.sourceURL = try folders.physicalCardRoot()
-        try #require(await waitUntil(timeout: .seconds(25)) {
-            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
-        })
-        if start == .direct {
-            await coordinator.startOperation()
-        } else {
-            _ = try await coordinator.startSetupTransfersPrepared()
-            try #require(await waitUntil(timeout: .seconds(30)) {
-                coordinator.queueSessionEnded && !coordinator.isOperationInProgress
-            })
-        }
-        try #require(coordinator.transferJournal.records.map(\.state) == [.completed])
     }
 
     /// A file event or a new mount starts a check, and the row stops saying
     /// "Safe to erase" until it ends. The notice and the sound wait for the
     /// same answer.
     /// Plant: in `isChecking`, always return false.
-    @Test(arguments: Start.allCases, [true, false])
-    func aCheckStillRunningDecidesTheNoticeAndTheSound(start: Start, unchanged: Bool) async throws {
+    @Test(arguments: CoordinatorFolders.Start.allCases, [true, false])
+    func aCheckStillRunningDecidesTheNoticeAndTheSound(start: CoordinatorFolders.Start, unchanged: Bool) async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
         let coordinator = app(folders)
@@ -161,7 +136,7 @@ struct SingleCardQueueNoticeTests {
         }
         defer { event.cancel() }
 
-        try await runOneCard(coordinator, folders, start)
+        try await folders.runCard(in: coordinator, start)
         let id = try #require(journal.records.first?.id)
         try #require(journal.pendingChecks[id] != nil)
         try await Task.sleep(for: .milliseconds(300))
@@ -170,10 +145,65 @@ struct SingleCardQueueNoticeTests {
 
         answered.set(true)
         try await heard.settle()
-        let signal: TransferSignal = unchanged ? .safeToErase : .attention
-        let ending = unchanged ? " is safe to erase" : ": keep the card"
-        #expect(heard.signals == [signal])
-        #expect(heard.notices.count == 1)
-        #expect(heard.notices.first?.title.hasSuffix(ending) == true)
+        heard.expectOne(safe: unchanged)
+    }
+
+    /// Automatic eject checks the card and its backups once more. Nothing is
+    /// announced before that check has an answer.
+    /// Plant: in `isChecking`, drop `ejectCheckIDs`.
+    @Test(arguments: CoordinatorFolders.Start.allCases, [true, false])
+    func automaticEjectChecksACardBeforeItIsAnnounced(start: CoordinatorFolders.Start, unchanged: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let heard = HeardAnnouncements(coordinator)
+        let clip = try folders.physicalCardRoot().appendingPathComponent("B.ARW")
+        coordinator.autoEjector = { _ in nil }
+        coordinator.autoEjectWhenSafe = true
+        // The camera saves another clip as the verdict is saved.
+        let event = coordinator.transferJournal.$records.sink { records in
+            guard !unchanged, records.contains(where: { $0.state == .completed }) else { return }
+            try? Data("new".utf8).write(to: clip)
+        }
+        defer { event.cancel() }
+
+        try await folders.runCard(in: coordinator, start)
+        try await heard.settle()
+        heard.expectOne(safe: unchanged)
+        #expect(await waitUntil { coordinator.ejectedQueueSourceIDs.isEmpty == !unchanged })
+    }
+
+    /// The last card of a longer queue can still be in the check before its
+    /// automatic eject when the queue ends.
+    /// Plant: in `endQueueSession`, do not wait for `ejectCheckIDs`.
+    @Test func theQueueSummaryWaitsForTheCheckBeforeAutomaticEject() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let heard = HeardAnnouncements(coordinator)
+        coordinator.autoEjector = { _ in nil }
+        coordinator.autoEjectWhenSafe = true
+        coordinator.reportSettings.makeReport = false
+        let root = URL(fileURLWithPath: try folders.physicalDirectory(folders.root), isDirectory: true)
+        for name in ["first", "last"] {
+            let card = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: card.appendingPathComponent("A.MP4"))
+            try coordinator.enqueue(source: card, destinations: [folders.primary],
+                                    verificationMode: .standard, generateASCMHL: false)
+        }
+        let event = coordinator.transferJournal.$records.sink { records in
+            guard records.contains(where: { $0.state == .completed && $0.title == "last" }) else { return }
+            try? Data("new".utf8).write(to: root.appendingPathComponent("last/B.MP4"))
+        }
+        defer { event.cancel() }
+
+        coordinator.startQueue()
+        try #require(await waitUntil(timeout: .seconds(30)) {
+            coordinator.queueSessionEnded && !coordinator.isOperationInProgress
+        })
+        try await heard.settle()
+        #expect(heard.notices.map(\.kind) == [.queueFinished])
+        #expect(heard.notices.first?.title.contains("1 to review") == true)
     }
 }

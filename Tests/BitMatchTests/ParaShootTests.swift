@@ -262,10 +262,12 @@ struct ParaShootTests {
         }
     }
 
-    /// The handoff checks the card again after the verdict was saved, and
-    /// before a queue of one card sends its notice.
-    /// Plant: in `postFinishNotice`, drop the `changedIDs` check.
-    @Test func aChangeTheHandoffFindsIsNotAnnouncedAsSafe() async throws {
+    /// The handoff checks the card again after the verdict was saved. The
+    /// notice and the sound come after that check.
+    /// Plant: in `executeOperation`, call the handoff after
+    /// `handleAttemptTerminal`.
+    @Test(arguments: CoordinatorFolders.Start.allCases)
+    func aChangeTheHandoffFindsIsNotAnnouncedAsSafe(start: CoordinatorFolders.Start) async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
         let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
@@ -281,26 +283,12 @@ struct ParaShootTests {
             return { sent.append(url) }
         }
         coordinator.generalSettings.verifiedCardAction = .paraShoot
-        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
-        var notices: [TransferFinishNotice] = []
-        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
-        coordinator.sourceURL = source
-        coordinator.destinationURLs = [folders.primary]
-        coordinator.verificationMode = .standard
-        coordinator.generateASCMHL = false
-        try #require(await waitUntil(timeout: .seconds(20)) {
-            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
-        })
-        _ = try await coordinator.startSetupTransfersPrepared()
-        try #require(await waitUntil(timeout: .seconds(30)) {
-            coordinator.queueSessionEnded && !coordinator.isOperationInProgress
-        })
+        let heard = HeardAnnouncements(coordinator)
+        try await folders.runCard(in: coordinator, start)
+        try await heard.settle()
         let record = try #require(coordinator.transferJournal.records.first)
-        #expect(record.state == .completed)
         #expect(sent.isEmpty)
         #expect(coordinator.transferJournal.changedIDs.contains(record.id))
-        #expect(notices.count == 1)
-        #expect(!notices.contains { $0.title.contains("safe to erase") })
-        #expect(notices.first?.title.hasSuffix(": keep the card") == true)
+        heard.expectOne(safe: false)
     }
 }
