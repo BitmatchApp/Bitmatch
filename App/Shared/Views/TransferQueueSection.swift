@@ -147,6 +147,13 @@ struct TransferQueueSection: View {
             errorMessage = message
             coordinator.clearAutoEjectFailure()
         }
+        #if os(macOS)
+        .onReceive(VolumeMonitorService.shared.$connectedVolumes.receive(on: RunLoop.main)) { volumes in
+            let ids = Set(volumes.compactMap(\.volumeID))
+            guard ids != ejectFailures.connectedVolumeIDs else { return }
+            ejectFailures.updateConnectedVolumes(ids)
+        }
+        #endif
         .onChange(of: reduceMotion) { _, reduced in
             if reduced { cancelCommitEffects() }
         }
@@ -1259,7 +1266,9 @@ struct TransferQueueSection: View {
               let row = coordinator.queuePresentation.rows.first(where: { $0.id == id }),
               QueueEjectPolicy.canOfferEject(row: row, platformSupportsEject: true)
         else { return }
-        ejectFailures.begin(id)
+        ejectFailures.begin(
+            id, volumeID: coordinator.transferJournal.records.first(where: { $0.id == id })?.source.volumeID
+        )
         Task { if let error = await ejectSource(id) { ejectFailures.record(error, for: id) } }
     }
 

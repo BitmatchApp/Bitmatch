@@ -920,9 +920,30 @@ enum QueueEjectPolicy {
 /// card's success never hides another card's problem.
 struct QueueEjectFailures: Equatable {
     private var messages: [UUID: String] = [:]
+    /// The card's volume, kept only if it was listed when Eject was pressed.
+    private var volumeIDs: [UUID: String] = [:]
+    private(set) var connectedVolumeIDs: Set<String> = []
 
-    mutating func begin(_ id: UUID) { messages[id] = nil }
-    mutating func record(_ message: String, for id: UUID) { messages[id] = message }
+    mutating func begin(_ id: UUID, volumeID: String? = nil) {
+        messages[id] = nil
+        volumeIDs[id] = volumeID.flatMap { connectedVolumeIDs.contains($0) ? $0 : nil }
+    }
+
+    mutating func record(_ message: String, for id: UUID) {
+        guard !hasLeft(id) else { return }
+        messages[id] = message
+    }
+
+    /// A card ejected in Finder or pulled out has nothing left to eject. One
+    /// that is still connected keeps its message, whatever its row now offers.
+    mutating func updateConnectedVolumes(_ ids: Set<String>) {
+        connectedVolumeIDs = ids
+        for id in Array(messages.keys) where hasLeft(id) { messages[id] = nil }
+    }
+
+    private func hasLeft(_ id: UUID) -> Bool {
+        volumeIDs[id].map { !connectedVolumeIDs.contains($0) } ?? false
+    }
 
     /// Names each card. A card that has left the queue or was ejected since
     /// has nothing left to report.

@@ -89,11 +89,47 @@ struct QueueStatusWordingTests {
         failures.record("In use.", for: first.id)
         failures.record("Busy.", for: second.id)
         #expect(failures.lines(in: [first, second]) == ["A001: In use.", "B001: Busy."])
-        // Ejected by any route, for example on a second try.
+        // BitMatch ejected it since, for example on a second try.
         let ejected = Self.row("A001", id: first.id, state: .safeToErase, action: .ejected)
         #expect(failures.lines(in: [ejected, second]) == ["B001: Busy."])
         failures.begin(first.id)
         #expect(failures.lines(in: [first, second]) == ["B001: Busy."])
         #expect(failures.lines(in: [first]).isEmpty)
+    }
+
+    @Test func anEjectFailureGoesWhenItsCardIsUnplugged() {
+        let first = Self.row("A001", state: .safeToErase, action: .eject)
+        let second = Self.row("B001", state: .safeToErase, action: .eject)
+        var failures = QueueEjectFailures()
+        failures.updateConnectedVolumes(["card-a", "card-b", "backup"])
+        failures.begin(first.id, volumeID: "card-a")
+        failures.record("In use.", for: first.id)
+        failures.begin(second.id, volumeID: "card-b")
+        failures.record("Busy.", for: second.id)
+
+        // A row that stops offering Eject while its card is connected keeps the reason.
+        let unconfirmed = Self.row("A001", id: first.id, state: .safeToErase, action: .review)
+        failures.updateConnectedVolumes(["card-a", "card-b"])
+        #expect(failures.lines(in: [unconfirmed, second]) == ["A001: In use.", "B001: Busy."])
+
+        failures.updateConnectedVolumes(["card-b"])
+        #expect(failures.lines(in: [unconfirmed, second]) == ["B001: Busy."])
+        // Reconnecting does not bring the old error back.
+        failures.updateConnectedVolumes(["card-a", "card-b"])
+        #expect(failures.lines(in: [first, second]) == ["B001: Busy."])
+    }
+
+    @Test func anEjectErrorArrivingAfterTheCardLeftIsNotShown() {
+        let row = Self.row("A001", state: .safeToErase, action: .review)
+        var failures = QueueEjectFailures()
+        failures.updateConnectedVolumes(["card-a"])
+        failures.begin(row.id, volumeID: "card-a")
+        failures.updateConnectedVolumes([])
+        failures.record("The card or a backup may have changed.", for: row.id)
+        #expect(failures.lines(in: [row]).isEmpty)
+        // Without a listed volume there is no proof the card left, so keep it.
+        failures.begin(row.id, volumeID: "card-z")
+        failures.record("In use.", for: row.id)
+        #expect(failures.lines(in: [row]) == ["A001: In use."])
     }
 }
