@@ -340,9 +340,8 @@ struct ProgressScreen: View {
     @ViewBuilder
     private var issue: some View {
         if let line = presentation.issueLine {
-            Label(line, systemImage: "exclamationmark.triangle.fill")
+            WarningLabel(text: line, symbol: "exclamationmark.triangle.fill")
                 .font(.callout)
-                .foregroundStyle(ResultStatusTone.warning.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -388,10 +387,16 @@ struct ProgressScreen: View {
         if !presentation.deviceNotes.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(presentation.deviceNotes, id: \.self) { note in
-                    Label(note.text, systemImage: note.symbol)
-                        .font(note.isWarning ? .footnote : .caption)
-                        .foregroundStyle(note.isWarning ? ResultStatusTone.warning.color : Color.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Group {
+                        if note.isWarning {
+                            WarningLabel(text: note.text, symbol: note.symbol).font(.footnote)
+                        } else {
+                            Label(note.text, systemImage: note.symbol)
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

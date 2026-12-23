@@ -838,9 +838,8 @@ struct TransferQueueSection: View {
                 .accessibilityElement(children: .combine)
             }
             ForEach(outcome.advisoryLines, id: \.self) { advisory in
-                Label(advisory, systemImage: "exclamationmark.triangle")
+                WarningLabel(text: advisory)
                     .font(.callout)
-                    .foregroundStyle(CardSafetyTint.amber.color)
             }
             ForEach(outcome.clipFailureLines, id: \.self) { issue in
                 Label(issue, systemImage: "film")

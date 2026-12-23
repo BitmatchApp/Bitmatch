@@ -112,6 +112,22 @@ extension TransferPlanStatusTone {
     }
 }
 
+/// A warning whose words use the primary colour, so they stay readable in
+/// light mode. Only the icon carries the amber.
+struct WarningLabel: View {
+    let text: String
+    var symbol = "exclamationmark.triangle"
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Label {
+            Text(text).foregroundStyle(Color.primary)
+        } icon: {
+            Image(systemName: symbol)
+                .foregroundStyle(CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false))
+        }
+    }
+}
 
 /// Active work uses cool tones. Green remains reserved for verified results.
 enum WorkflowColor {
