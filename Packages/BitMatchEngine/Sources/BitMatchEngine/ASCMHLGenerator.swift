@@ -116,7 +116,7 @@ public enum ASCMHLGenerator: Sendable {
         case emptyInventory, existingHistory, invalidPath(String), duplicatePath(String)
         case changedFile(String), invalidChecksum(String), unsupportedFile(String)
         case differsFromRecord(String, count: Int), missingFromCard(String, count: Int), differsFromEarlierCopy(String)
-        case notInThisCopy(String, count: Int)
+        case notInThisCopy(String, count: Int), unmatchedPath(String)
         /// The card brought a record that cannot be used, so nothing on the
         /// card was compared with it.
         case cardRecordNotCompared
@@ -135,6 +135,8 @@ public enum ASCMHLGenerator: Sendable {
                 return "Nothing was added to the card’s own record, because it lists \(count == 1 ? "a file" : "\(count) files") the card no longer has: \(path)\(count == 1 ? "" : " and more")."
             case .notInThisCopy(let path, let count):
                 return "Nothing was added to the card’s own record, because it lists \(count == 1 ? "a file that is" : "\(count) files that are") not in this copy: \(path)\(count == 1 ? "" : " and more")."
+            case .unmatchedPath(let path):
+                return "Nothing was added to the card’s own record, because it writes file paths in a way BitMatch can’t match: \(path). Look at that record before you erase the card."
             case .cardRecordNotCompared:
                 return "BitMatch can’t use the card’s own record and did not compare the card with it. Look at that record before you erase the card."
             case .differsFromEarlierCopy(let path):
@@ -237,6 +239,7 @@ public enum ASCMHLGenerator: Sendable {
                 .filter { !present.contains($0) && !skippedFinderFiles.contains($0) && !isVolumeMetadata($0) }.sorted()
             let gone = goneFromCard(absent, card: sourceURL ?? root)
             if let path = gone.first { throw GenerationError.missingFromCard(path, count: gone.count) }
+            if let path = absent.first(where: { $0.utf8.contains(0x5C) }) { throw GenerationError.unmatchedPath(path) }
             if let path = absent.first { throw GenerationError.notInThisCopy(path, count: absent.count) }
         }
         var differing: [String] = []
@@ -1177,8 +1180,9 @@ public enum ASCMHLGenerator: Sendable {
         /// Set when BitMatch can add to the record unless the settings leave
         /// one of these files out of the copy.
         public let onlyIfLeftOut: Set<String>?
-        /// Set when the record uses something BitMatch does not support. That
-        /// can be an entry for a file that failed its check.
+        /// Set when the record uses something BitMatch does not support, so the
+        /// card cannot be compared with it. That can be an entry for a file
+        /// that failed its check.
         public let isUnsupported: Bool
 
         public init(text: String, cardConcern: String? = nil, onlyIfLeftOut: Set<String>? = nil, isUnsupported: Bool = false) {
@@ -1240,6 +1244,9 @@ public enum ASCMHLGenerator: Sendable {
                 .boundedData(maxBytes: ASCMHLChainValidator.maxChainBytes)
             guard ASCMHLExtension.adding("0000_BitMatch_2026-01-01_000000Z.mhl", c4: c4(Data()), to: chain) != nil else {
                 return .init(text: "It is written in a way BitMatch cannot add to.")
+            }
+            if let path = absent.first(where: { $0.utf8.contains(0x5C) }) {
+                return .init(text: "It writes file paths in a way BitMatch can’t match: \(path).", isUnsupported: true)
             }
             if let path = absent.first {
                 return .init(text: absent.count == 1 ? "It lists a file that will not be in the copy: \(path)."
