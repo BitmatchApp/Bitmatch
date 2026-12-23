@@ -97,4 +97,83 @@ struct SingleCardQueueNoticeTests {
         #expect(notices.count == 1)
         #expect(!notices.contains { $0.title.contains("safe to erase") })
     }
+
+    /// How the run of one card starts. "Notify for each card in a queue" is on
+    /// only for the last.
+    enum Start: CaseIterable, Sendable { case direct, queued, queuedWithEachCard }
+
+    private func app(_ folders: CoordinatorFolders) -> SharedAppCoordinator {
+        SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(),
+            defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks()
+        )
+    }
+
+    /// Returns when the run, or its queue of one card, has ended.
+    private func runOneCard(_ coordinator: SharedAppCoordinator, _ folders: CoordinatorFolders, _ start: Start) async throws {
+        coordinator.generalSettings.notifyForEachCardInQueue = start == .queuedWithEachCard
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.verificationMode = .standard
+        coordinator.generateASCMHL = false
+        coordinator.reportSettings.makeReport = false
+        coordinator.sourceURL = try folders.physicalCardRoot()
+        try #require(await waitUntil(timeout: .seconds(25)) {
+            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
+        })
+        if start == .direct {
+            await coordinator.startOperation()
+        } else {
+            _ = try await coordinator.startSetupTransfersPrepared()
+            try #require(await waitUntil(timeout: .seconds(30)) {
+                coordinator.queueSessionEnded && !coordinator.isOperationInProgress
+            })
+        }
+        try #require(coordinator.transferJournal.records.map(\.state) == [.completed])
+    }
+
+    /// A file event or a new mount starts a check, and the row stops saying
+    /// "Safe to erase" until it ends. The notice and the sound wait for the
+    /// same answer.
+    /// Plant: in `isChecking`, always return false.
+    @Test(arguments: Start.allCases, [true, false])
+    func aCheckStillRunningDecidesTheNoticeAndTheSound(start: Start, unchanged: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let journal = coordinator.transferJournal
+        let heard = HeardAnnouncements(coordinator)
+        // The check starts as the verdict is saved. The test answers it later.
+        let answered = Locked(false)
+        defer { answered.set(true) }
+        var started = false
+        let event = journal.$records.sink { records in
+            guard !started, let id = records.first(where: { $0.state == .completed })?.id else { return }
+            started = true
+            journal.liveChecks[id] = LiveCardCheck { _, _ in
+                for _ in 0..<2_000 where !answered.value { usleep(10_000) }
+                return unchanged
+            }
+            journal.refreshLiveChecks(using: coordinator.selectionWorker)
+        }
+        defer { event.cancel() }
+
+        try await runOneCard(coordinator, folders, start)
+        let id = try #require(journal.records.first?.id)
+        try #require(journal.pendingChecks[id] != nil)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(heard.notices.isEmpty)
+        #expect(heard.signals.isEmpty)
+
+        answered.set(true)
+        try await heard.settle()
+        let signal: TransferSignal = unchanged ? .safeToErase : .attention
+        let ending = unchanged ? " is safe to erase" : ": keep the card"
+        #expect(heard.signals == [signal])
+        #expect(heard.notices.count == 1)
+        #expect(heard.notices.first?.title.hasSuffix(ending) == true)
+    }
 }
