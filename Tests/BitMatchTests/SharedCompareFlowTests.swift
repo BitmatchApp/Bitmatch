@@ -283,6 +283,48 @@ struct SharedCompareFlowTests {
         #expect(!quickText.contains("\nmatches,"))
     }
 
+    /// The first box asks for the backup and the second for the original, so
+    /// "source" and "destination" would send the reader to the wrong folder.
+    @Test func theCheckReportNamesTheFolderThatHasTheClip() throws {
+        let stats = CompareStats(
+            onlyInLeftCount: 1,
+            onlyInRightCount: 1,
+            commonCount: 3,
+            mismatchedCount: 0,
+            onlyInLeftPaths: ["notes.txt"],
+            onlyInRightPaths: ["CLIP/A001C014.MXF"]
+        )
+        func report(leftName: String = "RAID/A001", asCSV: Bool) throws -> Data {
+            try CompareReportDocument(stats: stats, leftName: leftName, rightName: "CARD/A001",
+                                      verificationMode: .standard, asCSV: asCSV).data
+        }
+
+        let csv = String(decoding: try report(asCSV: true), as: UTF8.self)
+        let rows = csv.components(separatedBy: "\n")
+        let clip = try #require(rows.first { $0.contains("A001C014.MXF") })
+        #expect(clip.contains("CARD/A001"))
+        #expect(!clip.contains("RAID/A001"))
+        let extra = try #require(rows.first { $0.contains("notes.txt") })
+        #expect(extra.contains("RAID/A001"))
+        #expect(!extra.contains("CARD/A001"))
+        #expect(!csv.contains("only-in-source"))
+        #expect(!csv.contains("only-in-destination"))
+        // Which box each folder was in.
+        #expect(rows.contains("folder-checked,RAID/A001"))
+        #expect(rows.contains("compared-with,CARD/A001"))
+        // A folder name must not become a formula in the spreadsheet either.
+        let formula = String(decoding: try report(leftName: "=Cards", asCSV: true), as: UTF8.self)
+        #expect(formula.components(separatedBy: "\n").contains("folder-checked,'=Cards"))
+
+        let json = try #require(JSONSerialization.jsonObject(with: report(asCSV: false)) as? [String: Any])
+        #expect(json["left"] as? String == "RAID/A001")
+        #expect(json["right"] as? String == "CARD/A001")
+        #expect(json["onlyInLeft"] as? [String] == ["notes.txt"])
+        #expect(json["onlyInRight"] as? [String] == ["CLIP/A001C014.MXF"])
+        #expect(json["onlyInSource"] == nil)
+        #expect(json["onlyInDestination"] == nil)
+    }
+
     @Test func aSavedChecksumCheckExportsEveryFile() throws {
         let record = SavedChecksumCheck.Record(url: URL(fileURLWithPath: "/card/Reports/r.json"), date: Date(),
                                                kind: .bitMatchReport, incompleteReport: true)
