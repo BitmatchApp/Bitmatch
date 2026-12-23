@@ -149,6 +149,8 @@ final class CompareUnseenEntriesTests: XCTestCase {
         }
         XCTAssertTrue(stats.isClean)
         XCTAssertEqual(stats.commonCount, 2)
+        XCTAssertEqual(stats.matchingPaths.count, 2)
+        XCTAssertEqual(stats.matchingPaths, stats.matchingPaths.sorted())
     }
 
     func testClipAppearingAfterEmptyScanDoesNotFinishAsEmpty() async throws {

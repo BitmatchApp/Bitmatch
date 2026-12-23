@@ -1496,7 +1496,7 @@ public enum EvidenceWriter: Sendable {
         try content.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    static func csvRow(_ values: [String]) -> String {
+    public static func csvRow(_ values: [String]) -> String {
         values.map(escapeCSV).joined(separator: ",") + "\n"
     }
 

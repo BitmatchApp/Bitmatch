@@ -227,7 +227,8 @@ struct SharedCompareFlowTests {
             mismatchedCount: 1,
             onlyInLeftPaths: ["DCIM/B.MOV"],
             onlyInRightPaths: ["DCIM/C.MOV"],
-            mismatchedPaths: ["DCIM/A,B.MOV"]
+            mismatchedPaths: ["DCIM/A,B.MOV"],
+            matchingPaths: ["DCIM/D.MOV", "=E.MOV"]
         )
         let exportedAt = Date(timeIntervalSince1970: 1_700_000_000)
 
@@ -241,9 +242,11 @@ struct SharedCompareFlowTests {
         )
         #expect(String(decoding: csv.data, as: UTF8.self) == """
             category,path
-            "only-in-source","DCIM/B.MOV"
-            "only-in-destination","DCIM/C.MOV"
-            "content-differs","DCIM/A,B.MOV"
+            only-in-source,DCIM/B.MOV
+            only-in-destination,DCIM/C.MOV
+            content-differs,"DCIM/A,B.MOV"
+            matches,DCIM/D.MOV
+            matches,'=E.MOV
 
             """)
 
@@ -263,6 +266,7 @@ struct SharedCompareFlowTests {
         #expect(payload["onlyInSource"] as? [String] == ["DCIM/B.MOV"])
         #expect(payload["onlyInDestination"] as? [String] == ["DCIM/C.MOV"])
         #expect(payload["mismatched"] as? [String] == ["DCIM/A,B.MOV"])
+        #expect(payload["matching"] as? [String] == ["DCIM/D.MOV", "=E.MOV"])
 
         let quickCSV = try CompareReportDocument(
             stats: stats,
@@ -272,7 +276,36 @@ struct SharedCompareFlowTests {
             exportedAt: exportedAt,
             asCSV: true
         )
-        #expect(String(decoding: quickCSV.data, as: UTF8.self).contains("\"size-differs\",\"DCIM/A,B.MOV\""))
+        let quickText = String(decoding: quickCSV.data, as: UTF8.self)
+        #expect(quickText.contains("size-differs,\"DCIM/A,B.MOV\""))
+        // Quick never read the files, so its list must not say they match.
+        #expect(quickText.contains("same-size-not-verified,DCIM/D.MOV"))
+        #expect(!quickText.contains("\nmatches,"))
+    }
+
+    @Test func aSavedChecksumCheckExportsEveryFile() throws {
+        let record = SavedChecksumCheck.Record(url: URL(fileURLWithPath: "/card/Reports/r.json"), date: Date(),
+                                               kind: .bitMatchReport, incompleteReport: true)
+        let result = SavedChecksumCheck.Result(
+            root: URL(fileURLWithPath: "/card"), matchingPaths: ["a.mov"], changedPaths: ["b.mov"],
+            missingPaths: ["c.mov"], newPaths: ["d.mov"], records: [record], recordedAlgorithms: [.sha256])
+        let checkedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let csv = try CompareReportDocument(saved: result, checkedAt: checkedAt, asCSV: true)
+        #expect(String(decoding: csv.data, as: UTF8.self) == """
+            category,path
+            record-incomplete,r.json
+            changed,b.mov
+            missing,c.mov
+            new-not-checked,d.mov
+            matches,a.mov
+
+            """)
+        let json = try CompareReportDocument(saved: result, checkedAt: checkedAt, asCSV: false)
+        let payload = try #require(JSONSerialization.jsonObject(with: json.data) as? [String: Any])
+        #expect(payload["intact"] as? Bool == false)
+        #expect(payload["recordIncomplete"] as? Bool == true)
+        #expect(payload["matching"] as? [String] == ["a.mov"])
+        #expect(payload["checkedAt"] as? String == "2023-11-14T22:13:20Z")
     }
 
     @Test
