@@ -77,6 +77,9 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
     /// The backup could not be opened or written: a system I/O error on the
     /// backup itself, such as a drive unplugged mid-copy.
     case destinationUnavailable
+    /// The backup's format cannot hold a file this large, such as a clip of
+    /// 4 GB or more on FAT32. Neither the drive nor the card is at fault.
+    case fileTooLargeForBackup
     /// NSError userInfo key the writer sets on the errors it classifies.
     public static let userInfoKey = "BitMatchFailureReason"
 
@@ -97,6 +100,7 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         case .destinationCheckFailed: "the backup could not be checked at the end of the run"
         case .destinationReadbackFailed: "the backup file could not be read during verification"
         case .destinationUnavailable: "the backup could not be opened or written"
+        case .fileTooLargeForBackup: "the file is too large for the backup's format; FAT32 holds files up to 4 GB"
         }
     }
 
@@ -110,8 +114,9 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
               original.domain == NSPOSIXErrorDomain || original.domain == NSCocoaErrorDomain,
               // Another file took the name: not a fault of the drive.
               !(original.domain == NSPOSIXErrorDomain && original.code == Int(EEXIST)) else { return error }
+        let tooLarge = original.domain == NSPOSIXErrorDomain && original.code == Int(EFBIG)
         var info = original.userInfo
-        info[userInfoKey] = reason.rawValue
+        info[userInfoKey] = (tooLarge ? Self.fileTooLargeForBackup : reason).rawValue
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
 

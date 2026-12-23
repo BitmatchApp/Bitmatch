@@ -441,6 +441,7 @@ extension ResultFailureReason {
         case .destinationCheckFailed: return "\(name) could not be checked at the end of the run"
         case .destinationReadbackFailed: return "A file on \(name) could not be read during verification"
         case .destinationUnavailable: return "\(name) could not be opened or written"
+        case .fileTooLargeForBackup: return "\(name)’s format can’t hold files this large"
         }
     }
 }
@@ -652,6 +653,8 @@ struct TransferRecoverySummary: Identifiable {
             return "BitMatch couldn’t check this backup. Check the drive and its connection before retrying."
         case .destinationUnavailable:
             return "BitMatch couldn’t write to this backup. Check the drive and its connection before retrying."
+        case .fileTooLargeForBackup:
+            return "This backup’s format can’t hold a file this large. FAT32 holds files up to 4 GB. Start a new transfer to a drive with another format, such as exFAT."
         case .destinationChangedAfterCheck, .destinationSizeChangedAfterCheck, .destinationMissingAfterCheck:
             return "Files changed or disappeared after verification. Stop other writes to this folder and check the backup again."
         default:
