@@ -1150,31 +1150,6 @@ struct ReportView: View {
         return "Photographer verification incomplete — this card is not locally safe."
     }
 
-    private func incompletePhotographerVerificationSummary(notice: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(.orange)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("VERIFICATION INCOMPLETE")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.orange)
-                Text(notice)
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-        }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.orange.opacity(0.05))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.orange.opacity(0.2), lineWidth: 1)
-                )
-        )
-    }
-
     private var unsafeSummary: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: s.safetyState == .failed ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -1205,23 +1180,6 @@ struct ReportView: View {
     }
     
     @ViewBuilder
-    private var issuesSummaryTable: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            summaryTableHeader
-            summaryTableContent
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.orange.opacity(0.05))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.orange.opacity(0.2), lineWidth: 1)
-                )
-        )
-    }
-    
-    @ViewBuilder
     private var footerSection: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
@@ -1244,49 +1202,6 @@ struct ReportView: View {
             }
         }
         .padding(.top, 8)
-    }
-    
-    // MARK: - Summary Table Components
-    
-    @ViewBuilder
-    private var summaryTableHeader: some View {
-        Text("Issues Summary (\(issueCount))")
-            .font(.system(size: 12, weight: .semibold))
-    }
-    
-    @ViewBuilder
-    private var summaryTableContent: some View {
-        let groups = ResultPresentation.issueGroups(reportIssueRows)
-        
-        VStack(spacing: 2) {
-            ForEach(groups) { group in
-                summaryTableRow(for: group.status, count: group.rows.count)
-            }
-        }
-    }
-    
-    @ViewBuilder
-    private func summaryTableRow(for status: String, count: Int) -> some View {
-        HStack {
-            HStack(spacing: 4) {
-                Image(systemName: ResultStatusPresentation.make(status: status).symbol)
-                    .font(.system(size: 10))
-                Text(status)
-                    .font(.system(size: 10))
-            }
-            .foregroundColor(ResultStatusPresentation.make(status: status).color)
-            
-            Spacer()
-            
-            Text("\(count) files")
-                .font(.system(size: 10, weight: .medium))
-        }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 4)
-                .fill(ResultStatusPresentation.make(status: status).color.opacity(0.1))
-        )
     }
 }
 
