@@ -142,10 +142,14 @@ import Testing
         #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root) }
     }
 
+    /// A retry meets this when its first attempt already wrote a record on one
+    /// backup. Every file verifies, so the person needs to know what to press.
+    /// Plant: say only that the record was kept.
     @Test func aHistoryThisRunDidNotCopyIsLeftAlone() async throws {
         try await copiedCard { root in
             let media = try everyFile(in: root).filter { !$0.relativePath.hasPrefix("ascmhl/") }
-            #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root, media) }
+            let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root, media) }
+            #expect(error?.localizedDescription.contains("Retry without ASC MHL") == true)
             #expect(try manifests(root).count == 2)
         }
     }
