@@ -185,6 +185,16 @@ import Testing
         }
     }
 
+    /// The settings leave "._" files out by default, and then no entry can be
+    /// added. Setup has to be able to say so before the copy.
+    /// Plant: see nothing in the way while the card still has every file.
+    @Test func setupIsToldAboutRecordedFilesTheSettingsMayLeaveOut() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let run = try await copy(recording: ["._A001.mov": appleDouble], change: { _ in })
+            #expect(run.setup.contains("It lists ._ files"), "\(run.setup)")
+        }
+    }
+
     /// Finder and other tools write and remove these on their own. One that is
     /// gone is not lost footage, so it may not hold the card.
     @Test func aFinderFileThatIsGoneDoesNotHoldTheCard() async throws {
