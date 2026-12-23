@@ -1395,6 +1395,23 @@ struct QueueSessionPresentationTests {
         #expect(ejecting.ejectableCardIDs.isEmpty)
     }
 
+    /// Plant: in `withholdingLiveClaim`, keep only ejected and removed.
+    @Test func aCardStaysEjectingWhenItsDriveIsAlreadyGone() throws {
+        let fixture = try QueuePresentationFixture(); defer { fixture.cleanup() }
+        let record = try fixture.record(name: "Card", state: .completed, outcome: .verified, at: 1)
+        let unmounted = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: nil,
+            mountedSourceIDs: [], ejectingSourceIDs: [record.id],
+            unconfirmedIDs: [record.id], notConnectedIDs: [record.id])
+        #expect(unmounted.rows[0].action == .ejecting)
+        #expect(unmounted.rows[0].safetyState != .safeToErase)
+        #expect(unmounted.ejectableCardIDs.isEmpty)
+        // A change found meanwhile is a problem, not part of the eject.
+        let changed = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: nil,
+            mountedSourceIDs: [record.id], ejectingSourceIDs: [record.id], unconfirmedIDs: [record.id])
+        #expect(changed.rows[0].action == .review)
+        #expect(changed.rows[0].queueLabel == "Keep the card")
+    }
+
     @Test func anUnpluggedVerifiedCardIsQuietAndNeverSafe() throws {
         let fixture = try QueuePresentationFixture(); defer { fixture.cleanup() }
         let record = try fixture.record(name: "Card", state: .completed, outcome: .verified, at: 1)

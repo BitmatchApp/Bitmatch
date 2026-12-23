@@ -195,6 +195,46 @@ struct VerifiedAtTransferTests {
         #expect(fresh.update(previous: [], current: gray).finishedText == nil)
     }
 
+    /// The drive disappears before the eject returns. That is a normal eject:
+    /// the row keeps saying so and VoiceOver says nothing. Only a failed
+    /// eject leaves a result to speak.
+    /// Plant: in `QueueResultAnnouncements`, speak rows that are ejecting.
+    @Test(arguments: [false, true])
+    func voiceOverIsQuietDuringAnEjectUnlessItFails(fails: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let app = run.app
+        let failure: String? = fails ? "The card is in use." : nil
+        let volume = try #require(run.journal.records.first?.source.volumeID)
+        let safe = app.queuePresentation.rows
+        var announcements = QueueResultAnnouncements()
+        _ = announcements.update(previous: [], current: safe)
+        let unmounted = Locked<[QueueSessionRow]>([])
+
+        let error = await app.ejectQueueSource(run.id) { _ in
+            await MainActor.run {
+                app.markQueueSourceRemoved(volumeID: volume)
+                unmounted.set(app.queuePresentation.rows)
+            }
+            return failure
+        }
+
+        #expect(error == failure)
+        let during = unmounted.value
+        let ejecting = try #require(during.first { $0.id == run.id })
+        #expect(ejecting.action == .ejecting)
+        #expect(ejecting.safetyState != .safeToErase)
+        let quiet = announcements.update(previous: safe.map { QueueRowTransitionState($0) }, current: during)
+        #expect(quiet.finishedText == nil)
+
+        let after = app.queuePresentation.rows
+        let old = during.map { QueueRowTransitionState($0) }
+        // The Mac list only hears about changes this value can see.
+        #expect(old != after.map { QueueRowTransitionState($0) })
+        let ended = announcements.update(previous: old, current: after)
+        #expect((ended.finishedText?.contains("Verified at transfer") == true) == fails)
+    }
+
     @Test func aPairedDeviceIsToldAboutAChangedCard() async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
