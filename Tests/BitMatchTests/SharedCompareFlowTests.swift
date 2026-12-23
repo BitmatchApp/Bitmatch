@@ -380,6 +380,25 @@ struct SharedCompareFlowTests {
         #expect(payload["checkedAt"] as? String == "2023-11-14T22:13:20Z")
     }
 
+    /// A possible move is a new file that Check read and found to hold the
+    /// content of a missing one. The list must link the two paths.
+    @Test func aMovedClipIsNotListedAsUnchecked() throws {
+        let result = SavedChecksumCheck.Result(
+            root: URL(fileURLWithPath: "/card"), matchingPaths: ["c.mov"], changedPaths: [],
+            missingPaths: ["=b.mov", "a.mov"], newPaths: ["moved/a.mov", "moved/b.mov", "other.mov"],
+            possibleMoves: ["a.mov": "moved/a.mov", "=b.mov": "moved/b.mov"], records: [])
+        let csv = try CompareReportDocument(saved: result, checkedAt: Date(), asCSV: true)
+        let rows = String(decoding: csv.data, as: UTF8.self).components(separatedBy: "\n")
+        let moved = try #require(rows.first { $0.contains("moved/a.mov") })
+        #expect(!moved.hasPrefix("new-not-checked"))
+        #expect(rows.contains("possible-move,moved/a.mov,a.mov"))
+        #expect(rows.contains("possible-move,moved/b.mov,'=b.mov"))
+        // The recorded path is still missing, and an unrelated new file is
+        // still one that nobody checked.
+        #expect(rows.contains { $0.hasPrefix("missing,a.mov") })
+        #expect(rows.contains { $0.hasPrefix("new-not-checked,other.mov") })
+    }
+
     @Test
     func testChangingVerificationModeDiscardsInFlightCompare() async throws {
         let left = URL(fileURLWithPath: "/stale-mode/left")
