@@ -261,4 +261,46 @@ struct ParaShootTests {
             #expect(sent == [source])
         }
     }
+
+    /// The handoff checks the card again after the verdict was saved, and
+    /// before a queue of one card sends its notice.
+    /// Plant: in `postFinishNotice`, drop the `changedIDs` check.
+    @Test func aChangeTheHandoffFindsIsNotAnnouncedAsSafe() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let source = try folders.physicalCardRoot()
+        let card = ParaShootHandoff.Card(url: source, name: "Test", capacity: 1_000, available: 500,
+            type: .cameraCard, cameraInfo: "Test", devicePath: "mock",
+            volumeUUID: try #require(LocalTransferResource(url: source).volumeID))
+        var sent: [URL] = []
+        coordinator.paraShoot = ParaShootHandoff(cards: { [card] }) { _, url in
+            try Data("new".utf8).write(to: source.appendingPathComponent("B.ARW"))
+            return { sent.append(url) }
+        }
+        coordinator.generalSettings.verifiedCardAction = .paraShoot
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        coordinator.sourceURL = source
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.verificationMode = .standard
+        coordinator.generateASCMHL = false
+        try #require(await waitUntil(timeout: .seconds(20)) {
+            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
+        })
+        _ = try await coordinator.startSetupTransfersPrepared()
+        try #require(await waitUntil(timeout: .seconds(30)) {
+            coordinator.queueSessionEnded && !coordinator.isOperationInProgress
+        })
+        let record = try #require(coordinator.transferJournal.records.first)
+        #expect(record.state == .completed)
+        #expect(sent.isEmpty)
+        #expect(coordinator.transferJournal.changedIDs.contains(record.id))
+        #expect(notices.count == 1)
+        #expect(!notices.contains { $0.title.contains("safe to erase") })
+        #expect(notices.first?.title.hasSuffix(": keep the card") == true)
+    }
 }

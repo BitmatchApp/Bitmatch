@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 import BitMatchEngine
@@ -54,5 +55,46 @@ struct SingleCardQueueNoticeTests {
 
     @Test func aLongerQueueKeepsItsOneSummary() async throws {
         #expect(try await run(cards: 2).map(\.kind) == [.queueFinished])
+    }
+
+    /// Receipts are written after the verdict is saved. A change found in
+    /// that time must reach the sound and the notice.
+    /// Plant: in `handleAttemptTerminal`, always send `.safeToErase`.
+    @Test func aCardThatChangedAsItsRunEndedGetsNoSafeSound() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal,
+            projectStore: InMemoryPhotographerJobStore(),
+            defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks()
+        )
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        var signals: [TransferSignal] = []
+        let heard = coordinator.transferSignals.sink { signals.append($0) }
+        defer { heard.cancel() }
+        // What a check records when it finds a change, at the moment the
+        // verdict is saved.
+        let change = journal.$records.sink { records in
+            for record in records where record.state == .completed { journal.changedIDs.insert(record.id) }
+        }
+        defer { change.cancel() }
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.verificationMode = .standard
+        coordinator.generateASCMHL = false
+        coordinator.sourceURL = try folders.physicalCardRoot()
+        try #require(await waitUntil(timeout: .seconds(25)) {
+            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
+        })
+        await coordinator.startOperation()
+        #expect(journal.records.map(\.state) == [.completed])
+        #expect(signals == [.attention])
+        #expect(notices.count == 1)
+        #expect(!notices.contains { $0.title.contains("safe to erase") })
     }
 }
