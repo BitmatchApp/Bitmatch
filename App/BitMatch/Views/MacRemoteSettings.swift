@@ -4,6 +4,7 @@ import SwiftUI
 struct MacRemoteSettings: View {
     @EnvironmentObject private var station: MacRemoteStation
     @AppStorage("BitMatchStationAlias") private var alias = "DIT cart"
+    @State private var revoking: RemotePair?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -16,7 +17,7 @@ struct MacRemoteSettings: View {
                         Label(pair.name, systemImage: "ipad.and.iphone")
                         if station.connected.contains(pair.client) { Text("Connected").foregroundStyle(.secondary) }
                         Spacer()
-                        Button("Revoke") { station.revoke(pair) }
+                        Button("Revoke") { revoking = pair }
                     }
                 }
                 if let name = station.requestedName {
@@ -39,7 +40,14 @@ struct MacRemoteSettings: View {
                 Label(message, systemImage: "network.slash").foregroundStyle(.secondary)
             }
             if !station.status.isEmpty { Text(station.status).foregroundStyle(.secondary) }
-        }.padding()
+        }
+        .padding()
+        .confirmationDialog("Revoke " + (revoking?.name ?? "this device") + "?", isPresented: Binding(
+            get: { revoking != nil }, set: { if !$0 { revoking = nil } }), titleVisibility: .visible, presenting: revoking) { pair in
+            Button("Revoke", role: .destructive) { station.revoke(pair) }
+        } message: { _ in
+            Text("It can’t control this Mac until you pair it again. Transfers on this Mac continue.")
+        }
     }
 
     private static func qr(_ code: String) -> CGImage? {
