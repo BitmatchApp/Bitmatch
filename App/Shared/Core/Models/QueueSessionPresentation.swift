@@ -446,7 +446,8 @@ struct QueueSessionPresentation: Equatable, Sendable {
             var earlier: [UUID] = []
             if let index = lastAttempt[key], let prior = attempts[index],
                prior.record.id != pausedRecordID,
-               collapsesIntoLaterAttempt(prior.record, in: records) {
+               collapsesIntoLaterAttempt(prior.record, in: records, completedRow: completedRows[prior.record.id],
+                                         onDerived: onCompletedRowBuilt) {
                 earlier = prior.earlier + [prior.record.id]
                 attempts[index] = nil
             }
@@ -580,9 +581,14 @@ struct QueueSessionPresentation: Equatable, Sendable {
 
     /// Judged by what the user sees, not the journal state: a completed run
     /// that still needs attention is as unsettled as a failed one.
-    private static func collapsesIntoLaterAttempt(_ record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Bool {
+    /// `completedRow` holds the same verdict from the same snapshot.
+    private static func collapsesIntoLaterAttempt(
+        _ record: LocalTransferRecord, in records: [LocalTransferRecord],
+        completedRow: QueueSessionRow?, onDerived: (() -> Void)?
+    ) -> Bool {
         guard record.state != .queued, record.state != .running else { return false }
-        switch TransferLibraryPresentation.safetyState(for: record, in: records) {
+        if completedRow == nil { onDerived?() }
+        switch completedRow?.safetyState ?? TransferLibraryPresentation.safetyState(for: record, in: records) {
         case .needsAttention, .failed, .interrupted, .copiedNotVerified: return true
         default: return false
         }
