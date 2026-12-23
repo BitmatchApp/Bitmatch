@@ -492,8 +492,13 @@ actor SFTPRemoteBackupProvider: RemoteBackupProvider {
         return .networkUnavailable
     }
 
+    /// ssh splits this option's value at spaces, so the path needs its own
+    /// quotes. "Application Support" always has a space.
     static func fixedArguments(knownHostsURL: URL, port: Int, username: String?, portFlag: String) -> [String] {
-        var arguments = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\(knownHostsURL.path)", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "PreferredAuthentications=publickey", "-o", "PubkeyAuthentication=yes", portFlag, "\(port)"]
+        let knownHosts = knownHostsURL.path
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        var arguments = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\"\(knownHosts)\"", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "PreferredAuthentications=publickey", "-o", "PubkeyAuthentication=yes", portFlag, "\(port)"]
         if let username { arguments += ["-l", username] }
         return arguments
     }
