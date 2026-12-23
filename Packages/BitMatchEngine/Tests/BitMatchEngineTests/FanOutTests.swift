@@ -1015,6 +1015,29 @@ struct FanOutTests {
         }
     }
 
+    /// A FAT32 backup refuses a clip of 4 GB or more partway, with EFBIG. The
+    /// drive is fine: shorter clips still go there, and nobody should be sent
+    /// to check its connection. Plant: tag EFBIG like any other backup error.
+    @Test func aClipTooLargeForTheBackupIsNotBlamedOnTheDrive() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "too-large")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4 * 1024 * 1024 + 1), to: "long.mov")
+            try fixture.write(Data([1, 2, 3]), to: "short.mov")
+            let operation = try await fixture.pipeline(hooks: .init(beforeWrite: { index, _, chunk in
+                if index == 1, chunk == 1 { throw POSIXError(.EFBIG) }
+            })).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: .standard,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+
+            #expect(operation.results.filter { !$0.success }.map(\.failureReason) == ["fileTooLargeForBackup"])
+            #expect(operation.results.filter { $0.success && $0.verificationResult?.isValid == true }.count == 3)
+            let verdict = fixture.verdict(for: operation, settings: CameraLabelSettings())
+            #expect(!verdict.success)
+            #expect(verdict.message.contains("4 GB"), "\(verdict.message)")
+        }
+    }
+
     /// An unclassified non-I/O error must stay unexplained: it says nothing
     /// about the card. Plant: tag every backup-side error.
     @Test func anUnknownBackupErrorStaysUnexplained() async throws {
