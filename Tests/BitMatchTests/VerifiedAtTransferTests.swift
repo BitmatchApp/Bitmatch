@@ -161,6 +161,65 @@ struct VerifiedAtTransferTests {
         #expect(journal.changedIDs.contains(run.id))
     }
 
+    /// Why a verified card stops being safe to erase.
+    enum Cause: CaseIterable, Sendable {
+        case newClip, reusedCard, changedBackup, missingBackupClip
+        case deletedClip, unreadableCard, transferOntoTheCard
+
+        /// Later reports keep saying it only after a check saw a difference.
+        /// Deleting the clips of a safe card is what it is safe for.
+        var isKept: Bool {
+            switch self {
+            case .newClip, .reusedCard, .changedBackup, .missingBackupClip: true
+            case .deletedClip, .unreadableCard, .transferOntoTheCard: false
+            }
+        }
+    }
+
+    /// The row asks to keep the card in every case. The mark that stays after
+    /// the row is cleared needs a real difference.
+    /// Plant: in `saveChangedCards`, save `changedIDs`.
+    @Test(arguments: Cause.allCases)
+    func onlyARealChangeIsRememberedForGood(cause: Cause) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let clip = run.card.appendingPathComponent("A.ARW")
+        let newClip = run.card.appendingPathComponent("B.ARW")
+        let backup = URL(fileURLWithPath: try #require(run.journal.records.first?.results.first?.destinationPath))
+        run.journal.isUnmounted = { _, _ in false }
+        switch cause {
+        case .newClip:
+            try Data("new".utf8).write(to: newClip)
+        case .reusedCard:
+            // The new one first, so that no check sees only the deletion.
+            try Data("new".utf8).write(to: newClip)
+            try FileManager.default.removeItem(at: clip)
+        case .changedBackup:
+            try Data("diff".utf8).write(to: backup)
+        case .missingBackupClip:
+            try FileManager.default.removeItem(at: backup)
+        case .deletedClip:
+            try FileManager.default.removeItem(at: clip)
+        case .unreadableCard:
+            try FileManager.default.moveItem(at: run.card, to: run.folders.root.appendingPathComponent("away"))
+        case .transferOntoTheCard:
+            let other = run.folders.root.appendingPathComponent("other-card")
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            try Data("other".utf8).write(to: other.appendingPathComponent("C.ARW"))
+            let job = try run.journal.enqueue(
+                sourceURL: other, destinationURLs: [run.card],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            try run.journal.markRunning(id: job)
+        }
+        #expect(await waitUntil(timeout: .seconds(15)) {
+            _ = await run.app.recheckCard(run.id)
+            return run.journal.liveChecks[run.id] == nil
+        })
+        #expect(try row(run.app, run.id).safetyState != .safeToErase)
+        #expect(run.journal.changedIDs.contains(run.id))
+        #expect(run.journal.loadChangedCards().contains(run.id) == cause.isKept)
+    }
+
     @Test func onlyAMissingMountCountsAsUnplugged() {
         let mounts: Set<String> = ["/", "/Volumes/Shuttle"]
         func gone(_ path: String) -> Bool {
