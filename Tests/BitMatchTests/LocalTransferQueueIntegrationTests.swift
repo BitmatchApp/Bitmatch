@@ -405,15 +405,21 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
     func testTurningAutoEjectOffDuringTheCheckKeepsTheCard() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)
-        // The finish screen may ask too; answers wait until the test lets go.
-        let gate = Mutex((asked: false, open: false))
+        // Once the eject has begun, answers wait until the test lets go. The
+        // finish screen may ask too.
+        let gate = Mutex((begun: false, asked: false, open: false))
         let coordinator = SharedAppCoordinator(
             platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
             transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in
+                guard gate.withLock({ $0.begun }) else { return true }
                 gate.withLock { $0.asked = true }
                 for _ in 0..<1_000 where !gate.withLock({ $0.open }) { usleep(10_000) }
                 return true
             })
+        let subscription = coordinator.$ejectingQueueSourceIDs.sink { ids in
+            if !ids.isEmpty { gate.withLock { $0.begun = true } }
+        }
+        defer { subscription.cancel() }
         let calls = Mutex(0)
         coordinator.autoEjector = { _ in calls.withLock { $0 += 1 }; return nil }
         coordinator.autoEjectWhenSafe = true

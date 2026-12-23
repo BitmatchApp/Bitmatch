@@ -4110,12 +4110,22 @@ class SharedAppCoordinator: ObservableObject {
     /// open. One try per finished run: a later reconnect or recheck never
     /// ejects. `ejectCheckedCard` rechecks the card and its files first.
     private func autoEject(_ id: UUID) {
-        guard autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id) else { return }
+        guard autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id),
+              let source = transferJournal.records.first(where: { $0.id == id })?.source else { return }
         let probe = sourceEjectability ?? { CardEjectService.isEjectable($0) }
         Task {
+            // An internal folder is not a card, so ask before its row says
+            // "Ejecting…". A card that can't be opened goes on, because the
+            // eject then says what is wrong.
+            let isCard = await Task.detached { () -> Bool in
+                guard let access = try? source.beginReadAccess() else { return true }
+                defer { access.release() }
+                return probe(access.url)
+            }.value
+            guard isCard, autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id) else { return }
             let failure = await ejectCheckedCard(id, onlyIf: { [weak self] url in
-                // An internal folder is not a card, and the choice can change
-                // in Settings while the files are being checked.
+                // Ask again. The choice can change in Settings while the
+                // files are being checked.
                 guard await Task.detached(operation: { probe(url) }).value else { return false }
                 return self?.autoEjectWhenSafe == true
             }, using: autoEjector)
