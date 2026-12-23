@@ -79,7 +79,6 @@ struct ContentView: View {
 struct MacMainView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @ObservedObject var remoteBackups: MacRemoteBackupController
-    @ObservedObject private var errorHandler = GlobalErrorHandler.shared
     @State private var showingTransfers = false
     @State private var isEditingText = false
     @State private var transferToReviewID: UUID?
@@ -116,7 +115,7 @@ struct MacMainView: View {
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     @State private var showingExperiments = false
     private var canInvite: Bool {
-        !showingTransfers && !isEditingText && !confirmingTransferCancel && !errorHandler.showErrorAlert
+        !showingTransfers && !isEditingText && !confirmingTransferCancel
             && remoteBackups.hostTrustPrompt == nil && coordinator.canOfferExperiments
     }
     #endif
@@ -169,24 +168,6 @@ struct MacMainView: View {
             .onChange(of: coordinator.currentMode) { _, mode in
                 guard mode != .copyAndVerify else { return }
                 cancelQueueFlight()
-            }
-            .alert("Error", isPresented: $errorHandler.showErrorAlert) {
-                if errorHandler.currentError?.canRetry == true {
-                    Button("Retry") {
-                        errorHandler.retry()
-                    }
-                }
-                Button("OK", role: .cancel) {
-                    errorHandler.clearError()
-                }
-            } message: {
-                let description = errorHandler.currentError?.localizedDescription ?? "An unknown error occurred"
-                let recovery = errorHandler.currentError?.recoverySuggestion
-                if let recovery {
-                    Text("\(description)\n\n\(recovery)")
-                } else {
-                    Text(description)
-                }
             }
             .confirmationDialog(
                 TransferProgressPresentation.cancelConfirmationTitle,
