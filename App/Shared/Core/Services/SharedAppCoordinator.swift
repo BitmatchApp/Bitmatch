@@ -1359,7 +1359,7 @@ class SharedAppCoordinator: ObservableObject {
         self.queueSessionRecordIDs = recoveredSessionIDs
         // A live check never survives a relaunch. That is no reason to warn
         // about a card that verified, unless it was already found changed.
-        let changedIDs = restoredSession?.changedRecordIDs ?? []
+        let changedIDs = selectedJournal.loadChangedCards().union(restoredSession?.changedRecordIDs ?? [])
         selectedJournal.changedIDs = changedIDs
         selectedJournal.notConnectedIDs = Set(selectedJournal.records.lazy.filter { $0.state == .completed }.map(\.id))
             .intersection(recoveredSessionIDs).subtracting(changedIDs)
@@ -1410,7 +1410,7 @@ class SharedAppCoordinator: ObservableObject {
             .store(in: &cancellables)
         sourceAvailability.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
-        selectedJournal.onChangedCard = { [weak self] in self?.persistQueueSession() }
+        selectedJournal.onChangedCard = { [weak self] in self?.persistChangedCards() }
         recoverPendingTransferSettingsImport()
         scheduleSourceAvailability()
         scheduleReadinessAssessment()
@@ -3935,6 +3935,12 @@ class SharedAppCoordinator: ObservableObject {
     private func persistQueueSession() {
         do { try writeQueueSession() }
         catch { queueMessage = "Could not save queue session: \(error.localizedDescription)" }
+    }
+
+    private func persistChangedCards() {
+        persistQueueSession()
+        do { try transferJournal.saveChangedCards() }
+        catch { queueMessage = "Could not save that a card changed: \(error.localizedDescription)" }
     }
 
     private func writeQueueSession() throws {

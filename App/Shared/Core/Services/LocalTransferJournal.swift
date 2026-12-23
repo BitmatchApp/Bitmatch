@@ -199,6 +199,9 @@ final class LocalTransferJournal: ObservableObject {
     }
     let fileURL: URL
     let queueSessionFileURL: URL
+    /// The changed cards have their own file. The queue's file goes when its
+    /// rows are cleared, and a card is no less changed then.
+    let changedCardsFileURL: URL
     private let beforeMarkRunning: ((UUID) throws -> Void)?
     private let beforeCancel: ((UUID) throws -> Void)?
     private let beforeRecordPlan: ((UUID) throws -> Void)?
@@ -247,6 +250,8 @@ final class LocalTransferJournal: ObservableObject {
         self.fileURL = selectedURL
         self.queueSessionFileURL = selectedURL.deletingLastPathComponent()
             .appendingPathComponent("transfer-queue-session.json")
+        self.changedCardsFileURL = selectedURL.deletingLastPathComponent()
+            .appendingPathComponent("transfer-changed-cards.json")
         self.beforeMarkRunning = beforeMarkRunning
         self.beforeCancel = beforeCancel
         self.beforeRecordPlan = beforeRecordPlan
@@ -293,6 +298,18 @@ final class LocalTransferJournal: ObservableObject {
     func clearQueueSession() throws {
         guard FileManager.default.fileExists(atPath: queueSessionFileURL.path) else { return }
         try FileManager.default.removeItem(at: queueSessionFileURL)
+    }
+
+    func loadChangedCards() -> Set<UUID> {
+        guard let data = try? Data(contentsOf: changedCardsFileURL) else { return [] }
+        return (try? JSONDecoder().decode(Set<UUID>.self, from: data)) ?? []
+    }
+
+    func saveChangedCards() throws {
+        try FileManager.default.createDirectory(
+            at: changedCardsFileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try JSONEncoder().encode(changedIDs).write(to: changedCardsFileURL, options: .atomic)
     }
 
     private func refresh(persistOverrides: Bool = true) {
