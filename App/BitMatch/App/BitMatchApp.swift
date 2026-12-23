@@ -37,6 +37,11 @@ extension View {
     }
 }
 
+enum HelpMenuLinks {
+    /// The same guide iPhone and iPad link from Settings.
+    static let guide = URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!
+}
+
 @main
 struct BitMatchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -119,6 +124,9 @@ struct BitMatchApp: App {
             }
 
             CommandGroup(replacing: .help) {
+                Button("BitMatch Guide") {
+                    NSWorkspace.shared.open(HelpMenuLinks.guide)
+                }
                 Button("Welcome to BitMatch") {
                     welcomeWindow.show()
                 }
