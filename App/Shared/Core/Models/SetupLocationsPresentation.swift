@@ -183,6 +183,16 @@ struct SetupLocationsPresentation: Equatable {
         )
     }
 
+    /// A card, drive or share mounted beside the device's own storage: under
+    /// /Volumes on the Mac, under LiveFiles on iPhone and iPad.
+    static func isConnectedVolumePath(_ path: String) -> Bool {
+        var components = path.split(separator: "/")[...]
+        if components.first == "private" { components = components.dropFirst() }
+        return components.starts(with: ["Volumes"]) && components.count > 1
+            || components.starts(with: ["var", "mobile", "Library", "LiveFiles"])
+            || components.starts(with: ["var", "LiveFiles"])
+    }
+
     /// Free space on the volume holding `url`, formatted. Holds a security
     /// scope for the read (a Files-picker folder on iOS).
     static func capacity(for url: URL) -> Capacity? {

@@ -377,9 +377,14 @@ struct SetupLocationsView: View {
                 }
             }
             if verificationMode == .quick {
-                Label("Sizes only. Contents aren’t verified.", systemImage: "exclamationmark.triangle.fill")
+                // Orange words are too faint on a light background.
+                Label {
+                    Text("Sizes only. Contents aren’t verified.").foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(ResultStatusTone.warning.color)
+                }
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(ResultStatusTone.warning.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -915,7 +920,7 @@ struct SetupLocationsView: View {
             case .internalDrive: return "internaldrive"
             }
         }
-        return path.hasPrefix("/Volumes/") ? fallback : "internaldrive"
+        return SetupLocationsPresentation.isConnectedVolumePath(path) ? fallback : "internaldrive"
     }
 
     private func locationTitle(for path: String, matching volumes: [SetupConnectedVolume]) -> String? {
