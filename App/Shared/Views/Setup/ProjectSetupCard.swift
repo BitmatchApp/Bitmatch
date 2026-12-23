@@ -226,7 +226,9 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             }
         }
         .onChange(of: coordinator.cameraLabels.detectedCameraName) { _, label in
-            if cameraName.isEmpty, let label { cameraName = label }
+            // A retry keeps the original card's camera.
+            guard viewModel.pendingProjectRetry == nil else { return }
+            cameraName = viewModel.setupCameraName(current: cameraName, detected: label)
         }
         .animation(.easeInOut(duration: 0.2), value: isExpanded)
         .animation(.easeInOut(duration: 0.2), value: customizeLayers)
@@ -562,6 +564,11 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
                     roll.roll = ""
                     #endif
                     viewModel.resetForNextCard()
+                    // The next card may already be selected, so its name may
+                    // not change again after this.
+                    cameraName = viewModel.setupCameraName(
+                        current: cameraName, detected: coordinator.cameraLabels.detectedCameraName
+                    )
                     isExpanded = true
                 }
                 .accessibilityHint("Clears the finished card and opens setup for the next card")
@@ -629,8 +636,10 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             contributorName = card.provenance.photographerName
             cameraName = card.provenance.cameraName
             isExpanded = viewModel.pendingProjectRetry != nil
-        } else if let label = coordinator.cameraLabels.detectedCameraName {
-            cameraName = label
+        } else {
+            cameraName = viewModel.setupCameraName(
+                current: cameraName, detected: coordinator.cameraLabels.detectedCameraName
+            )
         }
         viewModel.sourceDidChange(to: coordinator.sourceURL)
         viewModel.updateSetupSignature(setupSignature)

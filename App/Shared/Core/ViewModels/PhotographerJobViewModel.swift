@@ -30,6 +30,9 @@ final class PhotographerJobViewModel: ObservableObject {
     @Published var activeJob: PhotographerJob?
     @Published var selectedPhotographerID: UUID?
     @Published var cameraName = ""
+    /// The last camera name the setup form filled in by itself. Kept here
+    /// because the form's own state is lost when its screen is replaced.
+    private var automaticSetupCameraName: String?
     @Published private(set) var activeCardDraft: CardIngest?
     @Published private(set) var pendingProjectRetry: LocalTransferRecord.ProjectRetry?
     @Published private(set) var renderedRecipe: RenderedFolderRecipe?
@@ -485,6 +488,15 @@ final class PhotographerJobViewModel: ObservableObject {
     func waitForSetupForTesting() async {
         let task = setupTask
         await task?.value
+    }
+
+    /// The setup form's Camera field once the current card's camera is known.
+    /// A name filled in from an earlier card is replaced, or cleared when
+    /// this camera is unknown. A typed name stays.
+    func setupCameraName(current: String, detected: String?) -> String {
+        guard current.isEmpty || current == automaticSetupCameraName else { return current }
+        automaticSetupCameraName = detected
+        return detected ?? ""
     }
 
     func proposedCardNumber(cameraName: String) -> Int {
