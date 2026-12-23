@@ -133,6 +133,7 @@ struct RemoteTransferControls: View {
     @State private var showChangeNotice = false
     @State private var changedStart = false
     @State private var confirmCancel = false
+    @State private var confirmForget = false
     @State private var cancellationSnapshot: RemoteSnapshot?
 
     var body: some View {
@@ -258,7 +259,9 @@ struct RemoteTransferControls: View {
                     Button("Add to queue") { run { await remote.enqueueSelectionPrepared(from: snapshot) } }
                         .disabled(snapshot.readinessStatus != "ready" || snapshot.controls?.project?.enabled == true)
                     if let id = snapshot.controls?.pausedCard {
-                        Button("Mark card reviewed") { run { await remote.reviewPaused(id, skip: false, from: snapshot) } }
+                        Button("Mark card reviewed") {
+                            run(done: RemoteReplyFeedback.reviewed(snapshot)) { await remote.reviewPaused(id, skip: false, from: snapshot) }
+                        }
                         Button("Skip card and continue") { run { await remote.reviewPaused(id, skip: true, from: snapshot) } }
                     }
                 }
@@ -345,10 +348,22 @@ struct RemoteTransferControls: View {
                     }
                 }
             }
-            Section { Button("Forget this Mac", role: .destructive, action: forget) }
+            Section {
+                Button("Forget this Mac", role: .destructive) { confirmForget = true }
+                    .confirmationDialog("Forget this Mac?", isPresented: $confirmForget, titleVisibility: .visible) {
+                        Button("Forget", role: .destructive, action: forget)
+                    } message: {
+                        Text("You’ll need a new invitation from the Mac to pair again. Transfers on the Mac continue.")
+                    }
+            }
         }
         .onChange(of: remote.connection == .live ? remote.snapshot?.hostName : nil, initial: true) { _, name in
             if let name { lastConnectedName = name }
+        }
+        .modifier(RemoteReplyAnnouncements(remote: remote))
+        // “Tap Start queue” is out of date once the queue moves on.
+        .onChange(of: remote.snapshot?.controls?.pausedCard) { _, _ in
+            if feedback.hasPrefix("Reviewed.") { feedback = "" }
         }
         .disabled(waiting)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -383,9 +398,7 @@ struct RemoteTransferControls: View {
             Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $projectSheet) { draft in
-            RemoteProjectForm(state: draft.state) { action in
-                run { await remote.project(action, from: draft.snapshot) }
-            }
+            RemoteProjectForm(remote: remote, snapshot: draft.snapshot, state: draft.state)
         }
         // Keep the display mounted while the connected section disappears.
         // A reconnect should restore the cart without another tap.
@@ -408,16 +421,16 @@ struct RemoteTransferControls: View {
         case .sending:
             ProgressView("Waiting for the Mac to confirm Start…")
         case .unconfirmed:
-            Text("Start may have reached the Mac. Check progress or transfer history before starting again.")
+            Text(RemoteReplyFeedback.startNotice(remote.startConfirmation) ?? "")
                 .accessibilityIdentifier("remoteStartUnconfirmed")
             Button("Review Mac history") { showHistory = true }
             Button("I’ve checked the Mac") { remote.acknowledgeStart() }
                 .accessibilityHint("Enables Start again without sending a command.")
         case .accepted:
-            Text("The Mac accepted the earlier Start request. Check progress or history for the result.")
+            Text(RemoteReplyFeedback.startNotice(remote.startConfirmation) ?? "")
             Button("Dismiss") { remote.acknowledgeStart() }
         case .refused:
-            Text("The Mac declined the earlier Start request. Review the setup before trying again.")
+            Text(RemoteReplyFeedback.startNotice(remote.startConfirmation) ?? "")
             Button("Dismiss") { remote.acknowledgeStart() }
         case nil:
             EmptyView()
@@ -507,7 +520,7 @@ struct RemoteTransferControls: View {
         }.accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func run(starting: Bool = false, _ intent: @escaping @MainActor () async -> RemoteCommandOutcome) {
+    private func run(starting: Bool = false, done: String? = nil, _ intent: @escaping @MainActor () async -> RemoteCommandOutcome) {
         guard !waiting else { return }
         waiting = true
         feedback = ""
@@ -517,18 +530,13 @@ struct RemoteTransferControls: View {
             // A late Start reply can replace this notice while Remote stays open.
             if starting, remote.startConfirmation != nil { return }
             switch outcome {
-            case .done: break
-            case .pending: feedback = "The Mac is still handling this request."
-            case .unknown(let reason): feedback = "Check the Mac before trying again. " + reason
-            case .rejected(let cause):
-                switch cause {
-                case .hostRefused(let text), .unsupported(let text), .notSafeToErase(let text): feedback = text
-                case .staleRevision, .mediaChanged:
-                    changedStart = starting
-                    showChangeNotice = true
-                case .unauthorized, .contentMismatch: feedback = "The Mac refused this command."
-                }
+            case .done: feedback = done ?? ""
+            case .rejected(.staleRevision), .rejected(.mediaChanged):
+                changedStart = starting
+                showChangeNotice = true
+            default: feedback = RemoteReplyFeedback.text(for: outcome) ?? ""
             }
+            if !feedback.isEmpty { AccessibilityNotification.Announcement(feedback).post() }
         }
     }
 }
