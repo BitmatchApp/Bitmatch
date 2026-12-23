@@ -411,14 +411,12 @@ struct CoordinatorSetupLocations: View {
         }
         if let prompt = coordinator.coveragePrompt {
             switch prompt {
-            case .unknownIdentity:
-                Label("Can’t reliably identify this source to check earlier backups.", systemImage: "questionmark.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-            case .noLocalMatch:
-                Label("No matching transfer in this device’s History.", systemImage: "clock.arrow.circlepath")
-                    .font(.caption).foregroundStyle(.secondary)
+            case .unknownIdentity, .noLocalMatch:
+                // Nothing to act on, and not a warning.
+                EmptyView()
             case .previous(let selection):
-                ReturningCardPanel(input: selection, check: coordinator.returningCardCheck)
+                ReturningCardPanel(input: selection, check: coordinator.returningCardCheck,
+                                   priorBackupLine: SetupPresentation.returningCardLine(coordinator: coordinator))
             }
         }
         #endif
@@ -706,10 +704,10 @@ struct CoordinatorSetupLocations: View {
             replaceBackup: { index, providers in
                 guard providers.count == 1 else {
                     presentRefusals(["Drop one folder onto a destination to replace it"], platform: platform)
-                guard coordinator.destinationURLs.indices.contains(index) else { return false }
-                let old = coordinator.destinationURLs[index]
                     return false
                 }
+                guard coordinator.destinationURLs.indices.contains(index) else { return false }
+                let old = coordinator.destinationURLs[index]
                 loadDroppedURLs(providers) { urls in
                     guard let url = urls.first else {
                         presentRefusals(["Could not read the dropped folder"], platform: platform)
@@ -772,6 +770,8 @@ private final class DroppedURLs: @unchecked Sendable {
 @MainActor
 private func presentRefusals(_ refusals: [String], platform: SetupLocationsPlatform) {
     guard !refusals.isEmpty else { return }
+    platform.showRefusals(refusals)
+}
 
 /// Runs one backup choice and shows why it was refused, if it was.
 @MainActor
@@ -789,6 +789,4 @@ private func presentBackupSelection(
         guard !Task.isCancelled else { return }
         presentRefusals([error.localizedDescription], platform: platform)
     }
-}
-    platform.showRefusals(refusals)
 }
