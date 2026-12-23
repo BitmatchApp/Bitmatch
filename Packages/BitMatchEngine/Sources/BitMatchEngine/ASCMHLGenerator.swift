@@ -1162,7 +1162,9 @@ public enum ASCMHLGenerator: Sendable {
     private static func goneFromCard(_ paths: [String], card: URL) -> [String] {
         func isGone(_ path: String) -> Bool {
             var info = stat()
-            return lstat(card.appendingPathComponent(path).path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+            guard lstat(card.appendingPathComponent(path).path, &info) == 0 else { return errno == ENOENT || errno == ENOTDIR }
+            // A folder under the file's name is not the file.
+            return (info.st_mode & S_IFMT) == S_IFDIR
         }
         // A backslash is how another system writes a folder. The card spells such
         // a path differently, so not finding it proves nothing.
