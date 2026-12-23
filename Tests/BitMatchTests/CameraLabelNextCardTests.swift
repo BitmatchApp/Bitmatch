@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import BitMatch
+import BitMatchEngine
 
 /// What happens to the camera label when a card from another camera is
 /// chosen: names BitMatch filled in are replaced, typed names stay.
@@ -144,5 +145,46 @@ struct CameraLabelNextCardTests {
         await detect(try fixture.a7s(), serial: "A7S-0002", in: relaunched)
 
         #expect(relaunched.settings.label == "A7SIII")
+    }
+
+    /// The calls Edit and Cancel make on the label model for a waiting card.
+    /// Plant: in `settings`' `didSet`, delete
+    /// `|| settings.label == setAsideAutomaticLabel`.
+    @Test func cancellingAQueuedCardEditKeepsTheNameAutomatic() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let model = fixture.model()
+        await detect(try fixture.fx6(), serial: "FX6-0001", in: model)
+        let composer = model.settings
+        var queued = composer
+        queued.label = "Queued"
+
+        model.clearDetectionPreservingSettings()
+        model.settings = queued
+        model.clearDetectionPreservingSettings()
+        model.settings = composer
+        #expect(model.settings.label == "FX6")
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: model)
+
+        #expect(model.settings.label == "A7SIII")
+    }
+
+    @Test func cancellingAQueuedCardEditKeepsATypedName() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let model = fixture.model()
+        await detect(try fixture.fx6(), serial: "FX6-0001", in: model)
+        model.settings.label = "Ceremony"
+        let composer = model.settings
+        var queued = composer
+        queued.label = "Queued"
+
+        model.clearDetectionPreservingSettings()
+        model.settings = queued
+        model.clearDetectionPreservingSettings()
+        model.settings = composer
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: model)
+
+        #expect(model.settings.label == "Ceremony")
     }
 }

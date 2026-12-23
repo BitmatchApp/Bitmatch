@@ -16,7 +16,8 @@ final class CameraLabelModel: ObservableObject {
     @Published var settings = CameraLabelSettings() {
         didSet {
             if settings.label != oldValue.label {
-                labelIsAutomatic = isApplyingAutomaticLabel && !settings.label.isEmpty
+                labelIsAutomatic = !settings.label.isEmpty
+                    && (isApplyingAutomaticLabel || settings.label == setAsideAutomaticLabel)
             }
             settingsDidChange()
         }
@@ -25,6 +26,10 @@ final class CameraLabelModel: ObservableObject {
     /// card replaces it; a typed label stays. Saved with the settings.
     private var labelIsAutomatic = false
     private var isApplyingAutomaticLabel = false
+    /// The automatic label showing when the source was last set aside.
+    /// Cancelling a queued card's edit puts it back, still automatic. The
+    /// next card's detection forgets it.
+    private var setAsideAutomaticLabel: String?
     @Published private(set) var detectedCamera: CameraType = .generic
     @Published private(set) var currentFingerprint: CameraMemoryService.CameraFingerprint?
     /// The detected camera's clean display name ("Sony FX6"), for showing
@@ -79,6 +84,7 @@ final class CameraLabelModel: ObservableObject {
         // The previous camera's automatic name must not label this card,
         // and an edit made while detection runs is not about that camera.
         currentFingerprint = nil
+        setAsideAutomaticLabel = nil
         if labelIsAutomatic { settings.label = "" }
         let worker = Self.detectionWorker
         let jobNamespace = jobNamespace
@@ -160,6 +166,7 @@ final class CameraLabelModel: ObservableObject {
     /// running for the previous source is dropped.
     func clearCameraLabel() {
         supersedeDetection()
+        setAsideAutomaticLabel = nil
         settings.label = ""
         detectedCamera = .generic
         currentFingerprint = nil
@@ -172,6 +179,7 @@ final class CameraLabelModel: ObservableObject {
     /// the next composer card.
     func clearDetectionPreservingSettings() {
         supersedeDetection()
+        if labelIsAutomatic { setAsideAutomaticLabel = settings.label }
         detectedCamera = .generic
         currentFingerprint = nil
         detectedCameraName = nil
