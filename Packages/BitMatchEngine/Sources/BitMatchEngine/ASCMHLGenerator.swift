@@ -1164,10 +1164,14 @@ public enum ASCMHLGenerator: Sendable {
         /// Set when an intact record shows that the card itself lost or changed
         /// a file. That is so whether or not this run writes a record.
         public let cardConcern: String?
+        /// Set when BitMatch can add to the record unless the settings leave
+        /// one of these files out of the copy.
+        public let onlyIfLeftOut: Set<String>?
 
-        public init(text: String, cardConcern: String? = nil) {
+        public init(text: String, cardConcern: String? = nil, onlyIfLeftOut: Set<String>? = nil) {
             self.text = text
             self.cardConcern = cardConcern
+            self.onlyIfLeftOut = onlyIfLeftOut
         }
     }
 
@@ -1218,9 +1222,12 @@ public enum ASCMHLGenerator: Sendable {
             guard ASCMHLExtension.adding("0000_BitMatch_2026-01-01_000000Z.mhl", c4: c4(Data()), to: chain) != nil else {
                 return .init(text: "It is written in a way BitMatch cannot add to.")
             }
-            guard let path = absent.first else { return nil }
-            return .init(text: absent.count == 1 ? "It lists a file that will not be in the copy: \(path)."
-                             : "It lists \(absent.count) files that will not be in the copy, starting with \(path).")
+            if let path = absent.first {
+                return .init(text: absent.count == 1 ? "It lists a file that will not be in the copy: \(path)."
+                                 : "It lists \(absent.count) files that will not be in the copy, starting with \(path).")
+            }
+            let companions = Set(recorded.keys.filter { ($0 as NSString).lastPathComponent.hasPrefix("._") })
+            return companions.isEmpty ? nil : .init(text: "It lists ._ files, which this copy leaves out.", onlyIfLeftOut: companions)
         } catch is CancellationError {
             throw CancellationError()
         } catch SavedChecksumCheck.CheckError.unsupportedEvidence {

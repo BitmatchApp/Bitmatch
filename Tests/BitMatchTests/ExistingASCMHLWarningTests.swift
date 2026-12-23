@@ -44,6 +44,26 @@ struct ExistingASCMHLWarningTests {
         }
     }
 
+    /// BitMatch leaves "._" files out by default, and then cannot add to a
+    /// record that lists one. With that setting off it can.
+    // Plant: ignore what the settings leave out.
+    @Test func aRecordOfFilesTheSettingsLeaveOutGetsItsOwnWarning() async throws {
+        let companion = "CLIPS/._A001C001.mxf"
+        try await scan(["CLIPS/A001C001.mxf", companion], record: true) { info, _ in
+            func warning(leftOut: [String], generate: Bool = true) -> String? {
+                TransferOptionsPresentation.existingASCMHLWarning(
+                    problem: info.ascMHLProblem, generateASCMHL: generate, mode: .standard, leftOut: leftOut)
+            }
+            let text = try #require(warning(leftOut: [companion]))
+            #expect(text.contains("._ files"))
+            #expect(text.contains("ASC MHL error"))
+            // Leaving files out already keeps the card from being called safe.
+            #expect(!text.contains("safe to erase"))
+            #expect(warning(leftOut: []) == nil)
+            #expect(warning(leftOut: [companion], generate: false) == nil)
+        }
+    }
+
     private func scan(_ names: [String], record: Bool = false, removing: String? = nil,
                       _ body: (EnhancedFolderInfo, URL) throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ascmhl-warning-\(UUID().uuidString)")
