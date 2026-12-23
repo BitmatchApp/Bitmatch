@@ -738,7 +738,33 @@ public final class TransferPipeline: FileOperationsService, Sendable {
     }
 
     // MARK: - Private Implementation
-    
+
+    /// Bytes the copy will not write to this backup, because a regular file of
+    /// the planned size already has the planned name. The copy either proves
+    /// such a file matches or fails its row; it never writes over it. Anything
+    /// that cannot be read counts as missing. Nothing is created or followed.
+    private static func bytesAlreadyOnBackup(
+        _ files: [FileEntry], source: URL, destination: URL, at index: Int,
+        settings: CameraLabelSettings, checkCancellation: () throws -> Void
+    ) throws -> Int64 {
+        guard let root = try? PinnedDestinationDirectory.open(
+            destination: destination,
+            rootComponents: SafetyValidator.destinationRootComponents(source: source, settings: settings),
+            createMissing: false
+        ) else { return 0 }
+        if let reservation = settings.outputReservation {
+            guard (try? reservation.verify(root, at: index)) != nil else { return 0 }
+        }
+        var bytes: Int64 = 0
+        for file in files where file.size > 0 {
+            try checkCancellation()
+            guard let info = (try? root.currentRegularFileInfo(at: file.relativePath)) ?? nil,
+                  Int64(info.st_size) == file.size else { continue }
+            bytes += file.size
+        }
+        return bytes
+    }
+
     private func executeOperation(
         _ operation: FileOperation,
         progressCallback: @escaping ProgressCallback,
@@ -776,7 +802,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         for destinationURL in operation.destinationURLs {
             SharedLogger.debug("Validating access to destination: \(destinationURL.path)", category: .transfer)
             guard await fileSystem.validateFileAccess(url: destinationURL) else {
-                throw BitMatchError.fileAccessDenied(destinationURL)
+                throw FileOperationError.destinationNotWritable(destinationURL.path)
             }
         }
 
@@ -889,7 +915,19 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         try await SafetyValidator.performSafetyChecks(
             source: operation.sourceURL,
             destinations: operation.destinationURLs,
-            sourceSizeBytes: manifestBytes
+            sourceSizeBytes: manifestBytes,
+            bytesAlreadyOnBackup: { index in
+                // Quick never reuses a file, so it asks for the whole card.
+                guard operation.verificationMode != .quick else { return 0 }
+                let destination = operation.destinationURLs[index]
+                return try await BoundedBlockingExecutor.transfer.performCancellable { check in
+                    let scoped = fileSystem.startAccessing(url: destination)
+                    defer { if scoped { fileSystem.stopAccessing(url: destination) } }
+                    return try Self.bytesAlreadyOnBackup(
+                        sourceManifest, source: operation.sourceURL, destination: destination,
+                        at: index, settings: operation.settings, checkCancellation: check)
+                }
+            }
         )
 
         let perSourceFileCount = sourceManifest.count

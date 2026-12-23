@@ -12,10 +12,14 @@ public final class SafetyValidator {
 
     // MARK: - Pre-Operation Safety Checks
 
+    /// `bytesAlreadyOnBackup` is asked, by destination index, only when the
+    /// whole source does not fit. It must count nothing that could still be
+    /// written: too high a number could fill the drive.
     public static func performSafetyChecks(
         source: URL,
         destinations: [URL],
-        sourceSizeBytes: Int64
+        sourceSizeBytes: Int64,
+        bytesAlreadyOnBackup: @Sendable (Int) async throws -> Int64 = { _ in 0 }
     ) async throws {
         // Validate source exists and is accessible
         guard FileManager.default.fileExists(atPath: source.path) else {
@@ -42,7 +46,8 @@ public final class SafetyValidator {
         }
 
         // Check for sufficient space
-        try await validateAvailableSpace(sourceSizeBytes: sourceSizeBytes, destinations: destinations)
+        try await validateAvailableSpace(sourceSizeBytes: sourceSizeBytes, destinations: destinations,
+                                         bytesAlreadyOnBackup: bytesAlreadyOnBackup)
 
         SharedLogger.info("Safety checks passed for \(destinations.count) destinations", category: .transfer)
     }
@@ -119,15 +124,23 @@ public final class SafetyValidator {
         }
     }
 
-    static func validateAvailableSpace(sourceSizeBytes: Int64, destinations: [URL]) async throws {
-        let requiredSpace = try checkedRequiredSpace(
+    static func validateAvailableSpace(
+        sourceSizeBytes: Int64,
+        destinations: [URL],
+        bytesAlreadyOnBackup: @Sendable (Int) async throws -> Int64 = { _ in 0 },
+        freeSpace: @Sendable (URL) -> Int64 = { SafetyValidator.getAvailableSpace(at: $0) }
+    ) async throws {
+        let wholeSource = try checkedRequiredSpace(
             sourceBytes: sourceSizeBytes,
             headroomBytes: requiredHeadroomBytes
         )
 
-        for destination in destinations {
-            let availableSpace = getAvailableSpace(at: destination)
+        for (index, destination) in destinations.enumerated() {
+            let availableSpace = freeSpace(destination)
+            if availableSpace > wholeSource { continue }
 
+            let present = try await bytesAlreadyOnBackup(index)
+            let requiredSpace = wholeSource - min(max(0, present), sourceSizeBytes)
             guard availableSpace > requiredSpace else {
                 let availableGB = Double(availableSpace) / 1_000_000_000
                 let requiredGB = Double(requiredSpace) / 1_000_000_000
@@ -453,7 +466,7 @@ public final class SafetyValidator {
 
     // MARK: - Utility Functions
 
-    private static func getAvailableSpace(at url: URL) -> Int64 {
+    static func getAvailableSpace(at url: URL) -> Int64 {
         do {
             let resourceValues = try url.resourceValues(forKeys: [
                 .volumeAvailableCapacityForImportantUsageKey,
@@ -541,18 +554,44 @@ public enum FileOperationError: LocalizedError, Equatable, Sendable {
         switch self {
         case .operationAlreadyInProgress:
             return "Another file operation is already active or cancelling."
-        case .sourceNotFound(_):
-            return "Source folder not found"
-        case .sourceNotDirectory(_):
-            return "Source is not a directory"
-        case .destinationNotWritable(_):
-            return "Cannot write to destination"
+        case .sourceNotFound(let path):
+            return "BitMatch can’t find \(Self.folderName(path)). Reconnect it and try again."
+        case .sourceNotDirectory(let path):
+            return "\(Self.folderName(path)) isn’t a folder. Choose a card or folder."
+        case .destinationNotWritable(let path):
+            return "BitMatch can’t write to \(Self.driveName(path)). Check that it’s connected and not read-only, or choose another backup location."
         case .unsafeOperation(let message):
-            return "Unsafe operation: \(message)"
+            return message
         case .symlinkLoop(_):
             return "Symlink loop detected"
-        case .insufficientSpace(_, let available, let required):
-            return "Insufficient space: \(String(format: "%.1f", available))GB available, \(String(format: "%.1f", required))GB required"
+        case .insufficientSpace(let path, let available, let required):
+            return "\(Self.driveName(path)) doesn’t have enough room. It has \(String(format: "%.1f", available)) GB free, and this copy needs \(String(format: "%.1f", required)) GB. Free up space or choose another backup location."
         }
+    }
+
+    private static func folderName(_ path: String) -> String {
+        VolumeRoute.cardName(for: URL(fileURLWithPath: path))
+    }
+
+    /// The drive for a folder on one, otherwise the folder itself.
+    private static func driveName(_ path: String) -> String {
+        let components = URL(fileURLWithPath: path).pathComponents
+        if components.count > 2, components[1] == "Volumes" { return components[2] }
+        return folderName(path)
+    }
+}
+
+/// Only a backup can raise these two, so a retry's history can say the card was
+/// not at fault. Card errors and policy refusals stay unexplained.
+extension FileOperationError: CustomNSError {
+    public var errorUserInfo: [String: Any] {
+        let reason: ResultFailureReason
+        switch self {
+        case .insufficientSpace: reason = .outOfSpace
+        case .destinationNotWritable: reason = .destinationUnavailable
+        case .operationAlreadyInProgress, .sourceNotFound, .sourceNotDirectory, .unsafeOperation, .symlinkLoop:
+            return [:]
+        }
+        return [ResultFailureReason.userInfoKey: reason.rawValue]
     }
 }
