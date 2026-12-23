@@ -624,6 +624,38 @@ struct SharedCompareFlowTests {
         #expect(after == nil)
     }
 
+    /// Choosing the same folder again asks for a fresh answer in both boxes.
+    /// The old match must not stay on screen as if it were current.
+    /// Plant: in `rightURL`, clear the outcome only for a different folder.
+    @Test
+    func testChoosingTheSameSecondFolderAgainClearsCompareOutcome() async throws {
+        let left = URL(fileURLWithPath: "/repeat-outcome/left")
+        let right = URL(fileURLWithPath: "/repeat-outcome/right")
+        let platform = ScopeTrackingPlatformManager(
+            fileSystem: CancellingCompareFileSystem(left: left, right: right)
+        )
+        let coordinator = await MainActor.run {
+            SharedAppCoordinator(platformManager: platform, defaults: .isolatedWorkflowDefaults())
+        }
+        await MainActor.run {
+            coordinator.currentMode = .compareFolders
+            coordinator.verificationMode = .standard
+            coordinator.leftURL = left
+            coordinator.rightURL = right
+        }
+        await coordinator.compareFolders()
+        let before = await MainActor.run { (coordinator.lastCompareEnd, coordinator.lastCompareStats != nil) }
+        #expect(before.0 == .completed)
+        #expect(before.1)
+
+        let after = await MainActor.run { () -> (CompareRunEnd?, Bool) in
+            coordinator.rightURL = right
+            return (coordinator.lastCompareEnd, coordinator.lastCompareStats != nil)
+        }
+        #expect(after.0 == nil)
+        #expect(!after.1)
+    }
+
     /// THESIS decision: a clean Quick compare is recorded as "Sizes match,
     /// not verified", not "Folders match".
     /// Plant: in `SharedAppCoordinator.compareFolders`, replace the clean-stats
