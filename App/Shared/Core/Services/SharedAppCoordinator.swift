@@ -1969,14 +1969,18 @@ class SharedAppCoordinator: ObservableObject {
 
     func queueCandidates(volumes: [ConnectedDrivesPresentation.Volume]) -> [ConnectedDrivesPresentation.Row] {
         guard let record = queueTemplateRecord else { return [] }
+        // Between two cards the template can itself be a finished card.
+        let used = transferJournal.records.filter {
+            $0.state == .queued || queueSessionRecordIDs.contains($0.id) || $0.id == record.id
+        }
         return ConnectedDrivesPresentation.queueCandidates(
             volumes: volumes,
-            sourceURL: record.source.url.standardizedFileURL,
+            sourceURL: record.state.showsInQueue ? record.source.url.standardizedFileURL : nil,
             destinationURLs: record.destinations.map { $0.url.standardizedFileURL },
-            queuedSourceURLs: transferJournal.records.filter {
-                $0.state == .queued || queueSessionRecordIDs.contains($0.id)
+            queuedSourceURLs: used.filter { $0.state.showsInQueue }.map { $0.source.url.standardizedFileURL },
+            finishedSources: used.filter { !$0.state.showsInQueue }.map {
+                (url: $0.source.url.standardizedFileURL, volumeID: $0.source.volumeID)
             }
-                .map { $0.source.url.standardizedFileURL }
         )
     }
 

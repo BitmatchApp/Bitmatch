@@ -78,8 +78,12 @@ nonisolated enum ConnectedDrivesPresentation {
     }
 
     /// Inputs are resolved by the caller; this decision never reads the disk.
+    /// A finished card blocks its own mount path, not every later card there:
+    /// cameras reuse volume names, so the next card often mounts at the same
+    /// path. Only two known, different volume IDs prove it is another card.
     static func queueCandidates(
-        volumes: [Volume], sourceURL: URL, destinationURLs: [URL], queuedSourceURLs: [URL]
+        volumes: [Volume], sourceURL: URL?, destinationURLs: [URL], queuedSourceURLs: [URL],
+        finishedSources: [(url: URL, volumeID: String?)] = []
     ) -> [Row] {
         // Only a root-anchored card layout earns the card role. Removability
         // alone also describes ordinary shuttle and backup drives.
@@ -87,6 +91,11 @@ nonisolated enum ConnectedDrivesPresentation {
         return make(volumes: volumes, sourceURL: sourceURL, destinationURLs: destinationURLs).filter { row in
             cardURLs.contains(row.url) && row.state == .none
                 && !queuedSourceURLs.contains { contains($0, in: row.url) }
+                && !finishedSources.contains { finished in
+                    guard contains(finished.url, in: row.url) else { return false }
+                    guard let finishedID = finished.volumeID, let rowID = row.volumeID else { return true }
+                    return finishedID == rowID
+                }
         }
     }
 
