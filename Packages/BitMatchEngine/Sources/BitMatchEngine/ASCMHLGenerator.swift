@@ -1156,9 +1156,18 @@ public enum ASCMHLGenerator: Sendable {
         return CardSource.skippedVolumeMetadataDirectories.contains(parts[0])
     }
 
+    /// Files that Finder, Windows or Linux make for themselves. They come and
+    /// go on their own, so they say nothing about the footage.
+    private static func isSystemFile(_ path: String) -> Bool {
+        if FolderComparer.isFinderMetadata(path) { return true }
+        let parts = path.lowercased().split(separator: "/")
+        guard let name = parts.last, let top = parts.first else { return false }
+        if name == "thumbs.db" || name == "desktop.ini" { return true }
+        return parts.count > 1 && (top == "system volume information" || top == "$recycle.bin" || top.hasPrefix(".trash-"))
+    }
+
     /// Which recorded files the card itself no longer has. The copy leaves some
     /// out, by the settings or by rule, so the card is asked and not the copy.
-    /// Finder's own files come and go, and say nothing about the footage.
     private static func goneFromCard(_ paths: [String], card: URL) -> [String] {
         func isGone(_ path: String) -> Bool {
             var info = stat()
@@ -1168,7 +1177,7 @@ public enum ASCMHLGenerator: Sendable {
         }
         // A backslash is how another system writes a folder. The card spells such
         // a path differently, so not finding it proves nothing.
-        let gone = paths.filter { !FolderComparer.isFinderMetadata($0) && !$0.utf8.contains(0x5C) && isGone($0) }
+        let gone = paths.filter { !isSystemFile($0) && !$0.utf8.contains(0x5C) && isGone($0) }
         // A card that was taken out meanwhile has not lost its files.
         return isGone("ascmhl/" + chainName) ? [] : gone
     }
@@ -1230,7 +1239,7 @@ public enum ASCMHLGenerator: Sendable {
             let recorded = merged(try SavedChecksumCheck.recordedFiles(in: snapshot, root: card)[...]).filter { !isVolumeMetadata($0.key) }
             // What the record shows about the card comes first. It stays true
             // when BitMatch could not add to the record anyway.
-            if let path = recorded.filter({ $0.value.contradictsItself && !FolderComparer.isFinderMetadata($0.key) }).keys.min() {
+            if let path = recorded.filter({ $0.value.contradictsItself && !isSystemFile($0.key) }).keys.min() {
                 return .init(text: "It has two different entries for the same file: \(path).",
                              cardConcern: "The card’s earlier ASC MHL record has two different entries for \(path). Keep the card.")
             }
