@@ -338,7 +338,11 @@ struct SettingsSheetView: View {
         Form {
             Section("File handling") {
                 AppleDoubleSelectionView(review: coordinator.appleDoubleSelection)
-                    .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
+                    .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer
+                              || coordinator.settingsLockReason != nil)
+                if let reason = coordinator.settingsLockReason {
+                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+                }
                 FinderViewFilesSettingView(settings: generalSettings)
                     .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
             }
@@ -414,8 +418,10 @@ struct SettingsSheetView: View {
             Section("Reports") {
                 Toggle(TransferOptionsPresentation.reportToggleTitle(), isOn: $coordinator.reportSettings.makeReport)
                 Toggle("Include clip thumbnails in PDFs", isOn: $coordinator.reportSettings.includeThumbnails)
-                    .disabled(!coordinator.reportSettings.makeReport)
-                Text("Small frames from supported verified backup clips. Previews are private report content, not verification evidence.").font(.footnote).foregroundStyle(.secondary)
+                    .disabled(!coordinator.reportSettings.makeReport || coordinator.settingsLockReason != nil)
+                Text(coordinator.settingsLockReason
+                     ?? "Small frames from supported verified backup clips. Previews are private report content, not verification evidence.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Text("Transfer reports are saved in Reports on your first destination.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -433,7 +439,7 @@ struct SettingsSheetView: View {
                 RemoteDestinationSettingsSection(coordinator: coordinator)
             }
 
-            Section("Camera folder naming") {
+            Section {
                 Picker("Label position", selection: $coordinator.cameraLabelSettings.position) {
                     ForEach(CameraLabelSettings.LabelPosition.allCases, id: \.self) { position in
                         Text(position.rawValue).tag(position)
@@ -446,7 +452,12 @@ struct SettingsSheetView: View {
                 }
                 Toggle("Auto-number if folder exists", isOn: $coordinator.cameraLabelSettings.autoNumber)
                 Toggle("Group files by camera type in subfolders", isOn: $coordinator.cameraLabelSettings.groupByCamera)
+            } header: {
+                Text("Camera folder naming")
+            } footer: {
+                if let reason = coordinator.settingsLockReason { Text(reason) }
             }
+            .disabled(coordinator.settingsLockReason != nil)
 
             Section("Diagnostics") {
                 LocalCrashEvidenceSettingView(settings: generalSettings)

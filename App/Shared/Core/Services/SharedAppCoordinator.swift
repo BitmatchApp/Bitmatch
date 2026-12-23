@@ -384,6 +384,12 @@ class SharedAppCoordinator: ObservableObject {
     private var composerSkipFinderViewFiles: Bool {
         editingSkipFinderViewFiles ?? generalSettings.skipFinderViewFiles
     }
+    /// Why the controls in Settings that share a value with Setup are off. An
+    /// edit fills these values from the queued card and then puts the earlier
+    /// ones back, so a change made there meanwhile would be lost.
+    var settingsLockReason: String? {
+        editingSetupTransferID == nil ? nil : "Finish editing the queued card to change this."
+    }
     private(set) var queueSessionRecordOrder: [UUID] = []
     private var isProcessingQueue = false {
         didSet { updateTransferKeepAwake() }
