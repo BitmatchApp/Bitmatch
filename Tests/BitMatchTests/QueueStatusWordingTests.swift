@@ -34,4 +34,51 @@ struct QueueStatusWordingTests {
         #expect(tints == [.green, .amber, .red, .red, nil, nil])
         #expect(QueueTally.headerTint(for: "1 selected transfer verified") == nil)
     }
+
+    @Test func reviewingThePausedCardOffersResume() {
+        let paused = UUID()
+        #expect(!QueueCommandPolicy.showsResume(
+            hasSessionStarted: true, waitingCount: 2, pausedRecordID: paused, reviewedIDs: []))
+        #expect(!QueueCommandPolicy.showsResume(
+            hasSessionStarted: true, waitingCount: 2, pausedRecordID: paused, reviewedIDs: [UUID()]))
+        #expect(QueueCommandPolicy.showsResume(
+            hasSessionStarted: true, waitingCount: 2, pausedRecordID: paused, reviewedIDs: [paused]))
+        #expect(!QueueCommandPolicy.showsResume(
+            hasSessionStarted: true, waitingCount: 0, pausedRecordID: paused, reviewedIDs: [paused]))
+    }
+
+    @Test func theStripStopsAskingForAReviewThatIsDone() {
+        let paused = Self.row(state: .failed, action: .review)
+        let waiting = [Self.row("A002", state: .waiting), Self.row("A003", state: .waiting)]
+        func strip(_ rows: [QueueSessionRow], reviewed: Bool) -> String? {
+            QueueSessionPresentation(
+                rows: rows, tally: QueueTally(), headerTitle: nil, headerDetail: nil, summaryTitle: nil,
+                copySummary: "", ejectableCardIDs: [], showsExportReport: false, pausedCardID: paused.id,
+                pausedTitle: nil, pausedCause: nil, pausedStripText: "Review A001."
+            ).pauseStripText(isReviewed: reviewed)
+        }
+        #expect(strip([paused] + waiting, reviewed: false) == "Review A001.")
+        #expect(strip([paused] + waiting, reviewed: true) == "Keep A001. 2 cards are still waiting.")
+        #expect(strip([paused, waiting[0]], reviewed: true) == "Keep A001. 1 card is still waiting.")
+        #expect(strip([paused], reviewed: true) == nil)
+    }
+
+    @Test func aStoppedQueueGivesItsReasonOnce() {
+        let message = "Finish editing the next card, then resume the queue."
+        let paused = UUID()
+        #expect(QueueCommandPolicy.stopReason(message: message, queueIsRunning: false, waitingCount: 1) == message)
+        #expect(QueueCommandPolicy.stopReason(message: message, queueIsRunning: true, waitingCount: 1) == nil)
+        #expect(QueueCommandPolicy.stopReason(message: message, queueIsRunning: false, waitingCount: 0) == nil)
+        #expect(QueueCommandPolicy.stopReason(message: nil, queueIsRunning: false, waitingCount: 1) == nil)
+        // The strip and the row speak for an unreviewed card.
+        #expect(QueueCommandPolicy.stopReason(
+            message: message, queueIsRunning: false, waitingCount: 1, pausedRecordID: paused) == nil)
+        // After review, a refused Resume still explains itself.
+        #expect(QueueCommandPolicy.stopReason(
+            message: message, queueIsRunning: false, waitingCount: 1, pausedRecordID: paused,
+            pausedSummary: "Card disconnected", reviewedIDs: [paused]) == message)
+        #expect(QueueCommandPolicy.stopReason(
+            message: "Card disconnected", queueIsRunning: false, waitingCount: 1, pausedRecordID: paused,
+            pausedSummary: "Card disconnected", reviewedIDs: [paused]) == nil)
+    }
 }

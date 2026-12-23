@@ -389,6 +389,15 @@ struct QueueSessionPresentation: Equatable, Sendable {
     var showsEjectAllButton: Bool { ejectableCardIDs.count >= 2 }
     var showsClearFinished: Bool { rows.contains(where: \.isFinished) }
 
+    /// Review answers the first line. It never clears the card, so the strip
+    /// keeps saying so while other cards still wait for Resume queue.
+    func pauseStripText(isReviewed: Bool) -> String? {
+        guard isReviewed else { return pausedStripText }
+        let waiting = rows.filter(\.isEditable).count
+        guard waiting > 0, let name = rows.first(where: { $0.id == pausedCardID })?.cardName else { return nil }
+        return "Keep \(name). \(waiting) \(waiting == 1 ? "card is" : "cards are") still waiting."
+    }
+
     /// A menu may stay open while a live verdict changes or the row is cleared.
     func finishedSummary(for id: UUID) -> String? {
         rows.first { $0.id == id && $0.isFinished }?.copySummary
@@ -851,8 +860,27 @@ enum QueueCommandPolicy {
         !isPausedOnProblem && waitingCount > 0
     }
 
-    static func showsResume(hasSessionStarted: Bool, waitingCount: Int) -> Bool {
-        hasSessionStarted && waitingCount > 0
+    /// A card the queue paused at hides Resume only until it is reviewed,
+    /// which is the same rule `startQueue` applies.
+    static func showsResume(
+        hasSessionStarted: Bool, waitingCount: Int, pausedRecordID: UUID? = nil, reviewedIDs: Set<UUID> = []
+    ) -> Bool {
+        hasSessionStarted && waitingCount > 0 && isPauseAnswered(pausedRecordID, reviewedIDs: reviewedIDs)
+    }
+
+    /// Why a stopped queue is not running, or why Resume queue did nothing.
+    /// The paused card's row already gives that card's own problem.
+    static func stopReason(
+        message: String?, queueIsRunning: Bool, waitingCount: Int,
+        pausedRecordID: UUID? = nil, pausedSummary: String? = nil, reviewedIDs: Set<UUID> = []
+    ) -> String? {
+        guard !queueIsRunning, waitingCount > 0, isPauseAnswered(pausedRecordID, reviewedIDs: reviewedIDs),
+              let message, !message.isEmpty else { return nil }
+        return pausedRecordID != nil && message == pausedSummary ? nil : message
+    }
+
+    private static func isPauseAnswered(_ pausedRecordID: UUID?, reviewedIDs: Set<UUID>) -> Bool {
+        pausedRecordID.map(reviewedIDs.contains) ?? true
     }
 }
 

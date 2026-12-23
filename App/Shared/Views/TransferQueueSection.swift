@@ -80,9 +80,18 @@ struct TransferQueueSection: View {
             if !presentation.rows.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if presentation.pausedCardID != nil {
-                        QueuePauseBanner(presentation: presentation)
+                        QueuePauseBanner(
+                            presentation: presentation,
+                            isReviewed: presentation.pausedCardID.map(coordinator.reviewedQueueAttentionIDs.contains) ?? false
+                        )
                     }
                     header(presentation)
+                    if let reason = stopReason(presentation) {
+                        Text(reason)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     queueRunningNotice(presentation)
                     rows(presentation.rows)
                     addCardButton(presentation)
@@ -256,8 +265,10 @@ struct TransferQueueSection: View {
         if !coordinator.queueIsRunning,
            QueueCommandPolicy.showsResume(
             hasSessionStarted: coordinator.queueSessionStarted,
-            waitingCount: presentation.rows.filter(\.isEditable).count
-           ), coordinator.queuePausedRecordID == nil {
+            waitingCount: presentation.rows.filter(\.isEditable).count,
+            pausedRecordID: coordinator.queuePausedRecordID,
+            reviewedIDs: coordinator.reviewedQueueAttentionIDs
+           ) {
             #if os(macOS)
             Button("Resume queue") { coordinator.startQueue() }
                 .controlSize(.small)
@@ -268,6 +279,18 @@ struct TransferQueueSection: View {
                 .disabled(!coordinator.queueRunCommandEnabled)
             #endif
         }
+    }
+
+    private func stopReason(_ presentation: QueueSessionPresentation) -> String? {
+        let pausedID = coordinator.queuePausedRecordID
+        return QueueCommandPolicy.stopReason(
+            message: coordinator.queueMessage,
+            queueIsRunning: coordinator.queueIsRunning,
+            waitingCount: presentation.rows.filter(\.isEditable).count,
+            pausedRecordID: pausedID,
+            pausedSummary: pausedID.flatMap { id in coordinator.transferJournal.records.first { $0.id == id }?.summary },
+            reviewedIDs: coordinator.reviewedQueueAttentionIDs
+        )
     }
 
     @ViewBuilder
@@ -1407,9 +1430,10 @@ extension CardSafetyTint {
 /// Remove live on that card's row.
 struct QueuePauseBanner: View {
     let presentation: QueueSessionPresentation
+    var isReviewed = false
 
     var body: some View {
-        if let text = presentation.pausedStripText {
+        if let text = presentation.pauseStripText(isReviewed: isReviewed) {
             Text(text)
                 .font(.callout.weight(.medium))
                 .lineLimit(2)
