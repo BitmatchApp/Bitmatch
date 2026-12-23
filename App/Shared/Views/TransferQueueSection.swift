@@ -21,6 +21,7 @@ struct TransferQueueSection: View {
     @State private var retryTask: Task<Void, Never>?
     @State private var confirmingCancel = false
     @State private var errorMessage: String?
+    @State private var ejectFailures = QueueEjectFailures()
     @State private var alertError: String?
     @State private var pendingRemoval: QueueSessionRow?
     @State private var exportDocument: TransferHistoryDocument?
@@ -95,6 +96,9 @@ struct TransferQueueSection: View {
                     queueRunningNotice(presentation)
                     rows(presentation.rows)
                     addCardButton(presentation)
+                    ForEach(ejectFailures.lines(in: presentation.rows), id: \.self) { line in
+                        Text(line).font(.caption).foregroundStyle(CardSafetyTint.red.color)
+                    }
                     if let errorMessage {
                         Text(errorMessage).font(.caption).foregroundStyle(CardSafetyTint.red.color)
                     }
@@ -1233,7 +1237,8 @@ struct TransferQueueSection: View {
               let row = coordinator.queuePresentation.rows.first(where: { $0.id == id }),
               QueueEjectPolicy.canOfferEject(row: row, platformSupportsEject: true)
         else { return }
-        Task { if let error = await ejectSource(id) { errorMessage = error } }
+        ejectFailures.begin(id)
+        Task { if let error = await ejectSource(id) { ejectFailures.record(error, for: id) } }
     }
 
     @ViewBuilder

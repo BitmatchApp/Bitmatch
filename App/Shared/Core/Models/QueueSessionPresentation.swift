@@ -906,6 +906,24 @@ enum QueueEjectPolicy {
     }
 }
 
+/// Eject failures by card. A new try clears only that card's failure, so one
+/// card's success never hides another card's problem.
+struct QueueEjectFailures: Equatable {
+    private var messages: [UUID: String] = [:]
+
+    mutating func begin(_ id: UUID) { messages[id] = nil }
+    mutating func record(_ message: String, for id: UUID) { messages[id] = message }
+
+    /// Names each card. A card that has left the queue or was ejected since
+    /// has nothing left to report.
+    func lines(in rows: [QueueSessionRow]) -> [String] {
+        rows.compactMap { row in
+            guard row.action != .ejected, row.action != .removed, let message = messages[row.id] else { return nil }
+            return "\(row.cardName): \(message)"
+        }
+    }
+}
+
 enum QueueRunningNoticePolicy {
     static func sectionNote(
         isRunning: Bool,

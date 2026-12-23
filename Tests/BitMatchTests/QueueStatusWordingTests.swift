@@ -81,4 +81,19 @@ struct QueueStatusWordingTests {
             message: "Card disconnected", queueIsRunning: false, waitingCount: 1, pausedRecordID: paused,
             pausedSummary: "Card disconnected", reviewedIDs: [paused]) == nil)
     }
+
+    @Test func anEjectFailureNamesItsCardAndClearsAlone() {
+        let first = Self.row("A001", state: .safeToErase, action: .eject)
+        let second = Self.row("B001", state: .safeToErase, action: .eject)
+        var failures = QueueEjectFailures()
+        failures.record("In use.", for: first.id)
+        failures.record("Busy.", for: second.id)
+        #expect(failures.lines(in: [first, second]) == ["A001: In use.", "B001: Busy."])
+        // Ejected by any route, for example on a second try.
+        let ejected = Self.row("A001", id: first.id, state: .safeToErase, action: .ejected)
+        #expect(failures.lines(in: [ejected, second]) == ["B001: Busy."])
+        failures.begin(first.id)
+        #expect(failures.lines(in: [first, second]) == ["B001: Busy."])
+        #expect(failures.lines(in: [first]).isEmpty)
+    }
 }
