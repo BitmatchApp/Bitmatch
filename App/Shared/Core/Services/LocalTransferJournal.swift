@@ -78,7 +78,12 @@ final class LocalTransferJournal: ObservableObject {
     var notConnectedIDs: Set<UUID> = []
     /// Verified this session or restored, then found changed or unreadable.
     var changedIDs: Set<UUID> = []
+    /// Those that a check saw changed. They stay marked after their row is gone.
+    var changedForGoodIDs: Set<UUID> = []
     var onChangedCard: (() -> Void)?
+    /// Checks that ended without an answer. Nothing is known to be wrong, but
+    /// the row asks to keep the card.
+    var unansweredIDs: Set<UUID> = []
     /// Is the volume holding this selection unmounted? Tests replace it.
     var isUnmounted: @Sendable (URL, LocalTransferResource) -> Bool = { VolumePresence.isUnmounted($0, resource: $1) }
     var pendingChecks: [UUID: UUID] = [:]
@@ -199,6 +204,9 @@ final class LocalTransferJournal: ObservableObject {
     }
     let fileURL: URL
     let queueSessionFileURL: URL
+    /// `changedForGoodIDs` have their own file. The queue's file goes when its
+    /// rows are cleared, and a card is no less changed then.
+    let changedCardsFileURL: URL
     private let beforeMarkRunning: ((UUID) throws -> Void)?
     private let beforeCancel: ((UUID) throws -> Void)?
     private let beforeRecordPlan: ((UUID) throws -> Void)?
@@ -247,6 +255,8 @@ final class LocalTransferJournal: ObservableObject {
         self.fileURL = selectedURL
         self.queueSessionFileURL = selectedURL.deletingLastPathComponent()
             .appendingPathComponent("transfer-queue-session.json")
+        self.changedCardsFileURL = selectedURL.deletingLastPathComponent()
+            .appendingPathComponent("transfer-changed-cards.json")
         self.beforeMarkRunning = beforeMarkRunning
         self.beforeCancel = beforeCancel
         self.beforeRecordPlan = beforeRecordPlan
@@ -293,6 +303,18 @@ final class LocalTransferJournal: ObservableObject {
     func clearQueueSession() throws {
         guard FileManager.default.fileExists(atPath: queueSessionFileURL.path) else { return }
         try FileManager.default.removeItem(at: queueSessionFileURL)
+    }
+
+    func loadChangedCards() -> Set<UUID> {
+        guard let data = try? Data(contentsOf: changedCardsFileURL) else { return [] }
+        return (try? JSONDecoder().decode(Set<UUID>.self, from: data)) ?? []
+    }
+
+    func saveChangedCards() throws {
+        try FileManager.default.createDirectory(
+            at: changedCardsFileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try JSONEncoder().encode(changedForGoodIDs).write(to: changedCardsFileURL, options: .atomic)
     }
 
     private func refresh(persistOverrides: Bool = true) {

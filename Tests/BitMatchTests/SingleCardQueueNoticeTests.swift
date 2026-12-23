@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 import BitMatchEngine
@@ -35,6 +36,9 @@ struct SingleCardQueueNoticeTests {
             coordinator.queueSessionEnded && !coordinator.isOperationInProgress
         })
         #expect(coordinator.transferJournal.records.filter { $0.state == .completed }.count == cards)
+        // A file event can start a check, and then the notice waits for it.
+        if notifyFinish || eachCard { await waitUntil(timeout: .seconds(20)) { !notices.isEmpty } }
+        try await Task.sleep(for: .milliseconds(300))
         return notices
     }
 
@@ -54,5 +58,182 @@ struct SingleCardQueueNoticeTests {
 
     @Test func aLongerQueueKeepsItsOneSummary() async throws {
         #expect(try await run(cards: 2).map(\.kind) == [.queueFinished])
+    }
+
+    /// Receipts are written after the verdict is saved. A change found in
+    /// that time must reach the sound and the notice.
+    /// Plant: in `handleAttemptTerminal`, always send `.safeToErase`.
+    @Test func aCardThatChangedAsItsRunEndedGetsNoSafeSound() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal,
+            projectStore: InMemoryPhotographerJobStore(),
+            defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks()
+        )
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        let heard = HeardAnnouncements(coordinator)
+        // What a check records when it finds a change, at the moment the
+        // verdict is saved.
+        let change = journal.$records.sink { records in
+            for record in records where record.state == .completed { journal.changedIDs.insert(record.id) }
+        }
+        defer { change.cancel() }
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.verificationMode = .standard
+        coordinator.generateASCMHL = false
+        coordinator.sourceURL = try folders.physicalCardRoot()
+        try #require(await waitUntil(timeout: .seconds(25)) {
+            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
+        })
+        await coordinator.startOperation()
+        #expect(journal.records.map(\.state) == [.completed])
+        try await heard.settle()
+        #expect(heard.signals == [.attention])
+        #expect(heard.notices.count == 1)
+        #expect(!heard.notices.contains { $0.title.contains("safe to erase") })
+    }
+
+    private func app(_ folders: CoordinatorFolders) -> SharedAppCoordinator {
+        SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(),
+            defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks(),
+            sourceEjectability: { _ in true }
+        )
+    }
+
+    /// How a check of a card ends. Without an answer the row asks to keep the
+    /// card, as it does after a change.
+    enum CheckEnd: CaseIterable, Sendable { case unchanged, changed, noAnswer }
+
+    /// A file event or a new mount starts a check, and the row stops saying
+    /// "Safe to erase" until it ends. The notice and the sound wait for the
+    /// same answer.
+    /// Plant: in `isChecking`, always return false, or in `claimWasWithdrawn`,
+    /// look only at `changedIDs`.
+    @Test(arguments: CoordinatorFolders.Start.allCases, CheckEnd.allCases)
+    func aCheckStillRunningDecidesTheNoticeAndTheSound(start: CoordinatorFolders.Start, end: CheckEnd) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let journal = coordinator.transferJournal
+        let heard = HeardAnnouncements(coordinator)
+        // The check starts as the verdict is saved. The test answers it later.
+        let answered = Locked(false)
+        defer { answered.set(true) }
+        var started = false
+        let event = journal.$records.sink { records in
+            guard !started, let id = records.first(where: { $0.state == .completed })?.id else { return }
+            started = true
+            journal.liveChecks[id] = LiveCardCheck { _, _ in
+                for _ in 0..<2_000 where !answered.value { usleep(10_000) }
+                if end == .noAnswer { throw CancellationError() }
+                return end == .unchanged
+            }
+            journal.refreshLiveChecks(using: coordinator.selectionWorker)
+        }
+        defer { event.cancel() }
+
+        try await folders.runCard(in: coordinator, start)
+        let id = try #require(journal.records.first?.id)
+        try #require(journal.pendingChecks[id] != nil)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(heard.notices.isEmpty)
+        #expect(heard.signals.isEmpty)
+
+        answered.set(true)
+        try await heard.settle()
+        heard.expectOne(safe: end == .unchanged)
+    }
+
+    /// Finish notices are off, but a card that needs attention still gets one.
+    /// Plant: in `notifyIfTransferEnded`, return when no kind was chosen.
+    @Test(arguments: [CoordinatorFolders.Start.direct, .queued])
+    func aChangedCardIsAnnouncedWithFinishNoticesOff(start: CoordinatorFolders.Start) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let journal = coordinator.transferJournal
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = false
+        coordinator.generalSettings.notifyWhenCardNeedsAttention = true
+        let heard = HeardAnnouncements(coordinator)
+        let change = journal.$records.sink { records in
+            for record in records where record.state == .completed { journal.changedIDs.insert(record.id) }
+        }
+        defer { change.cancel() }
+
+        try await folders.runCard(in: coordinator, start)
+        try await heard.settle()
+        heard.expectOne(safe: false)
+    }
+
+    /// Automatic eject checks the card and its backups once more. Nothing is
+    /// announced before that check has an answer.
+    /// Plant: in `isChecking`, drop `ejectCheckIDs`.
+    @Test(arguments: CoordinatorFolders.Start.allCases, [true, false])
+    func automaticEjectChecksACardBeforeItIsAnnounced(start: CoordinatorFolders.Start, unchanged: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let heard = HeardAnnouncements(coordinator)
+        let clip = try folders.physicalCardRoot().appendingPathComponent("B.ARW")
+        coordinator.autoEjector = { _ in nil }
+        coordinator.autoEjectWhenSafe = true
+        // The camera saves another clip as the verdict is saved.
+        let event = coordinator.transferJournal.$records.sink { records in
+            guard !unchanged, records.contains(where: { $0.state == .completed }) else { return }
+            try? Data("new".utf8).write(to: clip)
+        }
+        defer { event.cancel() }
+
+        try await folders.runCard(in: coordinator, start)
+        try await heard.settle()
+        heard.expectOne(safe: unchanged)
+        #expect(await waitUntil { coordinator.ejectedQueueSourceIDs.isEmpty == !unchanged })
+    }
+
+    /// The last card of a longer queue can still be in the check before its
+    /// automatic eject when the queue ends.
+    /// Plant: in `endQueueSession`, do not wait for `ejectCheckIDs`.
+    @Test func theQueueSummaryWaitsForTheCheckBeforeAutomaticEject() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let heard = HeardAnnouncements(coordinator)
+        coordinator.autoEjector = { _ in nil }
+        coordinator.autoEjectWhenSafe = true
+        coordinator.reportSettings.makeReport = false
+        let root = URL(fileURLWithPath: try folders.physicalDirectory(folders.root), isDirectory: true)
+        for name in ["first", "last"] {
+            let card = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: card.appendingPathComponent("A.MP4"))
+            try coordinator.enqueue(source: card, destinations: [folders.primary],
+                                    verificationMode: .standard, generateASCMHL: false)
+        }
+        let event = coordinator.transferJournal.$records.sink { records in
+            guard records.contains(where: { $0.state == .completed && $0.title == "last" }) else { return }
+            try? Data("new".utf8).write(to: root.appendingPathComponent("last/B.MP4"))
+        }
+        defer { event.cancel() }
+
+        coordinator.startQueue()
+        try #require(await waitUntil(timeout: .seconds(30)) {
+            heard.notices.contains { $0.kind == .queueFinished }
+        })
+        try await heard.settle()
+        // The changed card also has its own notice.
+        #expect(heard.notices.filter { $0.kind == .attention }.count == 1)
+        let summaries = heard.notices.filter { $0.kind == .queueFinished }
+        #expect(summaries.count == 1)
+        #expect(summaries.first?.title.contains("1 to review") == true)
     }
 }

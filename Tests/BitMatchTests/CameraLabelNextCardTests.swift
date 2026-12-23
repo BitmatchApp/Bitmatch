@@ -165,6 +165,35 @@ struct CameraLabelNextCardTests {
         #expect(relaunched.settings.label == "A7SIII")
     }
 
+    /// Versions up to 0.3.3 saved a name from a card without saying that it
+    /// was automatic. It must not end up on the next camera's folder.
+    /// Plant: in `init`, read only the saved flag.
+    @Test func aCameraNameSavedByAnOlderVersionIsReplaced() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(try JSONEncoder().encode(CameraLabelSettings(label: "FX6")),
+                             forKey: CameraLabelModel.settingsKey)
+        let updated = fixture.model()
+        #expect(updated.settings.label == "FX6")
+
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: updated)
+
+        #expect(updated.settings.label == "A7SIII")
+    }
+
+    /// Plant: in `init`, treat every name saved without the flag as automatic.
+    @Test func aTypedNameSavedByAnOlderVersionStays() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(try JSONEncoder().encode(CameraLabelSettings(label: "Ceremony")),
+                             forKey: CameraLabelModel.settingsKey)
+        let updated = fixture.model()
+
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: updated)
+
+        #expect(updated.settings.label == "Ceremony")
+    }
+
     /// The calls Edit and Cancel make on the label model for a waiting card.
     /// Plant: in `settings`' `didSet`, delete
     /// `|| settings.label == setAsideAutomaticLabel`.
@@ -185,6 +214,29 @@ struct CameraLabelNextCardTests {
         await detect(try fixture.a7s(), serial: "A7S-0002", in: model)
 
         #expect(model.settings.label == "A7SIII")
+    }
+
+    /// An edit to a waiting card can stop the read of the chosen card. A name
+    /// typed during that read still beats the remembered one afterwards.
+    /// Plant: in `detectCameraWithMemory`, ignore the `labelAtStart` argument.
+    @Test func aNameTypedDuringAStoppedReadStillWins() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let card = try fixture.fx6()
+        let model = fixture.model()
+        await detect(card, serial: "FX6-0001", in: model)
+        model.settings.label = "Remembered"
+        model.clearCameraLabel()
+        model.detectCameraWithMemory(at: card)
+        model.settings.label = "Typed"
+        let read = try #require(model.unfinishedRead)
+        model.clearDetectionPreservingSettings()
+
+        model.detectCameraWithMemory(at: read.card, labelAtStart: read.labelAtStart)
+
+        #expect(await waitUntil(timeout: .seconds(10)) { model.currentFingerprint?.serialNumber == "FX6-0001" })
+        #expect(model.settings.label == "Typed")
+        #expect(model.unfinishedRead == nil)
     }
 
     @Test func cancellingAQueuedCardEditKeepsATypedName() async throws {

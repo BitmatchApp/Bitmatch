@@ -242,11 +242,9 @@ class SharedAppCoordinator: ObservableObject {
         get {
             var settings = cameraLabels.settings
             settings.excludedAppleDoublePaths = appleDoubleSelection.enabled ? (appleDoubleSelection.paths ?? []) : nil
-            // The person's Settings choice, except while a saved record's
-            // settings are replayed for one run.
-            if !isReplayingQueuedTransfer {
-                settings.skipFinderViewFiles = composerSkipFinderViewFiles
-            }
+            // The person's Settings choice, also while a queued card runs.
+            // That card uses the choice in its own record.
+            settings.skipFinderViewFiles = composerSkipFinderViewFiles
             return settings
         }
         set {
@@ -384,6 +382,22 @@ class SharedAppCoordinator: ObservableObject {
     private var composerSkipFinderViewFiles: Bool {
         editingSkipFinderViewFiles ?? generalSettings.skipFinderViewFiles
     }
+    /// Why some controls in Settings are off during an edit. The edit fills
+    /// their values from the queued card and then puts the earlier ones back,
+    /// so a change made there meanwhile would be lost. Off are ._ files, clip
+    /// thumbnails, folder naming, Clear Project Details and, on the Mac,
+    /// camera detection. The verification mode, ASC MHL, the report switch and
+    /// the project details stay on, because an edit may change them for the
+    /// queued card.
+    var settingsLockReason: String? {
+        editingSetupTransferID == nil ? nil : "Finish editing the queued card to change this."
+    }
+    /// Stands beside the project details in Settings on the Mac.
+    var projectDetailsNote: String {
+        editingSetupTransferID == nil
+            ? "These details appear on every report until you clear them."
+            : "These details are for the queued card you are editing."
+    }
     private(set) var queueSessionRecordOrder: [UUID] = []
     private var isProcessingQueue = false {
         didSet { updateTransferKeepAwake() }
@@ -400,8 +414,11 @@ class SharedAppCoordinator: ObservableObject {
     }
     private(set) var activeRunContext: TransferRunContext?
     private var queueFinishNotificationWasPosted = false
-    /// Cards that already had their own finish notice this launch.
+    /// Cards that already had their own finish notice this launch, or get one
+    /// when a check of them ends.
     private var noticedRecordIDs: Set<UUID> = []
+    /// Cards whose files automatic eject is still checking.
+    private var ejectCheckIDs: Set<UUID> = []
     private var queueStopWasRequested = false
     private var queueSessionSourceVolumeIDs: Set<String> = []
     /// Screenshot seam (`-BitMatchDemoSlow`): journal record IDs enqueued by
@@ -421,6 +438,7 @@ class SharedAppCoordinator: ObservableObject {
         let verificationMode: VerificationMode
         let cameraSettings: CameraLabelSettings
         let cameraLabelIsAutomatic: Bool
+        let unfinishedCameraRead: CameraLabelModel.UnfinishedRead?
         let reportSettings: ReportPrefs
         let generateASCMHL: Bool
     }
@@ -989,6 +1007,7 @@ class SharedAppCoordinator: ObservableObject {
             sourceIdentity: selectedSourceIdentity, destinationIdentities: selectedDestinationIdentities,
             source: sourceURL, destinations: destinationURLs, verificationMode: verificationMode,
             cameraSettings: cameraLabelSettings, cameraLabelIsAutomatic: cameraLabels.labelIsAutomatic,
+            unfinishedCameraRead: cameraLabels.unfinishedRead,
             reportSettings: reportSettings, generateASCMHL: generateASCMHL
         )
         editingSetupTransferID = record.id
@@ -1127,7 +1146,8 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
     @Published var rightURL: URL? { // For folder comparison
-        didSet { if oldValue != rightURL { clearCompareOutcome() } }
+        // The same rule as the first folder: choosing it again is a refresh.
+        didSet { if oldValue != rightURL || (rightURL != nil && !isOperationInProgress) { clearCompareOutcome() } }
     }
     
     // MARK: - Camera Detection State
@@ -1353,7 +1373,8 @@ class SharedAppCoordinator: ObservableObject {
         self.queueSessionRecordIDs = recoveredSessionIDs
         // A live check never survives a relaunch. That is no reason to warn
         // about a card that verified, unless it was already found changed.
-        let changedIDs = restoredSession?.changedRecordIDs ?? []
+        selectedJournal.changedForGoodIDs = selectedJournal.loadChangedCards()
+        let changedIDs = selectedJournal.changedForGoodIDs.union(restoredSession?.changedRecordIDs ?? [])
         selectedJournal.changedIDs = changedIDs
         selectedJournal.notConnectedIDs = Set(selectedJournal.records.lazy.filter { $0.state == .completed }.map(\.id))
             .intersection(recoveredSessionIDs).subtracting(changedIDs)
@@ -1404,7 +1425,7 @@ class SharedAppCoordinator: ObservableObject {
             .store(in: &cancellables)
         sourceAvailability.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
-        selectedJournal.onChangedCard = { [weak self] in self?.persistQueueSession() }
+        selectedJournal.onChangedCard = { [weak self] in self?.persistChangedCards() }
         recoverPendingTransferSettingsImport()
         scheduleSourceAvailability()
         scheduleReadinessAssessment()
@@ -1508,9 +1529,31 @@ class SharedAppCoordinator: ObservableObject {
 
     // MARK: - Finish notification
 
+    /// A card's row does not say "Safe to erase" while a check of it runs. Its
+    /// notice and sound wait for that check too, and for the one before an
+    /// automatic eject. Then they use what it found.
+    private func afterRunningChecks(of ids: Set<UUID>, _ announce: @escaping @MainActor () -> Void) {
+        guard isChecking(ids) else { return announce() }
+        Task {
+            // Clearing a row stops its check without an answer.
+            while ids.isSubset(of: queueSessionRecordIDs) {
+                guard isChecking(ids) else {
+                    announce()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private func isChecking(_ ids: Set<UUID>) -> Bool {
+        ids.contains { transferJournal.pendingChecks[$0] != nil || ejectCheckIDs.contains($0) }
+    }
+
     private func notifyIfTransferEnded(record: LocalTransferRecord) {
         guard currentMode == .copyAndVerify else { return }
-        guard let kind = TransferNotificationDecision.kind(
+        // Decided now, because the queue can end while the notice waits.
+        let kind = TransferNotificationDecision.kind(
             record: record,
             in: transferJournal.records,
             queueIsRunning: queueIsRunning,
@@ -1518,15 +1561,27 @@ class SharedAppCoordinator: ObservableObject {
             notifyAttention: generalSettings.notifyWhenCardNeedsAttention,
             notifyFinish: generalSettings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
-        ) else { return }
-        postFinishNotice(for: record, kind: kind)
+        )
+        if kind != nil { noticedRecordIDs.insert(record.id) }
+        afterRunningChecks(of: [record.id]) {
+            if let kind {
+                self.postFinishNotice(for: record, kind: kind)
+            } else if self.transferJournal.claimWasWithdrawn(record.id),
+                      self.generalSettings.notifyWhenCardNeedsAttention,
+                      !self.noticedRecordIDs.contains(record.id) {
+                // The choice above went by the saved verdict. A card that
+                // lost it since then needs attention.
+                self.postFinishNotice(for: record, kind: .attention)
+            }
+        }
     }
 
     private func postFinishNotice(for record: LocalTransferRecord, kind: TransferNotificationKind) {
         let lineageAssessment = SourceFaultLineage.assess(for: record, in: transferJournal.records)
         guard let notice = TransferFinishNotice.make(
             record: record, kind: kind,
-            priorSourceFault: !lineageAssessment.faults.isEmpty,
+            // A check after the verdict was saved can withdraw it.
+            priorSourceFault: !lineageAssessment.faults.isEmpty || transferJournal.claimWasWithdrawn(record.id),
             lineageIncomplete: lineageAssessment.preventsSafeToEraseClaim && lineageAssessment.faults.isEmpty
         ) else { return }
         noticedRecordIDs.insert(record.id)
@@ -1992,6 +2047,11 @@ class SharedAppCoordinator: ObservableObject {
         editingSetupTransferID = nil
         composerBeforeEditing = nil
         editingOriginalAccess = nil
+        // The edit stopped the read of this card's camera. Start it again,
+        // or the card's folder has no camera name.
+        if let read = snapshot.unfinishedCameraRead {
+            cameraLabels.detectCameraWithMemory(at: read.card, labelAtStart: read.labelAtStart)
+        }
     }
 
     /// Starts the cards assembled on Setup. If more than one card is ready,
@@ -3672,7 +3732,7 @@ class SharedAppCoordinator: ObservableObject {
                     guard let running = transferJournal.storedRecord(id: recordID),
                           try await liveCheck.validate(running, using: driveAccessWorker,
                               jobKey: driveJobNamespace + ".settle.\(recordID)",
-                              stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested }) else {
+                              stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested }) == .unchanged else {
                         throw FileOperationError.unsafeOperation(
                             "The source or a backup changed after verification. Keep the card and verify again.")
                     }
@@ -3779,13 +3839,15 @@ class SharedAppCoordinator: ObservableObject {
                 updateProjectLifecycle(for: .completed(info), projectIdentity: projectIdentity)
                 copyVerifyExecutor.forgetSettledReport()
                 SharedLogger.transferEvent(.journalFinished, run: startID)
-                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
                 #if os(macOS)
+                // The handoff looks at the card once more. Do that before the
+                // notice and the sound say anything about it.
                 if publicationFailure == nil, !startCancellationRequested, let handoff {
                     let notice = await handoff.finish(recordID, original: originalCard, coordinator: self)
                     if let notice { paraShootNotices[recordID] = notice }
                 }
                 #endif
+                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } else {
                 try transferJournal.interrupt(id: recordID, summary: "Transfer did not reach verified completion.", results: runResults.rows, removedStagingPaths: removedStagingPaths())
                 SharedLogger.transferEvent(.journalInterrupted, run: startID)
@@ -3900,7 +3962,11 @@ class SharedAppCoordinator: ObservableObject {
                 notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
               ) == .standaloneFinish else { return }
         queueFinishNotificationWasPosted = true
-        postFinishNotice(for: record, kind: .standaloneFinish)
+        afterRunningChecks(of: [id]) {
+            // A change found meanwhile may have had its own notice.
+            guard !self.noticedRecordIDs.contains(id) else { return }
+            self.postFinishNotice(for: record, kind: .standaloneFinish)
+        }
     }
 
     private func finishQueueSessionIfNeeded() {
@@ -3923,6 +3989,12 @@ class SharedAppCoordinator: ObservableObject {
     private func persistQueueSession() {
         do { try writeQueueSession() }
         catch { queueMessage = "Could not save queue session: \(error.localizedDescription)" }
+    }
+
+    private func persistChangedCards() {
+        persistQueueSession()
+        do { try transferJournal.saveChangedCards() }
+        catch { queueMessage = "Could not save that a card changed: \(error.localizedDescription)" }
     }
 
     private func writeQueueSession() throws {
@@ -3978,7 +4050,10 @@ class SharedAppCoordinator: ObservableObject {
         queueSessionEnded = true
         queueStopWasRequested = false
         persistQueueSession()
-        finishQueueSessionIfNeeded()
+        // The summary counts a card as safe while automatic eject checks it.
+        afterRunningChecks(of: ejectCheckIDs.intersection(queueSessionRecordIDs)) {
+            self.finishQueueSessionIfNeeded()
+        }
         notifySingleCardQueueFinished()
     }
 
@@ -3988,8 +4063,12 @@ class SharedAppCoordinator: ObservableObject {
            operationState != settled {
             operationState = settled
         }
-        notifyIfTransferEnded(record: record)
         let safety = TransferLibraryPresentation.safetyState(for: record, in: transferJournal.records)
+        #if os(macOS)
+        // First, so that the notice and the sound wait for its check.
+        if safety == .safeToErase { autoEject(recordID) }
+        #endif
+        notifyIfTransferEnded(record: record)
         let belongs = belongsToQueueSession
             ?? (isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID))
         switch safety {
@@ -4007,10 +4086,10 @@ class SharedAppCoordinator: ObservableObject {
                 transferSignals.send(.attention)
             }
         case .safeToErase:
-            transferSignals.send(.safeToErase)
-            #if os(macOS)
-            autoEject(recordID)
-            #endif
+            // A check may have withdrawn the verdict since it was saved.
+            afterRunningChecks(of: [recordID]) {
+                self.transferSignals.send(self.transferJournal.claimWasWithdrawn(recordID) ? .attention : .safeToErase)
+            }
         case .copiedNotVerified:
             // Quick mode completed exactly as requested. It remains amber,
             // but it neither pauses a queue nor requests critical attention.
@@ -4103,12 +4182,27 @@ class SharedAppCoordinator: ObservableObject {
     /// open. One try per finished run: a later reconnect or recheck never
     /// ejects. `ejectCheckedCard` rechecks the card and its files first.
     private func autoEject(_ id: UUID) {
-        guard autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id) else { return }
+        guard autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id),
+              let source = transferJournal.records.first(where: { $0.id == id })?.source else { return }
         let probe = sourceEjectability ?? { CardEjectService.isEjectable($0) }
+        ejectCheckIDs.insert(id)
         Task {
+            defer { ejectCheckIDs.remove(id) }
+            // An internal folder is not a card, so ask before its row says
+            // "Ejecting…". A card that can't be opened goes on, because the
+            // eject then says what is wrong.
+            let isCard = await Task.detached { () -> Bool in
+                guard let access = try? source.beginReadAccess() else { return true }
+                defer { access.release() }
+                return probe(access.url)
+            }.value
+            guard isCard, autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id),
+                  !ejectedQueueSourceIDs.contains(id) else { return }
             let failure = await ejectCheckedCard(id, onlyIf: { [weak self] url in
-                // An internal folder is not a card, and the choice can change
-                // in Settings while the files are being checked.
+                // The check passed, so the notice and the sound can go out.
+                self?.ejectCheckIDs.remove(id)
+                // Ask again. The choice can change in Settings while the
+                // files are being checked.
                 guard await Task.detached(operation: { probe(url) }).value else { return false }
                 return self?.autoEjectWhenSafe == true
             }, using: autoEjector)

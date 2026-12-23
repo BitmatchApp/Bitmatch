@@ -501,6 +501,41 @@ struct MainScreenQueueTests {
         #expect(start.skipFinderViewFiles)
     }
 
+    /// A queued card runs with the choice saved in its own record. A card
+    /// added meanwhile gets the choice in Settings, from Setup or the queue.
+    /// Plant: in `cameraLabelSettings`, use the choice in Settings only when
+    /// `isReplayingQueuedTransfer` is false.
+    @Test(arguments: [true, false])
+    func aCardAddedDuringAQueuedRunUsesTheFinderSetting(fromSetup: Bool) async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.generalSettings.skipFinderViewFiles = false
+        let next = fixture.folders.root.appendingPathComponent("next-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+        try Data("next".utf8).write(to: next.appendingPathComponent("B.ARW"))
+
+        _ = try await coordinator.startSetupTransfersPrepared()
+        #expect(await waitUntil(timeout: .seconds(10)) { await fixture.operations.starts.count == 1 })
+        #expect(coordinator.isReplayingQueuedTransfer)
+        if fromSetup {
+            coordinator.sourceURL = next
+            #expect(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+            _ = try await coordinator.enqueueSelectionPrepared()
+        } else {
+            try await coordinator.enqueueInlineCardPrepared(
+                source: next, destinations: [fixture.folders.primary],
+                verificationMode: .standard, generateASCMHL: false
+            )
+        }
+        let added = coordinator.transferJournal.records.first { $0.state == .queued }
+        coordinator.cancelOperation()
+        await fixture.cleanup()
+
+        #expect(added?.source.url.lastPathComponent == "next-card")
+        #expect(added?.cameraSettings.skipFinderViewFiles == false)
+    }
+
     @Test(arguments: [false, true])
     func saveWaitsForRefreshedReadinessOnlyForTheSameSelection(changeSelection: Bool) async throws {
         let fixture = try await SharedProjectFixture.make(prepareCard: false)

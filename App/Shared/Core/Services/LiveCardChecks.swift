@@ -7,17 +7,18 @@ import Darwin
 /// A live result lives only as long as the verification that produced it.
 /// History, a bookmark, and a later folder scan cannot mint a new one.
 struct LiveCardCheck: Sendable {
-    let unchanged: @Sendable (LocalTransferRecord, @Sendable () throws -> Void) throws -> Bool
+    typealias Finding = LiveTransferEvidence.Finding
+    private let find: @Sendable (LocalTransferRecord, @Sendable () throws -> Void) throws -> Finding
 
     init(_ evidence: LiveTransferEvidence) {
-        unchanged = { record, check in
-            try evidence.unchanged(source: record.source, destinations: record.destinations, checkCancellation: check)
+        find = { record, check in
+            try evidence.check(source: record.source, destinations: record.destinations, checkCancellation: check)
         }
     }
 
     @MainActor
     func validate(_ record: LocalTransferRecord, using worker: DriveAccessWorker, jobKey: String,
-                  stillCurrent: @MainActor () -> Bool = { true }) async throws -> Bool {
+                  stillCurrent: @MainActor () -> Bool = { true }) async throws -> Finding {
         let keys = Set(([record.source] + record.destinations).map { DriveAccessWorker.mountKey(for: $0.url) })
         // Queue pressure says nothing about file identity. Wait outside
         // the bounded worker queue, respecting replacement and cancellation.
@@ -26,7 +27,7 @@ struct LiveCardCheck: Sendable {
             try Task.checkCancellation()
             do {
                 return try await worker.performCancellable(mountKeys: keys, jobKey: jobKey) { check in
-                    try unchanged(record, check)
+                    try find(record, check)
                 }
             } catch DriveAccessWorker.WorkerError.busy {
                 try await Task.sleep(for: .milliseconds(delay))
@@ -37,7 +38,7 @@ struct LiveCardCheck: Sendable {
     }
 
     init(unchanged: @escaping @Sendable (LocalTransferRecord, @Sendable () throws -> Void) throws -> Bool) {
-        self.unchanged = unchanged
+        find = { record, check in try unchanged(record, check) ? .unchanged : .changed }
     }
 }
 
@@ -150,10 +151,13 @@ extension LocalTransferJournal {
         let key = background ? "live-card.refresh.\(id)" : "live-card.action.\(id)"
         let ticket = pendingChecks[id]
         do {
-            let unchanged = try await validation.validate(record, using: worker, jobKey: key) {
+            let finding = try await validation.validate(record, using: worker, jobKey: key) {
                 self.canRecheck(id) && self.pendingChecks[id] == ticket
             }
-            guard unchanged else { markChanged(id); return false }
+            guard finding == .unchanged else {
+                markChanged(id, forGood: finding == .changed)
+                return false
+            }
             return !Task.isCancelled && liveChecks[id] != nil
                 && records.first(where: { $0.id == id })?.revision == record.revision
         } catch is CancellationError {
@@ -171,7 +175,7 @@ extension LocalTransferJournal {
             } else {
                 #if os(iOS)
                 // The cause is unknown here, so warn without recording a change.
-                retireCheck(id)
+                withdrawWithoutAnswer(id)
                 #else
                 markChanged(id)
                 #endif
@@ -180,11 +184,27 @@ extension LocalTransferJournal {
         }
     }
 
-    private func markChanged(_ id: UUID) {
+    /// `forGood` marks every later report too, even after the row was cleared.
+    /// Only a difference that a check saw may do that. A read error, a later
+    /// transfer onto the same drive, or clips deleted from a card that was
+    /// safe to erase say nothing against the transfer.
+    private func markChanged(_ id: UUID, forGood: Bool = false) {
         guard liveChecks[id] != nil || notConnectedIDs.contains(id) else { return }
         changedIDs.insert(id)
+        if forGood { changedForGoodIDs.insert(id) }
         retireCheck(id)
         onChangedCard?()
+    }
+
+    private func withdrawWithoutAnswer(_ id: UUID) {
+        guard liveChecks[id] != nil else { return }
+        unansweredIDs.insert(id)
+        retireCheck(id)
+    }
+
+    /// The saved verdict was good, but the row asks to keep the card now.
+    func claimWasWithdrawn(_ id: UUID) -> Bool {
+        changedIDs.contains(id) || unansweredIDs.contains(id)
     }
 
     /// Reads can fail a moment before the system lists the drive as gone, so
@@ -231,7 +251,7 @@ extension LocalTransferJournal {
                 let valid = await self.recheck(id, using: worker, background: true)
                 guard self.pendingChecks[id] == ticket else { return }
                 // `recheck` already recorded a change. Anything left is unknown.
-                if !valid { self.retireCheck(id) }
+                if !valid { self.withdrawWithoutAnswer(id) }
                 self.pendingChecks[id] = nil
                 self.objectWillChange.send()
             }

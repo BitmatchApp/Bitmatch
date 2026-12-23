@@ -261,4 +261,34 @@ struct ParaShootTests {
             #expect(sent == [source])
         }
     }
+
+    /// The handoff checks the card again after the verdict was saved. The
+    /// notice and the sound come after that check.
+    /// Plant: in `executeOperation`, call the handoff after
+    /// `handleAttemptTerminal`.
+    @Test(arguments: CoordinatorFolders.Start.allCases)
+    func aChangeTheHandoffFindsIsNotAnnouncedAsSafe(start: CoordinatorFolders.Start) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let source = try folders.physicalCardRoot()
+        let card = ParaShootHandoff.Card(url: source, name: "Test", capacity: 1_000, available: 500,
+            type: .cameraCard, cameraInfo: "Test", devicePath: "mock",
+            volumeUUID: try #require(LocalTransferResource(url: source).volumeID))
+        var sent: [URL] = []
+        coordinator.paraShoot = ParaShootHandoff(cards: { [card] }) { _, url in
+            try Data("new".utf8).write(to: source.appendingPathComponent("B.ARW"))
+            return { sent.append(url) }
+        }
+        coordinator.generalSettings.verifiedCardAction = .paraShoot
+        let heard = HeardAnnouncements(coordinator)
+        try await folders.runCard(in: coordinator, start)
+        try await heard.settle()
+        let record = try #require(coordinator.transferJournal.records.first)
+        #expect(sent.isEmpty)
+        #expect(coordinator.transferJournal.changedIDs.contains(record.id))
+        heard.expectOne(safe: false)
+    }
 }

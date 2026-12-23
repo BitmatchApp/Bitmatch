@@ -66,6 +66,79 @@ struct QueuedEditComposerTests {
         #expect(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
     }
 
+    /// An edit stops the read of the chosen card's camera. The card gets its
+    /// name after the edit, whether it was saved or cancelled.
+    /// Plant: in `cancelSetupTransferEdit`, do not start the read again.
+    @Test(arguments: [true, false])
+    func theChosenCardStillGetsItsCameraName(saved: Bool) async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        let card = fixture.folders.root.appendingPathComponent("wedding", isDirectory: true)
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        try Data("clip".utf8).write(to: card.appendingPathComponent("ACAM_0001.mov"))
+        // No suspension between these two lines, so the read cannot finish.
+        coordinator.sourceURL = card
+        try coordinator.editSetupTransfer(id)
+        #expect(coordinator.cameraLabelSettings.label.isEmpty)
+
+        if saved {
+            try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+            _ = try await coordinator.enqueueSelectionPrepared()
+        } else {
+            coordinator.cancelSetupTransferEdit()
+        }
+
+        #expect(coordinator.editingSetupTransferID == nil)
+        #expect(coordinator.sourceURL == card)
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.cameraLabelSettings.label == "wedding A-Cam" })
+        // The name belongs to the chosen card, not to the one that was edited.
+        #expect(coordinator.stagedSetupTransfers.first?.cameraSettings.label.isEmpty == true)
+    }
+
+    /// Settings shows some of the values that Setup holds. An edit fills them
+    /// with the queued card's values and then puts the earlier ones back, so a
+    /// change made there meanwhile would be lost. Those controls are off.
+    /// Plant: let `settingsLockReason` always be nil.
+    @Test(arguments: [true, false])
+    func settingsThatAnEditPutsBackAreOffUntilItEnds(saved: Bool) async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        #expect(coordinator.settingsLockReason == nil)
+
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+        #expect(coordinator.settingsLockReason == "Finish editing the queued card to change this.")
+
+        if saved {
+            _ = try await coordinator.enqueueSelectionPrepared()
+        } else {
+            coordinator.cancelSetupTransferEdit()
+        }
+        #expect(coordinator.editingSetupTransferID == nil)
+        #expect(coordinator.settingsLockReason == nil)
+    }
+
+    /// The project details in Settings are the queued card's during an edit.
+    /// Afterwards the earlier ones are back, so the text beside them may not
+    /// say that they stay on every report.
+    /// Plant: let `projectDetailsNote` ignore the edit.
+    @Test func settingsSaysWhoseProjectDetailsItShows() async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        let usual = "These details appear on every report until you clear them."
+        #expect(coordinator.projectDetailsNote == usual)
+
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+        #expect(coordinator.reportSettings.notes == "For the queued card")
+        #expect(coordinator.projectDetailsNote == "These details are for the queued card you are editing.")
+
+        _ = try await coordinator.enqueueSelectionPrepared()
+        #expect(coordinator.reportSettings.notes == "For the chosen card")
+        #expect(coordinator.projectDetailsNote == usual)
+    }
+
     @Test func startDuringAnEditLeavesTheChosenCardInSetup() async throws {
         let (fixture, id, chosen) = try await fixtureWithChosenCard(blocked: true)
         let coordinator = fixture.coordinator

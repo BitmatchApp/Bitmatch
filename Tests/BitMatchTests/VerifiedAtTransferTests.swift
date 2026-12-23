@@ -129,6 +129,97 @@ struct VerifiedAtTransferTests {
         #expect(!reopened.hasLiveCardCheck(run.id))
     }
 
+    /// "Clear finished" removes the row and the file of the queue. The card is
+    /// still a changed one, so a PDF made after a restart must still say it.
+    /// Plant: at launch, read the changed cards only from the saved queue.
+    @Test func aChangedCardIsRememberedAfterItsRowWasCleared() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
+        #expect(await waitUntil(timeout: .seconds(15)) {
+            _ = await run.app.recheckCard(run.id)
+            return run.journal.liveChecks[run.id] == nil
+        })
+        try #require(run.journal.changedIDs.contains(run.id))
+        run.app.clearFinishedQueueRows()
+        #expect(run.app.queueSessionRecordIDs.isEmpty)
+        #expect(run.journal.loadQueueSession() == nil)
+
+        // The live journal keeps its lock, so reopen from a copy.
+        let folder = run.folders.root.appendingPathComponent("reopened", isDirectory: true)
+        let saved = try FileManager.default.contentsOfDirectory(at: run.folders.root, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for file in saved {
+            try FileManager.default.copyItem(at: file, to: folder.appendingPathComponent(file.lastPathComponent))
+        }
+        let journal = LocalTransferJournal(
+            fileURL: folder.appendingPathComponent(run.folders.journalURL.lastPathComponent))
+        let reopened = app(run.folders, journal)
+        #expect(reopened.queuePresentation.rows.isEmpty)
+        #expect(journal.records.contains { $0.id == run.id })
+        #expect(journal.changedIDs.contains(run.id))
+    }
+
+    /// Why a verified card stops being safe to erase.
+    enum Cause: CaseIterable, Sendable {
+        case newClip, reusedCard, changedBackup, missingBackupClip
+        case deletedClip, unreadableCard, transferOntoTheCard
+
+        /// Later reports keep saying it only after a check saw a difference.
+        /// Deleting the clips of a safe card is what it is safe for.
+        var isKept: Bool {
+            switch self {
+            case .newClip, .reusedCard, .changedBackup, .missingBackupClip: true
+            case .deletedClip, .unreadableCard, .transferOntoTheCard: false
+            }
+        }
+    }
+
+    /// The row asks to keep the card in every case. The mark that stays after
+    /// the row is cleared needs a real difference.
+    /// Plant: in `saveChangedCards`, save `changedIDs`.
+    @Test(arguments: Cause.allCases)
+    func onlyARealChangeIsRememberedForGood(cause: Cause) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let clip = run.card.appendingPathComponent("A.ARW")
+        let newClip = run.card.appendingPathComponent("B.ARW")
+        let backup = URL(fileURLWithPath: try #require(run.journal.records.first?.results.first?.destinationPath))
+        run.journal.isUnmounted = { _, _ in false }
+        switch cause {
+        case .newClip:
+            try Data("new".utf8).write(to: newClip)
+        case .reusedCard:
+            // The new one first, so that no check sees only the deletion.
+            try Data("new".utf8).write(to: newClip)
+            try FileManager.default.removeItem(at: clip)
+        case .changedBackup:
+            try Data("diff".utf8).write(to: backup)
+        case .missingBackupClip:
+            try FileManager.default.removeItem(at: backup)
+        case .deletedClip:
+            try FileManager.default.removeItem(at: clip)
+        case .unreadableCard:
+            try FileManager.default.moveItem(at: run.card, to: run.folders.root.appendingPathComponent("away"))
+        case .transferOntoTheCard:
+            let other = run.folders.root.appendingPathComponent("other-card")
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            try Data("other".utf8).write(to: other.appendingPathComponent("C.ARW"))
+            let job = try run.journal.enqueue(
+                sourceURL: other, destinationURLs: [run.card],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            try run.journal.markRunning(id: job)
+        }
+        #expect(await waitUntil(timeout: .seconds(15)) {
+            _ = await run.app.recheckCard(run.id)
+            return run.journal.liveChecks[run.id] == nil
+        })
+        #expect(try row(run.app, run.id).safetyState != .safeToErase)
+        #expect(run.journal.changedIDs.contains(run.id))
+        #expect(run.journal.loadChangedCards().contains(run.id) == cause.isKept)
+    }
+
     @Test func onlyAMissingMountCountsAsUnplugged() {
         let mounts: Set<String> = ["/", "/Volumes/Shuttle"]
         func gone(_ path: String) -> Bool {
@@ -268,6 +359,46 @@ struct VerifiedAtTransferTests {
         // Restored after a relaunch: nobody was told it was safe.
         var fresh = QueueResultAnnouncements()
         #expect(fresh.update(previous: [], current: gray).finishedText == nil)
+    }
+
+    /// The drive disappears before the eject returns. That is a normal eject:
+    /// the row keeps saying so and VoiceOver says nothing. Only a failed
+    /// eject leaves a result to speak.
+    /// Plant: in `QueueResultAnnouncements`, speak rows that are ejecting.
+    @Test(arguments: [false, true])
+    func voiceOverIsQuietDuringAnEjectUnlessItFails(fails: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let app = run.app
+        let failure: String? = fails ? "The card is in use." : nil
+        let volume = try #require(run.journal.records.first?.source.volumeID)
+        let safe = app.queuePresentation.rows
+        var announcements = QueueResultAnnouncements()
+        _ = announcements.update(previous: [], current: safe)
+        let unmounted = Locked<[QueueSessionRow]>([])
+
+        let error = await app.ejectQueueSource(run.id) { _ in
+            await MainActor.run {
+                app.markQueueSourceRemoved(volumeID: volume)
+                unmounted.set(app.queuePresentation.rows)
+            }
+            return failure
+        }
+
+        #expect(error == failure)
+        let during = unmounted.value
+        let ejecting = try #require(during.first { $0.id == run.id })
+        #expect(ejecting.action == .ejecting)
+        #expect(ejecting.safetyState != .safeToErase)
+        let quiet = announcements.update(previous: safe.map { QueueRowTransitionState($0) }, current: during)
+        #expect(quiet.finishedText == nil)
+
+        let after = app.queuePresentation.rows
+        let old = during.map { QueueRowTransitionState($0) }
+        // The Mac list only hears about changes this value can see.
+        #expect(old != after.map { QueueRowTransitionState($0) })
+        let ended = announcements.update(previous: old, current: after)
+        #expect((ended.finishedText?.contains("Verified at transfer") == true) == fails)
     }
 
     @Test func aPairedDeviceIsToldAboutAChangedCard() async throws {

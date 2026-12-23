@@ -57,10 +57,33 @@ public struct LiveTransferEvidence: Sendable {
         added[backup][item.manifestPath] = item.manifestIdentity
     }
 
+    public enum Finding: Sendable {
+        case unchanged
+        /// Files are gone from the card. All that is left on it, and every
+        /// backup, is still what was verified.
+        case cardFilesRemoved
+        case changed
+    }
+
     /// Blocking. Run on the bounded drive worker. Reopen the original
     /// selections and walk relative to pinned roots without creating anything.
-    public func unchanged(source resource: LocalTransferResource, destinations: [LocalTransferResource],
+    public func check(source: LocalTransferResource, destinations: [LocalTransferResource],
+                      checkCancellation: @Sendable () throws -> Void) throws -> Finding {
+        var cardFilesRemoved = false
+        let unchanged = try compare(source: source, destinations: destinations,
+                                    cardFilesRemoved: &cardFilesRemoved, checkCancellation: checkCancellation)
+        if unchanged { return .unchanged }
+        return cardFilesRemoved ? .cardFilesRemoved : .changed
+    }
+
+    public func unchanged(source: LocalTransferResource, destinations: [LocalTransferResource],
                           checkCancellation: @Sendable () throws -> Void) throws -> Bool {
+        try check(source: source, destinations: destinations, checkCancellation: checkCancellation) == .unchanged
+    }
+
+    private func compare(source resource: LocalTransferResource, destinations: [LocalTransferResource],
+                         cardFilesRemoved: inout Bool,
+                         checkCancellation: @Sendable () throws -> Void) throws -> Bool {
         guard destinations.count == roots.count else { return false }
         for (index, destination) in destinations.enumerated() {
             try checkCancellation()
@@ -102,6 +125,8 @@ public struct LiveTransferEvidence: Sendable {
             }
         }
         try resource.validateIdentity(at: access.url)
-        return seen.count == source.count
+        // Only a missing card file gets here with a difference.
+        cardFilesRemoved = seen.count < source.count
+        return !cardFilesRemoved
     }
 }

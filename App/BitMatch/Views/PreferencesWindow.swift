@@ -269,7 +269,11 @@ struct PreferencesWindow: View {
 
             Section("File handling") {
                 AppleDoubleSelectionView(review: coordinator.appleDoubleSelection)
-                    .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
+                    .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer
+                              || coordinator.settingsLockReason != nil)
+                if let reason = coordinator.settingsLockReason {
+                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+                }
                 FinderViewFilesSettingView(settings: generalSettings)
                     .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
             }
@@ -425,10 +429,11 @@ struct PreferencesWindow: View {
                     Button("Clear Project Details", role: .destructive) {
                         clearReportMetadata()
                     }
+                    .disabled(coordinator.settingsLockReason != nil)
                 } header: {
                     Text("Project details")
                 } footer: {
-                    Text("These details appear on every report until you clear them.")
+                    Text(coordinator.projectDetailsNote)
                 }
 
                 Section {
@@ -436,8 +441,10 @@ struct PreferencesWindow: View {
                 } header: {
                     Text("Contents")
                 } footer: {
-                    Text("Adds a small frame from supported verified backup clips. Previews are private report content, not verification evidence. Unavailable clips stay listed.")
+                    Text(coordinator.settingsLockReason
+                         ?? "Adds a small frame from supported verified backup clips. Previews are private report content, not verification evidence. Unavailable clips stay listed.")
                 }
+                .disabled(coordinator.settingsLockReason != nil)
 
             }
         }
@@ -467,8 +474,9 @@ struct PreferencesWindow: View {
             } header: {
                 Text("Folder naming")
             } footer: {
-                Text("These settings apply to camera labels on every transfer.")
+                Text(coordinator.settingsLockReason ?? "These settings apply to camera labels on every transfer.")
             }
+            .disabled(coordinator.settingsLockReason != nil)
 
             Section {
                 Toggle("Detect camera cards automatically", isOn: $coordinator.reportSettings.enableAutoCameraDetection)
@@ -478,8 +486,10 @@ struct PreferencesWindow: View {
             } header: {
                 Text("Camera cards")
             } footer: {
-                Text("Recognizes RED, ARRI, Blackmagic, Sony, Canon, Panasonic, GoPro, DJI, and Fujifilm cards.")
+                Text(coordinator.settingsLockReason
+                     ?? "Recognizes RED, ARRI, Blackmagic, Sony, Canon, Panasonic, GoPro, DJI, and Fujifilm cards.")
             }
+            .disabled(coordinator.settingsLockReason != nil)
 
             if coordinator.reportSettings.enableAutoCameraDetection {
                 Section("When detected") {
@@ -489,6 +499,7 @@ struct PreferencesWindow: View {
                     Toggle("Show a notification", isOn: $coordinator.reportSettings.showCameraDetectionNotifications)
                         .help("Shows a notification when a camera card is detected")
                 }
+                .disabled(coordinator.settingsLockReason != nil)
 
                 Section("Status") {
                     LabeledContent("Detection") {
