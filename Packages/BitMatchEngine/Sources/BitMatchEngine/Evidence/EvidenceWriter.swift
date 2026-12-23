@@ -1158,9 +1158,11 @@ public enum EvidenceWriter: Sendable {
             // The run's measured start and finish are in the summary.
             let timestamp = ""
 
+            // The row is about the backup, so it gives what is there, like
+            // the checksum list. The JSON has the card's values as well.
             csvContent += csvRow([
                 status, path, target, job, photographer, camera, card, packagePath, details, timestamp,
-                String(result.size), result.checksum ?? ""
+                String(result.published?.size ?? result.size), result.published?.sha256 ?? result.checksum ?? ""
             ])
         }
         

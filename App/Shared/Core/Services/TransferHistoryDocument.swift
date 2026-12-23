@@ -30,10 +30,14 @@ struct TransferHistoryDocument: FileDocument {
         if asCSV {
             func quote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
             let header = "source,destination,status,bytes,checksum,verification,transfer_state,transfer_summary,project,asc_mhl,client,reused,recorded_status,saved_verdict,saved_safe_to_erase\n"
-            let rows = record.results.map { row in
-                [row.path, row.destinationPath ?? row.destination ?? "",
+            let rows = record.results.map { row -> String in
+                // The row is about the backup, so it gives what is there. The
+                // JSON has the card's values as well.
+                let size = row.published?.size ?? row.size
+                let checksum = row.published?.sha256 ?? row.checksum ?? ""
+                return [row.path, row.destinationPath ?? row.destination ?? "",
                  TransferHistoryResultPresentation.statusText(for: row, mode: record.verificationMode),
-                 String(row.size), row.checksum ?? "",
+                 String(size), checksum,
                  record.verificationMode.rawValue, record.state.rawValue, record.summary,
                  record.reportSettings.projectName, record.generateASCMHL ? "requested" : "not requested",
                  record.reportSettings.clientName, row.wasReused ? "true" : "false", row.status,
@@ -158,6 +162,8 @@ private struct HistoryResult: Encodable {
     let failureReason: String?
     let failureDetail: String?
     let recordedChecksumBeforeFailure: String?
+    /// The file on the backup, when BitMatch added its ASC MHL entry to it.
+    let published: ExtendedChainFile?
 
     init(row: ResultRow, mode: VerificationMode) {
         id = row.id
@@ -173,5 +179,6 @@ private struct HistoryResult: Encodable {
         failureReason = row.failureReason
         failureDetail = row.failureDetail
         recordedChecksumBeforeFailure = row.recordedChecksumBeforeFailure
+        published = row.published
     }
 }
