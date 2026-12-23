@@ -189,7 +189,7 @@ import Testing
     }
 
     /// Writes a history by hand, one generation per element.
-    private func write(_ generations: [[(path: String, element: String, value: String, size: Int?)]], to root: URL) throws {
+    func write(_ generations: [[(path: String, element: String, value: String, size: Int?)]], to root: URL) throws {
         let folder = root.appendingPathComponent("ascmhl")
         try? FileManager.default.removeItem(at: folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

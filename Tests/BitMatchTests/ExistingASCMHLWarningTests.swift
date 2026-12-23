@@ -30,6 +30,20 @@ struct ExistingASCMHLWarningTests {
         }
     }
 
+    /// A lost clip is about the card, not about the new record. The note stays
+    /// whatever is chosen, and never offers a way to make it go away.
+    // Plant: treat a lost clip like any other record BitMatch cannot add to.
+    @Test(arguments: [true, false], [VerificationMode.standard, .quick])
+    func aLostClipMeansKeepTheCardWhateverIsChosen(generate: Bool, mode: VerificationMode) async throws {
+        try await scan(["CLIPS/A001C001.mxf", "CLIPS/A001C002.mxf"], record: true, removing: "CLIPS/A001C001.mxf") { info, _ in
+            let warning = try #require(TransferOptionsPresentation.existingASCMHLWarning(
+                problem: info.ascMHLProblem, generateASCMHL: generate, mode: mode))
+            #expect(warning.contains("CLIPS/A001C001.mxf"))
+            #expect(warning.contains("Keep the card."))
+            #expect(!warning.localizedCaseInsensitiveContains("turn off"))
+        }
+    }
+
     private func scan(_ names: [String], record: Bool = false, removing: String? = nil,
                       _ body: (EnhancedFolderInfo, URL) throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ascmhl-warning-\(UUID().uuidString)")

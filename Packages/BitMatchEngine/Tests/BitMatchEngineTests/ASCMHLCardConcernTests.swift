@@ -208,4 +208,86 @@ import Testing
             #expect(run.setup.contains("A002.mov"), "\(run.setup)")
         }
     }
+
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    // MARK: - Runs with ASC MHL off
+
+    private typealias Entry = (path: String, element: String, value: String, size: Int?)
+    private static let clip = Data("first".utf8)
+    private static let good: Entry = ("A001.mov", "md5", Insecure.MD5.hash(data: clip).map { String(format: "%02x", $0) }.joined(), nil)
+
+    private func entry(_ path: String, _ digit: String) -> Entry { (path, "md5", String(repeating: digit, count: 32), nil) }
+
+    /// What a run with ASC MHL off saves about a card that has A001.mov and
+    /// brings this record, before anything is copied.
+    private func savedConcern(_ record: [[Entry]], in folder: String? = nil,
+                              change: (URL) throws -> Void = { _ in }) throws -> String? {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("mhl-off-\(UUID())")
+        let card = root.appendingPathComponent("card"), backup = root.appendingPathComponent("backup")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for location in [card, backup] { try FileManager.default.createDirectory(at: location, withIntermediateDirectories: true) }
+        try Self.clip.write(to: card.appendingPathComponent("A001.mov"))
+        try ASCMHLExtensionTests().write(record, to: folder.map { card.appendingPathComponent($0) } ?? card)
+        try change(card)
+        let journal = TransferJournal(fileURL: root.appendingPathComponent("history.json"))
+        let id = try journal.enqueue(sourceURL: card, destinationURLs: [backup], verificationMode: .standard,
+                                     cameraSettings: .init(), reportSettings: ReportPrefs(), generateASCMHL: false)
+        let operation = UUID()
+        try journal.markRunning(id: id, operationID: operation)
+        let review = try #require(journal.reviewingSource(.init(), id: id, operationID: operation).reviewSource)
+        let concern = try review(CardSource.enumerateSource(base: card))
+        #expect(journal.records.first?.sourceMediaConcern == concern)
+        return concern
+    }
+
+    /// The switch decides whether BitMatch writes a record, not whether it
+    /// looks at the card's. Plant: read the record only in the ASC MHL step.
+    @Test(arguments: ["lost clip", "lost clip, and no entry can be added", "two different entries"])
+    func everyRunKeepsWhatTheRecordShowsAboutTheCard(kind: String) throws {
+        let contradicts = kind == "two different entries"
+        let concern = try savedConcern(contradicts ? [[Self.good], [entry("A001.mov", "0")]] : [[Self.good, entry("lost.mov", "0")]]) { card in
+            guard kind.contains("no entry") else { return }
+            // Good XML, but not the closing tag BitMatch adds in front of.
+            let chain = card.appendingPathComponent("ascmhl/ascmhl_chain.xml")
+            try String(contentsOf: chain, encoding: .utf8)
+                .replacingOccurrences(of: "</ascmhldirectory>", with: "</ascmhldirectory >")
+                .write(to: chain, atomically: false, encoding: .utf8)
+        }
+        #expect(concern?.contains(contradicts ? "A001.mov" : "lost.mov") == true, "\(concern ?? "nil")")
+        #expect(concern?.contains("Keep the card.") == true)
+    }
+
+    /// With ASC MHL off, cards with these records were always fine. One that
+    /// cannot be read, or that is only wrong about files BitMatch never copies,
+    /// must not start holding them. Every record here also lists a lost file.
+    @Test(arguments: ["damaged", "unsupported", "inside a folder", "two records", "macOS folder", "Finder files", "backslash"])
+    func aRecordThatProvesNothingHoldsNoCard(kind: String) throws {
+        let lost = [[Self.good, entry("lost.mov", "0")]]
+        let concern: String?
+        switch kind {
+        case "damaged":
+            concern = try savedConcern(lost) { card in
+                let manifest = card.appendingPathComponent("ascmhl/0001_test.mhl")
+                try (Data(contentsOf: manifest) + Data("\n".utf8)).write(to: manifest)
+            }
+        case "unsupported":
+            concern = try savedConcern([[Self.good, ("lost.mov", "crc32", "00000000", nil)]])
+        case "inside a folder":
+            concern = try savedConcern(lost, in: "Clips")
+        case "two records":
+            concern = try savedConcern(lost) { card in
+                try ASCMHLExtensionTests().write(lost, to: card.appendingPathComponent("Clips"))
+            }
+        case "macOS folder":
+            concern = try savedConcern([[Self.good, entry(".fseventsd/log", "0")], [entry(".fseventsd/log", "1")]])
+        case "Finder files":
+            let names = ["._A001.mov", "Clips/.DS_Store"]
+            concern = try savedConcern([[Self.good] + names.map { entry($0, "0") }, names.map { entry($0, "1") }])
+        default:
+            concern = try savedConcern([[Self.good, entry("Clips\\A002.mov", "0")]])
+        }
+        #expect(concern == nil)
+    }
+    #endif
 }
