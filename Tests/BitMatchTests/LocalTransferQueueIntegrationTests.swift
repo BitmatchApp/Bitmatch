@@ -431,8 +431,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertFalse(coordinator.ejectedQueueSourceIDs.contains(id))
     }
 
-    /// Plant: skip the last question before the eject. A folder that is not a
-    /// card, or a choice changed in Settings meanwhile, must leave it mounted.
+    /// Plant: ask whether it is a card only after its row says "Ejecting…"
+    /// and its files are being checked. A plain folder must see neither.
     func testAutoEjectLeavesAFolderThatIsNotACard() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)
@@ -443,6 +443,9 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let calls = Mutex(0)
         coordinator.autoEjector = { _ in calls.withLock { $0 += 1 }; return nil }
         coordinator.autoEjectWhenSafe = true
+        var shownEjecting = Set<UUID>()
+        let subscription = coordinator.$ejectingQueueSourceIDs.sink { shownEjecting.formUnion($0) }
+        defer { subscription.cancel() }
         let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
         coordinator.startQueue()
         let done = await waitUntil(timeout: .seconds(30)) {
@@ -453,6 +456,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(calls.withLock { $0 }, 0)
         XCTAssertFalse(coordinator.ejectedQueueSourceIDs.contains(id))
+        XCTAssertFalse(shownEjecting.contains(id))
         XCTAssertNil(coordinator.autoEjectFailure)
     }
 
