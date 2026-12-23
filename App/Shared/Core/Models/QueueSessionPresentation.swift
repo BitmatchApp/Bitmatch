@@ -80,7 +80,11 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         switch isNeutralResult ? CardSafetyState.safeToErase : safetyState {
         case .safeToErase: word = "Verified"
         case .copiedNotVerified: word = "Copied"
-        case .needsAttention: word = "Paused"; needsReason = true
+        case .needsAttention:
+            // A run that ended cannot be resumed. Only a card the journal
+            // still has open, with no end time, is paused.
+            word = endedAt == nil ? "Paused" : "Finished"
+            needsReason = true
         case .interrupted: word = "Interrupted"; needsReason = true
         case .failed: word = "Stopped"; needsReason = true
         default:
@@ -309,6 +313,14 @@ struct QueueTally: Equatable, Sendable {
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
         append(notStarted, singular: "queued", plural: "queued", to: &parts)
         return parts.joined(separator: " · ")
+    }
+
+    /// The colour of one part of `queueHeaderText`. Nil means quiet gray.
+    static func headerTint(for part: String) -> CardSafetyTint? {
+        if part.hasSuffix("safe to erase") { return .green }
+        if part.hasSuffix("to review") { return .amber }
+        if part.hasSuffix("didn't copy") || part.hasSuffix("didn't verify") { return .red }
+        return nil
     }
 
     var text: String {
