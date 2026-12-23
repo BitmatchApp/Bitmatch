@@ -261,6 +261,9 @@ final class BitMatch_iPadUITests: XCTestCase {
         let forget = app.buttons["Forget this Mac"]
         for _ in 0..<6 where !forget.isHittable { app.swipeUp() }
         forget.tap()
+        let confirm = app.buttons["Forget"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
         XCTAssertTrue(code.waitForExistence(timeout: 5))
     }
 

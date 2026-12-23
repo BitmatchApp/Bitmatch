@@ -117,6 +117,7 @@ final class MobileRemoteSession: ObservableObject {
                 core = nil
                 view = RemoteCoordinatorView()
                 saved = restored
+                message = ""
             }
             if let saved { connect(saved) }
         } catch { message = error.localizedDescription }
@@ -183,6 +184,7 @@ final class MobileRemoteSession: ObservableObject {
                     try RemotePairStore.save([pair])
                     self.saved = pair
                     self.core = nil
+                    self.message = ""
                     self.connect(pair)
                 } catch {
                     guard self.connection === socket else { return }
@@ -216,8 +218,8 @@ final class MobileRemoteSession: ObservableObject {
     }
 
     private func connect(_ pair: RemotePair, preferring route: MobileRemoteRoute = .wired) {
+        // Keep the last failure in sight through each retry.
         resetConnection()
-        message = ""
         retry = Task { [weak self, prepareSocket] in
             guard let (socket, selected) = try? await prepareSocket(route, pair.key) else { return }
             guard !Task.isCancelled, let self, self.active, self.saved == pair else {
@@ -253,6 +255,7 @@ final class MobileRemoteSession: ObservableObject {
         startSocket(socket, { [weak self] socket in
             guard let self, self.connection === socket, self.active else { socket.cancel(); return }
             connected = true
+            self.message = ""
             self.updatePath(socket.currentPath)
             self.routeDeadline?.cancel()
             self.routeDeadline = nil
@@ -268,7 +271,8 @@ final class MobileRemoteSession: ObservableObject {
                 return
             }
             self.view.noteDisconnected()
-            self.message = error
+            self.message = connected ? error
+                : error + "\nIf this device was removed on the Mac, forget this Mac and pair again."
             self.retry = Task {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 guard self.active, self.connection === socket, self.saved == pair else { return }
