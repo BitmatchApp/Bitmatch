@@ -1,9 +1,7 @@
 // SharedModels.swift - Core shared models for both macOS and iPad
+import BitMatchEngine
 import Foundation
 import SwiftUI
-#if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-import BitMatchEngine
-#endif
 
 // Import specialized model files
 // These imports make all models available throughout the app
@@ -90,7 +88,7 @@ struct EnhancedFolderInfo: Identifiable, Equatable {
     let newestFileDate: Date?
     /// The card brings an ASC MHL record of its own.
     /// Why the card's own ASC MHL record cannot be added to, if it cannot.
-    var ascMHLProblem: String?
+    var ascMHLProblem: ASCMHLGenerator.RecordProblem?
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     var emptyRecordings = EmptyRecordingPreview()
     #endif

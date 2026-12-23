@@ -557,7 +557,7 @@ public enum TransferCompletion: Sendable {
                             filesProcessed: fileOffset + update.filesProcessed, totalFiles: totalFiles,
                             published: precedingJobsSucceeded && update.published && fileOffset + update.filesProcessed == totalFiles))
                     }, diagnosticRun: diagnosticRun, operatorName: operatorName, notes: notes,
-                    skippedFinderFiles: job.skippedFinderFiles, chainExtended: chainExtended
+                    skippedFinderFiles: job.skippedFinderFiles, chainExtended: chainExtended, cardConcern: cardConcern
                 )
                 saved.append(job.label)
             } catch is CancellationError {
@@ -841,6 +841,8 @@ public enum TransferCompletion: Sendable {
                     failedMessage += "; a backup file could not be read during verification. Keep the source"
                 case .destinationUnavailable:
                     failedMessage += "; a backup could not be opened or written. Keep the source"
+                case .fileTooLargeForBackup:
+                    failedMessage += "; too large for a backup's format (FAT32 holds files up to 4 GB). Keep the source"
                 }
             }
             fileResultsMessage = failedMessage

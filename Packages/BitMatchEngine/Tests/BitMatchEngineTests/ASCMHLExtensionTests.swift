@@ -142,11 +142,62 @@ import Testing
         #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root) }
     }
 
+    /// A retry meets this when its first attempt already wrote a record on one
+    /// backup. Every file verifies, so the person needs to know what to press.
+    /// Plant: say only that the record was kept.
     @Test func aHistoryThisRunDidNotCopyIsLeftAlone() async throws {
         try await copiedCard { root in
             let media = try everyFile(in: root).filter { !$0.relativePath.hasPrefix("ascmhl/") }
-            #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root, media) }
+            let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root, media) }
+            let text = try #require(error?.localizedDescription)
+            #expect(text.contains("choose Retry without ASC MHL in History"), "\(text)")
+            // History has no such button for a project card.
+            #expect(text.contains("For a project card, turn off ASC MHL handoff record under Advanced"), "\(text)")
             #expect(try manifests(root).count == 2)
+        }
+    }
+
+    /// A record the card brought is another matter. The card was not compared
+    /// with it, and it may say that a file failed. So the person is sent to
+    /// the record, and not to a retry that ends in "Safe to erase".
+    /// Plant: say the same about every record that is in the way.
+    @Test(arguments: ["failed file", "damaged", "inside a folder"])
+    func aCardsRecordThatCannotBeUsedIsNotWavedThrough(kind: String) async throws {
+        try await copiedCard { root in
+            switch kind {
+            case "failed file":
+                try write([[("Clips/A001.mov", "md5", String(repeating: "0", count: 32), nil)]], to: root, action: "failed")
+            case "damaged":
+                let name = try #require(try manifests(root).first)
+                let manifest = root.appendingPathComponent("ascmhl/\(name)")
+                try (Data(contentsOf: manifest) + Data("\n".utf8)).write(to: manifest)
+            default:
+                try FileManager.default.moveItem(at: root.appendingPathComponent("ascmhl"), to: root.appendingPathComponent("Clips/ascmhl"))
+            }
+            let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root) }
+            let text = try #require(error?.localizedDescription)
+            #expect(text.contains("before you erase the card"), "\(text)")
+            #expect(!text.contains("Retry without ASC MHL"), "\(text)")
+            #expect(!text.contains("earlier attempt"), "\(text)")
+            #expect(error?.cardConcern == nil, "a record that was not read proves nothing")
+        }
+    }
+
+    /// A record can write folders with a backslash. Its files are on the card
+    /// and in the copy under their usual paths, so nothing may say otherwise.
+    /// Plant: treat such a path like any other that is not found.
+    @Test func aRecordThatWritesFoldersWithABackslashIsCalledThat() async throws {
+        try await copiedCard { root in
+            try write([[("Clips\\A001.mov", "md5", String(repeating: "0", count: 32), nil)]], to: root)
+            let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root) }
+            let problem = try ASCMHLGenerator.problemContinuingRecord(
+                on: root, paths: CardSource.enumerateSource(base: root).files.map(\.relativePath))
+            #expect(error?.cardConcern == nil && problem?.cardConcern == nil)
+            let texts = [try #require(error?.localizedDescription), try #require(problem?.text)]
+            for text in texts {
+                #expect(text.contains("can’t match: Clips\\A001.mov"), "\(text)")
+                #expect(!text.contains("in this copy") && !text.contains("in the copy"), "\(text)")
+            }
         }
     }
 
@@ -189,7 +240,8 @@ import Testing
     }
 
     /// Writes a history by hand, one generation per element.
-    private func write(_ generations: [[(path: String, element: String, value: String, size: Int?)]], to root: URL) throws {
+    func write(_ generations: [[(path: String, element: String, value: String, size: Int?)]], to root: URL,
+               action: String = "original") throws {
         let folder = root.appendingPathComponent("ascmhl")
         try? FileManager.default.removeItem(at: folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -197,7 +249,7 @@ import Testing
         for (index, files) in generations.enumerated() {
             let hashes = files.map { file in
                 let size = file.size.map { " size=\"\($0)\"" } ?? ""
-                return "<hash><path\(size)>\(file.path)</path><\(file.element) action=\"original\">\(file.value)</\(file.element)></hash>"
+                return "<hash><path\(size)>\(file.path)</path><\(file.element) action=\"\(action)\">\(file.value)</\(file.element)></hash>"
             }.joined()
             let xml = Data("""
                 <?xml version="1.0" encoding="UTF-8"?>

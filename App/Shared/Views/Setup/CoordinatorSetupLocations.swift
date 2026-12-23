@@ -482,9 +482,10 @@ struct CoordinatorSetupLocations: View {
         if let info = coordinator.sourceFolderInfo, info.url == coordinator.sourceURL, !coordinator.isAnalysingSource,
            let warning = TransferOptionsPresentation.existingASCMHLWarning(
                problem: info.ascMHLProblem, generateASCMHL: coordinator.generateASCMHL,
-               mode: coordinator.verificationMode) {
+               mode: coordinator.verificationMode, leftOut: coordinator.appleDoubleSelection.paths ?? []) {
             VStack(alignment: .leading, spacing: 4) {
-                Label("BitMatch can’t add to this card’s ASC MHL record", systemImage: "exclamationmark.triangle.fill")
+                Label(info.ascMHLProblem?.cardConcern == nil ? "BitMatch can’t add to this card’s ASC MHL record"
+                          : "This card doesn’t match its ASC MHL record", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.bold()).foregroundStyle(.orange)
                 Text(warning).font(.caption).fixedSize(horizontal: false, vertical: true)
             }.accessibilityElement(children: .combine)

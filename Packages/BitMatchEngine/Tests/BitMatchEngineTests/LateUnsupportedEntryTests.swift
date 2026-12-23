@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import BitMatchEngine
 
@@ -67,6 +68,37 @@ struct LateUnsupportedEntryTests {
             try #require(try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {}))
             try entry.add(to: card)
             #expect(try !evidence.unchanged(source: source, destinations: destinations, checkCancellation: {}))
+        }
+    }
+
+    /// A drive that leaves during the live check takes its files along. That is
+    /// no change to them, so the check has to fail: only then does the app ask
+    /// whether the drive is still there. Gone files stand for the drive's own
+    /// answers after it left, a moved folder for its missing mount.
+    /// Plant: answer "changed" without looking for the backup folder again.
+    @Test(arguments: [true, false])
+    func aBackupThatLeavesDuringTheLiveCheckIsNotAChange(filesAreGone: Bool) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let (root, card, backups) = try folders()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let operation = try await copy(card, to: backups)
+            let evidence = try #require(operation.liveEvidence)
+            let source = try LocalTransferResource(url: card)
+            let destinations = try backups.map { try LocalTransferResource(url: $0) }
+            let looks = Mutex(0)
+            #expect(throws: (any Error).self) {
+                try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {
+                    // The second look comes once the first backup is open.
+                    guard looks.withLock({ $0 += 1; return $0 }) == 2 else { return }
+                    if filesAreGone {
+                        try FileManager.default.removeItem(at: backups[0])
+                    } else {
+                        try FileManager.default.moveItem(at: backups[0], to: root.appendingPathComponent("away"))
+                    }
+                })
+            }
+            // The error above came from the check, not from this move.
+            #expect(!FileManager.default.fileExists(atPath: backups[0].path))
         }
     }
 }

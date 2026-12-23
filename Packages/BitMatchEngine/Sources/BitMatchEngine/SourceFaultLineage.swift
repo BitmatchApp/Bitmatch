@@ -124,10 +124,12 @@ public enum SourceFaultLineage {
             let recordExplained = record.failureReason.flatMap(ResultFailureReason.init(rawValue:))
                 .map { !$0.leavesCardUnproven } ?? false
             let rowExplained = unsuccessful.contains { row in
-                // One backup dropping out never stops an attempt: the others
-                // carry on. Something else stopped it, and may be the card.
-                row.failureReason.flatMap(ResultFailureReason.init(rawValue:))
-                    .map { !$0.leavesCardUnproven && $0 != .destinationUnavailable } ?? false
+                // One backup dropping out, or a file too large for it, never
+                // stops an attempt: the others carry on. Something else
+                // stopped it, and may be the card.
+                row.failureReason.flatMap(ResultFailureReason.init(rawValue:)).map {
+                    !$0.leavesCardUnproven && $0 != .destinationUnavailable && $0 != .fileTooLargeForBackup
+                } ?? false
             }
             return !(recordExplained || rowExplained)
         }

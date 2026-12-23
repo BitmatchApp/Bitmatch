@@ -63,6 +63,18 @@ struct TransferRecoverySummaryTests {
         #expect(advice(ambiguous) == nil)
     }
 
+    /// A clip over the FAT32 limit fails again on the same drive, however well
+    /// it is connected. Plant: give it the advice for a lost connection.
+    @Test func aClipTooLargeForABackupNeedsAnotherDrive() {
+        let row = ResultRow(path: "DCIM/clip.mov", status: ResultOutcome.failed.statusText, size: 5_000_000_000,
+                            checksum: nil, destination: "Media", failureReason: "fileTooLargeForBackup")
+        let group = DestinationResultSummary(id: "backup", title: "Media", rows: [row])
+        let advice = TransferRecoverySummary.advice(for: group)
+        #expect(advice?.contains("4 GB") == true)
+        #expect(advice?.contains("connection") == false)
+        #expect(group.sharedFailureReason?.backupLead("Media").contains("files this large") == true)
+    }
+
     /// Plant: remove the saved mode's Quick check from recovery classification;
     /// a legacy match row must not become a verified copied/reused file.
     @MainActor @Test(arguments: [VerificationMode.quick, .standard, .thorough, .paranoid],

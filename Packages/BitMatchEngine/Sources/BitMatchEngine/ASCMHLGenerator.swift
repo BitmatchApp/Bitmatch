@@ -116,11 +116,15 @@ public enum ASCMHLGenerator: Sendable {
         case emptyInventory, existingHistory, invalidPath(String), duplicatePath(String)
         case changedFile(String), invalidChecksum(String), unsupportedFile(String)
         case differsFromRecord(String, count: Int), missingFromCard(String, count: Int), differsFromEarlierCopy(String)
+        case notInThisCopy(String, count: Int), unmatchedPath(String)
+        /// The card brought a record that cannot be used, so nothing on the
+        /// card was compared with it.
+        case cardRecordNotCompared
         public var errorDescription: String? {
             switch self {
             case .sourceOverlap: return "ASC MHL cannot write inside the source or to a destination containing the source."
             case .emptyInventory: return "ASC MHL needs at least one verified file."
-            case .existingHistory: return "The existing ASC MHL record was kept as it is. BitMatch can add to one complete record at the top of a card, and not to this one."
+            case .existingHistory: return "The existing ASC MHL record was kept as it is. BitMatch can’t add to it; it may be from an earlier attempt. To finish without a new record, choose Retry without ASC MHL in History. For a project card, turn off ASC MHL handoff record under Advanced before you start the retry."
             case .invalidPath(let path): return "Unsafe ASC MHL file path: \(path)"
             case .duplicatePath(let path): return "Duplicate ASC MHL file path: \(path)"
             case .changedFile(let path): return "File changed or did not match its verified copy: \(path)"
@@ -129,6 +133,12 @@ public enum ASCMHLGenerator: Sendable {
                 return "Nothing was added to the card’s own record, because \(count == 1 ? "1 file does" : "\(count) files do") not match it: \(path)\(count == 1 ? "" : " and more")."
             case .missingFromCard(let path, let count):
                 return "Nothing was added to the card’s own record, because it lists \(count == 1 ? "a file" : "\(count) files") the card no longer has: \(path)\(count == 1 ? "" : " and more")."
+            case .notInThisCopy(let path, let count):
+                return "Nothing was added to the card’s own record, because it lists \(count == 1 ? "a file that is" : "\(count) files that are") not in this copy: \(path)\(count == 1 ? "" : " and more")."
+            case .unmatchedPath(let path):
+                return "Nothing was added to the card’s own record, because it writes file paths in a way BitMatch can’t match: \(path). Look at that record before you erase the card."
+            case .cardRecordNotCompared:
+                return "BitMatch can’t use the card’s own record and did not compare the card with it. Look at that record before you erase the card."
             case .differsFromEarlierCopy(let path):
                 return "\(path) changed since BitMatch last added to the record on this backup. Copy the card to a new folder to record it."
             case .unsupportedFile(let path): return "ASC MHL requires a regular file without symbolic links: \(path)"
@@ -186,7 +196,8 @@ public enum ASCMHLGenerator: Sendable {
         readHooks: ReadHooks? = nil, progress: ProgressHandler? = nil, diagnosticRun: UUID? = nil,
         operatorName: String = "", notes: String = "",
         skippedFinderFiles: Set<String> = [],
-        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil
+        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil,
+        cardConcern: ((String) -> Void)? = nil
     ) throws -> URL {
         guard !files.isEmpty else { throw GenerationError.emptyInventory }
         let sourceFD: Int32
@@ -214,15 +225,31 @@ public enum ASCMHLGenerator: Sendable {
             fileSystemType: destinationFileSystemType
         )
         try rejectSourceOverlap(rootFD: rootFD, sourceFD: sourceFD, initialSourcePath: initialSourcePath)
-        let existing = try cardHistory(root, files: files)
+        let existing: CardHistory?
+        do {
+            existing = try cardHistory(root, files: files)
+        } catch GenerationError.existingHistory where !recordFolders(in: files.map(\.relativePath)).isEmpty {
+            throw GenerationError.cardRecordNotCompared
+        }
         let files = listed(files)
         guard !files.isEmpty else { throw GenerationError.emptyInventory }
         if let existing {
             let present = Set(files.map(\.relativePath))
-            let missing = existing.recorded.keys.filter { !present.contains($0) && !skippedFinderFiles.contains($0) }.sorted()
-            if let path = missing.first { throw GenerationError.missingFromCard(path, count: missing.count) }
+            let absent = existing.recorded.keys
+                .filter { !present.contains($0) && !skippedFinderFiles.contains($0) && !isVolumeMetadata($0) }.sorted()
+            let gone = goneFromCard(absent, card: sourceURL ?? root)
+            if let path = gone.first { throw GenerationError.missingFromCard(path, count: gone.count) }
+            if let path = absent.first(where: { $0.utf8.contains(0x5C) }) { throw GenerationError.unmatchedPath(path) }
+            if let path = absent.first { throw GenerationError.notInThisCopy(path, count: absent.count) }
         }
         var differing: [String] = []
+        // A stop, or an error in another file, does not unlearn a difference
+        // already found. This may be the only run that compares the card.
+        var comparedAll = false
+        defer {
+            if !comparedAll, let path = differing.first,
+               let concern = GenerationError.differsFromRecord(path, count: differing.count).cardConcern { cardConcern?(concern) }
+        }
         let totalBytes = files.reduce(Int64(0)) { $0 + max(0, $1.size) }
         var processedBytes: Int64 = 0
         var processedFiles = 0
@@ -349,6 +376,7 @@ public enum ASCMHLGenerator: Sendable {
             let hashes = compared.map { "<\($0.name) action=\"\(action)\" hashdate=\"\(date.string(from: Date()))\">\($0.value)</\($0.name)>" }.joined()
             entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escape(actualParts.joined(separator: "/")))</path>\(hashes)</hash>")
         }
+        comparedAll = true
         if let path = differing.first { throw GenerationError.differsFromRecord(path, count: differing.count) }
         if let existing, let name = existing.latestAdded(listing: paths) {
             // An earlier run already recorded exactly these files here, and
@@ -1120,45 +1148,129 @@ public enum ASCMHLGenerator: Sendable {
         try synchronizeDirectory(fd)
     }
 
-    /// Why a card's own record could not be continued, checked before copying.
-    /// Nil when there is no record or BitMatch can add to it. Checksums are
-    /// compared after the copy, from the backup.
-    public static func problemContinuingRecord(on card: URL, paths: [String]) throws -> String? {
-        let histories = Set(paths.compactMap { path -> String? in
+    /// macOS keeps folders of its own at the top of a card. They change on
+    /// their own and are never copied, so a record that lists them is ignored
+    /// there and followed for everything else.
+    private static func isVolumeMetadata(_ path: String) -> Bool {
+        guard let parts = PathContainment.validatedRelativeComponents(path), parts.count > 1 else { return false }
+        return CardSource.skippedVolumeMetadataDirectories.contains(parts[0])
+    }
+
+    /// Files that Finder, Windows or Linux make for themselves. They come and
+    /// go on their own, so they say nothing about the footage.
+    private static func isSystemFile(_ path: String) -> Bool {
+        if FolderComparer.isFinderMetadata(path) { return true }
+        let parts = path.lowercased().split(separator: "/")
+        guard let name = parts.last, let top = parts.first else { return false }
+        if name == "thumbs.db" || name == "desktop.ini" { return true }
+        return parts.count > 1 && (top == "system volume information" || top == "$recycle.bin" || top.hasPrefix(".trash-"))
+    }
+
+    /// Which recorded files the card itself no longer has. The copy leaves some
+    /// out, by the settings or by rule, so the card is asked and not the copy.
+    private static func goneFromCard(_ paths: [String], card: URL) -> [String] {
+        func isGone(_ path: String) -> Bool {
+            var info = stat()
+            guard lstat(card.appendingPathComponent(path).path, &info) == 0 else { return errno == ENOENT || errno == ENOTDIR }
+            // A folder under the file's name is not the file.
+            return (info.st_mode & S_IFMT) == S_IFDIR
+        }
+        // A backslash is how another system writes a folder. The card spells such
+        // a path differently, so not finding it proves nothing.
+        let gone = paths.filter { !isSystemFile($0) && !$0.utf8.contains(0x5C) && isGone($0) }
+        // A card that was taken out meanwhile has not lost its files.
+        return isGone("ascmhl/" + chainName) ? [] : gone
+    }
+
+    /// Why BitMatch cannot add to a card's own record.
+    public struct RecordProblem: Equatable, Sendable {
+        public let text: String
+        /// Set when an intact record shows that the card itself lost or changed
+        /// a file. That is so whether or not this run writes a record.
+        public let cardConcern: String?
+        /// Set when BitMatch can add to the record unless the settings leave
+        /// one of these files out of the copy.
+        public let onlyIfLeftOut: Set<String>?
+        /// Set when the record uses something BitMatch does not support, so the
+        /// card cannot be compared with it. That can be an entry for a file
+        /// that failed its check.
+        public let isUnsupported: Bool
+
+        public init(text: String, cardConcern: String? = nil, onlyIfLeftOut: Set<String>? = nil, isUnsupported: Bool = false) {
+            self.text = text
+            self.cardConcern = cardConcern
+            self.onlyIfLeftOut = onlyIfLeftOut
+            self.isUnsupported = isUnsupported
+        }
+    }
+
+    /// What the card's own record shows about the card, for every run and not
+    /// only one that writes ASC MHL. Nil without a record that can be read.
+    static func concernAboutCard(_ source: CardSource.SourceEnumeration) throws -> String? {
+        guard let chain = source.files.first(where: { $0.relativePath == "ascmhl/" + chainName }) else { return nil }
+        let card = chain.url.deletingLastPathComponent().deletingLastPathComponent()
+        return try problemContinuingRecord(on: card, paths: source.files.map(\.relativePath))?.cardConcern
+    }
+
+    /// The folders with a record among these files, wherever they are.
+    private static func recordFolders(in paths: [String]) -> Set<String> {
+        Set(paths.compactMap { path -> String? in
             let parts = path.split(separator: "/")
             // Finder's own files may be left out of a copy, and are no record.
             guard let name = parts.last, name != ".DS_Store", !name.hasPrefix("._"),
                   let index = parts.dropLast().firstIndex(where: { $0.lowercased() == "ascmhl" }) else { return nil }
             return parts[...index].joined(separator: "/")
         })
+    }
+
+    /// Why a card's own record could not be continued, checked before copying.
+    /// Nil when there is no record or BitMatch can add to it. Checksums are
+    /// compared after the copy, from the backup.
+    public static func problemContinuingRecord(on card: URL, paths: [String]) throws -> RecordProblem? {
+        let histories = recordFolders(in: paths)
         guard let history = histories.first else { return nil }
         guard histories.count == 1, history == "ascmhl" else {
-            return "It is inside a folder, or there is more than one. BitMatch can add to a single record at the top of the card."
+            return .init(text: "It is inside a folder, or there is more than one. BitMatch can add to a single record at the top of the card.")
         }
         do {
             let directory = card.appendingPathComponent("ascmhl", isDirectory: true)
             let snapshot = try ASCMHLChainValidator.validate(directory: directory)
-            guard try publicationIsSettled(snapshot) else { return "It is damaged or incomplete." }
+            guard try publicationIsSettled(snapshot) else { return .init(text: "It is damaged or incomplete.") }
+            let recorded = merged(try SavedChecksumCheck.recordedFiles(in: snapshot, root: card)[...]).filter { !isVolumeMetadata($0.key) }
+            // What the record shows about the card comes first. It stays true
+            // when BitMatch could not add to the record anyway.
+            if let path = recorded.filter({ $0.value.contradictsItself && !isSystemFile($0.key) }).keys.min() {
+                return .init(text: "It has two different entries for the same file: \(path).",
+                             cardConcern: "The card’s earlier ASC MHL record has two different entries for \(path). Keep the card.")
+            }
+            let present = Set(paths)
+            let absent = recorded.keys.filter { !present.contains($0) }.sorted()
+            let gone = goneFromCard(absent, card: card)
+            if let path = gone.first {
+                return .init(text: gone.count == 1 ? "It lists a file the card no longer has: \(path)."
+                                 : "It lists \(gone.count) files the card no longer has, starting with \(path).",
+                             cardConcern: GenerationError.missingFromCard(path, count: gone.count).cardConcern)
+            }
             let chain = try ClassicMHLFile(url: directory.appendingPathComponent(chainName))
                 .boundedData(maxBytes: ASCMHLChainValidator.maxChainBytes)
             guard ASCMHLExtension.adding("0000_BitMatch_2026-01-01_000000Z.mhl", c4: c4(Data()), to: chain) != nil else {
-                return "It is written in a way BitMatch cannot add to."
+                return .init(text: "It is written in a way BitMatch cannot add to.")
             }
-            let recorded = merged(try SavedChecksumCheck.recordedFiles(in: snapshot, root: card)[...])
-            if let path = recorded.filter({ $0.value.contradictsItself }).keys.min() {
-                return "It has two different entries for the same file: \(path)."
+            if let path = absent.first(where: { $0.utf8.contains(0x5C) }) {
+                return .init(text: "It writes file paths in a way BitMatch can’t match: \(path).", isUnsupported: true)
             }
-            let present = Set(paths)
-            let missing = recorded.keys.filter { !present.contains($0) }
-            guard let path = missing.min() else { return nil }
-            return missing.count == 1 ? "It lists a file the card no longer has: \(path)."
-                : "It lists \(missing.count) files the card no longer has, starting with \(path)."
+            if let path = absent.first {
+                return .init(text: absent.count == 1 ? "It lists a file that will not be in the copy: \(path)."
+                                 : "It lists \(absent.count) files that will not be in the copy, starting with \(path).")
+            }
+            let companions = Set(recorded.keys.filter { ($0 as NSString).lastPathComponent.hasPrefix("._") })
+            return companions.isEmpty ? nil : .init(text: "It lists ._ files, which this copy leaves out.", onlyIfLeftOut: companions)
         } catch is CancellationError {
             throw CancellationError()
         } catch SavedChecksumCheck.CheckError.unsupportedEvidence {
-            return "It uses an ASC MHL feature BitMatch does not support yet."
+            return .init(text: "It uses an ASC MHL feature BitMatch does not support yet.", isUnsupported: true)
         } catch {
-            return "It is damaged or incomplete."
+            return .init(text: "It is damaged or incomplete.")
         }
     }
 

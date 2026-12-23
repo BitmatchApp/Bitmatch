@@ -85,6 +85,21 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: retry, in: [retry, named]) == .noFaultObserved)
     }
 
+    /// A clip too large for one backup says nothing against the card, and the
+    /// other backups carry on. So it never explains why a whole attempt
+    /// stopped. Plant: count its row as the explanation.
+    @Test(arguments: [LocalTransferState.issues, .failed, .interrupted])
+    func aClipTooLargeForABackupExplainsOnlyItsOwnRow(state: LocalTransferState) throws {
+        let row = ResultRow(path: "CLIPS/clip.MOV", status: ResultOutcome.failed.statusText,
+                            size: 4, checksum: nil, destination: "backup", failureReason: "fileTooLargeForBackup")
+        let first = try record(rows: [successRow(), row], state: state)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let retry = try record(retryOf: first.id, rows: [successRow()])
+        defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first])
+            == (state == .issues ? .noFaultObserved : .lineageIncomplete([])))
+    }
+
     @Test func aFailedRecopyDoesNotExplainAwayTheInitialMismatch() throws {
         // Older journals keep the second error but give this row the generic failure status.
         for status in [ResultOutcome.failed, .checksumMismatch] {
