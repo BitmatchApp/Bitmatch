@@ -159,6 +159,10 @@ struct VerifiedAtTransferTests {
         #expect(reopened.queuePresentation.rows.isEmpty)
         #expect(journal.records.contains { $0.id == run.id })
         #expect(journal.changedIDs.contains(run.id))
+        let record = try #require(journal.records.first { $0.id == run.id })
+        let csv = String(decoding: try journal.historyDocument(for: record, asCSV: true).data, as: UTF8.self)
+        #expect(csv.contains("\"savedVerdict\",\"Keep the card\""))
+        #expect(csv.contains("\"savedSafeToErase\",\"false\""))
     }
 
     /// Why a verified card stops being safe to erase.
