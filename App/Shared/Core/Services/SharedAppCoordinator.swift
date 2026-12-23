@@ -1523,7 +1523,8 @@ class SharedAppCoordinator: ObservableObject {
         let lineageAssessment = SourceFaultLineage.assess(for: record, in: transferJournal.records)
         guard let notice = TransferFinishNotice.make(
             record: record, kind: kind,
-            priorSourceFault: !lineageAssessment.faults.isEmpty,
+            // A change found after the verdict was saved is a fault too.
+            priorSourceFault: !lineageAssessment.faults.isEmpty || transferJournal.changedIDs.contains(record.id),
             lineageIncomplete: lineageAssessment.preventsSafeToEraseClaim && lineageAssessment.faults.isEmpty
         ) else { return }
         noticedRecordIDs.insert(record.id)
@@ -4004,7 +4005,8 @@ class SharedAppCoordinator: ObservableObject {
                 transferSignals.send(.attention)
             }
         case .safeToErase:
-            transferSignals.send(.safeToErase)
+            // A check may have found a change since the verdict was saved.
+            transferSignals.send(transferJournal.changedIDs.contains(recordID) ? .attention : .safeToErase)
             #if os(macOS)
             autoEject(recordID)
             #endif
