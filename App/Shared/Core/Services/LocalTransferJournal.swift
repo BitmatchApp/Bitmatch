@@ -79,6 +79,9 @@ final class LocalTransferJournal: ObservableObject {
     /// Verified this session or restored, then found changed or unreadable.
     var changedIDs: Set<UUID> = []
     var onChangedCard: (() -> Void)?
+    /// Checks that ended without an answer. Nothing is known to be wrong, but
+    /// the row asks to keep the card.
+    var unansweredIDs: Set<UUID> = []
     /// Is the volume holding this selection unmounted? Tests replace it.
     var isUnmounted: @Sendable (URL, LocalTransferResource) -> Bool = { VolumePresence.isUnmounted($0, resource: $1) }
     var pendingChecks: [UUID: UUID] = [:]

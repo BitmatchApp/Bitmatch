@@ -171,7 +171,7 @@ extension LocalTransferJournal {
             } else {
                 #if os(iOS)
                 // The cause is unknown here, so warn without recording a change.
-                retireCheck(id)
+                withdrawWithoutAnswer(id)
                 #else
                 markChanged(id)
                 #endif
@@ -185,6 +185,17 @@ extension LocalTransferJournal {
         changedIDs.insert(id)
         retireCheck(id)
         onChangedCard?()
+    }
+
+    private func withdrawWithoutAnswer(_ id: UUID) {
+        guard liveChecks[id] != nil else { return }
+        unansweredIDs.insert(id)
+        retireCheck(id)
+    }
+
+    /// The saved verdict was good, but the row asks to keep the card now.
+    func claimWasWithdrawn(_ id: UUID) -> Bool {
+        changedIDs.contains(id) || unansweredIDs.contains(id)
     }
 
     /// Reads can fail a moment before the system lists the drive as gone, so
@@ -231,7 +242,7 @@ extension LocalTransferJournal {
                 let valid = await self.recheck(id, using: worker, background: true)
                 guard self.pendingChecks[id] == ticket else { return }
                 // `recheck` already recorded a change. Anything left is unknown.
-                if !valid { self.retireCheck(id) }
+                if !valid { self.withdrawWithoutAnswer(id) }
                 self.pendingChecks[id] = nil
                 self.objectWillChange.send()
             }

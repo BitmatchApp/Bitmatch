@@ -1552,11 +1552,11 @@ class SharedAppCoordinator: ObservableObject {
         afterRunningChecks(of: [record.id]) {
             if let kind {
                 self.postFinishNotice(for: record, kind: kind)
-            } else if self.transferJournal.changedIDs.contains(record.id),
+            } else if self.transferJournal.claimWasWithdrawn(record.id),
                       self.generalSettings.notifyWhenCardNeedsAttention,
                       !self.noticedRecordIDs.contains(record.id) {
                 // The choice above went by the saved verdict. A card that
-                // changed since then needs attention.
+                // lost it since then needs attention.
                 self.postFinishNotice(for: record, kind: .attention)
             }
         }
@@ -1566,8 +1566,8 @@ class SharedAppCoordinator: ObservableObject {
         let lineageAssessment = SourceFaultLineage.assess(for: record, in: transferJournal.records)
         guard let notice = TransferFinishNotice.make(
             record: record, kind: kind,
-            // A change found after the verdict was saved is a fault too.
-            priorSourceFault: !lineageAssessment.faults.isEmpty || transferJournal.changedIDs.contains(record.id),
+            // A check after the verdict was saved can withdraw it.
+            priorSourceFault: !lineageAssessment.faults.isEmpty || transferJournal.claimWasWithdrawn(record.id),
             lineageIncomplete: lineageAssessment.preventsSafeToEraseClaim && lineageAssessment.faults.isEmpty
         ) else { return }
         noticedRecordIDs.insert(record.id)
@@ -4072,9 +4072,9 @@ class SharedAppCoordinator: ObservableObject {
                 transferSignals.send(.attention)
             }
         case .safeToErase:
-            // A check may have found a change since the verdict was saved.
+            // A check may have withdrawn the verdict since it was saved.
             afterRunningChecks(of: [recordID]) {
-                self.transferSignals.send(self.transferJournal.changedIDs.contains(recordID) ? .attention : .safeToErase)
+                self.transferSignals.send(self.transferJournal.claimWasWithdrawn(recordID) ? .attention : .safeToErase)
             }
         case .copiedNotVerified:
             // Quick mode completed exactly as requested. It remains amber,
