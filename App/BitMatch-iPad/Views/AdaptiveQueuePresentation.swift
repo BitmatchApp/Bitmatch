@@ -45,7 +45,7 @@ final class MobileQueueState: ObservableObject {
     @Published private(set) var warningFeedbackCount = 0
     @Published private(set) var errorFeedbackCount = 0
     private var flashTask: Task<Void, Never>?
-    private var announcedSafeIDs: Set<UUID> = []
+    private var resultAnnouncements = QueueResultAnnouncements()
 
     func openQueue(rows: [QueueSessionRow], expanded: Bool = false) {
         guard !showingQueue, !rows.isEmpty else { return }
@@ -66,52 +66,37 @@ final class MobileQueueState: ObservableObject {
             acknowledgedAttention,
             with: currentRows
         )
-        showSafeFlash(previousRows: previousRows, currentRows: currentRows)
-        announceProblems(previousRows: previousRows, currentRows: currentRows)
+        let results = resultAnnouncements.update(
+            previous: previousRows.map(QueueRowTransitionState.init), current: currentRows)
+        showSafeFlash(results, currentRows: currentRows)
+        announceProblems(results)
     }
 
-    private func announceProblems(previousRows: [QueueSessionRow], currentRows: [QueueSessionRow]) {
-        // A restored row, a normal eject and a pending recheck are quiet.
-        // Speak the actual result once, including a later withdrawn claim.
-        let eligible = Set(previousRows.lazy.filter {
-            !$0.isFinished || $0.safetyState == .safeToErase || $0.liveHold == .rechecking
-        }.map(\.id))
-        let finished = currentRows.filter {
-            eligible.contains($0.id) && $0.isFinished && $0.liveHold == nil && $0.safetyState != .safeToErase
-        }
-        guard !finished.isEmpty else { return }
+    private func announceProblems(_ results: QueueResultAnnouncements.Results) {
+        let finished = results.finished
+        guard let text = results.finishedText else { return }
         if finished.contains(where: { $0.safetyState == .failed || $0.safetyState == .interrupted }) {
             errorFeedbackCount += 1
         } else if finished.contains(where: { !$0.selectedFilesVerified }) {
             warningFeedbackCount += 1
         }
-        AccessibilityNotification.Announcement(finished.map(\.accessibilityStatus).joined(separator: ". ")).post()
+        AccessibilityNotification.Announcement(text).post()
     }
 
-    private func showSafeFlash(previousRows: [QueueSessionRow], currentRows: [QueueSessionRow]) {
-        // Refreshing an existing verification can hide the claim and bring
-        // it back. That is not another completed transfer.
-        announcedSafeIDs.formUnion(previousRows.filter { $0.safetyState == .safeToErase }.map(\.id))
-        announcedSafeIDs.formIntersection(currentRows.map(\.id))
+    private func showSafeFlash(_ results: QueueResultAnnouncements.Results, currentRows: [QueueSessionRow]) {
         if let id = flashedSafeRecordID, !currentRows.contains(where: { $0.id == id && QueueAccessoryPresentation.canAnnounceSafe($0, among: currentRows) }) {
             flashTask?.cancel()
             flashedSafeRecordID = nil
         }
-        let newlySafe = currentRows.filter { $0.safetyState == .safeToErase && !announcedSafeIDs.contains($0.id) }
-        announcedSafeIDs.formUnion(newlySafe.map(\.id))
-        // A spoken name alone cannot distinguish two cards named UNTITLED.
-        // Suppress ambiguous announcements, even after the other card leaves.
-        guard let row = newlySafe.first(where: { candidate in
-            QueueAccessoryPresentation.canAnnounceSafe(candidate, among: currentRows)
-        }) else { return }
-        beginSafeFlash(for: row)
+        guard let row = results.safe, let text = results.safeText else { return }
+        beginSafeFlash(for: row, saying: text)
     }
 
-    private func beginSafeFlash(for row: QueueSessionRow) {
+    private func beginSafeFlash(for row: QueueSessionRow, saying text: String) {
         guard flashedSafeRecordID != row.id else { return }
         flashedSafeRecordID = row.id
         successFeedbackCount += 1
-        AccessibilityNotification.Announcement(row.cardName + " is safe to erase").post()
+        AccessibilityNotification.Announcement(text).post()
         flashTask?.cancel()
         flashTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))

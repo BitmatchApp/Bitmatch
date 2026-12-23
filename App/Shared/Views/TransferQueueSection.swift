@@ -47,6 +47,11 @@ struct TransferQueueSection: View {
     @State private var commitFlashIDs: Set<UUID> = []
     @State private var commitTasks: [UUID: Task<Void, Never>] = [:]
     @State private var hoveredRowID: UUID?
+    #if os(macOS)
+    /// iPad and iPhone speak results from `MobileQueueState` instead, because
+    /// this list is in a sheet there.
+    @State private var resultAnnouncements = QueueResultAnnouncements()
+    #endif
 
     private let offersAddCard: Bool
     private let showsHeaderTitle: Bool
@@ -1103,7 +1108,25 @@ struct TransferQueueSection: View {
         commitFlashIDs.removeAll()
     }
 
+    #if os(macOS)
+    private func announceResults(from oldRows: [QueueRowTransitionState], to newRows: [QueueSessionRow]) {
+        let results = resultAnnouncements.update(previous: oldRows, current: newRows)
+        // The window already says "Cancelled" for these.
+        let cancelled: Set<UUID> = results.finished.isEmpty ? [] : Set(
+            coordinator.transferJournal.records.lazy.filter { $0.state == .cancelled }.map(\.id))
+        let spoken = QueueResultAnnouncements.Results(
+            safe: results.safe, finished: results.finished.filter { !cancelled.contains($0.id) })
+        // One message, so the second result cannot cut off the first.
+        let text = [spoken.safeText, spoken.finishedText].compactMap { $0 }.joined(separator: ". ")
+        guard !text.isEmpty else { return }
+        AccessibilityNotification.Announcement(text).post()
+    }
+    #endif
+
     private func handleRowChanges(from oldRows: [QueueRowTransitionState], to newRows: [QueueSessionRow]) {
+        #if os(macOS)
+        announceResults(from: oldRows, to: newRows)
+        #endif
         let newlySafeIDs = newRows.compactMap { row -> UUID? in
             // A recheck can restore the display after a reconnect. It must
             // never replay completion effects.

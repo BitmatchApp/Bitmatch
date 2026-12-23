@@ -275,19 +275,23 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Row transitions used by completion heroes.
+/// Row transitions used by completion heroes and spoken results.
 /// Progress and phase text still render, without rechecking those actions.
 struct QueueRowTransitionState: Equatable, Sendable {
     let id: UUID
     let isRunning: Bool
     let showsSafeHero: Bool
     let isFinished: Bool
+    let isSafe: Bool
+    let isRechecking: Bool
 
     init(_ row: QueueSessionRow) {
         id = row.id
         isRunning = row.isRunning
         showsSafeHero = row.showsSafeHero
         isFinished = row.isFinished
+        isSafe = row.safetyState == .safeToErase
+        isRechecking = row.liveHold == .rechecking
     }
 }
 
