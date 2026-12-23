@@ -176,6 +176,51 @@ struct VerifiedAtTransferTests {
         #expect(text.contains("NOT SAFE TO ERASE") == changed)
     }
 
+    /// The row on this Mac already says to keep a card that changed. A report
+    /// sent to a paired device must say it too, in every format.
+    /// Plant: in `RemoteCommandExecutor.export`, leave `cardChanged` out.
+    @Test(arguments: [false, true])
+    func aReportSentToAPairedDeviceSaysWhenTheCardChanged(changed: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        if changed { run.journal.changedIDs = [run.id] }
+        let verdict = changed ? "Keep the card" : "Safe to erase"
+        let safe = changed ? "false" : "true"
+        let executor = RemoteCommandExecutor(
+            surface: run.app, host: RemoteHostState(),
+            admission: try RemoteAdmissionStore(fileURL: run.folders.root.appendingPathComponent("admissions.json")),
+            safeToErase: { _, _ in false })
+        func report(_ format: String) async throws -> Data {
+            let outcome = await executor.execute(RemoteCommand(
+                client: ClientID(), request: RequestID(), session: SessionID(),
+                body: .requestExport(recordID: run.id, format: format)))
+            guard case .done(let result) = outcome, let data = result.payload else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            return data
+        }
+
+        let pdf = try await report("pdf")
+        let text = try #require(PDFDocument(data: pdf)?.string)
+        #expect(text.contains("NOT SAFE TO ERASE") == changed)
+        #expect(text.contains("Verified at transfer") == !changed)
+
+        let csv = String(decoding: try await report("csv"), as: UTF8.self)
+        #expect(csv.contains("Safe to erase") == !changed)
+        #expect(csv.contains("\"savedVerdict\",\"\(verdict)\""))
+        #expect(csv.contains("\"savedSafeToErase\",\"\(safe)\""))
+        let firstRow = try #require(csv.components(separatedBy: "\n").dropFirst().first)
+        #expect(firstRow.hasSuffix("\"\(verdict)\",\"\(safe)\""))
+
+        let json = try await report("json")
+        let object = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        #expect(object["savedSafeToErase"] as? Bool == !changed)
+        #expect(object["savedVerdict"] as? String == verdict)
+        // Says why, but only when there is something to say.
+        #expect((object["verdictNote"] != nil) == changed)
+        #expect(csv.contains("\"verdictNote\"") == changed)
+    }
+
     /// Plant: in `QueueResultAnnouncements`, require `liveHold == nil` again.
     @Test func voiceOverHearsThatASafeCardWasUnplugged() async throws {
         let run = try await verifiedRun()
