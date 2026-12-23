@@ -1,8 +1,8 @@
 enum TransferExitGuardPolicy {
-    static let title = "Stop this transfer?"
-    static let message = "Files copied so far stay on the destinations, but the card is not verified."
+    static let title = "Stop this transfer and quit?"
+    static let message = "Files already copied stay on the backups, but this card isn’t fully verified. Do not erase the card."
     static let keepCopyingTitle = "Keep Copying"
-    static let stopTransferTitle = "Stop Transfer"
+    static let stopTransferTitle = "Stop and Quit"
 
     static func shouldAsk(
         isOperationInProgress: Bool,

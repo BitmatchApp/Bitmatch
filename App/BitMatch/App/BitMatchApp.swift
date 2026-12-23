@@ -559,7 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func presentSettlementError(_ error: any Error) {
         _ = focusExistingContentWindow()
         let alert = NSAlert()
-        alert.messageText = (error as? SharedAppCoordinator.CancellationSettlementError) == .preparationPending
+        alert.messageText = (error as? SharedAppCoordinator.CancellationSettlementError)?.isWaitingForDrive == true
             ? "Waiting for the Drive" : "Could Not Save the Interrupted Transfer"
         alert.informativeText = error.localizedDescription
         alert.addButton(withTitle: "OK")

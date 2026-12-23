@@ -192,18 +192,25 @@ class SharedAppCoordinator: ObservableObject {
     enum CancellationSettlementError: LocalizedError, Equatable {
         case journalRecordMissing
         case preparationPending
+        /// A check the user stopped is still waiting for a drive.
+        case checkPending
         case journalStillRunning(String)
 
         var errorDescription: String? {
             switch self {
             case .preparationPending:
                 return "A drive is still responding to the cancelled transfer. BitMatch stayed open to protect your files. Wait for the drive, then try quitting again."
+            case .checkPending:
+                return "A drive hasn’t responded since you stopped the check. BitMatch is still open. Wait for the drive, then try quitting again."
             case .journalRecordMissing:
                 return "The transfer stopped, but BitMatch could not confirm its saved history. Keep the app open and review Transfers."
             case .journalStillRunning(let detail):
                 return "The transfer stopped, but BitMatch could not save it as interrupted. \(detail)"
             }
         }
+
+        /// Nothing failed to save: a drive has not answered yet.
+        var isWaitingForDrive: Bool { self == .preparationPending || self == .checkPending }
     }
     
     // MARK: - Platform Manager
@@ -4212,7 +4219,7 @@ class SharedAppCoordinator: ObservableObject {
         }
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while activeCheckID == id {
-            guard ContinuousClock.now < deadline else { throw CancellationSettlementError.preparationPending }
+            guard ContinuousClock.now < deadline else { throw CancellationSettlementError.checkPending }
             try await Task.sleep(for: .milliseconds(10))
         }
     }

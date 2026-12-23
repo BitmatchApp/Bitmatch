@@ -5,10 +5,10 @@ import Testing
 
 struct TransferExitGuardPolicyTests {
     @Test func warningCopyMatchesTheTransferRisk() {
-        #expect(TransferExitGuardPolicy.title == "Stop this transfer?")
-        #expect(TransferExitGuardPolicy.message == "Files copied so far stay on the destinations, but the card is not verified.")
+        #expect(TransferExitGuardPolicy.title == "Stop this transfer and quit?")
+        #expect(TransferExitGuardPolicy.message == "Files already copied stay on the backups, but this card isn’t fully verified. Do not erase the card.")
         #expect(TransferExitGuardPolicy.keepCopyingTitle == "Keep Copying")
-        #expect(TransferExitGuardPolicy.stopTransferTitle == "Stop Transfer")
+        #expect(TransferExitGuardPolicy.stopTransferTitle == "Stop and Quit")
     }
 
     @Test func asksOnlyForARunningCopyAndVerifyTransfer() {
