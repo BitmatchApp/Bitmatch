@@ -106,6 +106,7 @@ struct MacMainView: View {
     @State private var showCancelNotice = false
     @State private var showDropRejection = false
     @State private var dropRejectionMessage = ""
+    @State private var dropRejectionTask: Task<Void, Never>?
     @Namespace private var queueTransition
     /// Cancel asks once (thesis decision), from the button or ⌘.
     @State private var confirmingTransferCancel = false
@@ -1028,6 +1029,14 @@ extension Notification.Name {
     // operationCancelledByUser is defined in Shared/Core/Models/SharedModels.swift
 }
 
+/// How long a refusal stays up: long enough to read, several reasons included.
+enum RefusalToastTiming {
+    static func duration(for message: String) -> Duration {
+        let words = message.split(whereSeparator: \.isWhitespace).count
+        return .seconds(min(15, max(2.5, 1.5 + 0.4 * Double(words))))
+    }
+}
+
 // MARK: - Helpers
 private extension MacMainView {
     func showUserCancelToast() {
@@ -1048,9 +1057,13 @@ private extension MacMainView {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
             showDropRejection = true
         }
-        // Audit M10: the rejection reason is otherwise only on screen for 2.5s.
+        // Audit M10: the rejection reason is otherwise only on screen briefly.
         AccessibilityNotification.Announcement(reason).post()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+        // An earlier message's timer must not hide this one.
+        dropRejectionTask?.cancel()
+        dropRejectionTask = Task { @MainActor in
+            try? await Task.sleep(for: RefusalToastTiming.duration(for: reason))
+            guard !Task.isCancelled else { return }
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 showDropRejection = false
             }
