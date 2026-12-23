@@ -1395,6 +1395,33 @@ struct QueueSessionPresentationTests {
         #expect(ejecting.ejectableCardIDs.isEmpty)
     }
 
+    @Test func anUnpluggedVerifiedCardIsQuietAndNeverSafe() throws {
+        let fixture = try QueuePresentationFixture(); defer { fixture.cleanup() }
+        let record = try fixture.record(name: "Card", state: .completed, outcome: .verified, at: 1)
+        // Still listed as mounted: the hold alone must keep Eject away.
+        let queue = QueueSessionPresentation.make(records: [record], sessionIDs: [record.id], progress: nil,
+            mountedSourceIDs: [record.id], unconfirmedIDs: [record.id], notConnectedIDs: [record.id])
+        let row = queue.rows[0]
+        #expect(row.queueLabel == "Verified at transfer")
+        #expect(row.statusTint == .gray)
+        #expect(row.action == nil)
+        #expect(row.safetyState != .safeToErase)
+        #expect(row.outcome?.safetyState != .safeToErase)
+        #expect(!row.copySummary.localizedCaseInsensitiveContains("safe to erase"))
+        #expect(queue.tally.text == "1 verified at transfer")
+        #expect(queue.tally.needsAttention == 0)
+        #expect(queue.ejectableCardIDs.isEmpty)
+        #expect(QueueDockBadgePolicy.unresolvedCount(rows: queue.rows, reviewedIDs: []) == 0)
+        #expect(QueueAccessoryPresentation.make(queue: queue).tone == .neutral)
+        #expect(QueueSessionPresentation.removeConfirmation(for: row) == nil)
+        // A card with a real problem is never softened by the same flag.
+        let failed = try fixture.record(name: "Bad", state: .failed, summary: "1 file failed", at: 2)
+        let bad = QueueSessionPresentation.make(records: [failed], sessionIDs: [failed.id], progress: nil,
+            mountedSourceIDs: [], unconfirmedIDs: [failed.id], notConnectedIDs: [failed.id])
+        #expect(bad.rows[0].liveHold == nil)
+        #expect(bad.rows[0].action == .review)
+    }
+
     @Test func pausedRecordStillRunningInTheJournalIsReviewable() throws {
         let fixture = try QueuePresentationFixture(); defer { fixture.cleanup() }
         let record = try fixture.record(name: "A7IV_CARD1", state: .running)

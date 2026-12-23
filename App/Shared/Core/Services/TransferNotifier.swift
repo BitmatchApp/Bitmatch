@@ -127,15 +127,13 @@ final class TransferNotifier: ObservableObject {
         }
     }
 
-    /// Silent on Mac: sounds are off by default, and the Sounds setting plays
-    /// its own when it is on.
+    /// Uses the system's notification sound. The person turns it off in the
+    /// system's notification settings, not here.
     static func content(for notice: TransferFinishNotice) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.body = notice.body
-        #if os(iOS)
         content.sound = .default
-        #endif
         return content
     }
 

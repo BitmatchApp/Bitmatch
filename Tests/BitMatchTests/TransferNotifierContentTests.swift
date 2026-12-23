@@ -5,12 +5,12 @@ import UserNotifications
 
 @MainActor
 struct TransferNotifierContentTests {
-    /// The Sounds setting is off by default, so a Mac notice brings none.
+    /// Whether a notice makes a sound is the system's setting, not ours.
     @Test(arguments: [TransferNotificationKind.standaloneFinish, .queuedCardSuccess, .attention, .queueFinished])
-    func macNoticesAreSilent(kind: TransferNotificationKind) {
+    func noticesUseTheSystemSound(kind: TransferNotificationKind) {
         let content = TransferNotifier.content(for: .init(title: "A001", body: "Done", kind: kind))
         #expect(content.title == "A001")
         #expect(content.body == "Done")
-        #expect(content.sound == nil)
+        #expect(content.sound == .default)
     }
 }

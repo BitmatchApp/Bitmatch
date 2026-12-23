@@ -338,7 +338,9 @@ struct RemoteSnapshotBuilder {
         let verdict = TransferLibraryPresentation.safetyState(for: record, in: records)
         if verdict == .safeToErase && !surface.hasLiveCardCheck(record.id) {
             return RemoteSafetyClaim(recordID: record.id, media: media, isSafeToErase: false,
-                                     wording: "Keep the card. Verify again before erasing.", revision: revision)
+                                     wording: surface.transferJournal.notConnectedIDs.contains(record.id)
+                                        ? "Verified at transfer. Run it again before erasing."
+                                        : "Keep the card. Verify again before erasing.", revision: revision)
         }
         return RemoteSafetyClaim(recordID: record.id, media: media, isSafeToErase: verdict == .safeToErase,
                                  wording: verdict.title, revision: revision)

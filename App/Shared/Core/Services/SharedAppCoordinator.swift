@@ -315,6 +315,22 @@ class SharedAppCoordinator: ObservableObject {
         inspectionWake?.release()
         inspectionWake = nil
         inspectingBackup = false
+        clearQueueMessage(Self.backupCheckBlocksQueue)
+    }
+
+    private static let backupCheckBlocksQueue = "Finish checking the backup first."
+    private static let editBlocksQueue = "Finish editing the next card, then resume the queue."
+
+    /// Clears a reason that no longer holds, and nothing else.
+    private func clearQueueMessage(_ message: String) {
+        if queueMessage == message { queueMessage = nil }
+    }
+
+    /// A refused retry is shown where it was asked for. It is not the reason
+    /// the queue is stopped, so it must not stay behind as one.
+    func takeRetryRefusal() -> String? {
+        defer { queueMessage = nil }
+        return queueMessage
     }
 
     @Published private(set) var queueMessage: String?
@@ -342,7 +358,11 @@ class SharedAppCoordinator: ObservableObject {
     @Published private(set) var queueSessionEnded = false
     @Published private(set) var queueSessionStarted = false
     @Published private(set) var editingSetupTransferID: UUID? {
-        didSet { if editingSetupTransferID == nil { editingSkipFinderViewFiles = nil } }
+        didSet {
+            guard editingSetupTransferID == nil else { return }
+            editingSkipFinderViewFiles = nil
+            clearQueueMessage(Self.editBlocksQueue)
+        }
     }
     /// The Finder-file choice of the queued transfer being edited, kept
     /// until the edit ends so saving it never swaps in the current Settings
@@ -389,6 +409,7 @@ class SharedAppCoordinator: ObservableObject {
         let destinations: [URL]
         let verificationMode: VerificationMode
         let cameraSettings: CameraLabelSettings
+        let cameraLabelIsAutomatic: Bool
         let reportSettings: ReportPrefs
         let generateASCMHL: Bool
     }
@@ -952,7 +973,8 @@ class SharedAppCoordinator: ObservableObject {
         composerBeforeEditing = SetupComposerSnapshot(
             sourceIdentity: selectedSourceIdentity, destinationIdentities: selectedDestinationIdentities,
             source: sourceURL, destinations: destinationURLs, verificationMode: verificationMode,
-            cameraSettings: cameraLabelSettings, reportSettings: reportSettings, generateASCMHL: generateASCMHL
+            cameraSettings: cameraLabelSettings, cameraLabelIsAutomatic: cameraLabels.labelIsAutomatic,
+            reportSettings: reportSettings, generateASCMHL: generateASCMHL
         )
         editingSetupTransferID = record.id
         cameraLabels.clearDetectionPreservingSettings()
@@ -1309,6 +1331,12 @@ class SharedAppCoordinator: ObservableObject {
         self.queueFinishNotificationWasPosted = sessionEnded
         self.queueSessionRecordOrder = recoveredOrder
         self.queueSessionRecordIDs = recoveredSessionIDs
+        // A live check never survives a relaunch. That is no reason to warn
+        // about a card that verified, unless it was already found changed.
+        let changedIDs = restoredSession?.changedRecordIDs ?? []
+        selectedJournal.changedIDs = changedIDs
+        selectedJournal.notConnectedIDs = Set(selectedJournal.records.lazy.filter { $0.state == .completed }.map(\.id))
+            .intersection(recoveredSessionIDs).subtracting(changedIDs)
         self.queueSessionSourceVolumeIDs = Set(selectedJournal.records.filter {
             recoveredSessionIDs.contains($0.id)
         }.compactMap { $0.source.volumeID })
@@ -1356,6 +1384,7 @@ class SharedAppCoordinator: ObservableObject {
             .store(in: &cancellables)
         sourceAvailability.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        selectedJournal.onChangedCard = { [weak self] in self?.persistQueueSession() }
         recoverPendingTransferSettingsImport()
         scheduleSourceAvailability()
         scheduleReadinessAssessment()
@@ -1934,6 +1963,7 @@ class SharedAppCoordinator: ObservableObject {
         scheduleSelectionPreparation()
         verificationMode = snapshot.verificationMode
         cameraLabelSettings = snapshot.cameraSettings
+        cameraLabels.restoreAutomaticLabel(snapshot.cameraLabelIsAutomatic)
         reportSettings = snapshot.reportSettings
         generateASCMHL = snapshot.generateASCMHL
         editingSetupTransferID = nil
@@ -2125,7 +2155,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func startQueue() {
-        guard !inspectingBackup else { queueMessage = "Finish checking the backup first."; return }
+        guard !inspectingBackup else { queueMessage = Self.backupCheckBlocksQueue; return }
         guard pendingStart == nil else {
             queueMessage = "Wait for transfer setup to finish before starting the queue."
             return
@@ -2362,9 +2392,8 @@ class SharedAppCoordinator: ObservableObject {
                 queueMessage = message
                 throw FileOperationError.unsafeOperation(message)
             }
-            let message = "Could not save the new order. The queue kept its previous order. \(error.localizedDescription)"
-            queueMessage = message
-            throw FileOperationError.unsafeOperation(message)
+            throw FileOperationError.unsafeOperation(
+                "Could not save the new order. The queue kept its previous order. \(error.localizedDescription)")
         }
     }
 
@@ -2627,7 +2656,7 @@ class SharedAppCoordinator: ObservableObject {
         #endif
         guard record.id != editingSetupTransferID else {
             queueIsRunning = false
-            queueMessage = "Finish editing the next card, then resume the queue."
+            queueMessage = Self.editBlocksQueue
             return
         }
         guard !photographerJobViewModel.hasPreparedIngestAwaitingStart else {
@@ -3859,7 +3888,8 @@ class SharedAppCoordinator: ObservableObject {
             pausedRecordID: queuePausedRecordID,
             ended: queueSessionEnded,
             started: queueSessionStarted,
-            reviewedRecordIDs: settledReviews
+            reviewedRecordIDs: settledReviews,
+            changedRecordIDs: transferJournal.changedIDs.intersection(knownIDs)
         ))
     }
 
@@ -3962,7 +3992,7 @@ class SharedAppCoordinator: ObservableObject {
 
     func markQueueSourceEjected(_ id: UUID) {
         ejectedQueueSourceIDs.insert(id)
-        transferJournal.retireCheck(id)
+        transferJournal.retireCheck(id, notConnected: true)
     }
 
     /// The volume can disappear before the ejector returns. Remember that
@@ -3970,7 +4000,7 @@ class SharedAppCoordinator: ObservableObject {
     func markQueueSourceRemoved(volumeID: String) {
         for record in transferJournal.records where record.source.volumeID == volumeID
             || record.destinations.contains(where: { $0.volumeID == volumeID }) {
-            transferJournal.retireCheck(record.id)
+            transferJournal.retireCheck(record.id, notConnected: true)
         }
         let matching = transferJournal.records.filter {
             $0.source.volumeID == volumeID
@@ -3983,6 +4013,7 @@ class SharedAppCoordinator: ObservableObject {
     func liveVerdictHold(_ id: UUID) -> TransferOutcomePresentation.LiveHold? {
         if ejectedQueueSourceIDs.contains(id) { return .ejected }
         if transferJournal.pendingChecks[id] != nil && canRecheckCard(id) { return .rechecking }
+        if transferJournal.notConnectedIDs.contains(id), !transferJournal.busySourceIDs.contains(id) { return .notConnected }
         return nil
     }
 

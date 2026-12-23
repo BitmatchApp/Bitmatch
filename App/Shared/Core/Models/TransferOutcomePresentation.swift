@@ -69,10 +69,23 @@ struct TransferOutcomePresentation: Equatable, Sendable {
     // lifetimes. Neither a normal eject nor a pending refresh is an alarm.
     enum LiveHold: Sendable, Equatable {
         case ejected, rechecking
-        var title: String { self == .ejected ? "Verified at transfer" : "Rechecking" }
-        var symbol: String { self == .ejected ? "eject.circle" : "clock" }
+        /// The card or a backup was unplugged, or BitMatch was reopened.
+        /// Nothing is known to be wrong, and nothing can be confirmed now.
+        case notConnected
+        var title: String { self == .rechecking ? "Rechecking" : "Verified at transfer" }
+        var symbol: String {
+            switch self {
+            case .ejected: "eject.circle"
+            case .rechecking: "clock"
+            case .notConnected: "checkmark.circle"
+            }
+        }
         var guidance: String {
-            self == .ejected ? "Card ejected. The saved result is in History." : "Wait for the check before erasing."
+            switch self {
+            case .ejected: "Card ejected. The saved result is in History."
+            case .rechecking: "Wait for the check before erasing."
+            case .notConnected: "BitMatch can't check it right now. To erase this card later, connect it and run it again first."
+            }
         }
     }
     private(set) var liveHold: LiveHold? = nil

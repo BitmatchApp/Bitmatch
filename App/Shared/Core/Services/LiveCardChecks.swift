@@ -1,5 +1,8 @@
 import Foundation
 import BitMatchEngine
+#if os(macOS)
+import Darwin
+#endif
 
 /// A live result lives only as long as the verification that produced it.
 /// History, a bookmark, and a later folder scan cannot mint a new one.
@@ -38,17 +41,54 @@ struct LiveCardCheck: Sendable {
     }
 }
 
+/// Asks the system's mount table, which never touches the drive.
+enum VolumePresence {
+    static func isUnmounted(_ url: URL, mountPoints: Set<String>? = nil) -> Bool {
+        let path = url.standardizedFileURL.path
+        #if os(macOS)
+        // Only a selection under /Volumes has a mount point to lose. A folder
+        // missing from a drive that is still mounted is a change.
+        let parts = path.split(separator: "/")
+        guard parts.count > 1, parts[0] == "Volumes" else { return false }
+        let key = "/Volumes/\(parts[1])"
+        guard let mounted = mountPoints ?? currentMountPoints() else { return false }
+        return !mounted.contains(key)
+        #else
+        // iPhone and iPad hide the mount table. A missing whole card or drive
+        // was unplugged; a missing folder could have been deleted, so it is
+        // not assumed.
+        let parts = path.split(separator: "/")
+        guard let live = parts.firstIndex(of: "LiveFiles"), parts.count == live + 3 else { return false }
+        return !FileManager.default.fileExists(atPath: path)
+        #endif
+    }
+
+    #if os(macOS)
+    private static func currentMountPoints() -> Set<String>? {
+        let count = getfsstat(nil, 0, MNT_NOWAIT)
+        guard count > 0 else { return nil }
+        // Room for a drive that mounts between the two calls.
+        var stats = Array(repeating: Darwin.statfs(), count: Int(count) + 8)
+        let filled = getfsstat(&stats, Int32(stats.count * MemoryLayout<Darwin.statfs>.stride), MNT_NOWAIT)
+        guard filled > 0 else { return nil }
+        return Set(stats.prefix(Int(filled)).map { stat in
+            withUnsafeBytes(of: stat.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        })
+    }
+    #endif
+}
+
 extension LocalTransferJournal {
     /// A waiting transfer temporarily reserves its volume. Starting a new
     /// read or writing onto the card permanently retires the old check, even
     /// if the new job fails or the operator later hides or deletes its row.
     func retireChecksUsed(by job: LocalTransferRecord) {
-        guard !liveChecks.isEmpty else { return }
+        guard !liveChecks.isEmpty || !notConnectedIDs.isEmpty else { return }
         let locations = [job.source] + job.destinations
         let volumes = Set(locations.compactMap(\.volumeID))
         let mounts = Set((locations.map(\.url) + [job.runSourceURL].compactMap { $0 }
             + (job.runDestinationURLs ?? [])).map { DriveAccessWorker.mountKey(for: $0) })
-        for record in records where liveChecks[record.id] != nil && record.id != job.id {
+        for record in records where (liveChecks[record.id] != nil || notConnectedIDs.contains(record.id)) && record.id != job.id {
             let path = DriveAccessWorker.mountKey(for: record.source.url)
             let isVolume = path.hasPrefix("/Volumes/") && path == record.source.url.path
             if mounts.contains(path) || (isVolume && record.source.volumeID.map(volumes.contains) == true) {
@@ -57,8 +97,16 @@ extension LocalTransferJournal {
         }
     }
 
-    func retireCheck(_ id: UUID) {
-        guard liveChecks.removeValue(forKey: id) != nil else { return }
+    /// `notConnected` only when the card or a backup is known to be gone.
+    /// Any other reason keeps, or brings back, the warning.
+    func retireCheck(_ id: UUID, notConnected: Bool = false) {
+        let hadCheck = liveChecks.removeValue(forKey: id) != nil
+        if notConnected {
+            guard hadCheck else { return }
+            notConnectedIDs.insert(id)
+        } else {
+            guard notConnectedIDs.remove(id) != nil || hadCheck else { return }
+        }
         observations[id] = nil
         pendingChecks[id] = nil
         objectWillChange.send()
@@ -85,15 +133,41 @@ extension LocalTransferJournal {
             let unchanged = try await validation.validate(record, using: worker, jobKey: key) {
                 self.canRecheck(id) && self.pendingChecks[id] == ticket
             }
-            guard unchanged else { retireCheck(id); return false }
+            guard unchanged else { retireChangedCard(id); return false }
             return !Task.isCancelled && liveChecks[id] != nil
                 && records.first(where: { $0.id == id })?.revision == record.revision
         } catch is CancellationError {
             return false
         } catch {
-            retireCheck(id)
+            // Withdraw the claim before asking why the check failed.
+            let hold = ticket ?? UUID()
+            pendingChecks[id] = hold
+            objectWillChange.send()
+            let gone = await wasUnplugged(record)
+            guard liveChecks[id] != nil else { return false }
+            if gone { retireCheck(id, notConnected: true) } else { retireChangedCard(id) }
             return false
         }
+    }
+
+    private func retireChangedCard(_ id: UUID) {
+        guard liveChecks[id] != nil else { return }
+        changedIDs.insert(id)
+        retireCheck(id)
+        onChangedCard?()
+    }
+
+    /// Reads can fail a moment before the system lists the drive as gone, so
+    /// look again briefly before calling the failure a real problem.
+    private func wasUnplugged(_ record: LocalTransferRecord) async -> Bool {
+        let urls = [record.runSourceURL ?? record.source.url]
+            + (record.runDestinationURLs ?? record.destinations.map(\.url))
+        for attempt in 0..<4 {
+            if urls.contains(where: isUnmounted) { return true }
+            guard attempt < 3 else { break }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return false
     }
 
     func observeVerifiedFiles(_ id: UUID, using worker: DriveAccessWorker) {
@@ -124,7 +198,7 @@ extension LocalTransferJournal {
                 guard let self, self.pendingChecks[id] == ticket else { return }
                 let valid = await self.recheck(id, using: worker, background: true)
                 guard self.pendingChecks[id] == ticket else { return }
-                if !valid { self.retireCheck(id) }
+                if !valid { self.retireChangedCard(id) }
                 self.pendingChecks[id] = nil
                 self.objectWillChange.send()
             }

@@ -1,0 +1,126 @@
+import Foundation
+import Testing
+import BitMatchEngine
+@testable import BitMatch
+
+/// Unplugging a verified card, or reopening the app, is not a problem with the
+/// card. Changed files are. Neither may ever read as safe to erase.
+@MainActor
+@Suite(.serialized)
+struct VerifiedAtTransferTests {
+    private struct Run {
+        let folders: CoordinatorFolders
+        let card: URL
+        let journal: LocalTransferJournal
+        let app: SharedAppCoordinator
+        let id: UUID
+    }
+
+    private func app(_ folders: CoordinatorFolders, _ journal: LocalTransferJournal) -> SharedAppCoordinator {
+        SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations:
+                TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks(),
+            sourceEjectability: { _ in true })
+    }
+
+    private func verifiedRun() async throws -> Run {
+        let folders = try CoordinatorFolders()
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let app = app(folders, journal)
+        let card = try folders.physicalCardRoot()
+        app.destinationURLs = [folders.primary]
+        app.verificationMode = .standard
+        app.generateASCMHL = false
+        app.reportSettings.makeReport = false
+        app.sourceURL = card
+        try #require(await waitUntil(timeout: .seconds(25)) { app.transferReadiness.isReady && !app.isAnalysingSource })
+        await app.startOperation()
+        let record = try #require(journal.records.first)
+        try #require(record.state == .completed)
+        try #require(await waitUntil(timeout: .seconds(10)) { app.hasLiveCardCheck(record.id) })
+        return Run(folders: folders, card: card, journal: journal, app: app, id: record.id)
+    }
+
+    private func row(_ app: SharedAppCoordinator, _ id: UUID) throws -> QueueSessionRow {
+        try #require(app.queuePresentation.rows.first { $0.id == id })
+    }
+
+    @Test func anUnmountedCardTurnsGray() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        #expect(try row(run.app, run.id).safetyState == .safeToErase)
+        let volume = try #require(run.journal.records.first?.source.volumeID)
+        run.app.markQueueSourceRemoved(volumeID: volume)
+        #expect(try row(run.app, run.id).liveHold == .notConnected)
+        #expect(try row(run.app, run.id).safetyState != .safeToErase)
+        #expect(!run.app.hasLiveCardCheck(run.id))
+        #expect(await run.app.recheckCard(run.id) == false)
+    }
+
+    @Test(arguments: [true, false])
+    func aCheckThatCannotReadTheCardAsksWhetherItWasUnplugged(unplugged: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        run.journal.isUnmounted = { _ in unplugged }
+        try FileManager.default.moveItem(at: run.card, to: run.folders.root.appendingPathComponent("away"))
+        #expect(await waitUntil(timeout: .seconds(15)) {
+            _ = await run.app.recheckCard(run.id)
+            return run.journal.liveChecks[run.id] == nil
+        })
+        #expect(try row(run.app, run.id).liveHold == (unplugged ? .notConnected : nil))
+        #expect(try row(run.app, run.id).statusTint == (unplugged ? .gray : .amber))
+        #expect(try row(run.app, run.id).safetyState != .safeToErase)
+    }
+
+    @Test(arguments: [false, true])
+    func reopeningTheAppIsQuietUnlessTheCardHadChanged(changed: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        if changed {
+            // Even with the card reported gone, a seen change stays a change.
+            run.journal.isUnmounted = { _ in true }
+            try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
+            #expect(await waitUntil(timeout: .seconds(15)) {
+                _ = await run.app.recheckCard(run.id)
+                return run.journal.liveChecks[run.id] == nil
+            })
+            #expect(try row(run.app, run.id).statusTint == .amber)
+        }
+        // The live journal keeps its lock, so reopen from a copy.
+        let folder = run.folders.root.appendingPathComponent("reopened", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let saved = folder.appendingPathComponent(run.folders.journalURL.lastPathComponent)
+        try FileManager.default.copyItem(at: run.folders.journalURL, to: saved)
+        let session = run.journal.queueSessionFileURL
+        try FileManager.default.copyItem(at: session, to: folder.appendingPathComponent(session.lastPathComponent))
+        let reopened = app(run.folders, LocalTransferJournal(fileURL: saved))
+        let restored = try row(reopened, run.id)
+        #expect(restored.liveHold == (changed ? nil : .notConnected))
+        #expect(restored.statusTint == (changed ? .amber : .gray))
+        #expect(restored.safetyState != .safeToErase)
+        #expect(!reopened.hasLiveCardCheck(run.id))
+    }
+
+    @Test func onlyAMissingMountCountsAsUnplugged() {
+        let mounts: Set<String> = ["/", "/Volumes/Shuttle"]
+        func gone(_ path: String) -> Bool {
+            VolumePresence.isUnmounted(URL(fileURLWithPath: path), mountPoints: mounts)
+        }
+        #expect(gone("/Volumes/A001"))
+        #expect(gone("/Volumes/A001/DCIM"))
+        #expect(!gone("/Volumes/Shuttle/deleted-backup"))
+        #expect(!gone("/Users/someone/card"))
+        // The startup volume is always in the real table.
+        #expect(!VolumePresence.isUnmounted(FileManager.default.temporaryDirectory))
+    }
+
+    @Test func aRefusedRetryDoesNotStayAsTheReasonTheQueueStopped() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        #expect(await run.app.retryTransferPrepared(UUID()) == nil)
+        #expect(run.app.takeRetryRefusal() == "This transfer changed. Check the folders again.")
+        #expect(run.app.queueMessage == nil)
+    }
+}

@@ -990,7 +990,7 @@ struct ReauthorizeLocationsView: View {
             guard admitted != nil else {
                 stale = nil
                 checkedRevision = nil
-                accessError = coordinator.queueMessage ?? "Couldn’t retry this transfer. Check the folders again."
+                accessError = coordinator.takeRetryRefusal() ?? "Couldn’t retry this transfer. Check the folders again."
                 return
             }
             onRetryAdmitted()

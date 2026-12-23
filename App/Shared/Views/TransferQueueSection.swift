@@ -1192,7 +1192,7 @@ struct TransferQueueSection: View {
             defer { retryTask = nil }
             let retryID = await coordinator.retryTransferPrepared(id)
             guard !Task.isCancelled else { return }
-            if retryID == nil { alertError = coordinator.queueMessage }
+            if retryID == nil { alertError = coordinator.takeRetryRefusal() }
         }
     }
     private func removePausedCard(_ id: UUID) { perform { try coordinator.removePausedCardFromQueue(id) } }

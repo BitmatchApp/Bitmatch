@@ -17,6 +17,9 @@ struct PersistedQueueSession: Codable, Equatable, Sendable {
     /// An acknowledgement belongs to one settled attempt, never to a card
     /// name or to a later retry. Older session files have no acknowledgements.
     var reviewedRecordIDs: Set<UUID>? = nil
+    /// Verified cards whose files changed afterwards. Reopening the app must
+    /// not turn that warning into a quiet "not connected".
+    var changedRecordIDs: Set<UUID>? = nil
 
     /// Restore only the saved session. A pause from another session has no
     /// visible row here, so it must never be allowed to block Start.
@@ -41,7 +44,8 @@ struct PersistedQueueSession: Codable, Equatable, Sendable {
             pause = session.first(where: needsReview)?.id
         }
         return Self(recordIDs: order, skippedRecordIDs: skipped, pausedRecordID: pause,
-                    ended: finished, started: hasStarted, reviewedRecordIDs: reviewed)
+                    ended: finished, started: hasStarted, reviewedRecordIDs: reviewed,
+                    changedRecordIDs: (changedRecordIDs ?? []).intersection(settled))
     }
 }
 
@@ -56,7 +60,7 @@ final class LocalTransferJournal: ObservableObject {
             // the records themselves means it can never outlive a verdict.
             completedQueueRows.removeAll(keepingCapacity: true)
             busySourceIDs = Self.sourcesOnBusyVolumes(in: records)
-            guard !liveChecks.isEmpty else { return }
+            guard !liveChecks.isEmpty || !notConnectedIDs.isEmpty else { return }
             let prior = Dictionary(oldValue.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
             for job in records where prior[job.id] != job.state && job.state != .queued {
                 retireChecksUsed(by: job)
@@ -69,6 +73,14 @@ final class LocalTransferJournal: ObservableObject {
     /// Derive this once per journal snapshot, without touching the drives.
     private(set) var busySourceIDs: Set<UUID> = []
     var liveChecks: [UUID: LiveCardCheck] = [:]
+    /// Checks that ended only because the card or a backup went away, or the
+    /// app was reopened. It softens the wording and never permits an action.
+    var notConnectedIDs: Set<UUID> = []
+    /// Verified this session or restored, then found changed or unreadable.
+    var changedIDs: Set<UUID> = []
+    var onChangedCard: (() -> Void)?
+    /// Is the volume holding this selection unmounted? Tests replace it.
+    var isUnmounted: @Sendable (URL) -> Bool = { VolumePresence.isUnmounted($0) }
     var pendingChecks: [UUID: UUID] = [:]
     var observations: [UUID: LiveCardObservation] = [:]
 
@@ -357,6 +369,7 @@ final class LocalTransferJournal: ObservableObject {
             pausedRecordID: pausedRecordID,
             now: now,
             unconfirmedIDs: requireLiveChecks ? sessionIDs.filter { !hasLiveCheck($0) || busySourceIDs.contains($0) } : [],
+            notConnectedIDs: requireLiveChecks ? notConnectedIDs.subtracting(busySourceIDs) : [],
             recheckingIDs: requireLiveChecks ? Set(pendingChecks.keys.filter { canRecheck($0) && !busySourceIDs.contains($0) }) : [],
             completedRows: isRefreshingRecords ? [:] : completedQueueRows,
             onCompletedRowBuilt: { self.completedQueueRowBuildCount += 1 }

@@ -24,7 +24,7 @@ final class CameraLabelModel: ObservableObject {
     }
     /// True while the label is one BitMatch filled in from a card. The next
     /// card replaces it; a typed label stays. Saved with the settings.
-    private var labelIsAutomatic = false
+    private(set) var labelIsAutomatic = false
     private var isApplyingAutomaticLabel = false
     /// The automatic label showing when the source was last set aside.
     /// Cancelling a queued card's edit puts it back, still automatic. The
@@ -193,6 +193,13 @@ final class CameraLabelModel: ObservableObject {
         detectionTask = nil
         detectionGeneration += 1
         return detectionGeneration
+    }
+
+    /// Puts back whether the restored label was BitMatch's own, after an edit
+    /// to another card borrowed Setup.
+    func restoreAutomaticLabel(_ automatic: Bool) {
+        labelIsAutomatic = automatic && !settings.label.isEmpty
+        settingsDidChange()
     }
 
     // MARK: - Saving and memory

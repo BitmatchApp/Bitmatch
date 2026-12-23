@@ -300,6 +300,7 @@ struct QueueTally: Equatable, Sendable {
     var selectedFilesVerified = 0
     var ejected = 0
     var rechecking = 0
+    var verifiedAtTransfer = 0
     var copiedNotVerified = 0
     var needsAttention = 0
     var copyFailures = 0
@@ -348,6 +349,7 @@ struct QueueTally: Equatable, Sendable {
     private func appendSelectedTransfers(to parts: inout [String]) {
         append(ejected, singular: "ejected", plural: "ejected", to: &parts)
         append(rechecking, singular: "rechecking", plural: "rechecking", to: &parts)
+        append(verifiedAtTransfer, singular: "verified at transfer", plural: "verified at transfer", to: &parts)
         append(selectedFilesVerified, singular: "selected transfer verified", plural: "selected transfers verified", to: &parts)
     }
 
@@ -377,9 +379,9 @@ struct QueueSessionPresentation: Equatable, Sendable {
         let message: String
     }
 
-    /// nil when the card is safe to erase, so removing it needs no question.
+    /// nil when every backup verified, even if that can't be rechecked now, so removing it needs no question.
     static func removeConfirmation(for row: QueueSessionRow) -> RemoveConfirmation? {
-        guard !row.safetyState.isSafe, row.liveHold != .ejected else { return nil }
+        guard !row.safetyState.isSafe, row.liveHold != .ejected, row.liveHold != .notConnected else { return nil }
         return RemoveConfirmation(
             title: "Remove \(row.cardName) from the queue?",
             message: "It isn't safe to erase yet. Files already copied stay on the backups."
@@ -421,6 +423,8 @@ struct QueueSessionPresentation: Equatable, Sendable {
         /// Terminal rows derived from this exact journal snapshot. The journal
         /// owns invalidation; ordinary callers keep the pure uncached path.
         unconfirmedIDs: Set<UUID> = [],
+        /// Unconfirmed only because something is unplugged or the app reopened.
+        notConnectedIDs: Set<UUID> = [],
         recheckingIDs: Set<UUID> = [],
         completedRows: [UUID: QueueSessionRow] = [:],
         onCompletedRowBuilt: (() -> Void)? = nil
@@ -486,13 +490,16 @@ struct QueueSessionPresentation: Equatable, Sendable {
                 return row.withholdingLiveClaim(.ejected)
             }
             if recheckingIDs.contains(row.id) { return row.withholdingLiveClaim(.rechecking) }
-            if unconfirmedIDs.contains(row.id) { return row.withholdingLiveClaim() }
+            if unconfirmedIDs.contains(row.id) {
+                return row.withholdingLiveClaim(notConnectedIDs.contains(row.id) ? .notConnected : nil)
+            }
             return row
         }
         var tally = QueueTally()
         for row in rows {
             if row.liveHold == .ejected { tally.ejected += 1; continue }
             if row.liveHold == .rechecking { tally.rechecking += 1; continue }
+            if row.liveHold == .notConnected { tally.verifiedAtTransfer += 1; continue }
             if row.selectedFilesVerified {
                 tally.selectedFilesVerified += 1
                 continue

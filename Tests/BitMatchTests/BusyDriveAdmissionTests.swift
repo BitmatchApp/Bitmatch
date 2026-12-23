@@ -19,7 +19,7 @@ struct BusyDriveAdmissionTests {
         }
     }
 
-    private struct Setup {
+    @MainActor private struct Setup {
         let folders: CoordinatorFolders
         let operations: RecordingFileOperations
         let coordinator: SharedAppCoordinator
