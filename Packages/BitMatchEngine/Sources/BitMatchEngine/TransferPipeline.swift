@@ -802,7 +802,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         for destinationURL in operation.destinationURLs {
             SharedLogger.debug("Validating access to destination: \(destinationURL.path)", category: .transfer)
             guard await fileSystem.validateFileAccess(url: destinationURL) else {
-                throw BitMatchError.fileAccessDenied(destinationURL)
+                throw FileOperationError.destinationNotWritable(destinationURL.path)
             }
         }
 
