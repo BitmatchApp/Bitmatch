@@ -98,11 +98,11 @@ If the ParaShoot check times out, BitMatch sends nothing. Keep the card mounted,
 Copying a new file and checking it are separate jobs. In the verified modes, BitMatch reads the card, writes each backup, then reads the destination bytes back. A matching checksum is evidence that those bytes matched when they were checked; a copy finishing or a filename appearing isn't enough.
 
 - **Quick** copies and checks sizes. It doesn't verify contents, won't reuse a file already at a destination, and never marks the card safe to erase.
-- **Standard** hashes new files while copying and reads every backup back with SHA-256. Existing files are checked against a fresh source read before reuse.
+- **Standard** hashes new files while copying and reads every backup back with SHA-256. It also reads three small pieces of each new file of 8 MB or more from the card again. If they differ, the file fails as a card problem: keep the card. Existing files are checked against a fresh source read before reuse.
 - **Thorough** also reads the source again, using SHA-256 and MD5 to check for changes during the transfer.
 - **Paranoid** adds a byte-by-byte comparison with the source as well as SHA-256.
 
-For new copies, Standard verifies the backup against the bytes obtained during the copy read. If that read returns wrong bytes consistently to the copy and hash, its destination readback can still match. Thorough's separate source read and Paranoid's byte comparison can reveal differing reads; neither can prove what the camera originally wrote or rule out a fault that returns the same wrong bytes every time. A verified backup and a healthy source card are separate questions.
+For new copies, Standard verifies the backup against the bytes obtained during the copy read. If that read returns wrong bytes consistently to the copy and hash, its destination readback can still match. The three small pieces are a sample, so a bad read elsewhere in the file goes unseen. Thorough's separate source read and Paranoid's byte comparison can reveal differing reads; neither can prove what the camera originally wrote or rule out a fault that returns the same wrong bytes every time. A verified backup and a healthy source card are separate questions.
 
 An existing file is reused only after the selected verification checks establish that it matches. Conflicting files are never overwritten. A failed, cancelled or interrupted attempt keeps its partial results and stays unsafe. A retry is a new attempt, not permission to trust the old one.
 
@@ -182,9 +182,13 @@ The CSV includes project, sound roll, scene, take, circled status, channels, tra
 
 ## ASC MHL
 
-ASC MHL is on by default for verified copies. It creates an inventory someone else can use to check the backup. This may need another full read of the backup, including on exFAT; the handoff progress stays active while that happens. On supported filesystems, BitMatch can reuse the verified readback hashes after checking that the files have not changed. Existing ASC histories are left alone, with an issue shown instead of pretending they were extended. You can turn it off under **Advanced** when you don't need the handoff record.
+ASC MHL is on by default for verified copies. It creates an inventory someone else can use to check the backup. This may need another full read of the backup, including on exFAT; the handoff progress stays active while that happens. On supported filesystems, BitMatch can reuse the verified readback hashes after checking that the files have not changed. You can turn it off under **Advanced** when you don't need the handoff record.
 
-If a retry encounters an existing history, **History → the transfer's details → Retry without ASC MHL** rechecks the copies without replacing that history. The one workflow BitMatch supports—verify locally, hand over an initial inventory, receiver validates—is written down in [SUPPORTED_WORKFLOW.md](validation/ascmhl/SUPPORTED_WORKFLOW.md); there is no chain-of-custody claim. See the [scope and validation](validation/ascmhl/README.md) too.
+If the card brings its own ASC MHL record, BitMatch adds one entry to the copy on each backup and keeps every earlier entry. It never writes to the card. First it checks each file against the card's earlier record. If a file differs or is missing, BitMatch adds nothing and tells you to keep the card. That stays with the card through later retries, even with ASC MHL turned off. Copying the same card to the same backup folder again adds no second entry.
+
+BitMatch can add to one complete record at the top of the card. It leaves a record inside a folder, a damaged record or one with renamed files as it is, and Setup says so before you start. If you start anyway with ASC MHL on, the transfer ends with an issue.
+
+If BitMatch can't add to a record on the backup, **History → the transfer's details → Retry without ASC MHL** rechecks the copies without changing that record. The one workflow BitMatch supports (verify locally, hand over the record, receiver validates) is written down in [SUPPORTED_WORKFLOW.md](validation/ascmhl/SUPPORTED_WORKFLOW.md); there is no chain-of-custody claim. See the [scope and validation](validation/ascmhl/README.md) too.
 
 ## Photographer Jobs
 

@@ -30,7 +30,9 @@ enum ASCMHLChainValidator {
         let evidence: [String: FileIdentity]
     }
 
-    static func validate(directory: URL) throws -> Snapshot {
+    /// `unfinished` names entries BitMatch proved are its own and not yet
+    /// listed. Only copying the card again may set those aside.
+    static func validate(directory: URL, unfinished: Set<String> = []) throws -> Snapshot {
         try Task.checkCancellation()
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw SavedChecksumCheck.CheckError.unreadableEvidence }
@@ -38,23 +40,14 @@ enum ASCMHLChainValidator {
         var before = stat()
         guard fstat(fd, &before) == 0 else { throw SavedChecksumCheck.CheckError.unreadableEvidence }
         let (bytes, identity) = try read("ascmhl_chain.xml", directoryFD: fd, maxBytes: maxChainBytes)
-        guard String(data: bytes, encoding: .utf8)?.contains("<!DOCTYPE") == false else { throw SavedChecksumCheck.CheckError.unsupportedEvidence }
-        let delegate = ChainParser()
-        let parser = XMLParser(data: bytes)
-        parser.shouldProcessNamespaces = true
-        parser.shouldResolveExternalEntities = false
-        parser.delegate = delegate
-        let parsed = parser.parse()
-        try Task.checkCancellation()
-        if let error = delegate.failure { throw error }
-        guard parsed, !delegate.items.isEmpty else { throw SavedChecksumCheck.CheckError.unreadableEvidence }
+        let items = try items(in: bytes)
         var evidence = ["ascmhl_chain.xml": identity]
         var statusInfo = stat()
         if fstatat(fd, ASCMHLGenerator.publicationStatusName, &statusInfo, AT_SYMLINK_NOFOLLOW) == 0 {
             evidence[ASCMHLGenerator.publicationStatusName] = try read(ASCMHLGenerator.publicationStatusName, directoryFD: fd, maxBytes: 1024).1
         } else if errno != ENOENT { throw SavedChecksumCheck.CheckError.unreadableEvidence }
         var names: [String] = []
-        for (index, item) in delegate.items.enumerated() {
+        for (index, item) in items.enumerated() {
             try Task.checkCancellation()
             guard item.sequence == index + 1, safeName(item.path), !names.contains(item.path) else { throw SavedChecksumCheck.CheckError.unreadableEvidence }
             let (data, fingerprint) = try read(item.path, directoryFD: fd, maxBytes: EvidenceReader.maxReportBytes)
@@ -77,7 +70,7 @@ enum ASCMHLChainValidator {
             }
             actual.insert(url.lastPathComponent)
         }
-        guard actual == Set(names) else { throw SavedChecksumCheck.CheckError.unsupportedEvidence }
+        guard actual.subtracting(unfinished) == Set(names) else { throw SavedChecksumCheck.CheckError.unsupportedEvidence }
         var after = stat()
         var named = stat()
         guard fstat(fd, &after) == 0, lstat(directory.path, &named) == 0,
@@ -85,6 +78,23 @@ enum ASCMHLChainValidator {
               after.st_dev == named.st_dev, after.st_ino == named.st_ino,
               (named.st_mode & S_IFMT) == S_IFDIR else { throw SavedChecksumCheck.CheckError.unreadableEvidence }
         return Snapshot(directory: directory, names: names, device: after.st_dev, inode: UInt64(after.st_ino), evidence: evidence)
+    }
+
+    struct Item: Equatable { var sequence: Int; var path = ""; var c4 = "" }
+
+    /// The chain's entries in file order, before any of them is trusted.
+    static func items(in bytes: Data) throws -> [Item] {
+        guard String(data: bytes, encoding: .utf8)?.contains("<!DOCTYPE") == false else { throw SavedChecksumCheck.CheckError.unsupportedEvidence }
+        let delegate = ChainParser()
+        let parser = XMLParser(data: bytes)
+        parser.shouldProcessNamespaces = true
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = delegate
+        let parsed = parser.parse()
+        try Task.checkCancellation()
+        if let error = delegate.failure { throw error }
+        guard parsed, !delegate.items.isEmpty else { throw SavedChecksumCheck.CheckError.unreadableEvidence }
+        return delegate.items
     }
 
     private static func safeName(_ name: String) -> Bool {
@@ -127,7 +137,6 @@ enum ASCMHLChainValidator {
     }
 
     private final class ChainParser: NSObject, XMLParserDelegate {
-        struct Item { var sequence: Int; var path = ""; var c4 = "" }
         var items: [Item] = []
         var failure: SavedChecksumCheck.CheckError?
         private var stack: [String] = []

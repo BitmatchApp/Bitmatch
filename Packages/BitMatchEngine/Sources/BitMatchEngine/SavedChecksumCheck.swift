@@ -68,6 +68,9 @@ public struct SavedChecksumCheck: Sendable {
         /// Every supported digest retained from an inventory is required.
         public let requiredDigests: [Digest]
         public let expectedSize: Int64?
+        /// The report says BitMatch added an entry to this ASC MHL chain, so
+        /// the whole history has to be intact, not just this one file.
+        var isExtendedChain = false
 
         public init(relativePath: String, checksum: String, algorithm: Algorithm, record: Record,
                     requiredDigests: [Digest] = [], expectedSize: Int64? = nil) {
@@ -388,13 +391,15 @@ public struct SavedChecksumCheck: Sendable {
                 catch let error as CheckError { throw error }
                 catch { throw CheckError.unreadableMedia(path) }
                 checkedMedia[mediaURL] = (checked.identity, .changedDuringCheck)
-                if checked.matches { matching.append(path) }
+                if try checked.matches || Self.isExtendedRecord(file, path: path, entry: entry) { matching.append(path) }
                 else { changed.append(path) }
             } else {
                 let identity = try ClassicMHLFile.currentIdentity(at: file)
                 let actualChecksum = try await checksumForFile(file, algorithm: entry.algorithm)
                 checkedMedia[file] = (identity, .changedDuringCheck)
-                if actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame {
+                if try (actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame
+                        && (!entry.isExtendedChain || Self.historyIsIntact(chain: file)))
+                    || Self.isExtendedRecord(file, path: path, entry: entry) {
                     matching.append(path)
                 } else {
                     changed.append(path)
@@ -484,6 +489,7 @@ public struct SavedChecksumCheck: Sendable {
             let failureReason: String?
             let failureDetail: String?
             let recordedChecksumBeforeFailure: String?
+            let published: ExtendedChainFile?
 
             func validateRetry() throws {
                 // Older JSON combined the success label and the failed-copy
@@ -625,13 +631,18 @@ public struct SavedChecksumCheck: Sendable {
                 return nil
             }
             let manifestValue = manifest[relative]
-            let value = manifestValue?.checksum ?? item.checksum
+            // BitMatch added to this file after copying it. The checksum list
+            // and this describe the file on the backup, not the card's.
+            let published = (manifestValue?.algorithm ?? algorithm) == .sha256 ? item.published : nil
+            let value = manifestValue?.checksum ?? published?.sha256 ?? item.checksum
             let selectedAlgorithm = manifestValue?.algorithm ?? algorithm
             guard let selectedAlgorithm else { throw CheckError.unsupportedEvidence }
             guard let value, isValid(value, for: selectedAlgorithm), paths.insert(relative).inserted else {
                 throw CheckError.unreadableEvidence
             }
-            return ExpectedFile(relativePath: relative, checksum: value.lowercased(), algorithm: selectedAlgorithm, record: record, expectedSize: item.byteCount)
+            var expected = ExpectedFile(relativePath: relative, checksum: value.lowercased(), algorithm: selectedAlgorithm, record: record, expectedSize: published?.size ?? item.byteCount)
+            expected.isExtendedChain = item.published != nil
+            return expected
         }
     }
 
@@ -1027,6 +1038,32 @@ public struct SavedChecksumCheck: Sendable {
             let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             guard digest == evidence.sha256 else { throw CheckError.unreadableEvidence }
         }
+    }
+
+    struct RecordedFile { let path: String; let size: Int64?; let digests: [Digest] }
+
+    /// What each generation of a validated history says, oldest first.
+    static func recordedFiles(in snapshot: ASCMHLChainValidator.Snapshot, root: URL) throws -> [[RecordedFile]] {
+        let root = root.standardizedFileURL.resolvingSymlinksKeepingCase()
+        let directory = root.appendingPathComponent("ascmhl", isDirectory: true)
+        return try snapshot.names.enumerated().map { index, name in
+            try readMHL(directory.appendingPathComponent(name), root: root, generation: index + 1,
+                        expectedDigest: snapshot.evidence[name]?.sha256)
+                .entries.map { RecordedFile(path: $0.relativePath, size: $0.expectedSize, digests: $0.requiredDigests) }
+        }
+    }
+
+    private static func historyIsIntact(chain file: URL) throws -> Bool {
+        let bytes = try ClassicMHLFile(url: file).boundedData(maxBytes: ASCMHLChainValidator.maxChainBytes)
+        return try ASCMHLExtension.addedEntriesAreIntact(bytes, in: file.deletingLastPathComponent()) != nil
+    }
+
+    /// The report recorded the card's ASC MHL chain, and BitMatch then added
+    /// its own entry to the copy. The card's part must still be exact, and
+    /// the added entries intact.
+    private static func isExtendedRecord(_ file: URL, path: String, entry: ExpectedFile) throws -> Bool {
+        guard entry.algorithm == .sha256, let size = entry.expectedSize else { return false }
+        return try ASCMHLExtension.isIntact(at: file, relativePath: path, size: size, sha256: entry.checksum)
     }
 
     private static func isMHLMetadataCompanion(_ url: URL) throws -> Bool {

@@ -172,6 +172,9 @@ final class LocalTransferJournal: ObservableObject {
         store.reviewingSource(settings, id: id, operationID: operationID)
     }
     #endif
+    func recordCardConcern(_ concern: String, id: UUID, operationID: UUID) throws {
+        try store.recordCardConcern(concern, id: id, operationID: operationID)
+    }
     var historyAvailable: Bool { store.historyAvailable }
     var repairPlan: JournalRepairPlan? { store.repairPlan }
     @Published private(set) var repairingHistory = false

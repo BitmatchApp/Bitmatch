@@ -371,7 +371,7 @@ private func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> S
     let removed = before.keys.filter { after[$0] == nil }.sorted()
     let changed = before.keys.filter { path in
         guard let old = before[path], let new = after[path] else { return false }
-        return old.size != new.size || old.modificationDate != new.modificationDate
+        return old.size != new.size || old.plannedStreamSize != new.plannedStreamSize || old.modificationDate != new.modificationDate
             || old.identity != new.identity || !old.relativePath.utf8.elementsEqual(new.relativePath.utf8)
     }.sorted()
     guard !added.isEmpty || !removed.isEmpty || !changed.isEmpty else { return nil }
@@ -402,6 +402,9 @@ private func taggingSourceReadFailure<T>(_ body: () async throws -> T) async thr
         throw CancellationError()
     } catch let error as BoundedBlockingExecutor.ExecutorError {
         // Another drive is holding the executor: not a fault of this card.
+        throw error
+    } catch let error as HDEVolumeError {
+        // The wrong view of the card, not a card that failed to read.
         throw error
     } catch {
         let original = error as NSError
@@ -820,7 +823,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             try await BoundedBlockingExecutor.transfer.performCancellable { check in
                 let scoped = fileSystem.startAccessing(url: sourceURL)
                 defer { if scoped { fileSystem.stopAccessing(url: sourceURL) } }
-                return try CardSource.enumerateSource(base: sourceURL, checkCancellation: check)
+                return try CardSource.enumerateSource(base: sourceURL, copiesHDE: operation.settings.copiesHDE, checkCancellation: check)
             }
         }
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -828,6 +831,14 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         try Task.checkCancellation()
         #endif
         let completeSourceManifest = sourceEnumeration.files
+        // Each of these clips gets one read, shared by every backup. The other
+        // modes need a second one, or trust the size.
+        let streams = Set(completeSourceManifest.filter { $0.plannedStreamSize != nil }.map(\.relativePath))
+        guard streams.isEmpty || operation.verificationMode == .standard else { throw HDEVolumeError(.needsStandard) }
+        #if !(BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT))
+        // This build has nowhere to say that the card must be kept.
+        guard streams.isEmpty else { throw HDEVolumeError() }
+        #endif
         // Links, pipes, sockets and devices on the card are never copied. Each
         // gets a failed row per backup below, so the verdict cannot say the
         // whole card is backed up while something on it was never mentioned.
@@ -899,7 +910,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             uniquingKeysWith: { first, _ in first }
         )
         let manifestBytes = try sourceManifest.reduce(Int64(0)) { total, entry in
-            let (sum, overflow) = total.addingReportingOverflow(max(0, entry.size))
+            let (sum, overflow) = total.addingReportingOverflow(entry.plannedSize)
             guard !overflow else {
                 throw FileOperationError.unsafeOperation("Source size exceeds the supported range")
             }
@@ -1129,7 +1140,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     clipIntegrity: checked.clipIntegrity,
                     failedOutputMarking: failedOutputMarking
                 )
-                if failedOutputMarking == "marked" {
+                // Another read of a stream would be another encoding.
+                if failedOutputMarking == "marked", !streams.contains(job.relativePath) {
                     verified = try await self.attemptRecopyAfterFailedReadback(
                         source: job.source, destination: job.destination, relativePath: job.relativePath,
                         fileSize: job.fileSize, destinationIndex: job.destinationIndex, pinnedRoot: job.pinnedRoot,
@@ -1398,6 +1410,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 workers: copyWorkers,
                 checksumService: self.checksumService,
                 preEnumeratedFiles: sourceFileURLs,
+                streams: streams,
                 attemptID: operation.id,
                 pauseCheck: { try await pauseGate.wait() },
                 hooks: configured,
@@ -1554,7 +1567,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                                     failedOutputMarking = marked.marking
                                 }
 
-                                let fileSize = sizeForVerify
+                                let fileSize = streams.contains(relativePath) ? verificationResult.fileSize : sizeForVerify
                                 var result = FileOperationResult(
                                     sourceURL: fileURL,
                                     destinationURL: effectiveDestination,
@@ -1566,7 +1579,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                                     clipIntegrity: checked.clipIntegrity,
                                     failedOutputMarking: failedOutputMarking
                                 )
-                                if failedOutputMarking == "marked" {
+                                if failedOutputMarking == "marked", !streams.contains(relativePath) {
                                     result = try await self.attemptRecopyAfterFailedReadback(
                                         source: fileURL, destination: destinationFileURL, relativePath: relativePath,
                                         fileSize: fileSize, destinationIndex: destIndex, pinnedRoot: pinnedDestination,
@@ -1627,7 +1640,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         if operation.verificationMode == .standard {
             for (destIndex, _) in operation.destinationURLs.enumerated() {
                 guard let pinned = pinnedDestinations[destIndex] else { continue }
-                for entry in sourceManifest where entry.size == 0 {
+                for entry in sourceManifest where entry.size == 0 && entry.plannedStreamSize == nil {
                     try Task.checkCancellation()
                     guard var row = await ledger.result(relativePath: entry.relativePath, destination: destIndex),
                           row.success, row.wasReused, let previous = row.verificationResult,
@@ -1692,7 +1705,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 let sourceURL = operation.sourceURL
                 let scoped = fileSystem.startAccessing(url: sourceURL)
                 defer { if scoped { fileSystem.stopAccessing(url: sourceURL) } }
-                return try CardSource.enumerateSource(base: sourceURL, checkCancellation: check)
+                return try CardSource.enumerateSource(base: sourceURL, copiesHDE: operation.settings.copiesHDE, checkCancellation: check)
             }
         }
         // An entry BitMatch does not copy that appeared or vanished during the
@@ -1837,8 +1850,16 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     relativePath: entry.relativePath,
                     destination: destIndex
                 ) { continue }
+                // An ASC MHL chain an earlier run added to is longer than the
+                // card's, and a stream announced no size at all. The identity
+                // check below still has to match.
+                var extendedSize: Int64?
+                if ASCMHLExtension.isChain(entry.relativePath) || entry.plannedStreamSize != nil {
+                    extendedSize = await ledger.result(relativePath: entry.relativePath, destination: destIndex)?
+                        .verificationResult?.destinationReadIdentity?.size
+                }
                 guard let destinationEntry = actual[entry.relativePath],
-                      destinationEntry.size == entry.size else {
+                      destinationEntry.size == entry.size || destinationEntry.size == extendedSize else {
                     let present = actual[entry.relativePath] != nil
                     let reason = present
                         ? "\(destinationURL.lastPathComponent)'s \(entry.relativePath) changed size after BitMatch checked it. Keep the source media."
@@ -2035,7 +2056,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         )
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         completed.sourceMediaConcern = sourceConcern
-        let permitsLiveEvidence = sourceConcern == nil
+        if !streams.isEmpty { completed.noteCardConcern(HDEVolume.concern) }
+        let permitsLiveEvidence = completed.sourceMediaConcern == nil
         #else
         let permitsLiveEvidence = true
         #endif

@@ -14,6 +14,10 @@ public struct FileEntry: Sendable {
     public let modificationDate: Date?
     // From the directory walk itself. Never rebaseline a file after it verified.
     var identity: VerifiedFileIdentity?
+    /// Set for a CODEX HDE clip: it announces no bytes, has no size until it
+    /// has been read, and must be read only once. This is the room to plan for.
+    var plannedStreamSize: Int64?
+    var plannedSize: Int64 { max(0, plannedStreamSize ?? size) }
 
     public init(url: URL, relativePath: String, size: Int64, modificationDate: Date? = nil) {
         self.url = url
@@ -41,7 +45,7 @@ public enum SourceFingerprint: Sendable {
         canonical.reserveCapacity(sorted.count * 80)
         for entry in sorted {
             let pathBytes = entry.relativePath.lengthOfBytes(using: .utf8)
-            canonical += "\(pathBytes):\(entry.relativePath)\u{0}\(entry.size)\u{0}\(dateBits(entry.modificationDate))\n"
+            canonical += "\(pathBytes):\(entry.relativePath)\u{0}\(entry.plannedSize)\u{0}\(dateBits(entry.modificationDate))\n"
         }
         if !unsupported.isEmpty {
             canonical += "\u{0}unsupported\n"
@@ -267,7 +271,18 @@ public enum CardSource: Sendable {
     public static func enumerateSource(
         base: URL,
         checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
-        isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile
+        isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile,
+        mount: (@Sendable (URL) -> (type: String, path: String)?)? = nil
+    ) throws -> SourceEnumeration {
+        try enumerateSource(base: base, copiesHDE: nil, checkCancellation: checkCancellation, isDataless: isDataless, mount: mount)
+    }
+
+    static func enumerateSource(
+        base: URL,
+        copiesHDE: HDECopying?,
+        checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
+        isDataless: @Sendable (URL) -> Bool = CardSource.isDatalessFile,
+        mount: (@Sendable (URL) -> (type: String, path: String)?)? = nil
     ) throws -> SourceEnumeration {
         try checkCancellation()
         if BackupTargetPolicy.isCloudManagedPath(base.standardizedFileURL.path) {
@@ -298,6 +313,12 @@ public enum CardSource: Sendable {
                 count: datalessPaths.count,
                 firstFileName: first
             )
+        }
+        let volume = mount.map { $0(base).map { HDEVolume.Mount(type: $0.type, path: $0.path) } }
+            ?? HDEVolume.mount(of: base)
+        if HDEVolume.matches(entries, mount: volume) {
+            guard let copiesHDE, let root = copiesHDE.volumeRoot ?? volume.map({ URL(fileURLWithPath: $0.path) }) else { throw HDEVolumeError() }
+            entries = try HDEVolume.prepared(entries, volumeRoot: root)
         }
         try checkCancellation()
         return SourceEnumeration(files: entries, unsupported: unsupported)

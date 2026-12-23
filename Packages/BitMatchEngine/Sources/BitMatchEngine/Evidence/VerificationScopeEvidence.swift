@@ -75,12 +75,14 @@ public struct VerificationScopeEvidence: Codable, Sendable {
         recordedSkippedFinderMetadata = Set(results.filter(\.isSkippedFinderMetadata).map(\.path)).count
     }
 
+    /// Saved records keep only the mode, not the version that ran it, so the
+    /// Standard line also has to be true for copies made before the card sample.
     public static func checkPlan(for mode: VerificationMode) -> String {
         switch mode {
         case .quick:
             "Size checks only; file contents are not verified."
         case .standard:
-            "New copies: SHA-256 during copy, then backup SHA-256 readback; no separate card reread. Reuse is checked separately."
+            "New copies: SHA-256 during copy, then backup SHA-256 readback. The card is not read twice, except three small pieces of each file of 8 MB or more (not in older BitMatch versions). Reuse is checked separately."
         case .thorough:
             "New copies: separate card reread and backup readback; SHA-256 and MD5 compared. Reuse is checked separately."
         case .paranoid:

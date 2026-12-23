@@ -568,6 +568,8 @@ public struct JSONReportItem: Codable, Sendable {
     public let recopyOutcome: String?
     /// A failed row's earlier readback checksum (see `ResultRow`); never on a success.
     public let recordedChecksumBeforeFailure: String?
+    /// The file on the backup, when BitMatch added its ASC MHL entry to it.
+    public let published: ExtendedChainFile?
 
     public init(from row: ResultRow) {
         self.path = row.path
@@ -582,6 +584,7 @@ public struct JSONReportItem: Codable, Sendable {
         self.failureReason = row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.rawValue
         self.failureDetail = row.failureDetail
         self.recordedChecksumBeforeFailure = row.recordedChecksumBeforeFailure
+        self.published = row.published
     }
 }
 
@@ -1483,9 +1486,11 @@ public enum EvidenceWriter: Sendable {
         var content = "# BitMatch Checksum Manifest\n# Algorithm: \(algorithm.rawValue)\n# Format: CHECKSUM  FILENAME\n"
         for row in results where row.isSuccessStatus {
             try Task.checkCancellation()
-            guard !row.hasUnresolvedCopyFailure, let checksum = row.checksum, !checksum.isEmpty else {
+            // The list is for checking the backup, so it gives what is there.
+            guard !row.hasUnresolvedCopyFailure, let recorded = row.checksum, !recorded.isEmpty else {
                 throw ReportExportError.missingChecksum(row.path)
             }
+            let checksum = algorithm == .sha256 ? row.published?.sha256 ?? recorded : recorded
             let path = row.destinationPath ?? row.path
             // GNU checksum escaping preserves filenames containing backslashes or newlines.
             let escaped = path.replacingOccurrences(of: "\\", with: "\\\\")

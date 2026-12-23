@@ -352,6 +352,7 @@ final class FolderInfoService: ObservableObject {
             let folderModified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
             try checkCancellation()
 
+            let ascMHLProblem = try ASCMHLGenerator.problemContinuingRecord(on: url, paths: entries.map(\.relativePath))
             let info = EnhancedFolderInfo(
                 url: url,
                 fileCount: fileCount,
@@ -361,7 +362,8 @@ final class FolderInfoService: ObservableObject {
                 fileTypeBreakdown: fileTypeBreakdown,
                 largestFile: largestFile,
                 oldestFileDate: oldestFile,
-                newestFileDate: newestFile
+                newestFileDate: newestFile,
+                ascMHLProblem: ascMHLProblem
             )
             let fingerprint = SourceFingerprint.make(entries, unsupported: enumeration.unsupported)
             try checkCancellation()

@@ -919,6 +919,73 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
     }
 
+    /// The backup matches the card, but the card no longer matches its own
+    /// record. Turning ASC MHL off and trying again does not settle that.
+    func testCardThatDisagreesWithItsOwnRecordIsNeverSafeToEraseLater() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let clip = f.source.appendingPathComponent("clip.mov")
+        let recorded = SHA256.hash(data: try Data(contentsOf: clip)).map { String(format: "%02x", $0) }.joined()
+        _ = try ASCMHLGenerator.generateInitialHistory(destinationURL: f.source,
+            files: [.init(relativePath: "clip.mov", size: 4, expectedSHA256: recorded)], startTime: Date(), toolVersion: "first")
+        try Data("CARD".utf8).write(to: clip)
+
+        @discardableResult
+        func run(_ journal: LocalTransferJournal, retrying id: UUID? = nil) async throws -> UUID? {
+            let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(
+                fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+                transferJournal: journal, defaults: f.defaults)
+            var retryID: UUID?
+            if let id {
+                // The button the results offer: "Retry without ASC MHL".
+                retryID = await coordinator.retryTransferPrepared(id, generateASCMHL: false)
+                XCTAssertNotNil(retryID, coordinator.queueMessage ?? "")
+            }
+            if !coordinator.queueIsRunning { coordinator.startQueue() }
+            let finished = await waitUntil(timeout: .seconds(20)) { @MainActor in
+                !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+            }
+            XCTAssertTrue(finished, coordinator.queueMessage ?? "Queue did not finish")
+            return retryID
+        }
+        func safeInReports() throws -> [Bool?] {
+            let folder = f.destination.appendingPathComponent("Reports")
+            return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+                .map { (try JSONSerialization.jsonObject(with: Data(contentsOf: $0)) as? [String: Any])?["safeToErase"] as? Bool }
+        }
+
+        let id: UUID
+        weak var closed: LocalTransferJournal?
+        do {
+            let first = LocalTransferJournal(fileURL: f.journalURL)
+            closed = first
+            id = try first.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+                cameraSettings: .init(), reportSettings: ReportPrefs(makeReport: true), generateASCMHL: true)
+            try await run(first)
+            let failed = try XCTUnwrap(first.storedRecord(id: id))
+            XCTAssertEqual(failed.state, .issues)
+            XCTAssertTrue(failed.results.allSatisfy(\.isSuccessStatus), "the copy itself is good")
+            XCTAssertTrue(failed.sourceMediaConcern?.contains("clip.mov") == true, failed.summary)
+        }
+        let released = await waitUntil(timeout: .seconds(10)) { closed == nil }
+        XCTAssertTrue(released, "the first run still has History open")
+
+        let reopened = LocalTransferJournal(fileURL: f.journalURL)
+        XCTAssertNil(reopened.persistenceError)
+        XCTAssertEqual(reopened.records.map(\.id), [id])
+        let retried = try await run(reopened, retrying: id)
+        let retryID = try XCTUnwrap(retried)
+        let retry = try XCTUnwrap(reopened.storedRecord(id: retryID))
+        XCTAssertFalse(retry.results.isEmpty)
+        XCTAssertTrue(retry.results.allSatisfy(\.isSuccessStatus))
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: retry, in: reopened.records), .safeToErase)
+        XCTAssertTrue(SourceFaultLineage.mediaConcern(for: retry, in: reopened.records)?.contains("clip.mov") == true)
+        let safe = try safeInReports()
+        XCTAssertFalse(safe.isEmpty)
+        XCTAssertFalse(safe.contains(true), "\(safe)")
+    }
+
     func testSecondaryRebuildsHistoryAfterLosingFirstDriveAndCard() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -1803,6 +1870,37 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNotEqual(record.state, .completed)
         XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
         XCTAssertTrue(record.summary.contains("Source folder is empty"))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.destination.path).isEmpty)
+    }
+
+    // Plant: tag the refusal as a card that could not be read.
+    func testQueuedHDEVolumeIsRefusedWithoutBlamingTheCard() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        try FileManager.default.removeItem(at: f.source.appendingPathComponent("clip.mov"))
+        let clip = f.source.appendingPathComponent("A001C001.mxf")
+        try Data().write(to: clip)
+        XCTAssertEqual(setxattr(clip.path, "codex.decodedSize", "9", 1, 0, 0), 0)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(
+            sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), generateASCMHL: false
+        )
+        let operations = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: operations), transferJournal: journal, defaults: f.defaults
+        )
+
+        coordinator.startQueue()
+        let finished = await waitUntil(timeout: .seconds(5)) { @MainActor in
+            !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(finished)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertNotEqual(record.state, .completed)
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
+        XCTAssertTrue(record.summary.contains("CODEX HDE"), record.summary)
+        XCTAssertNil(record.failureReason)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.destination.path).isEmpty)
     }
 

@@ -479,6 +479,16 @@ struct CoordinatorSetupLocations: View {
             coordinator.selectionWorker.cancel(jobKey: sourceSelectionJobKey)
             coordinator.selectionWorker.cancel(jobKey: backupSelectionJobKey)
         }
+        if let info = coordinator.sourceFolderInfo, info.url == coordinator.sourceURL, !coordinator.isAnalysingSource,
+           let warning = TransferOptionsPresentation.existingASCMHLWarning(
+               problem: info.ascMHLProblem, generateASCMHL: coordinator.generateASCMHL,
+               mode: coordinator.verificationMode) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("BitMatch can’t add to this card’s ASC MHL record", systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.bold()).foregroundStyle(.orange)
+                Text(warning).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }.accessibilityElement(children: .combine)
+        }
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         if let info = coordinator.sourceFolderInfo, info.url == coordinator.sourceURL,
            !coordinator.isAnalysingSource, info.emptyRecordings.count > 0 {

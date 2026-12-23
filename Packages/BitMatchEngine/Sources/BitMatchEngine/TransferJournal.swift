@@ -2272,7 +2272,9 @@ public final class TransferJournal: Sendable {
         var bound = settings
         bound.reviewSource = { [weak self] source in
             guard let self else { throw LocalTransferJournalError.invalidState }
-            let concern = try SourceMediaReview(attempt: operationID, source: source).concern
+            // An HDE clip announces no bytes, so the review would call it empty.
+            let concern = source.files.contains { $0.plannedStreamSize != nil } ? HDEVolume.concern
+                : try SourceMediaReview(attempt: operationID, source: source).concern
             guard let concern else {
                 guard let current = self.records.first(where: { $0.id == id }),
                       current.state == .running, current.operationID == operationID else {
@@ -2280,18 +2282,24 @@ public final class TransferJournal: Sendable {
                 }
                 return current.sourceMediaConcern
             }
-            try self.update(id: id) { record in
-                guard record.state == .running, record.operationID == operationID else {
-                    throw LocalTransferJournalError.invalidState
-                }
-                record.sourceMediaConcern = record.sourceMediaConcern ?? concern
-                record.summary = record.sourceMediaConcern ?? concern
-            }
+            try self.recordCardConcern(concern, id: id, operationID: operationID)
             return concern
         }
         return bound
     }
     #endif
+
+    /// Something about the card itself that no good copy can settle. It stays
+    /// with this attempt and every retry of it.
+    public func recordCardConcern(_ concern: String, id: UUID, operationID: UUID) throws {
+        try update(id: id) { record in
+            guard record.state == .running, record.operationID == operationID else {
+                throw LocalTransferJournalError.invalidState
+            }
+            record.sourceMediaConcern = record.sourceMediaConcern ?? concern
+            record.summary = record.sourceMediaConcern ?? concern
+        }
+    }
 
     public func markRunning(id: UUID, independentDestinationCount: Int? = nil,
                             sourceURL: URL? = nil, destinationURLs: [URL]? = nil,

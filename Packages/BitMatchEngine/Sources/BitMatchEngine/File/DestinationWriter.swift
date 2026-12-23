@@ -810,6 +810,8 @@ public final class DestinationWriter {
     struct SourceReadEvidence: Sendable {
         let digests: VerifiedDigests
         let identity: VerifiedFileIdentity
+        /// Set for a clip that has no size until it is read.
+        var streamedSize: Int64? = nil
         /// Set only when a test damages bytes between the card and the copy:
         /// what the card itself gave.
         var rawSHA256: String? = nil
@@ -871,6 +873,8 @@ public final class DestinationWriter {
         // CancellationError always means the whole operation was cancelled.
         public var beforeSourceOpen: (@Sendable (URL) throws -> Void)?
         public var sourceDidOpen: (@Sendable (URL) -> Void)?
+        /// Stands in for a CODEX HDE clip: file, offset, most bytes to return.
+        var readStream: (@Sendable (URL, Int64, Int) throws -> Data)?
         /// Test hook for a card that misreads during the copy itself.
         var transformCopySourceRead: (@Sendable (Data) -> Data)?
         /// Test hook. Returning different bytes simulates corruption between
@@ -1140,6 +1144,7 @@ public final class DestinationWriter {
         workers: Int,
         checksumService: any ChecksumService,
         preEnumeratedFiles: [URL],
+        streams: Set<String> = [],
         attemptID: UUID = UUID(),
         pauseCheck: (@Sendable () async throws -> Void)? = nil,
         hooks: FanOutHooks? = nil,
@@ -1253,6 +1258,7 @@ public final class DestinationWriter {
                                     relativePath: relativePath,
                                     components: components,
                                     destinations: activeDestinations,
+                                    isStream: streams.contains(relativePath),
                                     verificationMode: verificationMode,
                                     checksumService: checksumService,
                                     pauseCheck: pauseCheck,
@@ -1460,6 +1466,7 @@ public final class DestinationWriter {
         relativePath: String,
         components: [String],
         destinations: [FanOutDestination],
+        isStream: Bool = false,
         allowReuse: Bool = true,
         verificationMode: VerificationMode,
         checksumService: any ChecksumService,
@@ -1509,6 +1516,13 @@ public final class DestinationWriter {
                     }
                     let destinationFile = try PinnedDestinationFile.open(named: filename, relativeTo: parentFD)
                     failure = .destinationReadbackFailed
+                    if isStream {
+                        // The clip can be read only once. That read is about
+                        // to happen, and the usual check afterwards compares
+                        // this file with it. It is never replaced.
+                        pendingReuse.append(destination)
+                        continue
+                    }
                     // Reuse either proves the existing file or throws. It never
                     // returns false: a conflicting file must not be overwritten.
                     try await validateReusableExistingDestinationFile(
@@ -1543,7 +1557,7 @@ public final class DestinationWriter {
             }
         }
 
-        guard !active.isEmpty else {
+        guard !active.isEmpty || (isStream && !pendingReuse.isEmpty) else {
             for destination in pendingReuse {
                 await onProgress(destination.index, relativePath, sourceSize, true)
             }
@@ -1590,6 +1604,8 @@ public final class DestinationWriter {
             return
         }
 
+        // What a complete copy holds. A stream's size is known at its end.
+        var copiedSize = sourceSize
         do {
             let chunkSize = 4 * 1024 * 1024
             var bytesRead: Int64 = 0
@@ -1600,8 +1616,16 @@ public final class DestinationWriter {
             let keepsFirstRead = verificationMode == .thorough
                 || (verificationMode == .paranoid && hooks?.sourceDidRead != nil)
             let firstRead = Mutex(MultiDigestHasher(algorithms: keepsFirstRead ? [.sha256] : []))
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            // A relayed copy reads a backup, not the card.
+            let samplesCard = verificationMode == .standard && hooks?.donor == nil && !isStream
+            #else
+            let samplesCard = verificationMode == .standard && !isStream
+            #endif
+            let sample = Mutex(CardSample(fileSize: sourceSize, enabled: samplesCard))
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-            let policy = hooks?.buffering ?? .ordinary
+            // The other policies plan from the size.
+            let policy = isStream ? .ordinary : hooks?.buffering ?? .ordinary
             #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
             let adaptive = policy == .adaptive || hooks?.experimentalWindow != nil
             let readAhead = policy == .readAhead || hooks?.readAheadLab == true
@@ -1620,9 +1644,12 @@ public final class DestinationWriter {
             @Sendable func nextRead(_ amount: Int) async throws -> Data? {
                 guard amount > 0 else { return nil }
                 try Task.checkCancellation()
-                let read = try readSource(sourceHandle, upToCount: amount)
+                return try await observed(readSource(sourceHandle, upToCount: amount), atMost: amount)
+            }
+            @Sendable func observed(_ read: Data, atMost amount: Int) async throws -> Data {
                 let part = hooks?.transformCopySourceRead?(read) ?? read
                 firstRead.withLock { $0.update(part) }
+                sample.withLock { $0.observe(part) }
                 guard !part.isEmpty, part.count <= amount else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true, currentSourceIdentityPresent: false)
                     throw sourceChangedError()
@@ -1641,26 +1668,31 @@ public final class DestinationWriter {
                     ? []
                     : verificationMode.checksumTypes + [.md5]
             )
-            while bytesRead < sourceSize {
+            var streamPart: Data?
+            if isStream { streamPart = try readStream(source, sourceHandle, offset: 0, upToCount: chunkSize, hooks: hooks) }
+            while isStream ? streamPart?.isEmpty == false : bytesRead < sourceSize {
                 try Task.checkCancellation()
                 if let pauseCheck { try await pauseCheck() }
-                let requested = min(chunkSize, Int(sourceSize - bytesRead))
+                let requested = isStream ? 0 : min(chunkSize, Int(sourceSize - bytesRead))
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 let data: Data
                 if let part = prefetched {
                     data = part
                     prefetched = nil
+                } else if let part = streamPart {
+                    data = try await observed(part, atMost: chunkSize)
                 } else {
                     guard let part = try await nextRead(requested) else { throw sourceChangedError() }
                     data = part
                 }
                 bytesRead += Int64(data.count)
-                let remaining = Int(sourceSize - bytesRead)
+                let remaining = isStream ? 0 : Int(sourceSize - bytesRead)
                 let requestAhead = readAhead ? min(remaining, chunkSize) : 0
                 #else
-                var data = try readSource(sourceHandle, upToCount: requested)
+                var data = try streamPart ?? readSource(sourceHandle, upToCount: requested)
                 data = hooks?.transformCopySourceRead?(data) ?? data
                 firstRead.withLock { [data] in $0.update(data) }
+                sample.withLock { [data] in $0.observe(data) }
                 guard !data.isEmpty else {
                     recordSourceStabilityFailure(.copyReadShort, sourceIdentityPresent: true,
                                                  currentSourceIdentityPresent: false)
@@ -1819,14 +1851,38 @@ public final class DestinationWriter {
                 active = try await drainWrites()
                 #endif
                 chunkIndex += 1
-                if active.isEmpty { break }
+                // An earlier copy still has to be compared with the whole clip.
+                if active.isEmpty && !(isStream && !pendingReuse.isEmpty) { break }
+                if isStream { streamPart = try readStream(source, sourceHandle, offset: bytesRead, upToCount: chunkSize, hooks: hooks) }
             }
 
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             guard window.isDrained else { throw sourceChangedError() }
             #endif
-            if !active.isEmpty {
-                let trailingData = try readSource(sourceHandle, upToCount: 1)
+            if !active.isEmpty || (isStream && !pendingReuse.isEmpty) {
+                if isStream {
+                    guard bytesRead > 0 else { throw emptyStreamError(source) }
+                    copiedSize = bytesRead
+                }
+                let trailingData = isStream ? Data() : try readSource(sourceHandle, upToCount: 1)
+                for piece in sample.withLock({ $0.pieces }) {
+                    try Task.checkCancellation()
+                    if let pauseCheck { try await pauseCheck() }
+                    // One read may return less than asked. That is not a difference.
+                    var again = Data()
+                    while again.count < piece.count {
+                        do { try sourceHandle.seek(toOffset: UInt64(piece.offset) + UInt64(again.count)) }
+                        catch { throw sourceReadError(error) }
+                        let read = try readSource(sourceHandle, upToCount: piece.count - again.count)
+                        let part = try hooks?.transformVerificationSourceRead?(relativePath, read) ?? read
+                        guard !part.isEmpty else { break }
+                        again.append(part)
+                    }
+                    guard SHA256.hash(data: again) == piece.digest else {
+                        recordSourceStabilityFailure(.copySampleChanged, sourceIdentityPresent: true, currentSourceIdentityPresent: true)
+                        throw sourceChangedError()
+                    }
+                }
                 let finalSourceAttributes: [FileAttributeKey: Any]
                 do {
                     finalSourceAttributes = try fm.attributesOfItem(atPath: source.path)
@@ -1840,7 +1896,7 @@ public final class DestinationWriter {
                     throw sourceInstabilityError(error)
                 }
                 var finalSourceStat = stat()
-                guard bytesRead == sourceSize else {
+                guard bytesRead == copiedSize else {
                     recordSourceStabilityFailure(.copyFinalCoverage,
                                                  changedFields: sourceAttributeChangedFields(
                                                     initialSize: sourceSize,
@@ -1913,6 +1969,7 @@ public final class DestinationWriter {
                     #endif
                     await onSourceReadEvidence(relativePath, SourceReadEvidence(
                         digests: hash, identity: verifiedIdentity(from: finalSourceStat),
+                        streamedSize: isStream ? copiedSize : nil,
                         rawSHA256: firstRead.withLock { $0.finalize().sha256 }))
                 }
             }
@@ -1931,7 +1988,7 @@ public final class DestinationWriter {
         }
 
         for destination in pendingReuse {
-            await onProgress(destination.index, relativePath, sourceSize, true)
+            await onProgress(destination.index, relativePath, copiedSize, true)
         }
         for file in active {
             var reason = ResultFailureReason.destinationUnavailable
@@ -1940,7 +1997,7 @@ public final class DestinationWriter {
                 if let pauseCheck { try await pauseCheck() }
                 var temporaryInfo = stat()
                 guard fstat(file.temporaryFD, &temporaryInfo) == 0,
-                      Int64(temporaryInfo.st_size) == sourceSize else {
+                      Int64(temporaryInfo.st_size) == copiedSize else {
                     throw NSError(domain: "DestinationWriter", code: -2, userInfo: [NSLocalizedDescriptionKey: "Size mismatch after copy"])
                 }
                 if let sourceModificationDate {
@@ -1977,7 +2034,7 @@ public final class DestinationWriter {
                     #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
                     if hooks?.cascadeLab == true { throw error }
                     #endif
-                    guard allowReuse, verificationMode != .quick,
+                    guard allowReuse, !isStream, verificationMode != .quick,
                           failure.domain == NSPOSIXErrorDomain, failure.code == Int(EEXIST) else { throw error }
                     // A matching file may appear after the initial exists check
                     // (including filesystem-created AppleDouble metadata). Never
@@ -2002,7 +2059,7 @@ public final class DestinationWriter {
                 if let output = file.publishedFile {
                     await onPublished(file.destination.index, relativePath, output)
                 }
-                await onProgress(file.destination.index, relativePath, sourceSize, false)
+                await onProgress(file.destination.index, relativePath, copiedSize, false)
             } catch is CancellationError {
                 file.cleanup()
                 throw CancellationError()
@@ -2078,6 +2135,28 @@ public final class DestinationWriter {
         do { return try handle.read(upToCount: count) ?? Data() }
         catch is CancellationError { throw CancellationError() }
         catch { throw sourceReadError(error) }
+    }
+
+    /// Reads a clip that is produced while it is read. Foundation may trust
+    /// the size a file announces, and these announce none.
+    private static func readStream(_ source: URL, _ handle: FileHandle, offset: Int64, upToCount count: Int,
+                                   hooks: FanOutHooks?) throws -> Data {
+        try Task.checkCancellation()
+        do {
+            if let read = hooks?.readStream { return try read(source, offset, count) }
+            var data = Data(count: count)
+            while true {
+                let got = data.withUnsafeMutableBytes { Darwin.read(handle.fileDescriptor, $0.baseAddress, count) }
+                if got >= 0 { return data.prefix(got) }
+                guard errno == EINTR else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            }
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw sourceReadError(error) }
+    }
+
+    private static func emptyStreamError(_ source: URL) -> Error {
+        sourceReadError(NSError(domain: NSCocoaErrorDomain, code: NSFileReadCorruptFileError, userInfo: [
+            NSLocalizedDescriptionKey: "CODEX gave no data for \(source.lastPathComponent). It was not copied. Keep the original card."]))
     }
 
     private static func writeAll(
@@ -2253,8 +2332,14 @@ public final class DestinationWriter {
         hooks: FanOutHooks?,
         onIOBytes: IOByteCallback?
     ) async throws {
+        if verificationMode != .quick, try await extendedRecordVerification(
+            source: source, pinnedDestination: destination, relativePath: relativePath,
+            checksumService: checksumService, sourceReadEvidence: nil) != nil { return }
         let destinationInfo = try destination.snapshot()
         guard Int64(destinationInfo.st_size) == sourceSize else {
+            if ASCMHLExtension.isChain(relativePath) {
+                throw reuseConflict("This folder holds a different version of the card’s ASC MHL record. Copy the card to a new folder", relativePath: relativePath)
+            }
             throw reuseConflict("Existing destination file differs in size", relativePath: relativePath)
         }
 
@@ -2380,6 +2465,9 @@ public final class DestinationWriter {
         guard !checksumTypes.isEmpty else {
             throw FileOperationError.unsafeOperation("Verification mode does not provide a checksum")
         }
+        if let extended = try await extendedRecordVerification(
+            source: source, pinnedDestination: destination, relativePath: relativePath,
+            checksumService: checksumService, sourceReadEvidence: sourceReadEvidence) { return (extended, nil) }
         if verificationMode == .paranoid {
             let matches = try await byteComparison(
                 source: source,
@@ -2467,6 +2555,57 @@ public final class DestinationWriter {
             clipIntegrity = nil
         }
         return (verification, clipIntegrity)
+    }
+
+    /// An earlier run added its entry to the card's ASC MHL chain on this
+    /// backup. It still holds the card's file exactly, so copying the card
+    /// again must accept it. Nil for every other file, which takes the usual
+    /// checks. A chain is a few kilobytes, so both sides are compared whole.
+    private static func extendedRecordVerification(
+        source: URL, pinnedDestination: PinnedDestinationFile, relativePath: String,
+        checksumService: any ChecksumService, sourceReadEvidence: SourceReadEvidence?
+    ) async throws -> VerificationResult? {
+        guard ASCMHLExtension.isChain(relativePath) else { return nil }
+        let started = Date()
+        let sourceSize = try sourceFileSize(source)
+        let before = try pinnedDestination.snapshot()
+        guard Int64(before.st_size) > sourceSize else { return nil }
+        let card: Data?
+        do {
+            let handle = try uncachedSourceHandle(for: source)
+            defer { try? handle.close() }
+            card = try ASCMHLExtension.bytes(handle, size: sourceSize)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw sourceReadError(error)
+        }
+        guard let card else { return nil }
+        let digest = ASCMHLExtension.hex(SHA256.hash(data: card))
+        if let first = sourceReadEvidence?.digests.sha256, first.lowercased() != digest { throw sourceChangedError() }
+        let handle = try pinnedDestination.readingHandle()
+        defer { try? handle.close() }
+        _ = UncachedReads.begin(handle.fileDescriptor)
+        guard let bytes = try ASCMHLExtension.bytes(handle, size: Int64(before.st_size)),
+              ASCMHLExtension.original(in: bytes, size: sourceSize, sha256: digest) == card else { return nil }
+        // Its added entries have to be intact as well. An entry an earlier run
+        // was stopped in the middle of is removed when this run adds its own.
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(handle.fileDescriptor, F_GETPATH, &path) == 0 else { return nil }
+        let directory = URL(fileURLWithPath: path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }).deletingLastPathComponent()
+        guard let intact = try ASCMHLExtension.addedEntriesAreIntact(
+                bytes, in: directory, unfinished: ASCMHLGenerator.unfinishedManifests(in: directory)),
+              intact.inode == UInt64(before.st_ino), intact.device == before.st_dev else { return nil }
+        let identity = VerifiedFileIdentity(before)
+        guard VerifiedFileIdentity(try pinnedDestination.snapshot()) == identity,
+              pinnedDestination.nameStillMatchesPinnedFile(before) else { return nil }
+        let digests = VerifiedDigests(sha256: digest)
+        var result = VerificationResult(
+            sourceChecksum: digest, destinationChecksum: digest, matches: true, checksumType: .sha256,
+            processingTime: Date().timeIntervalSince(started), fileSize: sourceSize,
+            sourceDigests: digests, destinationDigests: digests, destinationReadIdentity: identity)
+        result.published = ExtendedChainFile(size: Int64(bytes.count), sha256: ASCMHLExtension.hex(SHA256.hash(data: bytes)))
+        return result
     }
 
     private static func checksumsMatch(
@@ -2586,7 +2725,7 @@ public final class DestinationWriter {
             matches: matches,
             checksumType: primary,
             processingTime: Date().timeIntervalSince(startTime),
-            fileSize: try sourceFileSize(source),
+            fileSize: try sourceReadEvidence?.streamedSize ?? sourceFileSize(source),
             sourceDigests: sourceDigests,
             destinationDigests: destinationRead.digests,
             destinationReadIdentity: destinationRead.identity

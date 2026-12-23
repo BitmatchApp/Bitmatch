@@ -89,6 +89,7 @@ extension SharedLogger {
     public enum SourceStabilityStage: String, Codable, Sendable {
         case copyReadShort
         case copyReadLengthMismatch
+        case copySampleChanged
         case copyFinalCoverage
         case copyFinalTrailingData
         case copyFinalDescriptorLookup

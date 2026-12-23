@@ -210,6 +210,36 @@ final class WorkflowSnapshotTests: XCTestCase {
         try render("active", expected: ["Copying", "42%", "Add to queue", "Pause", "Keep Roll 2", "Backups", "1 queued"])
     }
 
+    func testCaptureCardNotesBeforeStart() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture()
+        defer { fixture.restoreGlobalPreferences() }
+        let coordinator = fixture.sharedCoordinator
+        let size = CGSize(width: WindowPresentationPolicy.initialWidth, height: WindowPresentationPolicy.initialHeight)
+        for (name, path, expected) in [("ascmhl", "ascmhl/0001_A001.mhl", "add to this card’s ASC MHL record"),
+                                       ("hde", "A001C001.mxf", "CODEX HDE")] {
+            let card = fixture.root.appendingPathComponent("Card \(name)")
+            let file = card.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data((name == "hde" ? "" : "record").utf8).write(to: file)
+            if name == "hde" { XCTAssertEqual(setxattr(file.path, "codex.decodedSize", "9", 1, 0, 0), 0) }
+            fixture.seedSetup()
+            coordinator.generateASCMHL = true
+            coordinator.sourceURL = card
+            let scanned = await waitUntil(timeout: .seconds(20)) { @MainActor in
+                coordinator.sourceURL == card && !coordinator.isAnalysingSource
+            }
+            XCTAssertTrue(scanned)
+            // The start bar says "Preparing transfer…" until its own check ends.
+            let settled = await waitUntil(timeout: .seconds(20)) { @MainActor in
+                name == "hde" ? !coordinator.transferReadiness.blockers.isEmpty : coordinator.transferReadiness.isReady
+            }
+            XCTAssertTrue(settled)
+            await settle()
+            try capture(ContentView(environment: fixture.environment), size: size, name: "mac-card-note-\(name)", expectedText: [expected])
+        }
+    }
+
     func testReturnQueuesNextCardWithoutMovingRunningRow() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()

@@ -115,6 +115,8 @@ struct CopyVerifyCallbacks: Sendable {
     /// never planned files, even when the final gate failed one.
     let onAuthoritativeResults: @MainActor @Sendable ([ResultRow], Set<String>) throws -> Void
     let onIOProgress: @MainActor @Sendable (TransferIOProgress) -> Void
+    /// The card disagrees with its own earlier record. Saved before any report.
+    let onCardConcern: @MainActor @Sendable (String) throws -> Void
 
     init(
         onProgress: @escaping @MainActor @Sendable (OperationProgress) -> Void,
@@ -133,13 +135,15 @@ struct CopyVerifyCallbacks: Sendable {
         onResult: @escaping @MainActor @Sendable (ResultRow) -> Void,
         onStateChange: @escaping @MainActor @Sendable (OperationState) -> Void,
         onAuthoritativeResultsAndSkips: @escaping @MainActor @Sendable ([ResultRow], Set<String>) throws -> Void,
-        onIOProgress: @escaping @MainActor @Sendable (TransferIOProgress) -> Void = { _ in }
+        onIOProgress: @escaping @MainActor @Sendable (TransferIOProgress) -> Void = { _ in },
+        onCardConcern: @escaping @MainActor @Sendable (String) throws -> Void = { _ in }
     ) {
         self.onProgress = onProgress
         self.onResult = onResult
         self.onStateChange = onStateChange
         self.onAuthoritativeResults = onAuthoritativeResultsAndSkips
         self.onIOProgress = onIOProgress
+        self.onCardConcern = onCardConcern
     }
 }
 
@@ -484,10 +488,11 @@ final class CopyVerifyExecutor {
         config: CopyVerifyConfig,
         callbacks: CopyVerifyCallbacks
     ) async throws -> FileOperation {
+        var operation = operation
         // Close the final pipeline stage before report work begins. The
         // report itself is not copy or verify time.
         timingService.updateStage(.completed)
-        let allResults = TransferCompletion.rows(from: operation)
+        var allResults = TransferCompletion.rows(from: operation)
         SharedLogger.info("Mapped \(allResults.count) authoritative operation results for report", category: .transfer)
 
         // The journal's selected-file plan is authoritative for this run.
@@ -504,7 +509,19 @@ final class CopyVerifyExecutor {
         let provenSkippedSourcePaths = finderSkipsProven
             ? Set(allResults.filter(\.isSkippedFinderMetadata).map(\.path)) : []
         try checkCancellation()
-        let manifestIssues = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
+        let (manifestIssues, extended, cardConcern) = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
+        operation.accept(extended)
+        if !extended.isEmpty {
+            // The same rows, now also saying what the extended chain holds.
+            for index in allResults.indices { allResults[index].published = operation.results[index].verificationResult?.published }
+            try callbacks.onAuthoritativeResults(allResults, TransferCompletion.skippedAtStartSourcePaths(operation))
+        }
+        if let cardConcern {
+            try callbacks.onCardConcern(cardConcern)
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            operation.noteCardConcern(cardConcern)
+            #endif
+        }
         try checkCancellation()
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let handoffIssues = manifestIssues + [operation.sourceMediaConcern].compactMap { $0 }
@@ -663,8 +680,8 @@ final class CopyVerifyExecutor {
     }
 
     private func createASCMHLHistories(operation: FileOperation, config: CopyVerifyConfig,
-                                       callbacks: CopyVerifyCallbacks) async throws -> [String] {
-        guard config.generateASCMHL, config.verificationMode != .quick else { return [] }
+                                       callbacks: CopyVerifyCallbacks) async throws -> ([String], [ASCMHLChainExtension], String?) {
+        guard config.generateASCMHL, config.verificationMode != .quick else { return ([], [], nil) }
         let plan = TransferCompletion.ascmhlPlan(
             results: operation.results,
             sourceFiles: operation.sourceManifest,
@@ -675,7 +692,7 @@ final class CopyVerifyExecutor {
         )
         callbacks.onStateChange(.verifying)
         timingService.updateStage(.verifying)
-        let mhlBytes = plan.jobs.flatMap(\.files).reduce(Int64(0)) { total, file in
+        let mhlBytes = plan.jobs.flatMap(\.listedFiles).reduce(Int64(0)) { total, file in
             let (sum, overflow) = total.addingReportingOverflow(max(0, file.size))
             return overflow ? Int64.max : sum
         }
@@ -692,7 +709,7 @@ final class CopyVerifyExecutor {
             }
         }
         handleProgress(Self.mhlProgress(.init(bytesProcessed: 0, totalBytes: mhlBytes,
-                                                    filesProcessed: 0, totalFiles: plan.jobs.flatMap(\.files).count,
+                                                    filesProcessed: 0, totalFiles: plan.jobs.flatMap(\.listedFiles).count,
                                                     published: false), precedingWorkBytes: pipelineWorkBytes,
                                                     precedingCompletedWorkBytes: pipelineCompletedWorkBytes,
                                                     reservedHandoffBytes: reservedHandoffBytes,
@@ -702,13 +719,17 @@ final class CopyVerifyExecutor {
         let run = config.operationId
         let toolVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0"
         let reportSettings = config.reportSettings
+        let extended = Mutex<[ASCMHLChainExtension]>([])
+        let concern = Mutex<String?>(nil)
         let work = Task.detached(priority: .utility) { () throws -> [String] in
             defer { channel.continuation.finish() }
             return try TransferCompletion.writeASCMHL(
                 plan.jobs, planIssues: plan.issues, startTime: startTime,
                 source: sourceURL, toolVersion: toolVersion,
                 progress: { channel.continuation.yield($0) }, diagnosticRun: run,
-                operatorName: reportSettings.operatorName, notes: reportSettings.notes
+                operatorName: reportSettings.operatorName, notes: reportSettings.notes,
+                chainExtended: { item in extended.withLock { $0.append(item) } },
+                cardConcern: { text in concern.withLock { $0 = $0 ?? text } }
             )
         }
         handoffTask = work
@@ -720,9 +741,12 @@ final class CopyVerifyExecutor {
             })
             await consumer.value
             SharedLogger.transferEvent(.mhlFinished, run: run, code: issues.count)
-            return issues
+            return (issues, extended.withLock { $0 }, concern.withLock { $0 })
         } catch {
             await consumer.value
+            // Stopping during a later backup does not unlearn what an earlier
+            // one showed about the card.
+            if let text = concern.withLock({ $0 }) { try callbacks.onCardConcern(text) }
             throw error
         }
     }

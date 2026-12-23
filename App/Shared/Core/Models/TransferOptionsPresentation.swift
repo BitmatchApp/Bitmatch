@@ -70,6 +70,14 @@ struct TransferOptionsPresentation: Equatable, Sendable {
             : "Quick mode records sizes only, so there is no checksum to hand off."
     }
 
+    /// BitMatch adds to the card's own record. When it cannot, the copy still
+    /// verifies but the transfer ends unfinished. Say so beforehand.
+    static func existingASCMHLWarning(problem: String?, generateASCMHL: Bool,
+                                      mode: VerificationMode) -> String? {
+        guard let problem, generateASCMHL, ascMHLEnabled(for: mode) else { return nil }
+        return "\(problem) Your files will still be copied and checked, but the transfer will end with an ASC MHL error and won’t show the card as safe to erase. To avoid this, turn off ASC MHL handoff record under Advanced. The card’s own record is copied either way."
+    }
+
     // MARK: - Report formats
 
     /// Every platform renders the PDF report through `ReportPDFRenderer`, plus

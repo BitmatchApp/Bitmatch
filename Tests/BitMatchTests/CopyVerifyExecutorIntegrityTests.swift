@@ -197,6 +197,40 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
         XCTAssertTrue(harness.completedRows[0].isSuccessStatus)
     }
 
+    /// The whole run on a card that brought its own record: success, a live
+    /// check that still holds, and a later Check of the report that agrees.
+    func testCardsOwnRecordIsContinuedAndStaysCheckable() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("executor-card-record-\(UUID())")
+        let source = root.appendingPathComponent("Card"), backup = root.appendingPathComponent("Backup")
+        for folder in [source, backup] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? fm.removeItem(at: root) }
+        let clip = Data("clip".utf8)
+        try clip.write(to: source.appendingPathComponent("A001.mov"))
+        _ = try ASCMHLGenerator.generateInitialHistory(destinationURL: source, files: [.init(
+            relativePath: "A001.mov", size: Int64(clip.count),
+            expectedSHA256: SHA256.hash(data: clip).map { String(format: "%02x", $0) }.joined())], startTime: Date(), toolVersion: "first")
+        let harness = ExecutorHarness(returnedResults: [], emittedResults: [], sourceURL: source, destinationURLs: [backup],
+            generateASCMHL: true, makeReport: true,
+            realFileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared),
+            estimatedFiles: 3, estimatedBytes: 4096)
+        let executed = try await harness.execute()
+        XCTAssertEqual(harness.terminalInfo?.success, true, harness.terminalInfo?.message ?? "")
+        let copy = SafetyValidator.resolvedDestinationRoot(source: source, destination: backup, settings: CameraLabelSettings())
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: copy.appendingPathComponent("ascmhl").path).filter { $0.hasSuffix(".mhl") }.count, 2)
+        let live = try XCTUnwrap(executed?.liveEvidence)
+        XCTAssertTrue(try live.unchanged(source: LocalTransferResource(url: source), destinations: [LocalTransferResource(url: backup)], checkCancellation: {}))
+
+        let checker = SavedChecksumCheck(fileAccess: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+        let result = try await checker.check(try await checker.discover(under: backup)) { _ in }
+        XCTAssertTrue(result.isIntact, "changed: \(result.changedPaths) missing: \(result.missingPaths)")
+
+        let chain = copy.appendingPathComponent("ascmhl/ascmhl_chain.xml")
+        let card = try Data(contentsOf: source.appendingPathComponent("ascmhl/ascmhl_chain.xml"))
+        let digest = SHA256.hash(data: card).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(try ASCMHLExtension.original(at: chain, relativePath: "ascmhl/ascmhl_chain.xml", size: Int64(card.count), sha256: digest), card)
+    }
+
     func testRealDestinationProgressSurvivesMHLAndReportHandoffs() async throws {
         for includeMHL in [false, true] {
             try await assertRealDestinationHandoff(includeMHL: includeMHL, failSecondDestination: false)

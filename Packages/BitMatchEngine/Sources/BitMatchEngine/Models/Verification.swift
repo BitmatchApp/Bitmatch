@@ -141,6 +141,8 @@ public struct VerificationResult: Codable, Sendable {
     public let destinationDigests: VerifiedDigests?
     /// Identity of the pinned destination supplying `destinationDigests`.
     public let destinationReadIdentity: VerifiedFileIdentity?
+    /// The file as it is on the backup, when BitMatch added to it.
+    public internal(set) var published: ExtendedChainFile?
     
     public var isValid: Bool { matches }
     
@@ -250,7 +252,7 @@ public enum VerificationMode: String, CaseIterable, Identifiable, Codable, Senda
     public var description: String {
         switch self {
         case .quick: return "Quick checks file sizes, not contents. It never marks the card safe to erase."
-        case .standard: return "Standard reads each backup back with SHA-256. New copies use the source hash from copying; existing files are checked against a fresh source read."
+        case .standard: return "Standard reads each backup back with SHA-256. New copies use the source hash from copying, and three small pieces of each file of 8 MB or more are read from the card again. Existing files are checked against a fresh source read."
         case .thorough: return "Thorough separately re-reads the card and checks SHA-256 and MD5 on every backup."
         case .paranoid: return "Paranoid separately re-reads the card and compares every byte with each backup, plus SHA-256."
         }

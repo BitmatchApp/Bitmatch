@@ -87,7 +87,9 @@ struct ReportExporterPDFTests {
         let pdf = try #require(PDFDocument(data: Data(contentsOf: pdfURL)))
         let text = try #require(pdf.string)
         #expect(text.contains("Check plan:"))
-        #expect(text.contains("no separate card reread"))
+        // The check plan wraps, so compare it without its line breaks.
+        #expect(text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .contains("three small pieces of each file of 8 MB or more"))
         #expect(text.contains("Saved: 1/2 selected backup results marked verified"))
         #expect(text.contains("NOT SAFE TO ERASE"))
 
