@@ -466,6 +466,42 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNil(coordinator.autoEjectFailure)
     }
 
+    /// The Eject button still works while BitMatch asks whether the source is
+    /// a card. Plant: after that question, do not look for an eject by hand.
+    func testAutoEjectLeavesACardThatWasEjectedByHandMeanwhile() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        // Once the card is verified, answers wait until the test lets go. The
+        // finish screen may ask too.
+        let gate = Mutex((verified: false, asked: false, open: false))
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, sourceEjectability: { _ in
+                guard gate.withLock({ $0.verified }) else { return true }
+                gate.withLock { $0.asked = true }
+                for _ in 0..<1_000 where !gate.withLock({ $0.open }) { usleep(10_000) }
+                return true
+            })
+        let subscription = journal.$records.sink { records in
+            if records.contains(where: { $0.state == .completed }) { gate.withLock { $0.verified = true } }
+        }
+        defer { subscription.cancel() }
+        let calls = Mutex(0)
+        coordinator.autoEjector = { _ in calls.withLock { $0 += 1 }; return nil }
+        coordinator.autoEjectWhenSafe = true
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination])
+        coordinator.startQueue()
+        let asked = await waitUntil(timeout: .seconds(30)) {
+            gate.withLock { $0.asked } && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(asked)
+        coordinator.markQueueSourceEjected(id)
+        gate.withLock { $0.open = true }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+        XCTAssertNil(coordinator.autoEjectFailure)
+    }
+
     func testAutoEjectStaysOffUnlessChosen() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)
