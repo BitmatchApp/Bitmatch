@@ -49,7 +49,7 @@ struct VerificationScopeEvidenceTests {
         let older = VerificationScopeEvidence(selectedMode: .thorough, results: [oldMatch], includeModePlan: false)
         #expect(older.configuredChecks == nil)
         #expect(older.selectedModeLine.contains("detailed checks were not recorded"))
-        #expect(VerificationScopeEvidence.checkPlan(for: .standard).contains("no separate card reread"))
+        #expect(VerificationScopeEvidence.checkPlan(for: .standard).contains("The card is not read twice, except three small pieces"))
         #expect(VerificationScopeEvidence.checkPlan(for: .thorough).contains("MD5"))
         #expect(VerificationScopeEvidence.checkPlan(for: .paranoid).contains("byte comparison"))
     }

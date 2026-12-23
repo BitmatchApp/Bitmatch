@@ -136,7 +136,7 @@ struct TransferDetailsReportTests {
         #expect(text.contains("1 recorded source file · 1 file issue"))
         #expect(!text.contains("Empty"))
         #expect(!text.contains("Check plan:"))
-        #expect(!text.contains("no separate card reread"))
+        #expect(!text.contains("three small pieces"))
         #expect(text.contains("Original selected-file plan was not saved"))
         #expect(record.state == .issues)
     }

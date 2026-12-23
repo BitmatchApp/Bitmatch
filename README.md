@@ -20,7 +20,7 @@
 
 Card A014 is still copying when someone hands you A015. Pick the new card, check the backup drives and choose **Add to queue**. Each card keeps its own destinations and verification settings. Expand a transfer to see how each drive is doing.
 
-In **Standard**, the default mode, BitMatch reads each new file once and writes it to all your backup drives as it calculates a SHA-256 checksum. It then reads each copy back and compares the checksums. Open **History** to see which files passed on each drive.
+In **Standard**, the default mode, BitMatch writes each new file to all your backup drives as it reads it from the card and calculates a SHA-256 checksum. It then reads each copy back and compares the checksums. For files of 8 MB or more, it also reads three small pieces from the card a second time. Open **History** to see which files passed on each drive.
 
 ## Get BitMatch
 
@@ -69,11 +69,11 @@ BitMatch skips recognized [AppleDouble metadata files](docs/GUIDE.md#appledouble
 | Mode | What BitMatch checks |
 | --- | --- |
 | **Quick** | File sizes only. Never earns a safe-to-erase result. |
-| **Standard** | SHA-256 during copying and a full readback of each backup. |
+| **Standard** | SHA-256 during copying and a full readback of each backup. Three small pieces of each new file of 8 MB or more are read from the card again. |
 | **Thorough** | A separate source read as well, using SHA-256 and MD5. |
 | **Paranoid** | SHA-256 plus a byte-for-byte comparison with the source. |
 
-Standard checks new copies against the bytes read during copying. A bad source read can produce matching backups. Extra reads can reveal inconsistent data, but no mode can prove what the camera originally recorded.
+Standard checks new copies against the bytes read during copying. A bad source read can produce matching backups. The small second read can catch a card or reader that gives different data, but it misses a bad read elsewhere in the file. Extra reads can reveal inconsistent data, but no mode can prove what the camera originally recorded.
 
 **If a drive drops out**, keep the card. Reconnect the original drives, open **History** and choose **Reconnect…** on the interrupted transfer. In verified modes, **Retry transfer** rechecks existing copies and reuses matching files. If a file with the same name has different contents, BitMatch leaves it alone. Start a new transfer to an empty folder.
 
