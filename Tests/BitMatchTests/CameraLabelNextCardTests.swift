@@ -165,6 +165,35 @@ struct CameraLabelNextCardTests {
         #expect(relaunched.settings.label == "A7SIII")
     }
 
+    /// Versions up to 0.3.3 saved a name from a card without saying that it
+    /// was automatic. It must not end up on the next camera's folder.
+    /// Plant: in `init`, read only the saved flag.
+    @Test func aCameraNameSavedByAnOlderVersionIsReplaced() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(try JSONEncoder().encode(CameraLabelSettings(label: "FX6")),
+                             forKey: CameraLabelModel.settingsKey)
+        let updated = fixture.model()
+        #expect(updated.settings.label == "FX6")
+
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: updated)
+
+        #expect(updated.settings.label == "A7SIII")
+    }
+
+    /// Plant: in `init`, treat every name saved without the flag as automatic.
+    @Test func aTypedNameSavedByAnOlderVersionStays() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(try JSONEncoder().encode(CameraLabelSettings(label: "Ceremony")),
+                             forKey: CameraLabelModel.settingsKey)
+        let updated = fixture.model()
+
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: updated)
+
+        #expect(updated.settings.label == "Ceremony")
+    }
+
     /// The calls Edit and Cancel make on the label model for a waiting card.
     /// Plant: in `settings`' `didSet`, delete
     /// `|| settings.label == setAsideAutomaticLabel`.
