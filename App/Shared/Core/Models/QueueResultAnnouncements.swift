@@ -31,13 +31,16 @@ struct QueueResultAnnouncements {
         announcedSafeIDs.formUnion(newlySafe.map(\.id))
 
         // Speak the actual result once, including a later withdrawn claim.
-        let eligible = Set(previous.lazy.filter { !$0.isFinished || $0.isSafe || $0.isRechecking }.map(\.id))
+        // The drive can go before its eject ends, so wait for the end.
+        let eligible = Set(previous.lazy.filter {
+            !$0.isFinished || $0.isSafe || $0.isRechecking || $0.isEjecting
+        }.map(\.id))
         return Results(
             // A spoken name alone cannot distinguish two cards named UNTITLED.
             // Suppress ambiguous announcements, even after the other card leaves.
             safe: newlySafe.first { QueueAccessoryPresentation.canAnnounceSafe($0, among: current) },
             finished: current.filter {
-                eligible.contains($0.id) && $0.isFinished && $0.safetyState != .safeToErase
+                eligible.contains($0.id) && $0.isFinished && !$0.isEjecting && $0.safetyState != .safeToErase
                     // A person who heard "safe" must hear that it no longer holds.
                     && ($0.liveHold == nil || ($0.liveHold == .notConnected && announcedSafeIDs.contains($0.id)))
             }

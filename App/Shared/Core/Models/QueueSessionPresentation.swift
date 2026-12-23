@@ -187,6 +187,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     var isEditable: Bool { safetyState == .waiting }
     var isRunning: Bool { safetyState.isActiveQueueState }
     var isFinished: Bool { !isEditable && !isRunning }
+    var isEjecting: Bool { action == .ejecting }
     var showsSafeHero: Bool { outcome?.safetyState == .safeToErase }
     var selectedFilesVerified: Bool { outcome?.selectedFilesVerified == true }
     var statusTint: CardSafetyTint { outcome?.tint ?? safetyState.tint }
@@ -247,6 +248,8 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         row.cause = hold == nil ? "Verify again before erasing" : nil
         row.copySummary = row.outcome?.copySummary ?? "Keep the card"
         // Keep the physical status visible without extending the live verdict after unmount.
+        // The drive can go before the eject ends. A change still asks for a review.
+        if isEjecting && hold != nil { return row }
         if action != .ejected && action != .removed { row.action = hold == nil ? .review : nil }
         return row
     }
@@ -284,6 +287,7 @@ struct QueueRowTransitionState: Equatable, Sendable {
     let isFinished: Bool
     let isSafe: Bool
     let isRechecking: Bool
+    let isEjecting: Bool
 
     init(_ row: QueueSessionRow) {
         id = row.id
@@ -292,6 +296,7 @@ struct QueueRowTransitionState: Equatable, Sendable {
         isFinished = row.isFinished
         isSafe = row.safetyState == .safeToErase
         isRechecking = row.liveHold == .rechecking
+        isEjecting = row.isEjecting
     }
 }
 
