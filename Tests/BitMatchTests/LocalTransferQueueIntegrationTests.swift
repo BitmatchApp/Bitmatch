@@ -4034,8 +4034,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         catch is CancellationError {}
         gate.release()
         try await blocker.value
-        let unchanged = try await settlement.value
-        XCTAssertTrue(unchanged)
+        let finding = try await settlement.value
+        XCTAssertEqual(finding, .unchanged)
         let restored = await waitUntil { journal.hasLiveCheck(id) }
         XCTAssertTrue(restored)
         journal.liveChecks[id] = LiveCardCheck { _, _ in false }

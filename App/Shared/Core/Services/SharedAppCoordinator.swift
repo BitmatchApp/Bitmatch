@@ -1360,7 +1360,8 @@ class SharedAppCoordinator: ObservableObject {
         self.queueSessionRecordIDs = recoveredSessionIDs
         // A live check never survives a relaunch. That is no reason to warn
         // about a card that verified, unless it was already found changed.
-        let changedIDs = selectedJournal.loadChangedCards().union(restoredSession?.changedRecordIDs ?? [])
+        selectedJournal.changedForGoodIDs = selectedJournal.loadChangedCards()
+        let changedIDs = selectedJournal.changedForGoodIDs.union(restoredSession?.changedRecordIDs ?? [])
         selectedJournal.changedIDs = changedIDs
         selectedJournal.notConnectedIDs = Set(selectedJournal.records.lazy.filter { $0.state == .completed }.map(\.id))
             .intersection(recoveredSessionIDs).subtracting(changedIDs)
@@ -3718,7 +3719,7 @@ class SharedAppCoordinator: ObservableObject {
                     guard let running = transferJournal.storedRecord(id: recordID),
                           try await liveCheck.validate(running, using: driveAccessWorker,
                               jobKey: driveJobNamespace + ".settle.\(recordID)",
-                              stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested }) else {
+                              stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested }) == .unchanged else {
                         throw FileOperationError.unsafeOperation(
                             "The source or a backup changed after verification. Keep the card and verify again.")
                     }

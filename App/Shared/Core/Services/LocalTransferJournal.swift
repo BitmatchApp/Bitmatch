@@ -78,6 +78,8 @@ final class LocalTransferJournal: ObservableObject {
     var notConnectedIDs: Set<UUID> = []
     /// Verified this session or restored, then found changed or unreadable.
     var changedIDs: Set<UUID> = []
+    /// Those that a check saw changed. They stay marked after their row is gone.
+    var changedForGoodIDs: Set<UUID> = []
     var onChangedCard: (() -> Void)?
     /// Checks that ended without an answer. Nothing is known to be wrong, but
     /// the row asks to keep the card.
@@ -202,7 +204,7 @@ final class LocalTransferJournal: ObservableObject {
     }
     let fileURL: URL
     let queueSessionFileURL: URL
-    /// The changed cards have their own file. The queue's file goes when its
+    /// `changedForGoodIDs` have their own file. The queue's file goes when its
     /// rows are cleared, and a card is no less changed then.
     let changedCardsFileURL: URL
     private let beforeMarkRunning: ((UUID) throws -> Void)?
@@ -312,7 +314,7 @@ final class LocalTransferJournal: ObservableObject {
         try FileManager.default.createDirectory(
             at: changedCardsFileURL.deletingLastPathComponent(), withIntermediateDirectories: true
         )
-        try JSONEncoder().encode(changedIDs).write(to: changedCardsFileURL, options: .atomic)
+        try JSONEncoder().encode(changedForGoodIDs).write(to: changedCardsFileURL, options: .atomic)
     }
 
     private func refresh(persistOverrides: Bool = true) {
