@@ -110,12 +110,17 @@ struct SingleCardQueueNoticeTests {
         )
     }
 
+    /// How a check of a card ends. Without an answer the row asks to keep the
+    /// card, as it does after a change.
+    enum CheckEnd: CaseIterable, Sendable { case unchanged, changed, noAnswer }
+
     /// A file event or a new mount starts a check, and the row stops saying
     /// "Safe to erase" until it ends. The notice and the sound wait for the
     /// same answer.
-    /// Plant: in `isChecking`, always return false.
-    @Test(arguments: CoordinatorFolders.Start.allCases, [true, false])
-    func aCheckStillRunningDecidesTheNoticeAndTheSound(start: CoordinatorFolders.Start, unchanged: Bool) async throws {
+    /// Plant: in `isChecking`, always return false, or in `claimWasWithdrawn`,
+    /// look only at `changedIDs`.
+    @Test(arguments: CoordinatorFolders.Start.allCases, CheckEnd.allCases)
+    func aCheckStillRunningDecidesTheNoticeAndTheSound(start: CoordinatorFolders.Start, end: CheckEnd) async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
         let coordinator = app(folders)
@@ -130,7 +135,8 @@ struct SingleCardQueueNoticeTests {
             started = true
             journal.liveChecks[id] = LiveCardCheck { _, _ in
                 for _ in 0..<2_000 where !answered.value { usleep(10_000) }
-                return unchanged
+                if end == .noAnswer { throw CancellationError() }
+                return end == .unchanged
             }
             journal.refreshLiveChecks(using: coordinator.selectionWorker)
         }
@@ -145,7 +151,7 @@ struct SingleCardQueueNoticeTests {
 
         answered.set(true)
         try await heard.settle()
-        heard.expectOne(safe: unchanged)
+        heard.expectOne(safe: end == .unchanged)
     }
 
     /// Finish notices are off, but a card that needs attention still gets one.
