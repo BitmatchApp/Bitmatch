@@ -425,6 +425,9 @@ struct ComparePresentation: Equatable, Sendable {
     static let noSavedChecksumsMessage = "No saved checksums found here. Compare with another folder or choose a checksum list."
     static let iOSBackgroundLimit = "Keep BitMatch open. iOS may pause this check in the background."
     static let keepOriginalsMessage = "Keep the originals until you’ve checked the differences."
+    /// Under "Export report". `FolderComparer` and `SavedChecksumCheck` decide
+    /// which of these files are in no list.
+    static let reportNote = "Lists each file and its result, except some hidden macOS files, checksum records, reports and BitMatch status files."
     static let maxListedMoves = 200
     static let folderToCheckLabel = "Folder or drive to check"
     static let anotherFolderLabel = "Compare with"

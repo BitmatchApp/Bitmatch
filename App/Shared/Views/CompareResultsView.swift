@@ -103,9 +103,10 @@ struct CheckExportMenu: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            Text("Lists every file and its result.")
+            Text(ComparePresentation.reportNote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .fileExporter(
             isPresented: $showExport,
