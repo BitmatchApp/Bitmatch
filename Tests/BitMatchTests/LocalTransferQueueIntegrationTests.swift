@@ -3156,7 +3156,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         // Model a clean exit by letting the previous journal release its lock.
         let exited = await waitUntil(timeout: .seconds(10)) { previousJournal == nil }
         XCTAssertTrue(exited, "The previous queue still owns the journal")
-        let relaunchedJournal = LocalTransferJournal(fileURL: f.journalURL)
+        let relaunchedJournal = await reopenJournal(at: f.journalURL)
         XCTAssertNil(relaunchedJournal.persistenceError)
         let relaunched = SharedAppCoordinator(
             platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
@@ -3386,6 +3386,17 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(starts.isEmpty)
     }
 
+    /// Models a relaunch. Quitting releases the history lock at once, but in
+    /// one process a finishing drive job can hold the old journal a moment longer.
+    private func reopenJournal(at url: URL) async -> LocalTransferJournal {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while true {
+            let journal = LocalTransferJournal(fileURL: url)
+            if journal.persistenceError == nil || ContinuousClock.now > deadline { return journal }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     func testPreparedRecoveryAfterRelaunchRechecksTheIntactBackupAndWritesTheMissingOne() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -3409,7 +3420,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             try journal.interrupt(id: original, summary: "Interrupted before the second copy")
         }
         let initial = try FileManager.default.attributesOfItem(atPath: clips[0].path)
-        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let journal = await reopenJournal(at: f.journalURL)
+        XCTAssertNil(journal.persistenceError)
         let coordinator = SharedAppCoordinator(
             platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
                 fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared
