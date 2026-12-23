@@ -327,6 +327,34 @@ struct SharedCompareFlowTests {
         #expect(json["onlyInDestination"] == nil)
     }
 
+    /// Quick compares names and sizes and reads no file, so its JSON may not
+    /// call the folders clean or the files matching.
+    @Test func aQuickCheckReportNeverSaysUnreadFilesMatch() throws {
+        let stats = CompareStats(
+            onlyInLeftCount: 0,
+            onlyInRightCount: 0,
+            commonCount: 1,
+            mismatchedCount: 0,
+            matchingPaths: ["DCIM/D.MOV"]
+        )
+        func report(_ mode: VerificationMode) throws -> [String: Any] {
+            let data = try CompareReportDocument(stats: stats, leftName: "RAID/A001", rightName: "CARD/A001",
+                                                 verificationMode: mode, asCSV: false).data
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        let quick = try report(.quick)
+        #expect(quick["clean"] as? Bool == false)
+        #expect(quick["contentsVerified"] as? Bool == false)
+        #expect(quick["matching"] == nil)
+        #expect(quick["sameSizeNotVerified"] as? [String] == ["DCIM/D.MOV"])
+
+        let standard = try report(.standard)
+        #expect(standard["clean"] as? Bool == true)
+        #expect(standard["matching"] as? [String] == ["DCIM/D.MOV"])
+        #expect(standard["sameSizeNotVerified"] == nil)
+    }
+
     @Test func aSavedChecksumCheckExportsEveryFile() throws {
         let record = SavedChecksumCheck.Record(url: URL(fileURLWithPath: "/card/Reports/r.json"), date: Date(),
                                                kind: .bitMatchReport, incompleteReport: true)
