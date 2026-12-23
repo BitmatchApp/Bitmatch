@@ -58,12 +58,43 @@ extension CardSafetyTint {
         }
     }
 
-    /// The tint for the current appearance. Under Increase Contrast the
-    /// light values are used on both appearances as opaque fills, and
-    /// callers add the 1 pt border (see `QueueStateLabel`).
+    /// Increase Contrast words and icons on a dark surface: brighter than
+    /// the system colours, at least 7:1 on the Mac's dark window.
+    var darkIncreasedContrastComponents: TintComponents {
+        switch self {
+        case .gray: return TintComponents(0xC7, 0xC7, 0xCC)
+        case .blue: return TintComponents(0x7C, 0xC0, 0xFF)
+        case .green: return TintComponents(0x5B, 0xE0, 0x7F)
+        case .amber: return TintComponents(0xFF, 0xB8, 0x4D)
+        case .red: return TintComponents(0xFF, 0x9A, 0x92)
+        }
+    }
+
+    /// Nil where the system colour is used unchanged.
+    func textComponents(scheme: ColorScheme, increasedContrast: Bool) -> TintComponents? {
+        if scheme == .light { return lightComponents }
+        return increasedContrast ? darkIncreasedContrastComponents : nil
+    }
+
+    /// An opaque fill behind white words, which Increase Contrast uses on
+    /// both appearances. Nil where the system colour is used unchanged.
+    func fillComponents(scheme: ColorScheme, increasedContrast: Bool) -> TintComponents? {
+        increasedContrast || scheme == .light ? lightComponents : nil
+    }
+
+    /// The tint for words and icons in the current appearance.
     func color(scheme: ColorScheme, increasedContrast: Bool) -> Color {
-        if increasedContrast || scheme == .light {
-            return lightComponents.color
+        if let components = textComponents(scheme: scheme, increasedContrast: increasedContrast) {
+            return components.color
+        }
+        return color
+    }
+
+    /// The fill of a solid label; callers add the 1 pt border under
+    /// Increase Contrast (see `QueueStateLabel`).
+    func fillColor(scheme: ColorScheme, increasedContrast: Bool) -> Color {
+        if let components = fillComponents(scheme: scheme, increasedContrast: increasedContrast) {
+            return components.color
         }
         return color
     }

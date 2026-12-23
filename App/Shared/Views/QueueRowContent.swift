@@ -175,7 +175,7 @@ struct QueueStateLabel: View {
                 )
                 .padding(.horizontal, 8).padding(.vertical, 2)
                 .background(
-                    CardSafetyTint.green.color(
+                    CardSafetyTint.green.fillColor(
                         scheme: colorScheme, increasedContrast: increasedContrast
                     ),
                     in: Capsule()
