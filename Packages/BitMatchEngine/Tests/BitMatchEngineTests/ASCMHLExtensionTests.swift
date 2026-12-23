@@ -149,7 +149,10 @@ import Testing
         try await copiedCard { root in
             let media = try everyFile(in: root).filter { !$0.relativePath.hasPrefix("ascmhl/") }
             let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root, media) }
-            #expect(error?.localizedDescription.contains("Retry without ASC MHL") == true)
+            let text = try #require(error?.localizedDescription)
+            #expect(text.contains("choose Retry without ASC MHL in History"), "\(text)")
+            // History has no such button for a project card.
+            #expect(text.contains("For a project card, turn off ASC MHL handoff record under Advanced"), "\(text)")
             #expect(try manifests(root).count == 2)
         }
     }
