@@ -104,7 +104,14 @@ final class TransferNotifier: ObservableObject {
         if authorization != .notAsked { authorizationRequestFailed = false }
     }
 
+    /// Tests set this to see each notice instead of sending it.
+    var interceptNotice: ((TransferFinishNotice) -> Void)?
+
     func post(_ notice: TransferFinishNotice) {
+        if let interceptNotice {
+            interceptNotice(notice)
+            return
+        }
         guard TransferNotificationPolicy.shouldPost(
             kind: notice.kind,
             appIsInFront: Self.appIsInFront,

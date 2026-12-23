@@ -358,6 +358,8 @@ class SharedAppCoordinator: ObservableObject {
     }
     private(set) var activeRunContext: TransferRunContext?
     private var queueFinishNotificationWasPosted = false
+    /// Cards that already had their own finish notice this launch.
+    private var noticedRecordIDs: Set<UUID> = []
     private var queueStopWasRequested = false
     private var queueSessionSourceVolumeIDs: Set<String> = []
     /// Screenshot seam (`-BitMatchDemoSlow`): journal record IDs enqueued by
@@ -1418,12 +1420,17 @@ class SharedAppCoordinator: ObservableObject {
             notifyFinish: generalSettings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
         ) else { return }
+        postFinishNotice(for: record, kind: kind)
+    }
+
+    private func postFinishNotice(for record: LocalTransferRecord, kind: TransferNotificationKind) {
         let lineageAssessment = SourceFaultLineage.assess(for: record, in: transferJournal.records)
         guard let notice = TransferFinishNotice.make(
             record: record, kind: kind,
             priorSourceFault: !lineageAssessment.faults.isEmpty,
             lineageIncomplete: lineageAssessment.preventsSafeToEraseClaim && lineageAssessment.faults.isEmpty
         ) else { return }
+        noticedRecordIDs.insert(record.id)
         transferNotifier.post(notice)
     }
 
@@ -3676,6 +3683,27 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
+    /// A queue of one card has no queue summary to announce, and its card was
+    /// treated as part of a queue when it finished. Send the notice a card
+    /// started on its own would get. A problem was already announced.
+    private func notifySingleCardQueueFinished() {
+        guard queueSessionEnded, !queueFinishNotificationWasPosted,
+              queueSessionRecordIDs.count == 1, let id = queueSessionRecordIDs.first,
+              !noticedRecordIDs.contains(id),
+              let record = transferJournal.records.first(where: { $0.id == id }),
+              TransferNotificationDecision.kind(
+                record: record,
+                in: transferJournal.records,
+                queueIsRunning: false,
+                isReplayingQueuedTransfer: false,
+                notifyAttention: generalSettings.notifyWhenCardNeedsAttention,
+                notifyFinish: generalSettings.notifyWhenTransferOrQueueFinishes,
+                notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
+              ) == .standaloneFinish else { return }
+        queueFinishNotificationWasPosted = true
+        postFinishNotice(for: record, kind: .standaloneFinish)
+    }
+
     private func finishQueueSessionIfNeeded() {
         let presentation = queuePresentation
         guard queueSessionEnded, presentation.isMultiCard, presentation.headerTitle == nil,
@@ -3751,6 +3779,7 @@ class SharedAppCoordinator: ObservableObject {
         queueStopWasRequested = false
         persistQueueSession()
         finishQueueSessionIfNeeded()
+        notifySingleCardQueueFinished()
     }
 
     private func handleAttemptTerminal(recordID: UUID, belongsToQueueSession: Bool? = nil) {
