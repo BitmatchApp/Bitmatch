@@ -62,20 +62,26 @@ struct MacSetupLocations: View {
                 return await withCheckedContinuation { continuation in
                     DriveAccessPolicy.resolveMenuChoice(
                         needsAccess: volumeAccess.needsDriveAccess,
-                        requestAccess: { volumeAccess.requestVolumeAccess(completion: $0) },
+                        requestAccess: { completion in
+                            volumeAccess.requestVolumeAccess(
+                                explain: { Self.showRefusals([$0]) }, completion: completion
+                            )
+                        },
                         completion: { continuation.resume(returning: $0) }
                     )
                 }
             },
             capacity: SetupLocationsPresentation.capacity,
-            showRefusals: { reasons in
-                NotificationCenter.default.post(
-                    name: .dropRejected,
-                    object: nil,
-                    userInfo: ["reason": reasons.joined(separator: "\n")]
-                )
-            },
+            showRefusals: { Self.showRefusals($0) },
             acceptsDrops: true
+        )
+    }
+
+    private static func showRefusals(_ reasons: [String]) {
+        NotificationCenter.default.post(
+            name: .dropRejected,
+            object: nil,
+            userInfo: ["reason": reasons.joined(separator: "\n")]
         )
     }
 
