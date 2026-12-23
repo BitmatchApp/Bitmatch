@@ -71,6 +71,10 @@ final class IOSBackgroundTaskService: ObservableObject {
     /// progress screen shows (set by `SharedAppCoordinator`).
     var secondsRemainingProvider: (@MainActor () -> TimeInterval?)?
 
+    /// Whether the person wants to hear when a card needs attention (set by
+    /// `SharedAppCoordinator`). Running out of background time is one case.
+    var attentionNoticesEnabled: (@MainActor () -> Bool)?
+
     // MARK: - Published State
     @Published private(set) var backgroundTimeRemainingSeconds: Double?
     @Published private(set) var isInBackground: Bool = false
@@ -261,7 +265,11 @@ final class IOSBackgroundTaskService: ObservableObject {
         clearBackgroundEstimate()
     }
 
+    /// Follows "When a card needs attention". Unset counts as on, like the setting.
+    var warnsAboutLowBackgroundTime: Bool { attentionNoticesEnabled?() ?? true }
+
     private func notifyLowBackgroundTime(monitorID: UUID) {
+        guard warnsAboutLowBackgroundTime else { return }
         Task { [weak self] in
             guard let self, self.backgroundMonitorID == monitorID else { return }
             let allowed = await self.ensureNotificationPermission()
@@ -553,6 +561,10 @@ final class IOSBackgroundTaskService: ObservableObject {
     @Published private(set) var isInBackground: Bool = false
 
     var secondsRemainingProvider: (@MainActor () -> TimeInterval?)?
+
+    /// Whether the person wants to hear when a card needs attention (set by
+    /// `SharedAppCoordinator`). Running out of background time is one case.
+    var attentionNoticesEnabled: (@MainActor () -> Bool)?
 
     func beginOperation(estimatedFiles: Int) {}
     func endOperation(_ end: BackgroundCopyEnd = .notFinished) {}

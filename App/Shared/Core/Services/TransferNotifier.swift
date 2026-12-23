@@ -119,16 +119,24 @@ final class TransferNotifier: ObservableObject {
             notifyFinish: settings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: settings.notifyForEachCardInQueue
         ) else { return }
-        let content = UNMutableNotificationContent()
-        content.title = notice.title
-        content.body = notice.body
-        content.sound = .default
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: Self.content(for: notice), trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if let error {
                 SharedLogger.warning("Could not post the finish notification: \(error.localizedDescription)", category: .transfer)
             }
         }
+    }
+
+    /// Silent on Mac: sounds are off by default, and the Sounds setting plays
+    /// its own when it is on.
+    static func content(for notice: TransferFinishNotice) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.body
+        #if os(iOS)
+        content.sound = .default
+        #endif
+        return content
     }
 
     private static var appIsInFront: Bool {

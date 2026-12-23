@@ -1464,6 +1464,9 @@ class SharedAppCoordinator: ObservableObject {
         IOSBackgroundTaskService.shared.secondsRemainingProvider = { [weak self] in
             self?.progressPresentation.measuredSecondsRemaining
         }
+        IOSBackgroundTaskService.shared.attentionNoticesEnabled = { [weak self] in
+            self?.generalSettings.notifyWhenCardNeedsAttention ?? true
+        }
         liveProgress.$progress.compactMap { $0 }
             .throttle(for: .milliseconds(120), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] prog in self?.presentProgress(prog) }
