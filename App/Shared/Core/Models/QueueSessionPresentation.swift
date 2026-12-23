@@ -80,7 +80,11 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         switch isNeutralResult ? CardSafetyState.safeToErase : safetyState {
         case .safeToErase: word = "Verified"
         case .copiedNotVerified: word = "Copied"
-        case .needsAttention: word = "Paused"; needsReason = true
+        case .needsAttention:
+            // A run that ended cannot be resumed. Only a card the journal
+            // still has open, with no end time, is paused.
+            word = endedAt == nil ? "Paused" : "Finished"
+            needsReason = true
         case .interrupted: word = "Interrupted"; needsReason = true
         case .failed: word = "Stopped"; needsReason = true
         default:
@@ -271,19 +275,23 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Row transitions used by completion heroes.
+/// Row transitions used by completion heroes and spoken results.
 /// Progress and phase text still render, without rechecking those actions.
 struct QueueRowTransitionState: Equatable, Sendable {
     let id: UUID
     let isRunning: Bool
     let showsSafeHero: Bool
     let isFinished: Bool
+    let isSafe: Bool
+    let isRechecking: Bool
 
     init(_ row: QueueSessionRow) {
         id = row.id
         isRunning = row.isRunning
         showsSafeHero = row.showsSafeHero
         isFinished = row.isFinished
+        isSafe = row.safetyState == .safeToErase
+        isRechecking = row.liveHold == .rechecking
     }
 }
 
@@ -309,6 +317,14 @@ struct QueueTally: Equatable, Sendable {
         append(copiedNotVerified, singular: "copied, not verified", plural: "copied, not verified", to: &parts)
         append(notStarted, singular: "queued", plural: "queued", to: &parts)
         return parts.joined(separator: " · ")
+    }
+
+    /// The colour of one part of `queueHeaderText`. Nil means quiet gray.
+    static func headerTint(for part: String) -> CardSafetyTint? {
+        if part.hasSuffix("safe to erase") { return .green }
+        if part.hasSuffix("to review") { return .amber }
+        if part.hasSuffix("didn't copy") || part.hasSuffix("didn't verify") { return .red }
+        return nil
     }
 
     var text: String {
@@ -377,6 +393,15 @@ struct QueueSessionPresentation: Equatable, Sendable {
     var showsEjectAllButton: Bool { ejectableCardIDs.count >= 2 }
     var showsClearFinished: Bool { rows.contains(where: \.isFinished) }
 
+    /// Review answers the first line. It never clears the card, so the strip
+    /// keeps saying so while other cards still wait for Resume queue.
+    func pauseStripText(isReviewed: Bool) -> String? {
+        guard isReviewed else { return pausedStripText }
+        let waiting = rows.filter(\.isEditable).count
+        guard waiting > 0, let name = rows.first(where: { $0.id == pausedCardID })?.cardName else { return nil }
+        return "Keep \(name). \(waiting) \(waiting == 1 ? "card is" : "cards are") still waiting."
+    }
+
     /// A menu may stay open while a live verdict changes or the row is cleared.
     func finishedSummary(for id: UUID) -> String? {
         rows.first { $0.id == id && $0.isFinished }?.copySummary
@@ -421,7 +446,8 @@ struct QueueSessionPresentation: Equatable, Sendable {
             var earlier: [UUID] = []
             if let index = lastAttempt[key], let prior = attempts[index],
                prior.record.id != pausedRecordID,
-               collapsesIntoLaterAttempt(prior.record, in: records) {
+               collapsesIntoLaterAttempt(prior.record, in: records, completedRow: completedRows[prior.record.id],
+                                         onDerived: onCompletedRowBuilt) {
                 earlier = prior.earlier + [prior.record.id]
                 attempts[index] = nil
             }
@@ -555,9 +581,14 @@ struct QueueSessionPresentation: Equatable, Sendable {
 
     /// Judged by what the user sees, not the journal state: a completed run
     /// that still needs attention is as unsettled as a failed one.
-    private static func collapsesIntoLaterAttempt(_ record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Bool {
+    /// `completedRow` holds the same verdict from the same snapshot.
+    private static func collapsesIntoLaterAttempt(
+        _ record: LocalTransferRecord, in records: [LocalTransferRecord],
+        completedRow: QueueSessionRow?, onDerived: (() -> Void)?
+    ) -> Bool {
         guard record.state != .queued, record.state != .running else { return false }
-        switch TransferLibraryPresentation.safetyState(for: record, in: records) {
+        if completedRow == nil { onDerived?() }
+        switch completedRow?.safetyState ?? TransferLibraryPresentation.safetyState(for: record, in: records) {
         case .needsAttention, .failed, .interrupted, .copiedNotVerified: return true
         default: return false
         }
@@ -839,8 +870,27 @@ enum QueueCommandPolicy {
         !isPausedOnProblem && waitingCount > 0
     }
 
-    static func showsResume(hasSessionStarted: Bool, waitingCount: Int) -> Bool {
-        hasSessionStarted && waitingCount > 0
+    /// A card the queue paused at hides Resume only until it is reviewed,
+    /// which is the same rule `startQueue` applies.
+    static func showsResume(
+        hasSessionStarted: Bool, waitingCount: Int, pausedRecordID: UUID? = nil, reviewedIDs: Set<UUID> = []
+    ) -> Bool {
+        hasSessionStarted && waitingCount > 0 && isPauseAnswered(pausedRecordID, reviewedIDs: reviewedIDs)
+    }
+
+    /// Why a stopped queue is not running, or why Resume queue did nothing.
+    /// The paused card's row already gives that card's own problem.
+    static func stopReason(
+        message: String?, queueIsRunning: Bool, waitingCount: Int,
+        pausedRecordID: UUID? = nil, pausedSummary: String? = nil, reviewedIDs: Set<UUID> = []
+    ) -> String? {
+        guard !queueIsRunning, waitingCount > 0, isPauseAnswered(pausedRecordID, reviewedIDs: reviewedIDs),
+              let message, !message.isEmpty else { return nil }
+        return pausedRecordID != nil && message == pausedSummary ? nil : message
+    }
+
+    private static func isPauseAnswered(_ pausedRecordID: UUID?, reviewedIDs: Set<UUID>) -> Bool {
+        pausedRecordID.map(reviewedIDs.contains) ?? true
     }
 }
 
@@ -863,6 +913,45 @@ enum QueueEjectPolicy {
             row: row,
             platformSupportsEject: platformSupportsEject
         )
+    }
+}
+
+/// Eject failures by card. A new try clears only that card's failure, so one
+/// card's success never hides another card's problem.
+struct QueueEjectFailures: Equatable {
+    private var messages: [UUID: String] = [:]
+    /// The card's volume, kept only if it was listed when Eject was pressed.
+    private var volumeIDs: [UUID: String] = [:]
+    private(set) var connectedVolumeIDs: Set<String> = []
+
+    mutating func begin(_ id: UUID, volumeID: String? = nil) {
+        messages[id] = nil
+        volumeIDs[id] = volumeID.flatMap { connectedVolumeIDs.contains($0) ? $0 : nil }
+    }
+
+    mutating func record(_ message: String, for id: UUID) {
+        guard !hasLeft(id) else { return }
+        messages[id] = message
+    }
+
+    /// A card ejected in Finder or pulled out has nothing left to eject. One
+    /// that is still connected keeps its message, whatever its row now offers.
+    mutating func updateConnectedVolumes(_ ids: Set<String>) {
+        connectedVolumeIDs = ids
+        for id in Array(messages.keys) where hasLeft(id) { messages[id] = nil }
+    }
+
+    private func hasLeft(_ id: UUID) -> Bool {
+        volumeIDs[id].map { !connectedVolumeIDs.contains($0) } ?? false
+    }
+
+    /// Names each card. A card that has left the queue or was ejected since
+    /// has nothing left to report.
+    func lines(in rows: [QueueSessionRow]) -> [String] {
+        rows.compactMap { row in
+            guard row.action != .ejected, row.action != .removed, let message = messages[row.id] else { return nil }
+            return "\(row.cardName): \(message)"
+        }
     }
 }
 

@@ -282,13 +282,13 @@ struct QueueSessionPresentationTests {
         #expect(row.metaLine(calendar: newYork) == "Copied 4:41 PM · Shuttle A, Shuttle B · 48.1 GB")
     }
 
-    @Test func metaLineUsesPlainCauseWhenStoppedOrPaused() throws {
+    @Test func metaLineUsesPlainCauseWhenStoppedOrFinishedWithIssues() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }
         let cause = "Original selected-file plan was not saved; whole-card coverage cannot be confirmed. Keep the source."
-        let paused = try metaRow(fixture, state: .issues, fileOutcome: .failed, summary: cause)
-        #expect(paused.cause != nil)
-        #expect(paused.metaLine(calendar: newYork).hasPrefix("Paused 4:41 PM · "))
+        let ended = try metaRow(fixture, state: .issues, fileOutcome: .failed, summary: cause)
+        #expect(ended.cause != nil)
+        #expect(ended.metaLine(calendar: newYork).hasPrefix("Finished 4:41 PM · "))
         let failed = try metaRow(fixture, state: .failed, fileOutcome: .failed, summary: cause)
         let line = failed.metaLine(calendar: newYork)
         #expect(line.hasPrefix("Stopped 4:41 PM · "))

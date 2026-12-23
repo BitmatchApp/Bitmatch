@@ -21,6 +21,7 @@ struct TransferQueueSection: View {
     @State private var retryTask: Task<Void, Never>?
     @State private var confirmingCancel = false
     @State private var errorMessage: String?
+    @State private var ejectFailures = QueueEjectFailures()
     @State private var alertError: String?
     @State private var pendingRemoval: QueueSessionRow?
     @State private var exportDocument: TransferHistoryDocument?
@@ -46,6 +47,11 @@ struct TransferQueueSection: View {
     @State private var commitFlashIDs: Set<UUID> = []
     @State private var commitTasks: [UUID: Task<Void, Never>] = [:]
     @State private var hoveredRowID: UUID?
+    #if os(macOS)
+    /// iPad and iPhone speak results from `MobileQueueState` instead, because
+    /// this list is in a sheet there.
+    @State private var resultAnnouncements = QueueResultAnnouncements()
+    #endif
 
     private let offersAddCard: Bool
     private let showsHeaderTitle: Bool
@@ -80,12 +86,24 @@ struct TransferQueueSection: View {
             if !presentation.rows.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     if presentation.pausedCardID != nil {
-                        QueuePauseBanner(presentation: presentation)
+                        QueuePauseBanner(
+                            presentation: presentation,
+                            isReviewed: presentation.pausedCardID.map(coordinator.reviewedQueueAttentionIDs.contains) ?? false
+                        )
                     }
                     header(presentation)
+                    if let reason = stopReason(presentation) {
+                        Text(reason)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     queueRunningNotice(presentation)
                     rows(presentation.rows)
                     addCardButton(presentation)
+                    ForEach(ejectFailures.lines(in: presentation.rows), id: \.self) { line in
+                        Text(line).font(.caption).foregroundStyle(CardSafetyTint.red.color)
+                    }
                     if let errorMessage {
                         Text(errorMessage).font(.caption).foregroundStyle(CardSafetyTint.red.color)
                     }
@@ -129,6 +147,13 @@ struct TransferQueueSection: View {
             errorMessage = message
             coordinator.clearAutoEjectFailure()
         }
+        #if os(macOS)
+        .onReceive(VolumeMonitorService.shared.$connectedVolumes.receive(on: RunLoop.main)) { volumes in
+            let ids = Set(volumes.compactMap(\.volumeID))
+            guard ids != ejectFailures.connectedVolumeIDs else { return }
+            ejectFailures.updateConnectedVolumes(ids)
+        }
+        #endif
         .onChange(of: reduceMotion) { _, reduced in
             if reduced { cancelCommitEffects() }
         }
@@ -223,13 +248,12 @@ struct TransferQueueSection: View {
         }
     }
 
-    /// "2 safe to erase · 1 to review", with the two states that matter in colour.
+    /// "2 safe to erase · 1 to review · 1 didn't copy", with the states that matter in colour.
     private func tallyText(_ text: String) -> Text {
         var result = Text("")
         for (index, part) in text.components(separatedBy: " \u{00B7} ").enumerated() {
-            let color: Color = part.hasSuffix("safe to erase")
-                ? CardSafetyTint.green.color(scheme: scheme, increasedContrast: false)
-                : part.hasSuffix("to review") ? CardSafetyTint.amber.color(scheme: scheme, increasedContrast: false) : .secondary
+            let color: Color = QueueTally.headerTint(for: part)?
+                .color(scheme: scheme, increasedContrast: false) ?? .secondary
             result = result + Text(index == 0 ? part : " \u{00B7} " + part).foregroundColor(color)
         }
         return result
@@ -257,8 +281,10 @@ struct TransferQueueSection: View {
         if !coordinator.queueIsRunning,
            QueueCommandPolicy.showsResume(
             hasSessionStarted: coordinator.queueSessionStarted,
-            waitingCount: presentation.rows.filter(\.isEditable).count
-           ), coordinator.queuePausedRecordID == nil {
+            waitingCount: presentation.rows.filter(\.isEditable).count,
+            pausedRecordID: coordinator.queuePausedRecordID,
+            reviewedIDs: coordinator.reviewedQueueAttentionIDs
+           ) {
             #if os(macOS)
             Button("Resume queue") { coordinator.startQueue() }
                 .controlSize(.small)
@@ -269,6 +295,18 @@ struct TransferQueueSection: View {
                 .disabled(!coordinator.queueRunCommandEnabled)
             #endif
         }
+    }
+
+    private func stopReason(_ presentation: QueueSessionPresentation) -> String? {
+        let pausedID = coordinator.queuePausedRecordID
+        return QueueCommandPolicy.stopReason(
+            message: coordinator.queueMessage,
+            queueIsRunning: coordinator.queueIsRunning,
+            waitingCount: presentation.rows.filter(\.isEditable).count,
+            pausedRecordID: pausedID,
+            pausedSummary: pausedID.flatMap { id in coordinator.transferJournal.records.first { $0.id == id }?.summary },
+            reviewedIDs: coordinator.reviewedQueueAttentionIDs
+        )
     }
 
     @ViewBuilder
@@ -807,9 +845,8 @@ struct TransferQueueSection: View {
                 .accessibilityElement(children: .combine)
             }
             ForEach(outcome.advisoryLines, id: \.self) { advisory in
-                Label(advisory, systemImage: "exclamationmark.triangle")
+                WarningLabel(text: advisory)
                     .font(.callout)
-                    .foregroundStyle(CardSafetyTint.amber.color)
             }
             ForEach(outcome.clipFailureLines, id: \.self) { issue in
                 Label(issue, systemImage: "film")
@@ -1077,7 +1114,25 @@ struct TransferQueueSection: View {
         commitFlashIDs.removeAll()
     }
 
+    #if os(macOS)
+    private func announceResults(from oldRows: [QueueRowTransitionState], to newRows: [QueueSessionRow]) {
+        let results = resultAnnouncements.update(previous: oldRows, current: newRows)
+        // The window already says "Cancelled" for these.
+        let cancelled: Set<UUID> = results.finished.isEmpty ? [] : Set(
+            coordinator.transferJournal.records.lazy.filter { $0.state == .cancelled }.map(\.id))
+        let spoken = QueueResultAnnouncements.Results(
+            safe: results.safe, finished: results.finished.filter { !cancelled.contains($0.id) })
+        // One message, so the second result cannot cut off the first.
+        let text = [spoken.safeText, spoken.finishedText].compactMap { $0 }.joined(separator: ". ")
+        guard !text.isEmpty else { return }
+        AccessibilityNotification.Announcement(text).post()
+    }
+    #endif
+
     private func handleRowChanges(from oldRows: [QueueRowTransitionState], to newRows: [QueueSessionRow]) {
+        #if os(macOS)
+        announceResults(from: oldRows, to: newRows)
+        #endif
         let newlySafeIDs = newRows.compactMap { row -> UUID? in
             // A recheck can restore the display after a reconnect. It must
             // never replay completion effects.
@@ -1211,7 +1266,10 @@ struct TransferQueueSection: View {
               let row = coordinator.queuePresentation.rows.first(where: { $0.id == id }),
               QueueEjectPolicy.canOfferEject(row: row, platformSupportsEject: true)
         else { return }
-        Task { if let error = await ejectSource(id) { errorMessage = error } }
+        ejectFailures.begin(
+            id, volumeID: coordinator.transferJournal.records.first(where: { $0.id == id })?.source.volumeID
+        )
+        Task { if let error = await ejectSource(id) { ejectFailures.record(error, for: id) } }
     }
 
     @ViewBuilder
@@ -1408,9 +1466,10 @@ extension CardSafetyTint {
 /// Remove live on that card's row.
 struct QueuePauseBanner: View {
     let presentation: QueueSessionPresentation
+    var isReviewed = false
 
     var body: some View {
-        if let text = presentation.pausedStripText {
+        if let text = presentation.pauseStripText(isReviewed: isReviewed) {
             Text(text)
                 .font(.callout.weight(.medium))
                 .lineLimit(2)

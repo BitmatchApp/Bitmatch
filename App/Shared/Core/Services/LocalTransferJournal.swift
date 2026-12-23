@@ -52,6 +52,9 @@ struct PersistedQueueSession: Codable, Equatable, Sendable {
 final class LocalTransferJournal: ObservableObject {
     @Published private(set) var records: [LocalTransferRecord] = [] {
         didSet {
+            // A cached row is valid for exactly one snapshot. Clearing it with
+            // the records themselves means it can never outlive a verdict.
+            completedQueueRows.removeAll(keepingCapacity: true)
             busySourceIDs = Self.sourcesOnBusyVolumes(in: records)
             guard !liveChecks.isEmpty else { return }
             let prior = Dictionary(oldValue.map { ($0.id, $0.state) }, uniquingKeysWith: { first, _ in first })
@@ -123,7 +126,10 @@ final class LocalTransferJournal: ObservableObject {
         let ids = Set(pending.map(\.id))
         reportHandlingKeys = reportHandlingKeys.filter { ids.contains($0.key) }
         reportHandlingTokens = reportHandlingTokens.filter { ids.contains($0.key) }
-        reportHandlingEligibility = reportHandlingEligibility.filter { ids.contains($0.key) }
+        // Assigning a published value redraws every observer, changed or not.
+        if reportHandlingEligibility.keys.contains(where: { !ids.contains($0) }) {
+            reportHandlingEligibility = reportHandlingEligibility.filter { ids.contains($0.key) }
+        }
         for record in pending {
             let key = ReportHandlingKey(pending: record.pendingWithdrawalPaths ?? [], reports: record.pendingReportPaths ?? [],
                 staging: record.reportStagingPaths ?? [],
@@ -132,7 +138,7 @@ final class LocalTransferJournal: ObservableObject {
                 retryGeneration: reportHandlingRetryGeneration[record.id, default: 0])
             guard reportHandlingKeys[record.id] != key else { continue }
             reportHandlingKeys[record.id] = key
-            reportHandlingEligibility.removeValue(forKey: record.id)
+            if reportHandlingEligibility[record.id] != nil { reportHandlingEligibility.removeValue(forKey: record.id) }
             let token = UUID()
             reportHandlingTokens[record.id] = token
             let beforeCheck = beforeReportHandlingCheck
@@ -193,13 +199,6 @@ final class LocalTransferJournal: ObservableObject {
     /// large queue's next render.
     static let completedQueueRowLimit = 64
     private var completedQueueRows: [UUID: QueueSessionRow] = [:]
-    /// The lineage each cached row was built with: a later change to an
-    /// earlier attempt (pruned, retried) must rebuild the row.
-    private struct QueueLineage: Equatable {
-        let assessment: SourceFaultLineage.Assessment
-        let mediaConcern: String?
-    }
-    private var completedQueueRowLineage: [UUID: QueueLineage] = [:]
     private var interruptedOverrides: [UUID: LocalTransferRecord] = [:]
     private var persistencePending: Set<UUID> = []
     private var overrideRevisions: [UUID: UInt64] = [:]
@@ -304,7 +303,6 @@ final class LocalTransferJournal: ObservableObject {
         // All record mutation goes through this owner, including failed calls.
         // Invalidate without comparing/hashing potentially huge result arrays.
         completedQueueRows.removeAll(keepingCapacity: true)
-        completedQueueRowLineage.removeAll(keepingCapacity: true)
         isRefreshingRecords = true
         defer { isRefreshingRecords = false }
         records = store.records.map { stored in
@@ -336,14 +334,14 @@ final class LocalTransferJournal: ObservableObject {
             let admittedIDs = Set(admitted.map(\.id))
             for id in completedQueueRows.keys where !admittedIDs.contains(id) {
                 completedQueueRows.removeValue(forKey: id)
-                completedQueueRowLineage.removeValue(forKey: id)
             }
-            for record in admitted {
-                let lineage = QueueLineage(assessment: SourceFaultLineage.assess(for: record, in: records),
-                                           mediaConcern: SourceFaultLineage.mediaConcern(for: record, in: records))
-                if completedQueueRows[record.id] != nil, completedQueueRowLineage[record.id] == lineage { continue }
+            // The verdict also depends on earlier attempts, but those are in
+            // the same `records`. Any change to them, including a pruned or
+            // retried attempt, replaces `records` and empties this cache, so a
+            // row found here needs no second look at its history. Keep that
+            // full clear if this cache ever survives a refresh.
+            for record in admitted where completedQueueRows[record.id] == nil {
                 completedQueueRows[record.id] = QueueSessionPresentation.completedRow(for: record, in: records)
-                completedQueueRowLineage[record.id] = lineage
                 completedQueueRowBuildCount += 1
             }
         }
@@ -786,7 +784,7 @@ final class LocalTransferJournal: ObservableObject {
         reportHandlingRetryGeneration[id, default: 0] &+= 1
         reportHandlingKeys.removeValue(forKey: id)
         reportHandlingTokens.removeValue(forKey: id)
-        reportHandlingEligibility.removeValue(forKey: id)
+        if reportHandlingEligibility[id] != nil { reportHandlingEligibility.removeValue(forKey: id) }
     }
 
     func recordPendingReportPaths(id: UUID, paths: [String], publicationID: UUID? = nil) throws {
@@ -815,8 +813,8 @@ final class LocalTransferJournal: ObservableObject {
     }
 
     func retryPendingReportWithdrawals(id: UUID) {
-        invalidateReportHandling(id: id)
         guard records.contains(where: { $0.id == id && $0.hasPendingReportRecovery }) else { return }
+        invalidateReportHandling(id: id)
         guard withdrawalRetriesInFlight.insert(id).inserted else {
             withdrawalRetriesRequested.insert(id)
             return
@@ -875,8 +873,9 @@ final class LocalTransferJournal: ObservableObject {
     }
 
     func retryPendingReportWithdrawalsFromView(id: UUID, now: Date = Date()) {
-        invalidateReportHandling(id: id)
+        // Most rows have nothing pending. Scrolling past them must not publish.
         guard records.contains(where: { $0.id == id && $0.hasPendingReportRecovery }) else { return }
+        invalidateReportHandling(id: id)
         if let last = withdrawalViewLastAttempt[id], now.timeIntervalSince(last) < 30 { updateReportHandlingEligibility(records); return }
         withdrawalViewLastAttempt[id] = now
         guard !withdrawalRetriesInFlight.contains(id) else { return }
