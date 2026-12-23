@@ -242,8 +242,10 @@ struct SharedCompareFlowTests {
         )
         #expect(String(decoding: csv.data, as: UTF8.self) == """
             category,path
-            only-in-source,DCIM/B.MOV
-            only-in-destination,DCIM/C.MOV
+            folder-checked,Card
+            compared-with,Backup
+            only in Card,DCIM/B.MOV
+            only in Backup,DCIM/C.MOV
             content-differs,"DCIM/A,B.MOV"
             matches,DCIM/D.MOV
             matches,'=E.MOV
@@ -263,8 +265,8 @@ struct SharedCompareFlowTests {
         #expect(payload["right"] as? String == "Backup")
         #expect(payload["verificationMode"] as? String == VerificationMode.standard.rawValue)
         #expect(payload["clean"] as? Bool == false)
-        #expect(payload["onlyInSource"] as? [String] == ["DCIM/B.MOV"])
-        #expect(payload["onlyInDestination"] as? [String] == ["DCIM/C.MOV"])
+        #expect(payload["onlyInLeft"] as? [String] == ["DCIM/B.MOV"])
+        #expect(payload["onlyInRight"] as? [String] == ["DCIM/C.MOV"])
         #expect(payload["mismatched"] as? [String] == ["DCIM/A,B.MOV"])
         #expect(payload["matching"] as? [String] == ["DCIM/D.MOV", "=E.MOV"])
 

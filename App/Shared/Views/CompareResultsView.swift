@@ -190,11 +190,15 @@ struct CompareReportDocument: FileDocument {
         asCSV: Bool
     ) throws {
         if asCSV {
-            // Problems first, so they are at the top of the spreadsheet.
             let quick = verificationMode == .quick
             data = Self.csv([
-                ("only-in-source", stats.onlyInLeftPaths),
-                ("only-in-destination", stats.onlyInRightPaths),
+                // The first box asks for the backup, so "source" and
+                // "destination" would mislead. Name the folders instead.
+                ("folder-checked", [leftName]),
+                ("compared-with", [rightName]),
+                // Problems next, so they are near the top of the spreadsheet.
+                ("only in \(leftName)", stats.onlyInLeftPaths),
+                ("only in \(rightName)", stats.onlyInRightPaths),
                 (quick ? "size-differs" : "content-differs", stats.mismatchedPaths),
                 ("not-compared", stats.notComparedPaths),
                 (quick ? "same-size-not-verified" : "matches", stats.matchingPaths)
@@ -207,11 +211,11 @@ struct CompareReportDocument: FileDocument {
                 let exportedAt: Date
                 let clean: Bool
                 let commonCount: Int
-                let onlyInSourceCount: Int
-                let onlyInDestinationCount: Int
+                let onlyInLeftCount: Int
+                let onlyInRightCount: Int
                 let mismatchedCount: Int
-                let onlyInSource: [String]
-                let onlyInDestination: [String]
+                let onlyInLeft: [String]
+                let onlyInRight: [String]
                 let mismatched: [String]
                 let notCompared: [String]
                 let matching: [String]
@@ -223,11 +227,11 @@ struct CompareReportDocument: FileDocument {
                 exportedAt: exportedAt,
                 clean: stats.isClean,
                 commonCount: stats.commonCount,
-                onlyInSourceCount: stats.onlyInLeftCount,
-                onlyInDestinationCount: stats.onlyInRightCount,
+                onlyInLeftCount: stats.onlyInLeftCount,
+                onlyInRightCount: stats.onlyInRightCount,
                 mismatchedCount: stats.mismatchedCount,
-                onlyInSource: stats.onlyInLeftPaths,
-                onlyInDestination: stats.onlyInRightPaths,
+                onlyInLeft: stats.onlyInLeftPaths,
+                onlyInRight: stats.onlyInRightPaths,
                 mismatched: stats.mismatchedPaths,
                 notCompared: stats.notComparedPaths,
                 matching: stats.matchingPaths
