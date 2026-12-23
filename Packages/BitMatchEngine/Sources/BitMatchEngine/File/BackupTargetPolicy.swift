@@ -10,7 +10,8 @@
 // - Never, whoever asks: the startup disk itself ("/", which is also what
 //   /Volumes/Macintosh HD resolves to), anything under /System (the Data
 //   sibling at /System/Volumes/Data, Preboot, Recovery, VM, Update, ...),
-//   the root of the boot volume, the root of an internal volume with a
+//   a cloud drive mounted like a disk (its files wait on this Mac before
+//   they upload), the root of the boot volume, the root of an internal volume with a
 //   system name (Recovery, "Recovery 2", Preboot, ...; any letter case),
 //   the root of the source's own volume, and any folder on the source's
 //   volume when that volume is removable (a card: Promise 1, the card is
@@ -68,6 +69,11 @@ public enum BackupTargetPolicy: Sendable {
         /// True when the selected URL or its volume is managed by a cloud
         /// provider and writing may evict or hydrate files unexpectedly.
         public var isUbiquitousItem: Bool = false
+        /// The file system type ("apfs", "smbfs", "macfuse") and what is
+        /// mounted ("/dev/disk4s1", "//nas/Footage"), as `statfs` reports
+        /// them; nil when they cannot be read.
+        public var mountType: String? = nil
+        public var mountSource: String? = nil
 
         /// Facts for the volume holding `url`, or nil when they cannot be
         /// read (nothing there, or no access).
@@ -87,6 +93,7 @@ public enum BackupTargetPolicy: Sendable {
             }
             let itemIsUbiquitous = (try? resolved.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true
             let volumeIsUbiquitous = (try? volumeURL.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true
+            let mount = BackupTargetPolicy.mountDetails(resolved.path)
             return VolumeFacts(
                 volumeRootPath: BackupTargetPolicy.canonicalPath(volumeURL),
                 volumeID: values.volumeUUIDString,
@@ -96,7 +103,9 @@ public enum BackupTargetPolicy: Sendable {
                 isRemovable: values.volumeIsRemovable ?? false,
                 isEjectable: values.volumeIsEjectable ?? false,
                 isLocal: values.volumeIsLocal,
-                isUbiquitousItem: itemIsUbiquitous || volumeIsUbiquitous
+                isUbiquitousItem: itemIsUbiquitous || volumeIsUbiquitous,
+                mountType: mount?.type,
+                mountSource: mount?.source
             )
         }
 
@@ -105,7 +114,40 @@ public enum BackupTargetPolicy: Sendable {
         /// A NAS or SMB share, as the system reports it.
         public var isNetwork: Bool { isLocal == false }
 
-        public init(volumeRootPath: String, volumeID: String?, volumeName: String?, isRootFileSystem: Bool, isInternal: Bool?, isRemovable: Bool, isEjectable: Bool, isLocal: Bool? = nil, isUbiquitousItem: Bool = false) {
+        /// A cloud drive mounted like a disk. Its app keeps new files in a
+        /// cache on this Mac and uploads them later, so reading them back
+        /// only checks this Mac. Two signs are certain enough to refuse:
+        /// a FUSE mount with no disk behind it (NTFS drivers use FUSE too,
+        /// but name their disk), and a share this Mac serves to itself.
+        /// Anything unclear stays allowed: Apple's own exFAT and FAT drivers
+        /// do not always report a /dev path.
+        public var isCloudMount: Bool {
+            guard let type = mountType?.lowercased() else { return false }
+            let source = mountSource?.lowercased() ?? ""
+            if type.contains("fuse") || type.contains("lucid") {
+                return source.range(of: "^(/dev/|[a-z0-9_+.-]+://)r?disk[0-9]+(s[0-9]+)*(/|$)", options: .regularExpression) == nil
+            }
+            guard ["nfs", "smbfs", "webdav", "afpfs"].contains(type) else { return false }
+            return source.hasPrefix("fuse-t:") || Self.isThisMac(Self.host(of: source))
+        }
+
+        /// "//user@host:445/share", "http://host:80/" and "host:/export".
+        private static func host(of source: String) -> String {
+            var rest = Substring(source)
+            if let slashes = rest.range(of: "//") {
+                rest = rest[slashes.upperBound...].prefix { $0 != "/" }
+                if let at = rest.lastIndex(of: "@") { rest = rest[rest.index(after: at)...] }
+            }
+            if rest.hasPrefix("[") { return String(rest.dropFirst().prefix { $0 != "]" }) }
+            return String(rest.prefix { $0 != ":" && $0 != "/" })
+        }
+
+        private static func isThisMac(_ host: String) -> Bool {
+            host == "localhost" || host == "::1"
+                || host.range(of: #"^127(\.[0-9]{1,3}){3}$"#, options: .regularExpression) != nil
+        }
+
+        public init(volumeRootPath: String, volumeID: String?, volumeName: String?, isRootFileSystem: Bool, isInternal: Bool?, isRemovable: Bool, isEjectable: Bool, isLocal: Bool? = nil, isUbiquitousItem: Bool = false, mountType: String? = nil, mountSource: String? = nil) {
             self.volumeRootPath = volumeRootPath
             self.volumeID = volumeID
             self.volumeName = volumeName
@@ -115,6 +157,8 @@ public enum BackupTargetPolicy: Sendable {
             self.isEjectable = isEjectable
             self.isLocal = isLocal
             self.isUbiquitousItem = isUbiquitousItem
+            self.mountType = mountType
+            self.mountSource = mountSource
         }
     }
 
@@ -158,6 +202,9 @@ public enum BackupTargetPolicy: Sendable {
         }
         if isCloudManagedPath(path) || targetFacts?.isUbiquitousItem == true {
             return "\(name) is in a cloud-managed location. Choose a folder on a local disk."
+        }
+        if targetFacts?.isCloudMount == true {
+            return "\(name) looks like a cloud drive. Files there can wait on this Mac before they upload, so it can't be a backup. Choose a drive or a network share."
         }
         if let targetFacts, isVolumeRoot {
             if targetFacts.isRootFileSystem {
@@ -258,6 +305,15 @@ public enum BackupTargetPolicy: Sendable {
 
     private static func temporaryRootPaths(_ temporaryDirectory: URL) -> [String] {
         [canonicalPath(temporaryDirectory), "/private/var/folders", "/private/tmp", "/var/folders", "/tmp"]
+    }
+
+    private static func mountDetails(_ path: String) -> (type: String, source: String)? {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return nil }
+        func text<T>(_ field: T) -> String {
+            withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        }
+        return (text(info.f_fstypename), text(info.f_mntfromname))
     }
 
     static func isCloudManagedPath(_ path: String) -> Bool {
