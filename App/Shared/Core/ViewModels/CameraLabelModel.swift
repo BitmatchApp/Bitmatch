@@ -11,6 +11,15 @@ import BitMatchEngine
 final class CameraLabelModel: ObservableObject {
     static let settingsKey = "destLabelSettings"
     static let automaticLabelKey = "destLabelIsAutomatic"
+    /// Every name that versions up to 0.3.3 could take from a card's camera
+    /// model. They saved it without `automaticLabelKey`. This list is history:
+    /// a new camera name does not belong here.
+    private static let automaticLabelsSavedWithoutKey: Set<String> = [
+        "A7S", "A7SII", "A7SIII", "FX3", "FX30", "FX6", "C70", "BMPCC",
+        "ALEXA", "ALXLF", "ALXMINI", "ALXMINILF", "AMIRA", "DRAGON", "EPIC",
+        "DJI", "AIR2S", "AIR3", "INSPIRE", "MAVIC", "MINI2", "MINI3", "MINI3PRO", "MINI4PRO",
+        "GP", "GP8", "GP9", "GP10", "GP11", "GP12", "GPMAX"
+    ]
 
     /// Saved on every change, and remembered for the current camera.
     @Published var settings = CameraLabelSettings() {
@@ -54,7 +63,8 @@ final class CameraLabelModel: ObservableObject {
            let saved = try? JSONDecoder().decode(CameraLabelSettings.self, from: data) {
             // Set the storage directly: loading is not an edit.
             _settings = Published(initialValue: saved)
-            labelIsAutomatic = defaults.bool(forKey: Self.automaticLabelKey)
+            labelIsAutomatic = defaults.object(forKey: Self.automaticLabelKey) as? Bool
+                ?? Self.automaticLabelsSavedWithoutKey.contains(saved.label)
         }
     }
 
