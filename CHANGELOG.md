@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 - Check can export a report every time, not only when it finds differences. The CSV and JSON list every file and its result, for two folders or for saved checksums. CSV cells are now quoted only when needed.
+- BitMatch no longer accepts a cloud drive that is mounted like a disk as a backup. Its files can wait on this Mac before they upload, so a card could have been called safe to erase too early. Drives, disk images and network shares work as before.
 - With "Verify while copying" off, a backup file BitMatch refused to overwrite is left exactly as it was. It could be renamed and copied over.
 - A card that cannot be read stays marked as a card problem in every verification mode, and the results say when a backup could not be opened or written. Retrying after a backup dropped out no longer leaves the card flagged when that backup explains the failure.
 - After a failed check, BitMatch renames and re-copies only a file it wrote itself, recognized by its file number and creation date. If another app replaced the file, BitMatch leaves it alone and the row fails. On FAT32, a replacement within the same second may not be noticed.
