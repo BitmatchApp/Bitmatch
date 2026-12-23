@@ -180,6 +180,24 @@ import Testing
         }
     }
 
+    /// A record can write folders with a backslash. Its files are on the card
+    /// and in the copy under their usual paths, so nothing may say otherwise.
+    /// Plant: treat such a path like any other that is not found.
+    @Test func aRecordThatWritesFoldersWithABackslashIsCalledThat() async throws {
+        try await copiedCard { root in
+            try write([[("Clips\\A001.mov", "md5", String(repeating: "0", count: 32), nil)]], to: root)
+            let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root) }
+            let problem = try ASCMHLGenerator.problemContinuingRecord(
+                on: root, paths: CardSource.enumerateSource(base: root).files.map(\.relativePath))
+            #expect(error?.cardConcern == nil && problem?.cardConcern == nil)
+            let texts = [try #require(error?.localizedDescription), try #require(problem?.text)]
+            for text in texts {
+                #expect(text.contains("can’t match: Clips\\A001.mov"), "\(text)")
+                #expect(!text.contains("in this copy") && !text.contains("in the copy"), "\(text)")
+            }
+        }
+    }
+
     @Test func aNestedHistoryIsStillRefused() async throws {
         try await copiedCard { root in
             try FileManager.default.copyItem(at: root.appendingPathComponent("ascmhl"), to: root.appendingPathComponent("Clips/ascmhl"))
