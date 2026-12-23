@@ -79,8 +79,15 @@ struct LineageVerdictSurfacesTests {
         let csv = String(decoding: try TransferHistoryDocument(record: retry, history: all, asCSV: true).data, as: UTF8.self)
         let lastRow = csv.split(separator: "\n").dropFirst().first.map(String.init) ?? ""
         #expect(lastRow.hasSuffix("\"false\""), "saved_safe_to_erase must be false: \(lastRow)")
-        let json = String(decoding: try TransferHistoryDocument(record: retry, history: all, asCSV: false).data, as: UTF8.self)
-        #expect(!json.contains("\"saved_safe_to_erase\":true") && !json.contains("\"saved_safe_to_erase\" : true"))
+        // Both ways: a renamed or missing key must fail here, not pass.
+        #expect(try jsonSafeToErase(clean, history: [clean]) == true)
+        #expect(try jsonSafeToErase(retry, history: all) == false)
+    }
+
+    private func jsonSafeToErase(_ record: LocalTransferRecord, history: [LocalTransferRecord]) throws -> Bool? {
+        let data = try TransferHistoryDocument(record: record, history: history, asCSV: false).data
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return object["savedSafeToErase"] as? Bool
     }
 
     @Test func dockTileNeverTurnsGreenForTheRetry() throws {
