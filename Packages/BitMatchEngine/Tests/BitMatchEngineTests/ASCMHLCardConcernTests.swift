@@ -316,5 +316,40 @@ import Testing
         }
         #expect(concern == nil)
     }
+
+    /// The review reads the card's record, so a card that stops answering
+    /// blocks it. Stop has to end the run without waiting for that read.
+    /// Plant: review the card on the thread that waits for Stop.
+    @Test func stopDoesNotWaitForACardThatHangsDuringTheReview() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+                .appendingPathComponent("mhl-hang-\(UUID())")
+            let card = root.appendingPathComponent("card"), backup = root.appendingPathComponent("backup")
+            for folder in [card, backup] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+            defer { try? FileManager.default.removeItem(at: root) }
+            try Self.clip.write(to: card.appendingPathComponent("A001.mov"))
+            let reading = Mutex(false), ended = Mutex(false)
+            let answer = DispatchSemaphore(value: 0)
+            defer { answer.signal() }
+            var settings = CameraLabelSettings()
+            settings.reviewSource = { _ in
+                reading.withLock { $0 = true }
+                answer.wait()
+                return nil
+            }
+            let run = Task { [settings] in
+                defer { ended.withLock { $0 = true } }
+                _ = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                    .performFileOperation(sourceURL: card, destinationURLs: [backup], verificationMode: .standard,
+                                          settings: settings, estimatedTotalBytes: nil, progressCallback: { _ in }, onFileResult: nil)
+            }
+            #expect(await waitUntil(timeout: .seconds(10)) { reading.withLock { $0 } })
+            run.cancel()
+            #expect(await waitUntil(timeout: .seconds(3)) { ended.withLock { $0 } }, "the run still waits for the card")
+            answer.signal()
+            let result = await run.result
+            #expect(throws: CancellationError.self) { try result.get() }
+        }
+    }
     #endif
 }
