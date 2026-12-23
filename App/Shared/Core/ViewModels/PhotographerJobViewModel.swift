@@ -1513,14 +1513,6 @@ final class PhotographerJobViewModel: ObservableObject {
         }
     }
 
-    private func transitionActiveCardThrowing(
-        to state: PhotographerLocalState,
-        mutate: (inout CardIngest) -> Void = { _ in }
-    ) throws {
-        guard let jobID = activeJob?.id, let cardID = activeCardDraft?.id else { return }
-        try transitionCardThrowing(jobID: jobID, cardID: cardID, to: state, mutate: mutate)
-    }
-
     private func transitionCardThrowing(
         jobID: UUID,
         cardID: UUID,
@@ -1541,11 +1533,6 @@ final class PhotographerJobViewModel: ObservableObject {
             throw error
         }
         if activeCardDraft?.id == cardID { activeCardDraft = job.cardIngests[index] }
-    }
-
-    private func forceActiveCardIntoIssuesInMemory() {
-        guard let jobID = activeJob?.id, let cardID = activeCardDraft?.id else { return }
-        forceCardIntoIssuesInMemory(jobID: jobID, cardID: cardID)
     }
 
     private func forceCardIntoIssuesInMemory(jobID: UUID, cardID: UUID) {
