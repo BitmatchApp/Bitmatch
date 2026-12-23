@@ -129,6 +129,38 @@ struct VerifiedAtTransferTests {
         #expect(!reopened.hasLiveCardCheck(run.id))
     }
 
+    /// "Clear finished" removes the row and the file of the queue. The card is
+    /// still a changed one, so a PDF made after a restart must still say it.
+    /// Plant: at launch, read the changed cards only from the saved queue.
+    @Test func aChangedCardIsRememberedAfterItsRowWasCleared() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
+        #expect(await waitUntil(timeout: .seconds(15)) {
+            _ = await run.app.recheckCard(run.id)
+            return run.journal.liveChecks[run.id] == nil
+        })
+        try #require(run.journal.changedIDs.contains(run.id))
+        run.app.clearFinishedQueueRows()
+        #expect(run.app.queueSessionRecordIDs.isEmpty)
+        #expect(run.journal.loadQueueSession() == nil)
+
+        // The live journal keeps its lock, so reopen from a copy.
+        let folder = run.folders.root.appendingPathComponent("reopened", isDirectory: true)
+        let saved = try FileManager.default.contentsOfDirectory(at: run.folders.root, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for file in saved {
+            try FileManager.default.copyItem(at: file, to: folder.appendingPathComponent(file.lastPathComponent))
+        }
+        let journal = LocalTransferJournal(
+            fileURL: folder.appendingPathComponent(run.folders.journalURL.lastPathComponent))
+        let reopened = app(run.folders, journal)
+        #expect(reopened.queuePresentation.rows.isEmpty)
+        #expect(journal.records.contains { $0.id == run.id })
+        #expect(journal.changedIDs.contains(run.id))
+    }
+
     @Test func onlyAMissingMountCountsAsUnplugged() {
         let mounts: Set<String> = ["/", "/Volumes/Shuttle"]
         func gone(_ path: String) -> Bool {
