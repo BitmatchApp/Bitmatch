@@ -34,4 +34,14 @@ struct CheckWordingTests {
         #expect(ComparePresentation.movesNote(count: 200) == nil)
         #expect(ComparePresentation.movesNote(count: 201) == "Showing the first 200 of 201 possible moves.")
     }
+
+    /// Finder files, checksum records, reports and status files can be in no
+    /// list at all, so the line under "Export report" may not promise them.
+    @Test func theReportSaysWhichFilesItLeavesOut() {
+        let note = ComparePresentation.reportNote
+        #expect(!note.lowercased().contains("every file"))
+        for kind in ["hidden macOS files", "checksum records", "reports", "status files"] {
+            #expect(note.contains(kind), "\(kind)")
+        }
+    }
 }
