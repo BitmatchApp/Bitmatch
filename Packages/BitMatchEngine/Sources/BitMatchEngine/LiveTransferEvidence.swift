@@ -70,9 +70,17 @@ public struct LiveTransferEvidence: Sendable {
                 destination: access.url, rootComponents: roots[index], createMissing: false)
             for (path, expected) in Array(zip(paths, readback[index])) + added[index].map({ ($0.key, $0.value) }) {
                 try checkCancellation()
-                guard try directory.currentRegularFileIdentity(at: path) == expected else { return false }
+                guard try directory.currentRegularFileIdentity(at: path) == expected else {
+                    // A drive that left during this check takes its files with
+                    // it. Nothing changed then, so fail instead of saying so.
+                    try destination.validateIdentity(at: access.url)
+                    return false
+                }
             }
-            guard directory.logicalRootStillMatchesPinnedDirectory() else { return false }
+            guard directory.logicalRootStillMatchesPinnedDirectory() else {
+                try destination.validateIdentity(at: access.url)
+                return false
+            }
         }
 
         try checkCancellation()
