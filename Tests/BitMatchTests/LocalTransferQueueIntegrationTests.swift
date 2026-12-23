@@ -1352,7 +1352,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         }
         XCTAssertTrue(ended)
         let record = try XCTUnwrap(journal.records.first { $0.id == id })
-        XCTAssertTrue(record.summary.contains("Cancelled by user"))
+        XCTAssertTrue(record.summary.hasPrefix("You cancelled this transfer."), record.summary)
         XCTAssertFalse(record.summary.contains("report export failed"))
         let scan = await EvidenceReader.scanReports(at: f.destination)
         XCTAssertTrue(scan.reports.allSatisfy { $0.snapshot.safeToErase == false })

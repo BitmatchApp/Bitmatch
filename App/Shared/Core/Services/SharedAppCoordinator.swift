@@ -2788,6 +2788,16 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
+    /// What History and the result say about a stopped transfer. The origin
+    /// itself is already in the diagnostics log.
+    nonisolated static func cancellationSummary(_ origin: TransferCancelOrigin) -> String {
+        switch origin {
+        case .user, .menu: "You cancelled this transfer."
+        case .appQuit, .windowClose: "Stopped because BitMatch was closed."
+        case .remote: "Cancelled from a paired device."
+        }
+    }
+
     /// The classification an error carried, if the code that threw it knew.
     nonisolated static func taggedFailureReason(of error: Error) -> ResultFailureReason? {
         ((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
@@ -3126,7 +3136,7 @@ class SharedAppCoordinator: ObservableObject {
             queueIsRunning = false
             do {
                 let cancelled = startCancellationRequested
-                let summary = cancelled ? "Cancelled by user (\(cancellationOrigin.rawValue))." : "Transfer interrupted before admission."
+                let summary = cancelled ? Self.cancellationSummary(cancellationOrigin) : "Transfer interrupted before admission."
                 try transferJournal.stopBeforeCopy(id: recordID, summary: summary, cancelled: cancelled)
                 if cancelled {
                     SharedLogger.transferEvent(.journalCancelled, run: startID, explicit: true)
@@ -3430,7 +3440,7 @@ class SharedAppCoordinator: ObservableObject {
                 try await copyVerifyExecutor.settleReportAfterHistory(failure: "Transfer cancelled", record: transferJournal.storedRecord(id: recordID))
                 notePathMatchedReport()
                 withdrawReportsNotReplacedByWarning()
-                let summary = "Cancelled by user (\(cancellationOrigin.rawValue))." + (reportMatchedByPath ? " Destination identity unavailable; matched by path." : "")
+                let summary = Self.cancellationSummary(cancellationOrigin) + (reportMatchedByPath ? " Destination identity unavailable; matched by path." : "")
                 try saveCancellation(summary)
                 handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } else if case .completed(let info) = operationState {
@@ -3625,7 +3635,7 @@ class SharedAppCoordinator: ObservableObject {
             queueIsRunning = false
             do {
                 if userCancelled {
-                    let summary = ["Cancelled by user (\(cancellationOrigin.rawValue)).", reportFailure,
+                    let summary = [Self.cancellationSummary(cancellationOrigin), reportFailure,
                                    reportMatchedByPath ? "Destination identity unavailable; matched by path." : nil].compactMap { $0 }.joined(separator: " ")
                     try saveCancellation(summary)
                 } else {
