@@ -481,6 +481,16 @@ import Testing
                     let path = String(line.dropFirst(66))
                     #expect(String(line.prefix(64)) == sha(try Data(contentsOf: URL(fileURLWithPath: path))), "\(path)")
                 }
+                // The CSV names the same files, so it must describe them too.
+                let rows = TransferCompletion.rows(from: operation)
+                let csv = try EvidenceWriter.makeEnhancedCSV(
+                    results: rows, started: Date(), duration: 1, filesPerSecond: 1, project: nil).components(separatedBy: "\n")
+                for row in rows {
+                    let path = try #require(row.destinationPath)
+                    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+                    let line = try #require(csv.first { $0.contains(path) })
+                    #expect(line.hasSuffix(",\(data.count),\(sha(data))"), "\(path)")
+                }
                 }
             }
         }
