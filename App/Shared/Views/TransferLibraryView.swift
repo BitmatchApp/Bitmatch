@@ -632,7 +632,7 @@ struct TransferLibraryView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            if record.results.count > 100 { Text("Showing 100 results, copied and failed files first. Export includes every result.") }
+            if record.results.count > 100 { Text("Showing 100 results, problems first. Export includes every result.") }
         }
         .font(.callout)
         .padding(.top, Spacing.small)

@@ -222,7 +222,7 @@ struct FinderMetadataPresentationTests {
         #expect(unproven.destinations.allSatisfy { $0.needsAttention })
     }
 
-    /// History's details list at most 100 rows: copied and failed rows come
+    /// History's details list at most 100 rows: failed and copied rows come
     /// first, so a card with many folders does not show only skipped rows.
     @Test func historyPreviewListsCopiedRowsBeforeOmittedOnes() throws {
         let folders = try Folders()

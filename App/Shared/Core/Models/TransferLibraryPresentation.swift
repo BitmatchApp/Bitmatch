@@ -27,15 +27,41 @@ enum CardFolderScope {
 /// Keep older Quick rows' original status in the journal, but present their
 /// successful copy as unverified everywhere a person reads it.
 enum TransferHistoryResultPresentation {
-    /// The rows History's details show, at most `limit`: copied and failed
-    /// rows first, then excluded and skipped ones, each in saved order. The
-    /// engine records omitted rows before copying, so a card with many
-    /// folders would otherwise fill the list with skipped `.DS_Store` rows.
+    /// The rows History's details show, at most `limit`: failures first,
+    /// then unverified, verified, and last excluded and skipped ones, each in
+    /// saved order. A failure must not hide behind a full list of good files.
     static func previewRows(_ rows: [ResultRow], limit: Int) -> [ResultRow] {
         let limit = max(0, limit)
-        let selected = rows.lazy.filter { !$0.isOmittedBySelection }.prefix(limit)
-        let omitted = rows.lazy.filter(\.isOmittedBySelection).prefix(limit - selected.count)
-        return Array(selected) + Array(omitted)
+        guard limit > 0 else { return [] }
+        enum Kind { case failed, copied, omitted }
+        // A card has thousands of rows but only a few different statuses.
+        var kinds: [String: Kind] = [:]
+        var failed: [ResultRow] = [], unverified: [ResultRow] = []
+        var verified: [ResultRow] = [], omitted: [ResultRow] = []
+        for row in rows {
+            let kind: Kind
+            if let known = kinds[row.status] {
+                kind = known
+            } else {
+                kind = row.isOmittedBySelection ? .omitted : row.isSuccessStatus ? .copied : .failed
+                kinds[row.status] = kind
+            }
+            switch kind {
+            case .failed:
+                failed.append(row)
+                if failed.count == limit { return failed }
+            case .copied:
+                guard unverified.count < limit else { continue }
+                if !row.hasVerifiedCopyEvidence {
+                    unverified.append(row)
+                } else if verified.count < limit {
+                    verified.append(row)
+                }
+            case .omitted:
+                if omitted.count < limit { omitted.append(row) }
+            }
+        }
+        return Array((failed + unverified + verified + omitted).prefix(limit))
     }
 
     static func statusText(for row: ResultRow, mode: VerificationMode) -> String {
