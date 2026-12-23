@@ -4,9 +4,9 @@ import XCTest
 @testable import BitMatch
 @testable import BitMatchEngine
 
-/// The card's own ASC MHL record lists a clip the card no longer has. The
-/// copy of what is left is good, but the card must not be cleared: this may
-/// be the last chance to recover the clip.
+/// The card's own ASC MHL record lists a clip the card no longer has, or one
+/// that has changed since. The copy matches the card as it is now, but the card
+/// must not be cleared: this may be the last chance to recover the clip.
 @MainActor
 final class CardMissingRecordedFileTests: XCTestCase {
     func testALostClipStillHoldsTheCardAfterARetryWithoutASCMHL() async throws {
@@ -50,6 +50,31 @@ final class CardMissingRecordedFileTests: XCTestCase {
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any])
             XCTAssertNotEqual(json["safeToErase"] as? Bool, true, report.lastPathComponent)
         }
+    }
+
+    /// Stop can end the only run that compares the card with its record. What
+    /// it found until then has to be saved: a retry without ASC MHL does not
+    /// compare them again, and would call the card safe.
+    /// Plant: save it only when the ASC MHL step finishes.
+    func testAChangedClipStillHoldsTheCardAfterStopAndARetryWithoutASCMHL() async throws {
+        let f = try CoordinatorFolders()
+        defer { f.cleanup() }
+        try changeTheFirstOfTwoRecordedFiles(f)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.primary], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: ReportPrefs(makeReport: false), generateASCMHL: true)
+        _ = try await run(journal, f, stopAfterOneRecordedFile: true)
+        let stopped = try XCTUnwrap(journal.storedRecord(id: id))
+        XCTAssertEqual(stopped.state, .cancelled, stopped.summary)
+        XCTAssertTrue(stopped.sourceMediaConcern?.contains("A.ARW") == true, stopped.summary)
+
+        let retried = try await run(journal, f, retrying: id)
+        let retryID = try XCTUnwrap(retried)
+        let retry = try XCTUnwrap(journal.storedRecord(id: retryID))
+        XCTAssertFalse(retry.results.isEmpty)
+        XCTAssertTrue(retry.results.allSatisfy(\.isSuccessStatus), "the copy itself is good")
+        XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: retry, in: journal.records), .safeToErase)
+        XCTAssertTrue(SourceFaultLineage.mediaConcern(for: retry, in: journal.records)?.contains("A.ARW") == true)
     }
 
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -106,8 +131,34 @@ final class CardMissingRecordedFileTests: XCTestCase {
         try FileManager.default.removeItem(at: lost)
     }
 
-    /// Runs the queue to its end, first adding "Retry without ASC MHL" if asked.
-    private func run(_ journal: LocalTransferJournal, _ f: CoordinatorFolders, retrying id: UUID? = nil) async throws -> UUID? {
+    /// The card's record lists two files, and the first has changed since. The
+    /// second is large and recorded with SHA-1, which the copy does not compute,
+    /// so the ASC MHL step has to read all of it again and can be stopped there.
+    private func changeTheFirstOfTwoRecordedFiles(_ f: CoordinatorFolders) throws {
+        func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 { digest.map { String(format: "%02x", $0) }.joined() }
+        let changed = f.source.appendingPathComponent("A.ARW")
+        let before = hex(Insecure.MD5.hash(data: try Data(contentsOf: changed)))
+        let large = Data(count: 256 << 20)
+        try large.write(to: f.source.appendingPathComponent("B.ARW"))
+        let folder = f.source.appendingPathComponent("ascmhl")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let hashes = "<hash><path>A.ARW</path><md5 action=\"original\">\(before)</md5></hash>"
+            + "<hash><path>B.ARW</path><sha1 action=\"original\">\(hex(Insecure.SHA1.hash(data: large)))</sha1></hash>"
+        let manifest = Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <hashlist version="2.0" xmlns="urn:ASC:MHL:v2.0"><creatorinfo><creationdate>2026-01-01T00:00:00Z</creationdate><hostname>h</hostname><tool version="1">t</tool></creatorinfo><processinfo><process>in-place</process></processinfo><hashes>\(hashes)</hashes></hashlist>
+            """.utf8)
+        try manifest.write(to: folder.appendingPathComponent("0001_test.mhl"))
+        let entry = "  <hashlist sequencenr=\"1\"><path>0001_test.mhl</path><c4>\(ASCMHLGenerator.c4(manifest))</c4></hashlist>\n"
+        try Data("<ascmhldirectory xmlns=\"urn:ASC:MHL:DIRECTORY:v2.0\">\n\(entry)</ascmhldirectory>\n".utf8)
+            .write(to: folder.appendingPathComponent("ascmhl_chain.xml"))
+        try Data("CARD".utf8).write(to: changed)
+    }
+
+    /// Runs the queue to its end, first adding "Retry without ASC MHL" if
+    /// asked, or pressing Stop once the ASC MHL step has done one file.
+    private func run(_ journal: LocalTransferJournal, _ f: CoordinatorFolders, retrying id: UUID? = nil,
+                     stopAfterOneRecordedFile: Bool = false) async throws -> UUID? {
         let pipeline = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
         let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations: pipeline),
             transferJournal: journal, projectStore: InMemoryPhotographerJobStore(), defaults: f.defaults)
@@ -117,7 +168,14 @@ final class CardMissingRecordedFileTests: XCTestCase {
             XCTAssertNotNil(retryID, coordinator.queueMessage ?? "")
         }
         if !coordinator.queueIsRunning { coordinator.startQueue() }
-        let finished = await waitUntil(timeout: .seconds(20)) { @MainActor in
+        if stopAfterOneRecordedFile {
+            let reached = await waitUntil(timeout: .seconds(60), pollInterval: .milliseconds(1)) { @MainActor in
+                coordinator.progress?.isASCMHL == true && coordinator.progress?.filesProcessed == 1
+            }
+            XCTAssertTrue(reached, "the ASC MHL step was over before Stop")
+            coordinator.cancelOperation()
+        }
+        let finished = await waitUntil(timeout: .seconds(60)) { @MainActor in
             !coordinator.queueIsRunning && !coordinator.isOperationInProgress
         }
         XCTAssertTrue(finished, coordinator.queueMessage ?? "Queue did not finish")
