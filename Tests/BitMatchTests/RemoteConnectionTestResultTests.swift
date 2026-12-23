@@ -29,7 +29,7 @@ struct RemoteConnectionTestResultTests {
         let profile = try makeProfile()
         #expect(controller.connectionTest(for: profile) == nil)
 
-        await controller.testRemoteProfileNow(profile) { _ in FakeRemoteBackupProvider() }
+        await controller.testRemoteProfileNow(profile) { _ in PreflightOnlyProvider() }
 
         #expect(controller.connectionTest(for: profile) == .ready)
         #expect(controller.photographerJobViewModel.lastError == nil)
@@ -40,7 +40,7 @@ struct RemoteConnectionTestResultTests {
         let profile = try makeProfile()
 
         await controller.testRemoteProfileNow(profile) { _ in
-            FakeRemoteBackupProvider(preflightError: .authenticationFailed)
+            PreflightOnlyProvider(preflightError: .authenticationFailed)
         }
 
         #expect(controller.connectionTest(for: profile)
@@ -55,7 +55,7 @@ struct RemoteConnectionTestResultTests {
         let test = Task {
             await controller.testRemoteProfileNow(profile) { _ in
                 for await _ in gate { break }
-                return FakeRemoteBackupProvider()
+                return PreflightOnlyProvider()
             }
         }
 
@@ -70,11 +70,39 @@ struct RemoteConnectionTestResultTests {
     @Test func anEditedDestinationShowsNoOldResult() async throws {
         let controller = makeController()
         var profile = try makeProfile()
-        await controller.testRemoteProfileNow(profile) { _ in FakeRemoteBackupProvider() }
+        await controller.testRemoteProfileNow(profile) { _ in PreflightOnlyProvider() }
 
         profile.host = "other.example"
 
         #expect(controller.connectionTest(for: profile) == nil)
     }
+}
+
+/// Answers the connection check only. A test never moves files.
+private struct PreflightOnlyProvider: RemoteBackupProvider {
+    var preflightError: RemoteBackupError?
+
+    func preflight(profile _: RemoteDestinationProfile, credential _: RemoteCredential) async throws -> RemoteProviderCapabilities {
+        if let preflightError { throw preflightError }
+        return RemoteProviderCapabilities()
+    }
+
+    func inspect(path _: RemoteRelativePath) async throws -> RemoteObject? { throw RemoteBackupError.providerUnavailable }
+    func ensureDirectory(_: RemoteRelativePath) async throws { throw RemoteBackupError.providerUnavailable }
+    func discardTemporary(_: RemoteRelativePath) async throws { throw RemoteBackupError.providerUnavailable }
+    func upload(
+        local _: URL, toTemporary _: RemoteRelativePath, fromOffset _: Int64, expectedSHA256 _: String,
+        progress _: @Sendable (Int64) async -> Void
+    ) async throws { throw RemoteBackupError.providerUnavailable }
+    func promoteNoReplace(temporary _: RemoteRelativePath, final _: RemoteRelativePath) async throws {
+        throw RemoteBackupError.providerUnavailable
+    }
+    func confirmsOwnedFinal(temporary _: RemoteRelativePath, final _: RemoteRelativePath) async throws -> Bool {
+        throw RemoteBackupError.providerUnavailable
+    }
+    func verificationEvidence(for _: RemoteRelativePath, expectedSHA256 _: String) async throws -> RemoteVerificationEvidence {
+        throw RemoteBackupError.providerUnavailable
+    }
+    func close() async {}
 }
 #endif

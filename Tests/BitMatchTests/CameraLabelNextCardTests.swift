@@ -19,7 +19,8 @@ struct CameraLabelNextCardTests {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         }
 
-        deinit {
+        /// Called from each test's `defer`, so the cards outlive detection.
+        func cleanup() {
             try? FileManager.default.removeItem(at: root)
             defaults.removePersistentDomain(forName: name)
         }
@@ -51,6 +52,7 @@ struct CameraLabelNextCardTests {
     /// Plant: in `CameraMemoryService.getRememberedLabel`, delete `!label.isEmpty`.
     @Test func aNewSonyCameraKeepsTheTypedLabel() async throws {
         let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let model = fixture.model()
         model.settings.label = "A-Cam"
 
@@ -62,6 +64,7 @@ struct CameraLabelNextCardTests {
     /// Same plant.
     @Test func aNewSonyCameraGetsItsAutomaticName() async throws {
         let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let model = fixture.model()
 
         await detect(try fixture.a7s(), serial: "A7S-0002", in: model)
@@ -71,6 +74,7 @@ struct CameraLabelNextCardTests {
 
     @Test func aRememberedLabelStillComesBack() async throws {
         let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let card = try fixture.a7s()
         let first = fixture.model()
         await detect(card, serial: "A7S-0002", in: first)
@@ -86,6 +90,7 @@ struct CameraLabelNextCardTests {
     /// `if labelIsAutomatic { settings.label = "" }`.
     @Test func anAutomaticNameIsReplacedByTheNextCamera() async throws {
         let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let model = fixture.model()
         await detect(try fixture.fx6(), serial: "FX6-0001", in: model)
         #expect(model.settings.label == "FX6")
@@ -100,6 +105,7 @@ struct CameraLabelNextCardTests {
     /// Same plant. The old name is gone before the new card is identified.
     @Test func anAutomaticNameIsClearedForAnUnknownCamera() async throws {
         let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let model = fixture.model()
         await detect(try fixture.fx6(), serial: "FX6-0001", in: model)
         let plain = fixture.root.appendingPathComponent("plain")
@@ -115,6 +121,7 @@ struct CameraLabelNextCardTests {
     /// Plant: in `settings`' `didSet`, delete the `labelIsAutomatic` line.
     @Test func aTypedNameStaysForTheNextCamera() async throws {
         let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let model = fixture.model()
         await detect(try fixture.fx6(), serial: "FX6-0001", in: model)
         model.settings.label = "Ceremony"
@@ -129,6 +136,7 @@ struct CameraLabelNextCardTests {
     /// Plant: in `init`, delete the `labelIsAutomatic` line.
     @Test func anAutomaticNameIsStillReplacedAfterARelaunch() async throws {
         let fixture = try Fixture()
+        defer { fixture.cleanup() }
         await detect(try fixture.fx6(), serial: "FX6-0001", in: fixture.model())
 
         let relaunched = fixture.model()
