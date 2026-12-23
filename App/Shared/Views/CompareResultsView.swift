@@ -189,8 +189,9 @@ struct CompareReportDocument: FileDocument {
         exportedAt: Date = Date(),
         asCSV: Bool
     ) throws {
+        // Quick reads no file, so it can find a difference but never a match.
+        let quick = verificationMode == .quick
         if asCSV {
-            let quick = verificationMode == .quick
             data = Self.csv([
                 // The first box asks for the backup, so "source" and
                 // "destination" would mislead. Name the folders instead.
@@ -210,6 +211,8 @@ struct CompareReportDocument: FileDocument {
                 let verificationMode: String
                 let exportedAt: Date
                 let clean: Bool
+                /// Written as false for Quick, and left out otherwise.
+                let contentsVerified: Bool?
                 let commonCount: Int
                 let onlyInLeftCount: Int
                 let onlyInRightCount: Int
@@ -218,14 +221,16 @@ struct CompareReportDocument: FileDocument {
                 let onlyInRight: [String]
                 let mismatched: [String]
                 let notCompared: [String]
-                let matching: [String]
+                let matching: [String]?
+                let sameSizeNotVerified: [String]?
             }
             data = try Self.json(Report(
                 left: leftName,
                 right: rightName,
                 verificationMode: verificationMode.rawValue,
                 exportedAt: exportedAt,
-                clean: stats.isClean,
+                clean: stats.isClean && !quick,
+                contentsVerified: quick ? false : nil,
                 commonCount: stats.commonCount,
                 onlyInLeftCount: stats.onlyInLeftCount,
                 onlyInRightCount: stats.onlyInRightCount,
@@ -234,7 +239,8 @@ struct CompareReportDocument: FileDocument {
                 onlyInRight: stats.onlyInRightPaths,
                 mismatched: stats.mismatchedPaths,
                 notCompared: stats.notComparedPaths,
-                matching: stats.matchingPaths
+                matching: quick ? nil : stats.matchingPaths,
+                sameSizeNotVerified: quick ? stats.matchingPaths : nil
             ))
         }
     }
