@@ -50,6 +50,9 @@ struct ContentView: View {
     // One session per window, even when an iPad resizes across the
     // compact breakpoint with an unacknowledged Start on the Mac.
     @StateObject private var remoteSession = MobileRemoteSession()
+    // One report per window, so History or a resize keeps the scan, the
+    // chosen transfers and the notes. Choosing another mode starts afresh.
+    @State private var masterReport = MasterReportModel()
     @State private var showingRemote = false
     @AppStorage("BitMatch.lastUsedRemote") private var lastUsedRemote = false
     @State private var checkedLaunch = false
@@ -106,6 +109,11 @@ struct ContentView: View {
                     if autoOpen { queueState.openQueue(rows: coordinator.queuePresentation.rows) }
                 }
             }
+        }
+        .environment(\.masterReportModel, masterReport)
+        .onChange(of: coordinator.currentMode) {
+            masterReport.cancelScan()
+            masterReport = MasterReportModel()
         }
         .fullScreenCover(isPresented: $showingRemote) {
             MobileRemoteView(session: remoteSession)

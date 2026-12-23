@@ -343,7 +343,7 @@ struct ReportPDFNativeRowTests {
         let document = try #require(PDFDocument(data: data))
         let text = try #require(document.string)
         #expect(text.contains("NOT SAFE TO ERASE"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
         for row in rows { #expect(text.contains(row.fileName)) }
         if let output = ProcessInfo.processInfo.environment["BITMATCH_PDF_EDGE_ARTIFACTS"] {
             try data.write(to: URL(fileURLWithPath: output).appendingPathComponent("quick-and-failed.pdf"),

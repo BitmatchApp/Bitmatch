@@ -244,7 +244,7 @@ final class ReportPreviewMemoryTests: XCTestCase {
         try memory.requireSafe()
         let (pageCount, embedded) = try autoreleasepool { () throws -> (Int, Int) in
             guard let document = PDFDocument(data: pdf), let text = document.string,
-                  text.contains("Clip previews: \(clipCount)/\(clipCount)"), text.contains("VERIFICATION SUCCESSFUL") else { throw PreviewProbeError.invalidPDF }
+                  text.contains("Clip previews: \(clipCount)/\(clipCount)"), text.contains("Safe to erase") else { throw PreviewProbeError.invalidPDF }
             for name in original.keys { guard text.contains(name) else { throw PreviewProbeError.invalidPDF } }
             let embedded = try Self.embeddedPreviews(pdf)
             guard embedded > 0 else { throw PreviewProbeError.invalidPDF }

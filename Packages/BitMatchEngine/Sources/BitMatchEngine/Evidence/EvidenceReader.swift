@@ -1,5 +1,6 @@
 // EvidenceReader.swift - Finds and reads BitMatch JSON reports.
 import Foundation
+import Synchronization
 
 /// Finds the JSON reports `EvidenceWriter` writes and decodes the fields the
 /// Master Report needs. Mac and iPad/iPhone share this one rule for which
@@ -47,12 +48,16 @@ public enum EvidenceReader: Sendable {
         /// Exporter filenames repeat across backups, so the folder is part of the name.
         public let displayName: String
         public let reason: Reason
+        /// True for a folder that could not be opened, so any reports in it
+        /// are unknown. At most one is listed for a scan.
+        public let isFolder: Bool
         public var id: URL { url }
 
-        public init(url: URL, displayName: String, reason: Reason) {
+        public init(url: URL, displayName: String, reason: Reason, isFolder: Bool = false) {
             self.url = url
             self.displayName = displayName
             self.reason = reason
+            self.isFolder = isFolder
         }
     }
 
@@ -88,13 +93,29 @@ public enum EvidenceReader: Sendable {
         defer { if scoped { root.stopAccessingSecurityScopedResource() } }
 
         SharedLogger.info("Starting report scan at: \(root.path)", category: .transfer)
+        // A drive that is gone or closed to BitMatch is not an empty drive.
+        let unreadableRoot = SkippedReport(url: root, displayName: root.lastPathComponent, reason: .unreadable, isFolder: true)
+        do {
+            _ = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        } catch {
+            SharedLogger.error("Could not open \(root.path): \(error)", category: .transfer)
+            return ScanResult(reports: [], skipped: [unreadableRoot])
+        }
+        let unreadableFolder = Mutex<URL?>(nil)
         guard let enumerator = FileManager.default.enumerator(
             at: root,
             includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { url, error in
+                if !isSystemPath(displayName(of: url, under: root)) {
+                    SharedLogger.error("Could not read \(url.path): \(error)", category: .transfer)
+                    unreadableFolder.withLock { $0 = $0 ?? url }
+                }
+                return true
+            }
         ) else {
             SharedLogger.error("Failed to create enumerator for: \(root.path)", category: .transfer)
-            return ScanResult(reports: [], skipped: [])
+            return ScanResult(reports: [], skipped: [unreadableRoot])
         }
 
         var reports: [FoundReport] = []
@@ -137,11 +158,25 @@ public enum EvidenceReader: Sendable {
             }
         }
 
+        if let folder = unreadableFolder.withLock({ $0 }) {
+            skipped.append(SkippedReport(url: folder, displayName: displayName(of: folder, under: root),
+                                         reason: .unreadable, isFolder: true))
+        }
+
         SharedLogger.info("Report scan finished: \(filesChecked) files checked, \(reports.count) reports found, \(skipped.count) skipped", category: .transfer)
         return ScanResult(
             reports: reports,
             skipped: skipped.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
         )
+    }
+
+    /// Folders the system keeps closed on ordinary drives. BitMatch never
+    /// writes reports there, so not reading them is not a problem.
+    static func isSystemPath(_ relativePath: String) -> Bool {
+        let parts = relativePath.split(separator: "/")
+        let systemFolders = ["system volume information", "$recycle.bin", "lost+found"]
+        return parts.contains { $0.hasPrefix(".") }
+            || parts.first.map { systemFolders.contains($0.lowercased()) } == true
     }
 
     /// The path of `url` under `root`, or its filename when it is not under it.

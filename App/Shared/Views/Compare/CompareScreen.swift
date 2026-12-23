@@ -351,16 +351,26 @@ private struct SavedChecksumResultsView: View {
                 DisclosureGroup("Possible moves (\(result.possibleMoves.count))") {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         Text("The content matches, but the original paths are still missing.")
-                        ForEach(result.possibleMoves.keys.sorted().prefix(200), id: \.self) { path in
+                        ForEach(result.possibleMoves.keys.sorted().prefix(ComparePresentation.maxListedMoves), id: \.self) { path in
                             Text("\(path) → \(result.possibleMoves[path] ?? "")")
                                 .font(.system(.callout, design: .monospaced))
                                 .textSelection(.enabled)
+                        }
+                        if let note = ComparePresentation.movesNote(count: result.possibleMoves.count) {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
             }
             CheckPathGroup(title: "New files", systemImage: "plus.circle",
                            paths: result.newPaths, canExport: false)
+            if let message = ComparePresentation.keepOriginals(for: result) {
+                Text(message)
+                    .font(.callout.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             DisclosureGroup("Records used (\(result.records.count))") {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(result.records, id: \.url) { record in
@@ -550,6 +560,12 @@ private struct CompareProgressSection: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            #if os(iOS)
+            Text(ComparePresentation.iOSBackgroundLimit)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            #endif
             Button("Cancel check", role: .cancel, action: cancel)
                 .buttonStyle(.bordered)
                 .controlSize(.large)

@@ -107,11 +107,11 @@ enum CompareBlock: Equatable, Sendable {
     var message: String {
         switch self {
         case .sameFolder:
-            "Both sides are the same folder. Choose two different folders."
+            "You chose the same folder twice. Choose a different folder to compare with."
         case .rightInsideLeft:
-            "The right folder is inside the left folder. Choose two separate folders."
+            "The folder under “\(ComparePresentation.anotherFolderLabel)” is inside the folder you’re checking. Choose a separate folder."
         case .leftInsideRight:
-            "The left folder is inside the right folder. Choose two separate folders."
+            "The folder you’re checking is inside the one under “\(ComparePresentation.anotherFolderLabel)”. Choose a separate folder."
         }
     }
 }
@@ -423,6 +423,9 @@ struct ComparePresentation: Equatable, Sendable {
     static let title = "Check"
     static let nonDestructiveMessage = "Check does not change your files."
     static let noSavedChecksumsMessage = "No saved checksums found here. Compare with another folder or choose a checksum list."
+    static let iOSBackgroundLimit = "Keep BitMatch open. iOS may pause this check in the background."
+    static let keepOriginalsMessage = "Keep the originals until you’ve checked the differences."
+    static let maxListedMoves = 200
     static let folderToCheckLabel = "Folder or drive to check"
     static let anotherFolderLabel = "Compare with"
 
@@ -434,6 +437,16 @@ struct ComparePresentation: Equatable, Sendable {
     let readiness: CompareReadiness
     let phase: ComparePhase
     let stats: CompareStats?
+
+    /// Shown under a saved-checksum result with changed or missing files.
+    static func keepOriginals(for result: SavedChecksumCheck.Result) -> String? {
+        result.changedPaths.isEmpty && result.missingPaths.isEmpty ? nil : keepOriginalsMessage
+    }
+
+    /// Says when the list of possible moves is cut short.
+    static func movesNote(count: Int) -> String? {
+        count > maxListedMoves ? "Showing the first \(maxListedMoves) of \(count) possible moves." : nil
+    }
 
     var checkPlan: CompareCheckPlan { CompareCheckPlan.make(for: mode) }
 

@@ -21,6 +21,8 @@ class SharedReportGenerationService: ObservableObject {
         var productionNotes: String
         var includeThumbnails: Bool
         var logoPath: String?
+        /// The day whose reports were listed. It can differ from the day the PDF is made.
+        var reportDay: Date? = nil
         
         // Visual styling
         let primaryColor: String
@@ -96,16 +98,15 @@ class SharedReportGenerationService: ObservableObject {
         let formattedSize = ByteCountPresentation.fileSize(totalSize)
         
         // Group transfers by camera for better organization
-        let cameraGroups = Dictionary(grouping: transfers) { $0.cameraName }
-            .map { (cameraName, transfers) in
-                ReportData.CameraGroup(
-                    cameraName: cameraName,
-                    transfers: transfers,
-                    totalFiles: transfers.reduce(0) { $0 + $1.fileCount },
-                    totalSize: transfers.reduce(0) { $0 + $1.totalSize }
-                )
-            }
-            .sorted { $0.cameraName < $1.cameraName }
+        // and list them in the same order as the screen.
+        let cameraGroups = MasterReportPresentation.groups(transfers).map { group in
+            ReportData.CameraGroup(
+                cameraName: group.name,
+                transfers: group.cards,
+                totalFiles: group.totalFiles,
+                totalSize: group.totalSize
+            )
+        }
         
         return ReportData(
             configuration: configuration,
@@ -290,11 +291,12 @@ class SharedReportGenerationService: ObservableObject {
         ]
         
         let metadata = [
+            configuration.reportDay.map { "Reports written: \($0.formatted(date: .complete, time: .omitted))" } ?? "",
             "Generated: \(reportData.generatedAt.formatted(date: .complete, time: .standard))",
             "Production: \(configuration.production)",
             "Client: \(configuration.client)",
             "Company: \(configuration.company)"
-        ].filter { !$0.hasSuffix(": ") } // Remove empty fields
+        ].filter { !$0.isEmpty && !$0.hasSuffix(": ") } // Remove empty fields
         
         for line in metadata {
             currentY = drawPaginated(line, in: rect, at: currentY, attributes: metadataAttributes, newPage: newPage) + 2
@@ -433,7 +435,9 @@ class SharedReportGenerationService: ObservableObject {
         ]
         for transfer in group.transfers {
             let transferSize = ByteCountPresentation.fileSize(transfer.totalSize)
-            let statusSymbol = transfer.verified ? "✅" : "⚠️"
+            // The same words as the screen, so an unsafe card says what is wrong.
+            let status = MasterReportPresentation.statusText(for: transfer)
+            let time = transfer.metadata.map { " • " + $0.startTime.formatted(date: .omitted, time: .shortened) } ?? ""
             let sourceLeaf = URL(fileURLWithPath: transfer.sourcePath).lastPathComponent.isEmpty ?
                 URL(fileURLWithPath: transfer.sourcePath).deletingLastPathComponent().lastPathComponent :
                 URL(fileURLWithPath: transfer.sourcePath).lastPathComponent
@@ -453,7 +457,7 @@ class SharedReportGenerationService: ObservableObject {
                 destinationSummary = "—"
             }
 
-            let transferLine = "\(statusSymbol) \(sourceLeaf) → \(destinationSummary) • \(transfer.fileCount) files • \(transferSize)"
+            let transferLine = "\(sourceLeaf) → \(destinationSummary)\(time) • \(transfer.fileCount) files • \(transferSize) • \(status)"
             let height = wrappedHeight(transferLine, width: rect.width, attributes: detailAttributes)
             if currentY + height > rect.maxY {
                 newPage()
@@ -468,18 +472,28 @@ class SharedReportGenerationService: ObservableObject {
     
     /// User-chosen card and backup names may be a full filename long. Measure
     /// the same wrapped text that is drawn, rather than drawing past the page.
-    private func wrappedText(_ text: String, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
-        let paragraph = NSMutableParagraphStyle()
-        // Filenames can be a single long token. Word wrapping can measure it
-        // as one line while drawing clips the rest of the name.
-        paragraph.lineBreakMode = .byCharWrapping
-        var attributes = attributes
-        attributes[.paragraphStyle] = paragraph
-        return NSAttributedString(string: text, attributes: attributes)
+    private func wrappedText(_ text: String, width: CGFloat, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: text, attributes: attributes)
+        let string = text as NSString
+        var location = 0
+        while location < string.length {
+            let range = string.paragraphRange(for: NSRange(location: location, length: 0))
+            // Filenames can be a single long token. Word wrapping can measure it
+            // as one line while drawing clips the rest of the name, so a
+            // paragraph with a word wider than the line breaks by character.
+            let wordsFit = string.substring(with: range)
+                .split { $0.isWhitespace && $0 != "\u{00A0}" && $0 != "\u{202F}" } // No line breaks at these.
+                .allSatisfy { String($0).size(withAttributes: attributes).width <= width }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = wordsFit ? .byWordWrapping : .byCharWrapping
+            result.addAttribute(.paragraphStyle, value: paragraph, range: range)
+            location = NSMaxRange(range)
+        }
+        return result
     }
 
     private func wrappedHeight(_ text: String, width: CGFloat, attributes: [NSAttributedString.Key: Any]) -> CGFloat {
-        let storage = NSTextStorage(attributedString: wrappedText(text, attributes: attributes))
+        let storage = NSTextStorage(attributedString: wrappedText(text, width: width, attributes: attributes))
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -499,7 +513,7 @@ class SharedReportGenerationService: ObservableObject {
     /// color-emoji fallback also keeps its PDF text position on macOS.
     private func drawPaginated(_ text: String, in rect: CGRect, at y: CGFloat,
                                attributes: [NSAttributedString.Key: Any], newPage: () -> Void) -> CGFloat {
-        let storage = NSTextStorage(attributedString: wrappedText(text, attributes: attributes))
+        let storage = NSTextStorage(attributedString: wrappedText(text, width: rect.width, attributes: attributes))
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: rect.size)
         container.size.height = .greatestFiniteMagnitude
@@ -518,7 +532,11 @@ class SharedReportGenerationService: ObservableObject {
                 newPage()
                 currentY = rect.minY
             }
-            let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            var characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            // A space that ends a wrapped line may hang past the margin.
+            let printed = (storage.string as NSString).rangeOfCharacter(
+                from: CharacterSet.whitespacesAndNewlines.inverted, options: .backwards, range: characters)
+            characters.length = printed.location == NSNotFound ? 0 : NSMaxRange(printed) - characters.location
             storage.attributedSubstring(from: characters).draw(at: CGPoint(x: rect.minX, y: currentY))
             currentY += height
         }
