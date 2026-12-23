@@ -48,7 +48,12 @@ struct ReportSummary {
     /// Set for a PDF made later from History. It repeats what was verified
     /// then and cannot say the card is safe to erase now.
     var laterCopy: LaterCopy? = nil
-    enum LaterCopy { case unchecked, cardChanged }
+    enum LaterCopy {
+        case unchecked, cardChanged
+
+        /// Why a later PDF, CSV or JSON takes back "Safe to erase".
+        static let changedGuidance = "The card or a backup changed after this transfer. Keep the card and run it again."
+    }
 }
 
 extension ReportSummary {

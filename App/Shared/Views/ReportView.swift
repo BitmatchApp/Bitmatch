@@ -518,7 +518,7 @@ struct ReportView: View {
                 Text(changed ? "NOT SAFE TO ERASE" : "Verified at transfer")
                     .font(.system(size: 12, weight: .semibold))
                 Text(changed
-                    ? "The card or a backup changed after this transfer. Keep the card and run it again."
+                    ? ReportSummary.LaterCopy.changedGuidance
                     : "Every backup matched on \(finished). This PDF was made later and checked nothing new.")
                     .font(.system(size: 10))
             }

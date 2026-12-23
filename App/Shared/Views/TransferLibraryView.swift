@@ -661,7 +661,8 @@ struct TransferLibraryView: View {
 
     private func export(_ record: LocalTransferRecord, asCSV: Bool) {
         do {
-            exportDocument = try TransferHistoryDocument(record: record, history: journal.records, asCSV: asCSV)
+            exportDocument = try TransferHistoryDocument(record: record, history: journal.records, asCSV: asCSV,
+                                                         cardChanged: journal.changedIDs.contains(record.id))
             exportType = asCSV ? .commaSeparatedText : .json
             showExport = true
         } catch { errorMessage = error.localizedDescription }

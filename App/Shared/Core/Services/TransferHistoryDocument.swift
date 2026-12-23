@@ -14,13 +14,19 @@ struct TransferHistoryDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 
     /// `history` is the whole journal: an exported verdict must see the
-    /// record's lineage, like every other surface.
-    init(record: LocalTransferRecord, history: [LocalTransferRecord], asCSV: Bool) throws {
+    /// record's lineage, like every other surface. `cardChanged` is what
+    /// BitMatch saw later: it takes back a saved "Safe to erase", as the row
+    /// and the PDF do.
+    init(record: LocalTransferRecord, history: [LocalTransferRecord], asCSV: Bool, cardChanged: Bool = false) throws {
         let scope = VerificationScopeEvidence(record: record)
         let savedVerdict = TransferLibraryPresentation.safetyState(for: record, in: history)
-        let verdictTitle = CardFolderScope.isSubfolder(record)
+        let changed = savedVerdict.isSafe && cardChanged
+        let safe = savedVerdict.isSafe && !cardChanged
+        let verdictTitle = changed ? "Keep the card"
+            : CardFolderScope.isSubfolder(record)
             ? TransferLibraryPresentation.stateLabel(for: record, in: history).title
             : savedVerdict.title
+        let verdictNote = changed ? ReportSummary.LaterCopy.changedGuidance : nil
         if asCSV {
             func quote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
             let header = "source,destination,status,bytes,checksum,verification,transfer_state,transfer_summary,project,asc_mhl,client,reused,recorded_status,saved_verdict,saved_safe_to_erase\n"
@@ -31,7 +37,7 @@ struct TransferHistoryDocument: FileDocument {
                  record.verificationMode.rawValue, record.state.rawValue, record.summary,
                  record.reportSettings.projectName, record.generateASCMHL ? "requested" : "not requested",
                  record.reportSettings.clientName, row.wasReused ? "true" : "false", row.status,
-                 verdictTitle, savedVerdict.isSafe ? "true" : "false"].map(quote).joined(separator: ",")
+                 verdictTitle, safe ? "true" : "false"].map(quote).joined(separator: ",")
             }
             func pair(_ key: String, _ value: String) -> String { quote(key) + "," + quote(value) }
             func detail(_ value: String) -> String {
@@ -47,19 +53,21 @@ struct TransferHistoryDocument: FileDocument {
                  pair("finderViewFiles", $0)]
             } ?? []
             let settingSummary = scope.finderViewFilesSettingLine.map { [pair("finderViewFilesSetting", $0)] } ?? []
+            let noteSummary = verdictNote.map { [pair("verdictNote", $0)] } ?? []
+            let optionalSummary: [String] = noteSummary + skipSummary + settingSummary
             let timingSummary = ([
                 "\n# Summary",
                 pair("retryOf", record.retryOf?.uuidString ?? ""),
                 pair("plannedFileCounts", record.plannedFileCounts?.map(String.init).joined(separator: ";") ?? ""),
                 pair("selectedMode", scope.selectedMode.rawValue),
                 pair("savedVerdict", verdictTitle),
-                pair("savedSafeToErase", savedVerdict.isSafe ? "true" : "false"),
+                pair("savedSafeToErase", safe ? "true" : "false"),
                 pair("selectedModeChecks", scope.configuredChecks ?? "Not recorded for this attempt"),
                 pair("recordedSelectedSourceFiles", String(scope.recordedSelectedSourceFiles)),
                 pair("recordedSelectedBackupResults", String(scope.recordedSelectedResults)),
                 pair("recordedVerifiedBackupResults", String(scope.recordedVerifiedResults)),
                 pair("recordedExcludedSourceFiles", String(scope.recordedExcludedSourceFiles))]
-                + skipSummary + settingSummary + [
+                + optionalSummary + [
                 pair("evidenceScope", record.plannedFileCounts == nil
                     ? "Original selected-file plan was not saved; export describes recorded results only and cannot establish whole-card safety"
                     : "Saved results only; selected mode does not prove every check finished"),
@@ -97,6 +105,8 @@ struct TransferHistoryDocument: FileDocument {
                 let totalBytesProcessed: Int64
                 let savedVerdict: String
                 let savedSafeToErase: Bool
+                /// Why a verified transfer says to keep the card, omitted otherwise.
+                let verdictNote: String?
                 let verificationScope: VerificationScopeEvidence
                 /// Proof-aware skipped-row summary, omitted with no skips.
                 let finderViewFiles: String?
@@ -117,7 +127,7 @@ struct TransferHistoryDocument: FileDocument {
             data = try encoder.encode(Report(id: record.id, retryOf: record.retryOf, plannedFileCounts: record.plannedFileCounts, source: (record.runSourceURL ?? record.source.url).path,
                 destinations: record.resultDestinationURLs.map(\.path), state: record.state, summary: record.summary,
                 createdAt: record.createdAt, verificationMode: record.verificationMode, totalBytesProcessed: recordedBytes,
-                savedVerdict: verdictTitle, savedSafeToErase: savedVerdict.isSafe,
+                savedVerdict: verdictTitle, savedSafeToErase: safe, verdictNote: verdictNote,
                 verificationScope: scope, finderViewFiles: TransferCompletion.finderMetadataSkipSummary(results: record.results, skipsProven: TransferJournal.finderMetadataSkipsProven(record)),
                 selectedFilePlanRecorded: record.plannedFileCounts != nil,
                 projectName: record.reportSettings.projectName, clientName: record.reportSettings.clientName,

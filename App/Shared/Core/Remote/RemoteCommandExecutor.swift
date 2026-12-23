@@ -293,11 +293,12 @@ final class RemoteCommandExecutor {
         let history = surface.transferJournal.records
         guard let record = history.first(where: { $0.id == id }) else { return refused("Transfer no longer in History.") }
         guard TransferLibraryPresentation.actions(for: record).export else { return refused("The transfer is still in progress.") }
+        let changed = surface.transferJournal.changedIDs.contains(id)
         do {
             let data = try await Task.detached {
                 switch format {
-                case "pdf": return try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: false)
-                case "csv", "json": return try TransferHistoryDocument(record: record, history: history, asCSV: format == "csv").data
+                case "pdf": return try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: false, cardChanged: changed)
+                case "csv", "json": return try TransferHistoryDocument(record: record, history: history, asCSV: format == "csv", cardChanged: changed).data
                 default: throw CocoaError(.fileReadUnsupportedScheme)
                 }
             }.value
