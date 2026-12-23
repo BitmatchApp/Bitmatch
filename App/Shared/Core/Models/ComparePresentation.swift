@@ -425,6 +425,9 @@ struct ComparePresentation: Equatable, Sendable {
     static let noSavedChecksumsMessage = "No saved checksums found here. Compare with another folder or choose a checksum list."
     static let iOSBackgroundLimit = "Keep BitMatch open. iOS may pause this check in the background."
     static let keepOriginalsMessage = "Keep the originals until you’ve checked the differences."
+    /// Under "Export report". `FolderComparer` and `SavedChecksumCheck` decide
+    /// which of these files are in no list.
+    static let reportNote = "Lists each file and its result, except some hidden macOS files, checksum records, reports and BitMatch status files."
     static let maxListedMoves = 200
     static let folderToCheckLabel = "Folder or drive to check"
     static let anotherFolderLabel = "Compare with"
@@ -437,6 +440,8 @@ struct ComparePresentation: Equatable, Sendable {
     let readiness: CompareReadiness
     let phase: ComparePhase
     let stats: CompareStats?
+    /// When the saved-checksum check finished, for its report.
+    let savedCheckedAt: Date?
 
     /// Shown under a saved-checksum result with changed or missing files.
     static func keepOriginals(for result: SavedChecksumCheck.Result) -> String? {
@@ -546,6 +551,7 @@ struct ComparePresentation: Equatable, Sendable {
         progress: CompareProgressPresentation?,
         stats: CompareStats?,
         savedResult: SavedChecksumCheck.Result? = nil,
+        savedCheckedAt: Date? = nil,
         end: CompareRunEnd?
     ) -> Self {
         let readiness = CompareReadiness.resolve(
@@ -573,7 +579,8 @@ struct ComparePresentation: Equatable, Sendable {
             mode: mode,
             readiness: readiness,
             phase: phase,
-            stats: stats
+            stats: stats,
+            savedCheckedAt: savedCheckedAt
         )
     }
 }
@@ -607,6 +614,7 @@ extension ComparePresentation {
             },
             stats: coordinator.lastCompareStats,
             savedResult: coordinator.lastSavedChecksumResult,
+            savedCheckedAt: coordinator.lastSavedChecksumCheckedAt,
             end: coordinator.lastCompareEnd
         )
     }

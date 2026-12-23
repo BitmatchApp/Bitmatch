@@ -644,12 +644,7 @@ struct TransferLibraryView: View {
         pdfTask = Task {
             defer { preparingPDF = false }
             do {
-                let history = journal.records
-                let changed = journal.changedIDs.contains(record.id)
-                let work = Task.detached {
-                    try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: previews, cardChanged: changed)
-                }
-                let data = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                let data = try await journal.historyPDF(for: record, includeThumbnails: previews)
                 try Task.checkCancellation()
                 exportDocument = TransferHistoryDocument(data: data)
                 exportType = .pdf
@@ -661,7 +656,7 @@ struct TransferLibraryView: View {
 
     private func export(_ record: LocalTransferRecord, asCSV: Bool) {
         do {
-            exportDocument = try TransferHistoryDocument(record: record, history: journal.records, asCSV: asCSV)
+            exportDocument = try journal.historyDocument(for: record, asCSV: asCSV)
             exportType = asCSV ? .commaSeparatedText : .json
             showExport = true
         } catch { errorMessage = error.localizedDescription }

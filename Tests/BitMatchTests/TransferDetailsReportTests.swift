@@ -95,6 +95,37 @@ struct TransferDetailsReportTests {
         #expect(csv.contains(runSource.appendingPathComponent("clip.mov").path))
     }
 
+    /// BitMatch adds its entry to the card's ASC MHL chain on each backup. An
+    /// export that names the file on the backup must give that file's values.
+    @Test func historyExportsDescribeTheChainOnTheBackup() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("history-chain-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var record = LocalTransferRecord(id: UUID(), createdAt: Date(), source: try LocalTransferResource(url: root),
+            destinations: [try LocalTransferResource(url: root)], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        var chain = ResultRow(path: "/card/ascmhl/ascmhl_chain.xml", status: ResultOutcome.verified.statusText,
+            size: 450, checksum: "card-sum", destination: "Backup",
+            destinationPath: "/backup/card/ascmhl/ascmhl_chain.xml")
+        chain.published = try JSONDecoder().decode(ExtendedChainFile.self,
+            from: Data(#"{"size": 900, "sha256": "backup-sum"}"#.utf8))
+        record.results = [chain]
+
+        let csv = String(decoding: try TransferHistoryDocument(record: record, history: [record], asCSV: true).data, as: UTF8.self)
+        #expect(csv.contains("\"900\",\"backup-sum\""))
+        #expect(!csv.contains("card-sum"))
+
+        let json = try TransferHistoryDocument(record: record, history: [record], asCSV: false).data
+        let object = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        let row = try #require((object["results"] as? [[String: Any]])?.first)
+        // The JSON has room for both: the card's file and the one on the backup.
+        #expect(row["size"] as? Int == 450)
+        #expect(row["checksum"] as? String == "card-sum")
+        let published = try #require(row["published"] as? [String: Any])
+        #expect(published["size"] as? Int == 900)
+        #expect(published["sha256"] as? String == "backup-sum")
+    }
+
     @Test func historyExportsKeepSavedDetailsAndUnsafeVerdict() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("details-history-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -433,6 +464,47 @@ struct TransferDetailsReportTests {
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(!text.contains("Transfer complete"))
         #expect(!text.contains("Safe to erase"))
+    }
+
+    /// One folder of a card never says "Safe to erase", so a change seen later
+    /// has nothing to take back there. Its reports still have to mention it.
+    /// Plant: in `TransferHistoryDocument`, give the note only to a verdict
+    /// that was safe, or drop the note from `pdfOutcomeSection`.
+    @Test(arguments: [false, true])
+    func aFolderReportSaysWhenTheCardChangedLater(changed: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("changed-folder-report-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var record = LocalTransferRecord(id: UUID(), createdAt: Date(), source: try LocalTransferResource(url: root),
+            destinations: [try LocalTransferResource(url: root)], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        record.state = .completed
+        record.plannedFileCounts = [1]
+        record.runSourceURL = URL(fileURLWithPath: "/Volumes/A001/DCIM")
+        record.results = [ResultRow(path: "/Volumes/A001/DCIM/clip.mov", status: ResultOutcome.verified.statusText,
+                                    size: 5, checksum: "fixture", destination: "Backup",
+                                    destinationPath: root.appendingPathComponent("clip.mov").path)]
+        let note = ReportSummary.LaterCopy.changedGuidance
+
+        let pdf = try #require(PDFDocument(data: try await ReportExporter.historyPDF(
+            record: record, history: [record], includeThumbnails: false, cardChanged: changed)))
+        // Compared without its line breaks.
+        let text = try #require(pdf.string).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        #expect(text.contains("Selected files verified"))
+        #expect(!text.contains("Safe to erase"))
+        #expect(text.contains(note) == changed)
+
+        let csv = String(decoding: try TransferHistoryDocument(
+            record: record, history: [record], asCSV: true, cardChanged: changed).data, as: UTF8.self)
+        #expect(csv.contains("\"savedVerdict\",\"Selected files verified\""))
+        #expect(csv.contains("\"savedSafeToErase\",\"false\""))
+        #expect(csv.contains("\"verdictNote\",\"\(note)\"") == changed)
+
+        let json = try #require(JSONSerialization.jsonObject(with: TransferHistoryDocument(
+            record: record, history: [record], asCSV: false, cardChanged: changed).data) as? [String: Any])
+        #expect(json["savedVerdict"] as? String == "Selected files verified")
+        #expect(json["savedSafeToErase"] as? Bool == false)
+        #expect(json["verdictNote"] as? String == (changed ? note : nil))
     }
 
     @Test func csvDetailsCannotBecomeSpreadsheetFormulas() throws {

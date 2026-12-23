@@ -103,9 +103,10 @@ struct CheckExportMenu: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            Text("Lists every file and its result.")
+            Text(ComparePresentation.reportNote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .fileExporter(
             isPresented: $showExport,
@@ -189,12 +190,17 @@ struct CompareReportDocument: FileDocument {
         exportedAt: Date = Date(),
         asCSV: Bool
     ) throws {
+        // Quick reads no file, so it can find a difference but never a match.
+        let quick = verificationMode == .quick
         if asCSV {
-            // Problems first, so they are at the top of the spreadsheet.
-            let quick = verificationMode == .quick
             data = Self.csv([
-                ("only-in-source", stats.onlyInLeftPaths),
-                ("only-in-destination", stats.onlyInRightPaths),
+                // The first box asks for the backup, so "source" and
+                // "destination" would mislead. Name the folders instead.
+                ("folder-checked", [leftName]),
+                ("compared-with", [rightName]),
+                // Problems next, so they are near the top of the spreadsheet.
+                ("only in \(leftName)", stats.onlyInLeftPaths),
+                ("only in \(rightName)", stats.onlyInRightPaths),
                 (quick ? "size-differs" : "content-differs", stats.mismatchedPaths),
                 ("not-compared", stats.notComparedPaths),
                 (quick ? "same-size-not-verified" : "matches", stats.matchingPaths)
@@ -206,50 +212,60 @@ struct CompareReportDocument: FileDocument {
                 let verificationMode: String
                 let exportedAt: Date
                 let clean: Bool
+                /// Written as false for Quick, and left out otherwise.
+                let contentsVerified: Bool?
                 let commonCount: Int
-                let onlyInSourceCount: Int
-                let onlyInDestinationCount: Int
+                let onlyInLeftCount: Int
+                let onlyInRightCount: Int
                 let mismatchedCount: Int
-                let onlyInSource: [String]
-                let onlyInDestination: [String]
+                let onlyInLeft: [String]
+                let onlyInRight: [String]
                 let mismatched: [String]
                 let notCompared: [String]
-                let matching: [String]
+                let matching: [String]?
+                let sameSizeNotVerified: [String]?
             }
             data = try Self.json(Report(
                 left: leftName,
                 right: rightName,
                 verificationMode: verificationMode.rawValue,
                 exportedAt: exportedAt,
-                clean: stats.isClean,
+                clean: stats.isClean && !quick,
+                contentsVerified: quick ? false : nil,
                 commonCount: stats.commonCount,
-                onlyInSourceCount: stats.onlyInLeftCount,
-                onlyInDestinationCount: stats.onlyInRightCount,
+                onlyInLeftCount: stats.onlyInLeftCount,
+                onlyInRightCount: stats.onlyInRightCount,
                 mismatchedCount: stats.mismatchedCount,
-                onlyInSource: stats.onlyInLeftPaths,
-                onlyInDestination: stats.onlyInRightPaths,
+                onlyInLeft: stats.onlyInLeftPaths,
+                onlyInRight: stats.onlyInRightPaths,
                 mismatched: stats.mismatchedPaths,
                 notCompared: stats.notComparedPaths,
-                matching: stats.matchingPaths
+                matching: quick ? nil : stats.matchingPaths,
+                sameSizeNotVerified: quick ? stats.matchingPaths : nil
             ))
         }
     }
 
-    /// A check against saved checksums.
-    init(saved result: SavedChecksumCheck.Result, checkedAt: Date, asCSV: Bool) throws {
+    /// A check against saved checksums. An unknown `checkedAt` is left out,
+    /// never replaced with the time of the export.
+    init(saved result: SavedChecksumCheck.Result, checkedAt: Date?, asCSV: Bool) throws {
         if asCSV {
-            data = Self.csv([
-                // A record with gaps cannot vouch for the whole folder.
-                ("record-incomplete", result.records.filter(\.incompleteReport).map(\.url.lastPathComponent)),
-                ("changed", result.changedPaths),
-                ("missing", result.missingPaths),
-                ("new-not-checked", result.newPaths),
-                ("matches", result.matchingPaths)
-            ])
+            // Check read a moved file and found the content of a missing one,
+            // so its row gives both paths. The old path still counts as missing.
+            let oldPaths = Dictionary(result.possibleMoves.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+            var rows = [["category", "path", "old-path"]]
+            // A record with gaps cannot vouch for the whole folder.
+            rows += result.records.filter(\.incompleteReport).map { ["record-incomplete", $0.url.lastPathComponent, ""] }
+            rows += result.changedPaths.map { ["changed", $0, ""] }
+            rows += result.missingPaths.map { ["missing", $0, ""] }
+            rows += result.newPaths.compactMap { path in oldPaths[path].map { ["possible-move", path, $0] } }
+            rows += result.newPaths.filter { oldPaths[$0] == nil }.map { ["new-not-checked", $0, ""] }
+            rows += result.matchingPaths.map { ["matches", $0, ""] }
+            data = Data(rows.map(EvidenceWriter.csvRow).joined(separator: "").utf8)
         } else {
             struct Report: Encodable {
                 let folder: String
-                let checkedAt: Date
+                let checkedAt: Date?
                 let intact: Bool
                 let recordIncomplete: Bool
                 let algorithms: [String]

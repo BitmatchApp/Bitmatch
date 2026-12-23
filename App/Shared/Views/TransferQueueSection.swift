@@ -1321,7 +1321,7 @@ struct TransferQueueSection: View {
             return
         }
         do {
-            exportDocument = try TransferHistoryDocument(record: record, history: coordinator.transferJournal.records, asCSV: asCSV)
+            exportDocument = try coordinator.transferJournal.historyDocument(for: record, asCSV: asCSV)
             exportType = asCSV ? .commaSeparatedText : .json
             showingExporter = true
         } catch { errorMessage = error.localizedDescription }

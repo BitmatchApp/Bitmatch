@@ -242,8 +242,10 @@ struct SharedCompareFlowTests {
         )
         #expect(String(decoding: csv.data, as: UTF8.self) == """
             category,path
-            only-in-source,DCIM/B.MOV
-            only-in-destination,DCIM/C.MOV
+            folder-checked,Card
+            compared-with,Backup
+            only in Card,DCIM/B.MOV
+            only in Backup,DCIM/C.MOV
             content-differs,"DCIM/A,B.MOV"
             matches,DCIM/D.MOV
             matches,'=E.MOV
@@ -263,8 +265,8 @@ struct SharedCompareFlowTests {
         #expect(payload["right"] as? String == "Backup")
         #expect(payload["verificationMode"] as? String == VerificationMode.standard.rawValue)
         #expect(payload["clean"] as? Bool == false)
-        #expect(payload["onlyInSource"] as? [String] == ["DCIM/B.MOV"])
-        #expect(payload["onlyInDestination"] as? [String] == ["DCIM/C.MOV"])
+        #expect(payload["onlyInLeft"] as? [String] == ["DCIM/B.MOV"])
+        #expect(payload["onlyInRight"] as? [String] == ["DCIM/C.MOV"])
         #expect(payload["mismatched"] as? [String] == ["DCIM/A,B.MOV"])
         #expect(payload["matching"] as? [String] == ["DCIM/D.MOV", "=E.MOV"])
 
@@ -283,6 +285,76 @@ struct SharedCompareFlowTests {
         #expect(!quickText.contains("\nmatches,"))
     }
 
+    /// The first box asks for the backup and the second for the original, so
+    /// "source" and "destination" would send the reader to the wrong folder.
+    @Test func theCheckReportNamesTheFolderThatHasTheClip() throws {
+        let stats = CompareStats(
+            onlyInLeftCount: 1,
+            onlyInRightCount: 1,
+            commonCount: 3,
+            mismatchedCount: 0,
+            onlyInLeftPaths: ["notes.txt"],
+            onlyInRightPaths: ["CLIP/A001C014.MXF"]
+        )
+        func report(leftName: String = "RAID/A001", asCSV: Bool) throws -> Data {
+            try CompareReportDocument(stats: stats, leftName: leftName, rightName: "CARD/A001",
+                                      verificationMode: .standard, asCSV: asCSV).data
+        }
+
+        let csv = String(decoding: try report(asCSV: true), as: UTF8.self)
+        let rows = csv.components(separatedBy: "\n")
+        let clip = try #require(rows.first { $0.contains("A001C014.MXF") })
+        #expect(clip.contains("CARD/A001"))
+        #expect(!clip.contains("RAID/A001"))
+        let extra = try #require(rows.first { $0.contains("notes.txt") })
+        #expect(extra.contains("RAID/A001"))
+        #expect(!extra.contains("CARD/A001"))
+        #expect(!csv.contains("only-in-source"))
+        #expect(!csv.contains("only-in-destination"))
+        // Which box each folder was in.
+        #expect(rows.contains("folder-checked,RAID/A001"))
+        #expect(rows.contains("compared-with,CARD/A001"))
+        // A folder name must not become a formula in the spreadsheet either.
+        let formula = String(decoding: try report(leftName: "=Cards", asCSV: true), as: UTF8.self)
+        #expect(formula.components(separatedBy: "\n").contains("folder-checked,'=Cards"))
+
+        let json = try #require(JSONSerialization.jsonObject(with: report(asCSV: false)) as? [String: Any])
+        #expect(json["left"] as? String == "RAID/A001")
+        #expect(json["right"] as? String == "CARD/A001")
+        #expect(json["onlyInLeft"] as? [String] == ["notes.txt"])
+        #expect(json["onlyInRight"] as? [String] == ["CLIP/A001C014.MXF"])
+        #expect(json["onlyInSource"] == nil)
+        #expect(json["onlyInDestination"] == nil)
+    }
+
+    /// Quick compares names and sizes and reads no file, so its JSON may not
+    /// call the folders clean or the files matching.
+    @Test func aQuickCheckReportNeverSaysUnreadFilesMatch() throws {
+        let stats = CompareStats(
+            onlyInLeftCount: 0,
+            onlyInRightCount: 0,
+            commonCount: 1,
+            mismatchedCount: 0,
+            matchingPaths: ["DCIM/D.MOV"]
+        )
+        func report(_ mode: VerificationMode) throws -> [String: Any] {
+            let data = try CompareReportDocument(stats: stats, leftName: "RAID/A001", rightName: "CARD/A001",
+                                                 verificationMode: mode, asCSV: false).data
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        let quick = try report(.quick)
+        #expect(quick["clean"] as? Bool == false)
+        #expect(quick["contentsVerified"] as? Bool == false)
+        #expect(quick["matching"] == nil)
+        #expect(quick["sameSizeNotVerified"] as? [String] == ["DCIM/D.MOV"])
+
+        let standard = try report(.standard)
+        #expect(standard["clean"] as? Bool == true)
+        #expect(standard["matching"] as? [String] == ["DCIM/D.MOV"])
+        #expect(standard["sameSizeNotVerified"] == nil)
+    }
+
     @Test func aSavedChecksumCheckExportsEveryFile() throws {
         let record = SavedChecksumCheck.Record(url: URL(fileURLWithPath: "/card/Reports/r.json"), date: Date(),
                                                kind: .bitMatchReport, incompleteReport: true)
@@ -292,12 +364,12 @@ struct SharedCompareFlowTests {
         let checkedAt = Date(timeIntervalSince1970: 1_700_000_000)
         let csv = try CompareReportDocument(saved: result, checkedAt: checkedAt, asCSV: true)
         #expect(String(decoding: csv.data, as: UTF8.self) == """
-            category,path
-            record-incomplete,r.json
-            changed,b.mov
-            missing,c.mov
-            new-not-checked,d.mov
-            matches,a.mov
+            category,path,old-path
+            record-incomplete,r.json,
+            changed,b.mov,
+            missing,c.mov,
+            new-not-checked,d.mov,
+            matches,a.mov,
 
             """)
         let json = try CompareReportDocument(saved: result, checkedAt: checkedAt, asCSV: false)
@@ -306,6 +378,25 @@ struct SharedCompareFlowTests {
         #expect(payload["recordIncomplete"] as? Bool == true)
         #expect(payload["matching"] as? [String] == ["a.mov"])
         #expect(payload["checkedAt"] as? String == "2023-11-14T22:13:20Z")
+    }
+
+    /// A possible move is a new file that Check read and found to hold the
+    /// content of a missing one. The list must link the two paths.
+    @Test func aMovedClipIsNotListedAsUnchecked() throws {
+        let result = SavedChecksumCheck.Result(
+            root: URL(fileURLWithPath: "/card"), matchingPaths: ["c.mov"], changedPaths: [],
+            missingPaths: ["=b.mov", "a.mov"], newPaths: ["moved/a.mov", "moved/b.mov", "other.mov"],
+            possibleMoves: ["a.mov": "moved/a.mov", "=b.mov": "moved/b.mov"], records: [])
+        let csv = try CompareReportDocument(saved: result, checkedAt: Date(), asCSV: true)
+        let rows = String(decoding: csv.data, as: UTF8.self).components(separatedBy: "\n")
+        let moved = try #require(rows.first { $0.contains("moved/a.mov") })
+        #expect(!moved.hasPrefix("new-not-checked"))
+        #expect(rows.contains("possible-move,moved/a.mov,a.mov"))
+        #expect(rows.contains("possible-move,moved/b.mov,'=b.mov"))
+        // The recorded path is still missing, and an unrelated new file is
+        // still one that nobody checked.
+        #expect(rows.contains { $0.hasPrefix("missing,a.mov") })
+        #expect(rows.contains { $0.hasPrefix("new-not-checked,other.mov") })
     }
 
     @Test

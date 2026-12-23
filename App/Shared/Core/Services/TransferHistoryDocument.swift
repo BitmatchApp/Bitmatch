@@ -14,24 +14,33 @@ struct TransferHistoryDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 
     /// `history` is the whole journal: an exported verdict must see the
-    /// record's lineage, like every other surface.
-    init(record: LocalTransferRecord, history: [LocalTransferRecord], asCSV: Bool) throws {
+    /// record's lineage, like every other surface. `cardChanged` is what
+    /// BitMatch saw later: it takes back a saved "Safe to erase", as the row
+    /// and the PDF do, and any other verdict gets a note about it.
+    init(record: LocalTransferRecord, history: [LocalTransferRecord], asCSV: Bool, cardChanged: Bool = false) throws {
         let scope = VerificationScopeEvidence(record: record)
         let savedVerdict = TransferLibraryPresentation.safetyState(for: record, in: history)
-        let verdictTitle = CardFolderScope.isSubfolder(record)
+        let safe = savedVerdict.isSafe && !cardChanged
+        let verdictTitle = savedVerdict.isSafe && cardChanged ? "Keep the card"
+            : CardFolderScope.isSubfolder(record)
             ? TransferLibraryPresentation.stateLabel(for: record, in: history).title
             : savedVerdict.title
+        let verdictNote = cardChanged ? ReportSummary.LaterCopy.changedGuidance : nil
         if asCSV {
             func quote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
             let header = "source,destination,status,bytes,checksum,verification,transfer_state,transfer_summary,project,asc_mhl,client,reused,recorded_status,saved_verdict,saved_safe_to_erase\n"
-            let rows = record.results.map { row in
-                [row.path, row.destinationPath ?? row.destination ?? "",
+            let rows = record.results.map { row -> String in
+                // The row is about the backup, so it gives what is there. The
+                // JSON has the card's values as well.
+                let size = row.published?.size ?? row.size
+                let checksum = row.published?.sha256 ?? row.checksum ?? ""
+                return [row.path, row.destinationPath ?? row.destination ?? "",
                  TransferHistoryResultPresentation.statusText(for: row, mode: record.verificationMode),
-                 String(row.size), row.checksum ?? "",
+                 String(size), checksum,
                  record.verificationMode.rawValue, record.state.rawValue, record.summary,
                  record.reportSettings.projectName, record.generateASCMHL ? "requested" : "not requested",
                  record.reportSettings.clientName, row.wasReused ? "true" : "false", row.status,
-                 verdictTitle, savedVerdict.isSafe ? "true" : "false"].map(quote).joined(separator: ",")
+                 verdictTitle, safe ? "true" : "false"].map(quote).joined(separator: ",")
             }
             func pair(_ key: String, _ value: String) -> String { quote(key) + "," + quote(value) }
             func detail(_ value: String) -> String {
@@ -47,19 +56,21 @@ struct TransferHistoryDocument: FileDocument {
                  pair("finderViewFiles", $0)]
             } ?? []
             let settingSummary = scope.finderViewFilesSettingLine.map { [pair("finderViewFilesSetting", $0)] } ?? []
+            let noteSummary = verdictNote.map { [pair("verdictNote", $0)] } ?? []
+            let optionalSummary: [String] = noteSummary + skipSummary + settingSummary
             let timingSummary = ([
                 "\n# Summary",
                 pair("retryOf", record.retryOf?.uuidString ?? ""),
                 pair("plannedFileCounts", record.plannedFileCounts?.map(String.init).joined(separator: ";") ?? ""),
                 pair("selectedMode", scope.selectedMode.rawValue),
                 pair("savedVerdict", verdictTitle),
-                pair("savedSafeToErase", savedVerdict.isSafe ? "true" : "false"),
+                pair("savedSafeToErase", safe ? "true" : "false"),
                 pair("selectedModeChecks", scope.configuredChecks ?? "Not recorded for this attempt"),
                 pair("recordedSelectedSourceFiles", String(scope.recordedSelectedSourceFiles)),
                 pair("recordedSelectedBackupResults", String(scope.recordedSelectedResults)),
                 pair("recordedVerifiedBackupResults", String(scope.recordedVerifiedResults)),
                 pair("recordedExcludedSourceFiles", String(scope.recordedExcludedSourceFiles))]
-                + skipSummary + settingSummary + [
+                + optionalSummary + [
                 pair("evidenceScope", record.plannedFileCounts == nil
                     ? "Original selected-file plan was not saved; export describes recorded results only and cannot establish whole-card safety"
                     : "Saved results only; selected mode does not prove every check finished"),
@@ -97,6 +108,8 @@ struct TransferHistoryDocument: FileDocument {
                 let totalBytesProcessed: Int64
                 let savedVerdict: String
                 let savedSafeToErase: Bool
+                /// Set when BitMatch saw a change after the transfer, omitted otherwise.
+                let verdictNote: String?
                 let verificationScope: VerificationScopeEvidence
                 /// Proof-aware skipped-row summary, omitted with no skips.
                 let finderViewFiles: String?
@@ -117,7 +130,7 @@ struct TransferHistoryDocument: FileDocument {
             data = try encoder.encode(Report(id: record.id, retryOf: record.retryOf, plannedFileCounts: record.plannedFileCounts, source: (record.runSourceURL ?? record.source.url).path,
                 destinations: record.resultDestinationURLs.map(\.path), state: record.state, summary: record.summary,
                 createdAt: record.createdAt, verificationMode: record.verificationMode, totalBytesProcessed: recordedBytes,
-                savedVerdict: verdictTitle, savedSafeToErase: savedVerdict.isSafe,
+                savedVerdict: verdictTitle, savedSafeToErase: safe, verdictNote: verdictNote,
                 verificationScope: scope, finderViewFiles: TransferCompletion.finderMetadataSkipSummary(results: record.results, skipsProven: TransferJournal.finderMetadataSkipsProven(record)),
                 selectedFilePlanRecorded: record.plannedFileCounts != nil,
                 projectName: record.reportSettings.projectName, clientName: record.reportSettings.clientName,
@@ -129,6 +142,24 @@ struct TransferHistoryDocument: FileDocument {
                 performanceTelemetry: record.performanceTelemetry,
                 results: record.results.map { HistoryResult(row: $0, mode: record.verificationMode) }))
         }
+    }
+}
+
+/// The reports that the queue and History export. The journal knows which
+/// cards changed after their transfer, so no screen has to pass that on.
+extension LocalTransferJournal {
+    func historyDocument(for record: LocalTransferRecord, asCSV: Bool) throws -> TransferHistoryDocument {
+        try TransferHistoryDocument(record: record, history: records, asCSV: asCSV,
+                                    cardChanged: changedIDs.contains(record.id))
+    }
+
+    func historyPDF(for record: LocalTransferRecord, includeThumbnails: Bool) async throws -> Data {
+        let history = records
+        let changed = changedIDs.contains(record.id)
+        let work = Task.detached {
+            try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: includeThumbnails, cardChanged: changed)
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 }
 
@@ -148,6 +179,8 @@ private struct HistoryResult: Encodable {
     let failureReason: String?
     let failureDetail: String?
     let recordedChecksumBeforeFailure: String?
+    /// The file on the backup, when BitMatch added its ASC MHL entry to it.
+    let published: ExtendedChainFile?
 
     init(row: ResultRow, mode: VerificationMode) {
         id = row.id
@@ -163,5 +196,6 @@ private struct HistoryResult: Encodable {
         failureReason = row.failureReason
         failureDetail = row.failureDetail
         recordedChecksumBeforeFailure = row.recordedChecksumBeforeFailure
+        published = row.published
     }
 }

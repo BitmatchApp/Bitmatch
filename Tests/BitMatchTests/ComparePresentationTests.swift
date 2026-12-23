@@ -336,6 +336,65 @@ struct ComparePresentationTests {
         #expect(coordinator.lastSavedChecksumResult == nil)
     }
 
+    /// A folder checked at ten and exported at four was checked at ten. The
+    /// screen is rebuilt in between, so the time has to come with the result.
+    /// Plant: in `ComparePresentation.make(coordinator:)`, pass
+    /// `savedCheckedAt: Date()`.
+    @Test func aSavedChecksumReportKeepsTheTimeTheCheckFinished() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let list = folders.primary.appendingPathComponent("crew.md5")
+        try Data("abc".utf8).write(to: folders.primary.appendingPathComponent("clip.mov"))
+        try Data("900150983cd24fb0d6963f7d28e17f72 *clip.mov\n".utf8).write(to: list)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        coordinator.currentMode = .compareFolders
+        func waitForDiscovery() async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while coordinator.savedChecksumAvailability == .checking && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        coordinator.leftURL = folders.primary
+        try await waitForDiscovery()
+        coordinator.selectChecksumList(list, for: folders.primary)
+        try await waitForDiscovery()
+        try #require(coordinator.checkAgainst == .savedChecksums)
+        #expect(ComparePresentation.make(coordinator: coordinator).savedCheckedAt == nil)
+
+        let started = Date()
+        await coordinator.compareFolders()
+        let ended = Date()
+        let checkedAt = try #require(ComparePresentation.make(coordinator: coordinator).savedCheckedAt)
+        #expect(checkedAt >= started)
+        #expect(checkedAt <= ended)
+
+        // Off to Copy and back: the same result, with the same time.
+        coordinator.switchMode(to: .copyAndVerify)
+        coordinator.switchMode(to: .compareFolders)
+        let later = ComparePresentation.make(coordinator: coordinator)
+        #expect(later.savedCheckedAt == checkedAt)
+        guard case .savedFinished(let result) = later.phase else {
+            Issue.record("The finished check should still be on screen")
+            return
+        }
+        let data = try CompareReportDocument(saved: result, checkedAt: later.savedCheckedAt, asCSV: false).data
+        let report = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let written = try #require(report["checkedAt"] as? String)
+        let date = try #require(ISO8601DateFormatter().date(from: written))
+        // The report writes whole seconds.
+        #expect(abs(date.timeIntervalSince(checkedAt)) < 1)
+
+        // A time nobody knows is left out, not replaced with the export time.
+        let undated = try CompareReportDocument(saved: result, checkedAt: nil, asCSV: false).data
+        #expect(!String(decoding: undated, as: UTF8.self).contains("checkedAt"))
+
+        coordinator.leftURL = nil
+        #expect(ComparePresentation.make(coordinator: coordinator).savedCheckedAt == nil)
+    }
+
     /// Re-selecting the very same URL must start fresh discovery. Otherwise
     /// the recovery instruction just repeats the old error indefinitely.
     @Test func choosingTheSameFolderRefreshesChangedChecksums() async throws {

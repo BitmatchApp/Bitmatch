@@ -174,6 +174,81 @@ struct VerifiedAtTransferTests {
         #expect(!text.contains("Safe to erase"))
         #expect(text.contains("Verified at transfer") == !changed)
         #expect(text.contains("NOT SAFE TO ERASE") == changed)
+        // A drive that stopped answering is held the same way on the Mac, so
+        // the PDF may not claim a change. Compared without its line breaks.
+        #expect(text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .contains("changed or could not be read after this transfer") == changed)
+    }
+
+    /// The row on this Mac already says to keep a card that changed. A report
+    /// sent to a paired device must say it too, in every format.
+    /// Plant: in `RemoteCommandExecutor.export`, leave `cardChanged` out.
+    @Test(arguments: [false, true])
+    func aReportSentToAPairedDeviceSaysWhenTheCardChanged(changed: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        if changed { run.journal.changedIDs = [run.id] }
+        let verdict = changed ? "Keep the card" : "Safe to erase"
+        let safe = changed ? "false" : "true"
+        let executor = RemoteCommandExecutor(
+            surface: run.app, host: RemoteHostState(),
+            admission: try RemoteAdmissionStore(fileURL: run.folders.root.appendingPathComponent("admissions.json")),
+            safeToErase: { _, _ in false })
+        func report(_ format: String) async throws -> Data {
+            let outcome = await executor.execute(RemoteCommand(
+                client: ClientID(), request: RequestID(), session: SessionID(),
+                body: .requestExport(recordID: run.id, format: format)))
+            guard case .done(let result) = outcome, let data = result.payload else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            return data
+        }
+
+        let pdf = try await report("pdf")
+        let text = try #require(PDFDocument(data: pdf)?.string)
+        #expect(text.contains("NOT SAFE TO ERASE") == changed)
+        #expect(text.contains("Verified at transfer") == !changed)
+
+        let csv = String(decoding: try await report("csv"), as: UTF8.self)
+        #expect(csv.contains("Safe to erase") == !changed)
+        #expect(csv.contains("\"savedVerdict\",\"\(verdict)\""))
+        #expect(csv.contains("\"savedSafeToErase\",\"\(safe)\""))
+        let firstRow = try #require(csv.components(separatedBy: "\n").dropFirst().first)
+        #expect(firstRow.hasSuffix("\"\(verdict)\",\"\(safe)\""))
+
+        let json = try await report("json")
+        let object = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        #expect(object["savedSafeToErase"] as? Bool == !changed)
+        #expect(object["savedVerdict"] as? String == verdict)
+        // Says why, but only when there is something to say.
+        #expect((object["verdictNote"] != nil) == changed)
+        #expect(csv.contains("\"verdictNote\"") == changed)
+    }
+
+    /// The queue and History get their reports from the journal, which knows
+    /// the changed cards. The screens pass nothing on that they could forget.
+    /// Plant: in `historyDocument` or `historyPDF` of `LocalTransferJournal`,
+    /// leave `cardChanged` out.
+    @Test(arguments: [false, true])
+    func aReportFromTheQueueOrHistorySaysWhenTheCardChanged(changed: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        if changed { run.journal.changedIDs = [run.id] }
+        let record = try #require(run.journal.records.first)
+        let verdict = changed ? "Keep the card" : "Safe to erase"
+
+        let csv = String(decoding: try run.journal.historyDocument(for: record, asCSV: true).data, as: UTF8.self)
+        #expect(csv.contains("\"savedVerdict\",\"\(verdict)\""))
+        #expect(csv.contains("\"savedSafeToErase\",\"\(!changed)\""))
+
+        let json = try run.journal.historyDocument(for: record, asCSV: false).data
+        let object = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        #expect(object["savedVerdict"] as? String == verdict)
+        #expect(object["savedSafeToErase"] as? Bool == !changed)
+
+        let pdf = try await run.journal.historyPDF(for: record, includeThumbnails: false)
+        let text = try #require(PDFDocument(data: pdf)?.string)
+        #expect(text.contains("NOT SAFE TO ERASE") == changed)
     }
 
     /// Plant: in `QueueResultAnnouncements`, require `liveHold == nil` again.
