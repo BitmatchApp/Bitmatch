@@ -96,7 +96,7 @@ struct ReportThumbnailTests {
         #expect(text.contains("Clip preview"))
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(text.contains("No new verification was performed"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
         if let directory = (ProcessInfo.processInfo.environment["BITMATCH_PREVIEW_PDF_OUTPUT"] ?? ProcessInfo.processInfo.environment["TEST_RUNNER_BITMATCH_PREVIEW_PDF_OUTPUT"]) {
             try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
             try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("clip-preview.pdf"))
@@ -187,7 +187,7 @@ struct ReportThumbnailTests {
         #expect(text.contains("Clip previews: 1/1"))
         #expect(text.contains("Operator: Alex & Sam"))
         #expect(text.contains(prefs.notes))
-        #expect(text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(text.contains("Safe to erase"))
         let json = files.filter { $0.pathExtension == "json" }
         #expect(!json.isEmpty)
         for url in json {

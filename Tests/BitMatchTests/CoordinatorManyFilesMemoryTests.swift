@@ -254,7 +254,7 @@ final class CoordinatorManyFilesMemoryTests: XCTestCase {
                 pdfPages = try autoreleasepool {
                     guard pdfs.count == 1, let pdf = PDFDocument(url: pdfs[0]), pdf.pageCount > 0,
                           let firstPageText = pdf.page(at: 0)?.string,
-                          firstPageText.contains("VERIFICATION SUCCESSFUL") else { throw ManyFilesError.incomplete }
+                          firstPageText.contains("Safe to erase") else { throw ManyFilesError.incomplete }
                     // Bulk manifest extraction runs in a separate process so it does not
                     // contaminate this app-process generation measurement.
                     return pdf.pageCount

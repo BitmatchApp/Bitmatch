@@ -102,7 +102,7 @@ struct TransferDetailsReportTests {
         #expect(text.contains("Saved: 1/1 selected backup results marked verified"))
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(!text.contains("Selected files verified"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
     }
 
     @Test func completedPartialPlanStaysUnsafeInHistoryPDF() async throws {
@@ -124,7 +124,7 @@ struct TransferDetailsReportTests {
         #expect(text.contains("Saved results do not cover the selected-file plan"))
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(!text.contains("Transfer complete"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
     }
 
     @Test func csvDetailsCannotBecomeSpreadsheetFormulas() throws {

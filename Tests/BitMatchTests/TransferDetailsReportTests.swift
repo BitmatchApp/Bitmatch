@@ -165,7 +165,7 @@ struct TransferDetailsReportTests {
         #expect(text.contains("Saved: 1/1 selected backup results marked verified"))
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(!text.contains("Selected files verified"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
     }
 
     @Test func qualifiedMetadataHistoryPDFShowsSelectedVerificationWithoutWholeCardSuccess() async throws {
@@ -178,7 +178,7 @@ struct TransferDetailsReportTests {
         let text = try #require(document.string)
         #expect(text.contains("Selected files verified"))
         #expect(!text.contains("NOT SAFE TO ERASE"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
         #expect(text.contains("AppleDouble metadata file intentionally excluded"))
         #expect(text.contains("clip.mov"))
         #expect(!text.filter { !$0.isWhitespace }.contains("._clip.mov"))
@@ -227,7 +227,7 @@ struct TransferDetailsReportTests {
             let text = try #require(document.string)
             #expect(text.contains("NOT SAFE TO ERASE"))
             #expect(!text.contains("Selected files verified"))
-            #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+            #expect(!text.contains("Safe to erase"))
         }
     }
 
@@ -327,7 +327,7 @@ struct TransferDetailsReportTests {
         #expect(text.contains("Quick mode did not verify file contents"))
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(!text.contains("Selected files verified"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
         let json = try #require(JSONSerialization.jsonObject(with: TransferHistoryDocument(record: record, history: [record], asCSV: false).data) as? [String: Any])
         #expect(json["summary"] as? String == "Selected files verified")
         #expect(json["savedVerdict"] as? String == "Needs attention")
@@ -356,7 +356,7 @@ struct TransferDetailsReportTests {
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(text.contains("Original selected-file plan was not saved"))
         #expect(!text.contains("Selected files verified"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
 
         let json = try #require(JSONSerialization.jsonObject(with: TransferHistoryDocument(record: record, history: [record], asCSV: false).data) as? [String: Any])
         #expect(json["summary"] as? String == "Selected files verified")
@@ -432,7 +432,7 @@ struct TransferDetailsReportTests {
         #expect(text.contains("Saved results do not cover the selected-file plan"))
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(!text.contains("Transfer complete"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
     }
 
     @Test func csvDetailsCannotBecomeSpreadsheetFormulas() throws {

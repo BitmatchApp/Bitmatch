@@ -47,7 +47,7 @@ struct ReportPDFLayoutTests {
             (.safeToErase,
              ResultRow(path: "/card/verified.mov", status: ResultOutcome.verified.statusText,
                        size: 10, checksum: "abc", destination: "/Volumes/Backup"),
-             "VERIFICATION SUCCESSFUL")
+             "Safe to erase")
         ]
         for (state, row, expected) in cases {
             let summary = ReportSummary(
@@ -62,7 +62,7 @@ struct ReportPDFLayoutTests {
             let document = try #require(PDFDocument(data: ReportPDFRenderer.renderPDF(summary: summary, results: [row])))
             let text = (0..<document.pageCount).compactMap { document.page(at: $0)?.string }.joined(separator: " ")
             #expect(text.contains(expected))
-            #expect((state == .safeToErase) == text.contains("VERIFICATION SUCCESSFUL"))
+            #expect((state == .safeToErase) == text.contains("Safe to erase"))
         }
     }
 
@@ -111,7 +111,7 @@ struct ReportPDFLayoutTests {
         let document = try #require(PDFDocument(data: ReportPDFRenderer.renderPDF(summary: summary, results: rows)))
         let text = (0..<document.pageCount).compactMap { document.page(at: $0)?.string }.joined(separator: " ")
         #expect(text.contains("NOT SAFE TO ERASE"))
-        #expect(!text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(!text.contains("Safe to erase"))
     }
 
     @Test func reportStartsAtTheTopOfPageOne() throws {
@@ -128,7 +128,7 @@ struct ReportPDFLayoutTests {
 
         let document = try #require(PDFDocument(data: ReportPDFRenderer.renderPDF(summary: summary, results: rows)))
         let firstPage = try #require(document.page(at: 0))
-        let title = try #require(document.findString("BitMatch Verification Report", withOptions: []).first)
+        let title = try #require(document.findString("CARD1", withOptions: []).first)
         #expect(title.pages.first == firstPage)
         #expect(document.findString("Copy 0:32 · Verify 0:28", withOptions: []).isEmpty == false)
         // PDF y grows upward: the title's top edge must be within 60pt of the page top.
@@ -238,8 +238,8 @@ struct ReportPDFLayoutTests {
     }
 
     @Test func issueOverflowRetainsGroupCountsAndEveryManifestRow() throws {
-        let rows = (0..<12).map { index in
-            ResultRow(path: String(format: "/card/failure-%02d.mov", index), status: ResultOutcome.failed.statusText,
+        let rows = (0..<102).map { index in
+            ResultRow(path: String(format: "/card/failure-%03d.mov", index), status: ResultOutcome.failed.statusText,
                 size: 1, checksum: nil, destination: "/Volumes/Backup")
         }
         let summary = ReportSummary(jobID: UUID(), started: Date(), finished: Date().addingTimeInterval(1),
@@ -249,8 +249,8 @@ struct ReportPDFLayoutTests {
             averageSpeed: 0, clientLogoData: nil, companyLogoData: nil, photographyJob: nil, safetyState: .failed)
         let document = try #require(PDFDocument(data: ReportPDFRenderer.renderPDF(summary: summary, results: rows)))
         let text = try #require(document.string)
-        #expect(text.contains("Failed (12)"))
-        #expect(text.contains("Showing 10 of 12 files; 2 more in the complete result manifest."))
+        #expect(text.contains("Failed (102)"))
+        #expect(text.contains("Showing 100 of 102 results. File results lists them all."))
         for row in rows { #expect(document.findString(row.fileName, withOptions: []).isEmpty == false) }
     }
 
@@ -373,7 +373,7 @@ struct ReportPDFLayoutTests {
         let pdf = try ReportPDFRenderer.renderPDF(summary: summary, results: rows, thumbnails: thumbnails)
         let document = try #require(PDFDocument(data: pdf))
         let text = try #require(document.string)
-        #expect(text.contains("VERIFICATION SUCCESSFUL"))
+        #expect(text.contains("Safe to erase"))
         #expect(text.contains(summary.jobID.uuidString))
         for token in versionTokens + companyTokens { #expect(text.contains(token)) }
         for row in rows {

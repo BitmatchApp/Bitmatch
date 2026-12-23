@@ -102,6 +102,10 @@ struct ReportView: View {
         }
     }
 
+    /// Most rows listed with their reason in each issue group. A card pulled
+    /// mid-copy can fail thousands of files, which File results still lists.
+    static let issueRowLimit = 100
+
     private var sourceIssueWarnings: [String] {
         var warnings: [String] = []
         if reportIssueRows.contains(where: { $0.failureReason == ResultFailureReason.sourceUnstable.rawValue }) {
@@ -262,6 +266,32 @@ struct ReportView: View {
         append(separated: false) { $0.headerSection }
         append { $0.pdfOutcomeSection }
         append { $0.pdfSummarySection }
+        // Problems come before the file list, which can run to many pages.
+        let issueCount = self.issueCount
+        if issueCount > 0 {
+            append { _ in Text("Issues Detail (\(issueCount))").font(.system(size: 14, weight: .semibold)) }
+            for warning in sourceIssueWarnings {
+                append { _ in Text(warning)
+                    .font(.system(size: 10)) }
+            }
+            for group in ResultPresentation.issueGroups(reportIssueRows) {
+                let groupStatus = group.status
+                let groupCount = group.rows.count
+                for (index, row) in group.rows.prefix(Self.issueRowLimit).enumerated() {
+                    append(separated: false) { report in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if index == 0 { report.issueGroupHeader(status: groupStatus, count: groupCount) }
+                            report.issueDataRow(row).padding(.leading, 16)
+                        }.padding(.top, index == 0 ? 12 : 4)
+                    }
+                }
+                if groupCount > Self.issueRowLimit {
+                    append(separated: false) { report in
+                        report.issueOverflowNotice(count: groupCount).padding(.leading, 16)
+                    }
+                }
+            }
+        }
         if let notes = s.notes, !notes.isEmpty {
             let lines = notes.replacingOccurrences(of: "\r\n", with: "\n")
                 .replacingOccurrences(of: "\r", with: "\n")
@@ -298,6 +328,7 @@ struct ReportView: View {
                 }
             }
         } else {
+            let markKey = pdfMarkKey(for: manifestRowIndices)
             // The first row carries its header so the header cannot be stranded.
             var previewed: Set<String> = []
             for (index, rowIndex) in manifestRowIndices.enumerated() {
@@ -314,40 +345,16 @@ struct ReportView: View {
                 append(separated: index == 0, manifest: index > 0, nativeRow: nativeRow) { report in
                     VStack(alignment: .leading, spacing: 0) {
                         if index == 0 {
-                            Text("File results")
-                                .font(.system(size: 14, weight: .semibold))
-                                .padding(.bottom, 10)
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text("File results").font(.system(size: 14, weight: .semibold))
+                                Text(markKey).font(.system(size: 9)).foregroundColor(.secondary)
+                            }.padding(.bottom, 10)
                         }
                         VStack(spacing: 0) {
                             if index == 0 { report.pdfManifestHeader }
                             Divider()
                             report.pdfManifestRow(report.rows[rowIndex], showPreview: showPreview)
                         }.padding(.horizontal, 8)
-                    }
-                }
-            }
-        }
-        let issueCount = self.issueCount
-        if issueCount > 0 {
-            append { _ in Text("Issues Detail (\(issueCount))").font(.system(size: 14, weight: .semibold)) }
-            for warning in sourceIssueWarnings {
-                append { _ in Text(warning)
-                    .font(.system(size: 10)) }
-            }
-            for group in ResultPresentation.issueGroups(reportIssueRows) {
-                let groupStatus = group.status
-                let groupCount = group.rows.count
-                for (index, row) in group.rows.prefix(10).enumerated() {
-                    append(separated: false) { report in
-                        VStack(alignment: .leading, spacing: 4) {
-                            if index == 0 { report.issueGroupHeader(status: groupStatus, count: groupCount) }
-                            report.issueDataRow(row).padding(.leading, 16)
-                        }.padding(.top, index == 0 ? 12 : 4)
-                    }
-                }
-                if groupCount > 10 {
-                    append(separated: false) { report in
-                        report.issueOverflowNotice(count: groupCount).padding(.leading, 16)
                     }
                 }
             }
@@ -464,6 +471,22 @@ struct ReportView: View {
         }
     }
 
+    /// Explains the marks that this report's file list uses.
+    private func pdfMarkKey(for rowIndices: [Int]) -> String {
+        var used: [ResultStatusTone] = []
+        for index in rowIndices {
+            let tone = statusPresentation(for: rows[index]).tone
+            if !used.contains(tone) { used.append(tone) }
+        }
+        let meanings: [(tone: ResultStatusTone, text: String)] = [
+            (.verified, "verified"), (.unverified, "not verified"), (.failure, "failed"),
+            (.warning, "warning or excluded"), (.inProgress, "not finished"), (.neutral, "skipped or unknown")
+        ]
+        return meanings.filter { used.contains($0.tone) }
+            .map { "\(pdfStatusGlyph(for: $0.tone)) \($0.text)" }
+            .joined(separator: "   ")
+    }
+
     private var pdfOutcomeSection: some View {
         let safe = Self.shouldShowSuccessBadge(safetyState: s.safetyState, photographyJob: s.photographyJob)
         let selected = selectedFilesVerified
@@ -471,7 +494,7 @@ struct ReportView: View {
         return HStack(alignment: .top, spacing: 8) {
             Image(systemName: safe ? "checkmark.circle.fill" : selected ? "checkmark.circle" : "exclamationmark.triangle.fill")
             VStack(alignment: .leading, spacing: 3) {
-                Text(safe ? "VERIFICATION SUCCESSFUL" : selected ? "Selected files verified" : "NOT SAFE TO ERASE")
+                Text(safe ? "Safe to erase" : selected ? "Selected files verified" : "NOT SAFE TO ERASE")
                     .font(.system(size: 12, weight: .semibold))
                 Text(safe ? "All required copies passed verification." : selected
                     ? (CardFolderScope.isSubfolder(URL(fileURLWithPath: s.source))
@@ -493,15 +516,26 @@ struct ReportView: View {
         }
     }
 
+    /// The card this report is about, or nil when no source was recorded.
+    private var cardName: String? {
+        guard s.source.hasPrefix("/"), s.source != "/" else { return nil }
+        let name = VolumeRoute.cardName(for: URL(fileURLWithPath: s.source))
+        return name.isEmpty ? nil : name
+    }
+
     @ViewBuilder
     private var headerSection: some View {
         HStack(alignment: .top) {
             // Left side - Report title and date (take up 60% of width)
             VStack(alignment: .leading, spacing: 6) {
-                Text("BitMatch Verification Report")
+                Text(cardName ?? "BitMatch Verification Report")
                     .font(.system(size: 24, weight: .bold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .minimumScaleFactor(0.5)
                 
-                Text(s.finished.formatted(date: .complete, time: .shortened))
+                Text((cardName == nil ? "" : "BitMatch Verification Report · ")
+                     + s.finished.formatted(date: .complete, time: .shortened))
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
                 
@@ -980,11 +1014,11 @@ struct ReportView: View {
                         issueGroupHeader(group)
                         
                         VStack(alignment: .leading, spacing: 4) {
-                            ForEach(group.rows.prefix(10), id: \.id) { row in
+                            ForEach(group.rows.prefix(Self.issueRowLimit), id: \.id) { row in
                                 issueDataRow(row)
                             }
                             
-                            if group.rows.count > 10 {
+                            if group.rows.count > Self.issueRowLimit {
                                 issueOverflowNotice(group)
                             }
                         }
@@ -1043,7 +1077,7 @@ struct ReportView: View {
     }
 
     private func issueOverflowNotice(count: Int) -> some View {
-        Text("Showing 10 of \(count) files; \(count - 10) more in the complete result manifest.")
+        Text("Showing \(Self.issueRowLimit) of \(count) results. File results lists them all.")
             .font(.system(size: 9))
             .foregroundColor(.secondary)
             .italic()
@@ -1058,7 +1092,7 @@ struct ReportView: View {
                     .font(.system(size: 48))
                     .foregroundColor(.green)
                 
-                Text("VERIFICATION SUCCESSFUL")
+                Text("Safe to erase")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundColor(.green)
                 

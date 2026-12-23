@@ -91,7 +91,7 @@ final class AppleDoubleWorkflowTests: XCTestCase {
             XCTAssertTrue(pdfText.contains("intentionally excluded"))
             XCTAssertTrue(pdfText.contains("Selected files verified"))
             XCTAssertFalse(pdfText.contains("NOT SAFE TO ERASE"))
-            XCTAssertFalse(pdfText.contains("VERIFICATION SUCCESSFUL"))
+            XCTAssertFalse(pdfText.contains("Safe to erase"))
             XCTAssertFalse(pdfText.contains("Keep the source; the whole card is not backed up"))
             // PDFKit can split a leading dot onto its own text line.
             let filenameText = pdfText.filter { !$0.isWhitespace }
