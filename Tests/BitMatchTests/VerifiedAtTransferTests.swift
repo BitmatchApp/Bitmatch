@@ -174,6 +174,10 @@ struct VerifiedAtTransferTests {
         #expect(!text.contains("Safe to erase"))
         #expect(text.contains("Verified at transfer") == !changed)
         #expect(text.contains("NOT SAFE TO ERASE") == changed)
+        // A drive that stopped answering is held the same way on the Mac, so
+        // the PDF may not claim a change. Compared without its line breaks.
+        #expect(text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .contains("changed or could not be read after this transfer") == changed)
     }
 
     /// The row on this Mac already says to keep a card that changed. A report
