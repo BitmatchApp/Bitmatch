@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 import BitMatchEngine
 @testable import BitMatch
@@ -6,7 +7,7 @@ import BitMatchEngine
 /// Unplugging a verified card, or reopening the app, is not a problem with the
 /// card. Changed files are. Neither may ever read as safe to erase.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(3)))
 struct VerifiedAtTransferTests {
     private struct Run {
         let folders: CoordinatorFolders
@@ -61,26 +62,31 @@ struct VerifiedAtTransferTests {
         #expect(run.app.queuePresentation.ejectableCardIDs.isEmpty)
     }
 
-    /// Plant: in `recheck`, delete the `WorkerError` catch.
-    @Test func aBusyDriveIsNotRememberedAsAChangedCard() async throws {
+    /// Reading the card again, or another card with its name, is no warning.
+    /// Writing onto it is, and that survives a relaunch.
+    /// Plant: in `retireChecksUsed`, drop the `isSameVolume` branch.
+    @Test(arguments: [false, true])
+    func onlyWritingOntoTheCardBringsTheWarningBack(writes: Bool) async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
-        let worker = DriveAccessWorker(maxConcurrent: 1, maxQueued: 0, useBlockingThreads: true)
-        let gate = DriveWorkerGate()
-        let blocker = Task { try await worker.perform(mountKey: "other", jobKey: "block") { gate.wait() } }
-        try #require(await waitUntil(timeout: .seconds(10)) { gate.didEnter })
-        #expect(await run.journal.recheck(run.id, using: worker) == false)
-        #expect(run.journal.changedIDs.isEmpty)
+        let other = run.folders.root.appendingPathComponent("other-card")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: other.appendingPathComponent("C.ARW"))
+        let job = try run.journal.enqueue(
+            sourceURL: writes ? other : run.card, destinationURLs: [writes ? run.card : run.folders.secondary],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try run.journal.markRunning(id: job)
+        #expect(try row(run.app, run.id).liveHold == (writes ? nil : .notConnected))
+        #expect(run.journal.changedIDs.contains(run.id) == writes)
         #expect(try row(run.app, run.id).safetyState != .safeToErase)
-        gate.release()
-        _ = try? await blocker.value
+        #expect(!run.app.queuePresentation.ejectableCardIDs.contains(run.id))
     }
 
     @Test(arguments: [true, false])
     func aCheckThatCannotReadTheCardAsksWhetherItWasUnplugged(unplugged: Bool) async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
-        run.journal.isUnmounted = { _ in unplugged }
+        run.journal.isUnmounted = { _, _ in unplugged }
         try FileManager.default.moveItem(at: run.card, to: run.folders.root.appendingPathComponent("away"))
         #expect(await waitUntil(timeout: .seconds(15)) {
             _ = await run.app.recheckCard(run.id)
@@ -97,12 +103,15 @@ struct VerifiedAtTransferTests {
         defer { run.folders.cleanup() }
         if changed {
             // Even with the card reported gone, a seen change stays a change.
-            run.journal.isUnmounted = { _ in true }
+            run.journal.isUnmounted = { _, _ in true }
             try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
             #expect(await waitUntil(timeout: .seconds(15)) {
                 _ = await run.app.recheckCard(run.id)
                 return run.journal.liveChecks[run.id] == nil
             })
+            #expect(try row(run.app, run.id).statusTint == .amber)
+            let volume = try #require(run.journal.records.first?.source.volumeID)
+            run.app.markQueueSourceRemoved(volumeID: volume)
             #expect(try row(run.app, run.id).statusTint == .amber)
         }
         // The live journal keeps its lock, so reopen from a copy.
@@ -151,5 +160,48 @@ struct VerifiedAtTransferTests {
         #expect(run.app.queueMessage == reason)
         run.app.endBackupInspection()
         #expect(run.app.queueMessage == nil)
+    }
+
+    /// The same saved record, exported later, never repeats "Safe to erase".
+    @Test(arguments: [false, true])
+    func aPDFMadeLaterNeverSaysSafeToErase(changed: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let data = try await ReportExporter.historyPDF(
+            record: record, history: [record], includeThumbnails: false, cardChanged: changed)
+        let text = try #require(PDFDocument(data: data)?.string)
+        #expect(!text.contains("Safe to erase"))
+        #expect(text.contains("Verified at transfer") == !changed)
+        #expect(text.contains("NOT SAFE TO ERASE") == changed)
+    }
+
+    /// Plant: in `QueueResultAnnouncements`, require `liveHold == nil` again.
+    @Test func voiceOverHearsThatASafeCardWasUnplugged() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let safe = run.app.queuePresentation.rows
+        var announcements = QueueResultAnnouncements()
+        let verifying = safe.map { QueueRowTransitionState($0) }
+        _ = announcements.update(previous: [], current: safe)
+        let volume = try #require(run.journal.records.first?.source.volumeID)
+        run.app.markQueueSourceRemoved(volumeID: volume)
+        let gray = run.app.queuePresentation.rows
+        #expect(announcements.update(previous: verifying, current: gray).finishedText?.contains("Verified at transfer") == true)
+        let again = gray.map { QueueRowTransitionState($0) }
+        #expect(announcements.update(previous: again, current: gray).finishedText == nil)
+        // Restored after a relaunch: nobody was told it was safe.
+        var fresh = QueueResultAnnouncements()
+        #expect(fresh.update(previous: [], current: gray).finishedText == nil)
+    }
+
+    @Test func aPairedDeviceIsToldAboutAChangedCard() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        #expect(RemoteSnapshotBuilder.row(record, history: [record]).stateLabel == "Verified at transfer")
+        let changed = RemoteSnapshotBuilder.row(record, history: [record], changed: true)
+        #expect(changed.stateLabel == "Keep the card")
+        #expect(changed.summary == "Keep the card. Verify again before erasing.")
     }
 }

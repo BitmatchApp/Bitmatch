@@ -242,7 +242,7 @@ struct ReportView: View {
     @ViewBuilder
     private var outcomeSection: some View {
         if Self.shouldShowSuccessBadge(safetyState: s.safetyState, photographyJob: s.photographyJob) {
-            successBadge
+            if s.laterCopy == nil { successBadge } else { pdfOutcomeSection }
         } else if selectedFilesVerified {
             pdfOutcomeSection
         } else {
@@ -489,9 +489,10 @@ struct ReportView: View {
 
     private var pdfOutcomeSection: some View {
         let safe = Self.shouldShowSuccessBadge(safetyState: s.safetyState, photographyJob: s.photographyJob)
+        if safe, let later = s.laterCopy { return AnyView(laterCopySection(later)) }
         let selected = selectedFilesVerified
         let color: Color = safe ? .green : selected ? .secondary : .orange
-        return HStack(alignment: .top, spacing: 8) {
+        return AnyView(HStack(alignment: .top, spacing: 8) {
             Image(systemName: safe ? "checkmark.circle.fill" : selected ? "checkmark.circle" : "exclamationmark.triangle.fill")
             VStack(alignment: .leading, spacing: 3) {
                 Text(safe ? "Safe to erase" : selected ? "Selected files verified" : "NOT SAFE TO ERASE")
@@ -499,6 +500,26 @@ struct ReportView: View {
                 Text(safe ? "All required copies passed verification." : selected
                     ? (CardFolderScope.isSubfolder(URL(fileURLWithPath: s.source))
                        ? CardFolderScope.guidance : "Every selected file verified on each destination.") : reportUnsafeReason)
+                    .font(.system(size: 10))
+            }
+            Spacer(minLength: 0)
+        }.foregroundColor(color).padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color.opacity(0.05), in: RoundedRectangle(cornerRadius: 6)))
+    }
+
+    private func laterCopySection(_ later: ReportSummary.LaterCopy) -> some View {
+        let changed = later == .cardChanged
+        let color: Color = changed ? .orange : .secondary
+        let finished = s.finished.formatted(date: .abbreviated, time: .shortened)
+        return HStack(alignment: .top, spacing: 8) {
+            Image(systemName: changed ? "exclamationmark.triangle.fill" : "checkmark.circle")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(changed ? "NOT SAFE TO ERASE" : "Verified at transfer")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(changed
+                    ? "The card or a backup changed after this transfer. Keep the card and run it again."
+                    : "Every backup matched on \(finished). This PDF was made later and checked nothing new.")
                     .font(.system(size: 10))
             }
             Spacer(minLength: 0)

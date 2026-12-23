@@ -37,7 +37,9 @@ struct QueueResultAnnouncements {
             // Suppress ambiguous announcements, even after the other card leaves.
             safe: newlySafe.first { QueueAccessoryPresentation.canAnnounceSafe($0, among: current) },
             finished: current.filter {
-                eligible.contains($0.id) && $0.isFinished && $0.liveHold == nil && $0.safetyState != .safeToErase
+                eligible.contains($0.id) && $0.isFinished && $0.safetyState != .safeToErase
+                    // A person who heard "safe" must hear that it no longer holds.
+                    && ($0.liveHold == nil || ($0.liveHold == .notConnected && announcedSafeIDs.contains($0.id)))
             }
         )
     }

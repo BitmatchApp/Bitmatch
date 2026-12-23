@@ -43,7 +43,7 @@ struct LiveCardCheck: Sendable {
 
 /// Asks the system's mount table, which never touches the drive.
 enum VolumePresence {
-    static func isUnmounted(_ url: URL, mountPoints: Set<String>? = nil) -> Bool {
+    static func isUnmounted(_ url: URL, resource: LocalTransferResource? = nil, mountPoints: Set<String>? = nil) -> Bool {
         let path = url.standardizedFileURL.path
         #if os(macOS)
         // Only a selection under /Volumes has a mount point to lose. A folder
@@ -56,9 +56,15 @@ enum VolumePresence {
         #else
         // iPhone and iPad hide the mount table. A missing whole card or drive
         // was unplugged; a missing folder could have been deleted, so it is
-        // not assumed.
+        // not assumed. Without access a connected card also looks missing.
         let parts = path.split(separator: "/")
         guard let live = parts.firstIndex(of: "LiveFiles"), parts.count == live + 3 else { return false }
+        if let access = try? resource?.beginReadAccess() {
+            access.release()
+            return false
+        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         return !FileManager.default.fileExists(atPath: path)
         #endif
     }
@@ -91,10 +97,24 @@ extension LocalTransferJournal {
         for record in records where (liveChecks[record.id] != nil || notConnectedIDs.contains(record.id)) && record.id != job.id {
             let path = DriveAccessWorker.mountKey(for: record.source.url)
             let isVolume = path.hasPrefix("/Volumes/") && path == record.source.url.path
-            if mounts.contains(path) || (isVolume && record.source.volumeID.map(volumes.contains) == true) {
-                retireCheck(record.id)
+            guard mounts.contains(path) || (isVolume && record.source.volumeID.map(volumes.contains) == true) else { continue }
+            if job.destinations.contains(where: { Self.isSameVolume($0, as: record.source) }) {
+                // New files went onto the card. It is no longer what was verified.
+                markChanged(record.id)
+            } else {
+                // The card is being read again, or another card took its name.
+                // Neither is a problem with what was verified.
+                retireCheck(record.id, notConnected: true)
             }
         }
+    }
+
+    /// Cards share names, so two known identities outrank a matching path.
+    /// A folder on the Mac's own disk shares its volume with everything else
+    /// there, so only its path can say it was written to.
+    private static func isSameVolume(_ lhs: LocalTransferResource, as rhs: LocalTransferResource) -> Bool {
+        if rhs.url.path.hasPrefix("/Volumes/"), let left = lhs.volumeID, let right = rhs.volumeID { return left == right }
+        return DriveAccessWorker.mountKey(for: lhs.url) == DriveAccessWorker.mountKey(for: rhs.url)
     }
 
     /// `notConnected` only when the card or a backup is known to be gone.
@@ -133,14 +153,10 @@ extension LocalTransferJournal {
             let unchanged = try await validation.validate(record, using: worker, jobKey: key) {
                 self.canRecheck(id) && self.pendingChecks[id] == ticket
             }
-            guard unchanged else { retireChangedCard(id); return false }
+            guard unchanged else { markChanged(id); return false }
             return !Task.isCancelled && liveChecks[id] != nil
                 && records.first(where: { $0.id == id })?.revision == record.revision
         } catch is CancellationError {
-            return false
-        } catch is DriveAccessWorker.WorkerError {
-            // Too many checks at once says nothing about the files.
-            retireCheck(id)
             return false
         } catch {
             // Withdraw the claim before asking why the check failed.
@@ -150,13 +166,22 @@ extension LocalTransferJournal {
             let gone = await wasUnplugged(record)
             // A newer check owns the answer now.
             guard liveChecks[id] != nil, pendingChecks[id] == hold else { return false }
-            if gone { retireCheck(id, notConnected: true) } else { retireChangedCard(id) }
+            if gone {
+                retireCheck(id, notConnected: true)
+            } else {
+                #if os(iOS)
+                // The cause is unknown here, so warn without recording a change.
+                retireCheck(id)
+                #else
+                markChanged(id)
+                #endif
+            }
             return false
         }
     }
 
-    private func retireChangedCard(_ id: UUID) {
-        guard liveChecks[id] != nil else { return }
+    private func markChanged(_ id: UUID) {
+        guard liveChecks[id] != nil || notConnectedIDs.contains(id) else { return }
         changedIDs.insert(id)
         retireCheck(id)
         onChangedCard?()
@@ -165,10 +190,12 @@ extension LocalTransferJournal {
     /// Reads can fail a moment before the system lists the drive as gone, so
     /// look again briefly before calling the failure a real problem.
     private func wasUnplugged(_ record: LocalTransferRecord) async -> Bool {
-        let urls = [record.runSourceURL ?? record.source.url]
-            + (record.runDestinationURLs ?? record.destinations.map(\.url))
+        let volumes = [(record.runSourceURL ?? record.source.url, record.source)]
+            + Array(zip(record.runDestinationURLs ?? record.destinations.map(\.url), record.destinations))
+        let isUnmounted = isUnmounted
         for attempt in 0..<4 {
-            if urls.contains(where: isUnmounted) { return true }
+            // A drive that stopped answering must not hold up the window.
+            if await Task.detached(operation: { volumes.contains { isUnmounted($0.0, $0.1) } }).value { return true }
             guard attempt < 3 else { break }
             try? await Task.sleep(for: .milliseconds(500))
         }

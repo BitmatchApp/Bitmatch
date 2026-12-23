@@ -57,7 +57,7 @@ struct RemoteProjectForm: View {
     @State private var preset: UUID?
     @State private var client = ""
     @State private var title = ""
-    @State private var date = Date()
+    @State private var date = ProjectDay.chosen(Date())
     @State private var camera = ""
     @State private var contributor = ""
 
@@ -76,7 +76,7 @@ struct RemoteProjectForm: View {
                 if job == nil {
                     TextField("Client", text: $client)
                     TextField("Job name", text: $title)
-                    DatePicker("Event date", selection: $date, displayedComponents: .date)
+                    DatePicker("Event date", selection: Binding(get: { date }, set: { date = ProjectDay.chosen($0) }), displayedComponents: .date)
                 }
                 TextField("Contributor", text: $contributor)
                 TextField("Camera", text: $camera)
@@ -103,7 +103,7 @@ struct RemoteProjectForm: View {
             .onAppear {
                 job = state.activeJob
                 preset = state.preset
-                date = state.eventDate ?? Date()
+                date = state.eventDate ?? ProjectDay.chosen(Date())
                 contributor = state.contributor
                 camera = state.camera
             }

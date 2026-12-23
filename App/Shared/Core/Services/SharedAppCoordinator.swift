@@ -349,6 +349,8 @@ class SharedAppCoordinator: ObservableObject {
     /// Settings instead of silently retrying or discarding on each launch.
     @Published var pendingTransferSettingsImportWarning: String?
     @Published private(set) var isReplayingQueuedTransfer = false
+    /// Only while a saved card is put into Setup, never for a whole queue run.
+    private var isLoadingSavedSource = false
     @Published private(set) var queueSessionRecordIDs: Set<UUID> = [] {
         didSet { scheduleSourceAvailability() }
     }
@@ -868,6 +870,7 @@ class SharedAppCoordinator: ObservableObject {
         isCommittingSelection = true
         defer { isCommittingSelection = false }
         let generation = selectionGeneration
+        let joinsRun = isOperationInProgress || queueIsRunning
         let prepared = try await preparedComposer()
         await waitForReadiness(ofSelection: generation)
         try Task.checkCancellation()
@@ -903,6 +906,8 @@ class SharedAppCoordinator: ObservableObject {
             throw FileOperationError.unsafeOperation("The selection changed. Review the folders and try again.")
         }
         let id: UUID
+        // The last card can finish while this one is being saved.
+        var runEndedMeanwhile = false
         if let editingID {
             try await transferJournal.replaceQueuedPrepared(
                 id: editingID, source: source, destinations: prepared.orderedDestinationIdentities,
@@ -922,6 +927,7 @@ class SharedAppCoordinator: ObservableObject {
                 addQueueSessionRecord(running.id)
                 if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
             }
+            runEndedMeanwhile = joinsRun && queueSessionEnded && operationState != .cancelled
             queueSessionEnded = false
             addQueueSessionRecord(id)
             if let volumeID = source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
@@ -933,7 +939,7 @@ class SharedAppCoordinator: ObservableObject {
            editingSetupTransferID == editingID {
             settleComposerAfterCommit()
         }
-        if !Task.isCancelled && start?.cancelled != true && (isOperationInProgress || queueIsRunning) { startQueue() }
+        if !Task.isCancelled && start?.cancelled != true && (isOperationInProgress || queueIsRunning || runEndedMeanwhile) { startQueue() }
         return id
     }
 
@@ -989,7 +995,9 @@ class SharedAppCoordinator: ObservableObject {
         cameraLabels.clearDetectionPreservingSettings()
         isLoadingSetupTransfer = true
         isReplayingQueuedTransfer = true
+        isLoadingSavedSource = true
         sourceURL = access.sourceURL
+        isLoadingSavedSource = false
         isReplayingQueuedTransfer = false
         isLoadingSetupTransfer = false
         destinationURLs = access.destinationURLs
@@ -1428,7 +1436,8 @@ class SharedAppCoordinator: ObservableObject {
                 self.photographerJobViewModel.sourceDidChange(to: url)
                 // Suggest or clear the next card's label. Stored selections
                 // loaded for review already carry their own label.
-                guard !self.isReplayingQueuedTransfer,
+                // A card chosen while the queue runs is a new choice.
+                guard !self.isLoadingSavedSource,
                       !self.isClearingSnapshottedComposerSource else { return }
                 if let url {
                     self.cameraLabels.detectCameraWithMemory(at: url)
@@ -1963,7 +1972,9 @@ class SharedAppCoordinator: ObservableObject {
         cameraLabels.clearDetectionPreservingSettings()
         isLoadingSetupTransfer = true
         isReplayingQueuedTransfer = true
+        isLoadingSavedSource = true
         sourceURL = snapshot.source
+        isLoadingSavedSource = false
         isReplayingQueuedTransfer = false
         isLoadingSetupTransfer = false
         destinationURLs = snapshot.destinations
@@ -2334,8 +2345,10 @@ class SharedAppCoordinator: ObservableObject {
         queueIsRunning = false
         reviewedQueueRecordID = nil
         if activeJournalRecordID == expectedID {
+            let removed = transferJournal.records.first { $0.id == expectedID }?.source.url
             resetForNewOperation()
-            sourceURL = nil
+            // Setup can already hold the next card.
+            if sourceURL?.standardizedFileURL == removed?.standardizedFileURL { sourceURL = nil }
         }
         removeQueueSessionRows(Set([expectedID] + earlier))
     }
@@ -2423,7 +2436,9 @@ class SharedAppCoordinator: ObservableObject {
         }
         isReplayingQueuedTransfer = true
         defer { isReplayingQueuedTransfer = false }
+        isLoadingSavedSource = true
         sourceURL = record.source.url
+        isLoadingSavedSource = false
         destinationURLs = record.resultDestinationURLs
         verificationMode = record.verificationMode
         results = record.results
@@ -2539,7 +2554,9 @@ class SharedAppCoordinator: ObservableObject {
                 usesProjectWorkflow = true
                 isReplayingQueuedTransfer = true
                 defer { isReplayingQueuedTransfer = false }
+                isLoadingSavedSource = true
                 sourceURL = record.source.url
+                isLoadingSavedSource = false
                 destinationURLs = record.destinations.map(\.url)
                 verificationMode = record.verificationMode
                 cameraLabelSettings = record.cameraSettings
@@ -4039,7 +4056,7 @@ class SharedAppCoordinator: ObservableObject {
     func liveVerdictHold(_ id: UUID) -> TransferOutcomePresentation.LiveHold? {
         if ejectedQueueSourceIDs.contains(id) { return .ejected }
         if transferJournal.pendingChecks[id] != nil && canRecheckCard(id) { return .rechecking }
-        if transferJournal.notConnectedIDs.contains(id), !transferJournal.busySourceIDs.contains(id) { return .notConnected }
+        if transferJournal.notConnectedIDs.contains(id) { return .notConnected }
         return nil
     }
 

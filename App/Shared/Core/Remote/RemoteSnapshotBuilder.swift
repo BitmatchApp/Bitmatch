@@ -230,7 +230,9 @@ struct RemoteSnapshotBuilder {
         let byID = Dictionary(session.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let ordered = order.compactMap { byID[$0] }
         let ranked = Set(order)
-        return (ordered + session.filter { !ranked.contains($0.id) }).map { Self.row($0, history: records) }
+        return (ordered + session.filter { !ranked.contains($0.id) }).map {
+            Self.row($0, history: records, changed: surface.transferJournal.changedIDs.contains($0.id))
+        }
     }
 
     /// A saved success sentence can outlive its evidence or be superseded
@@ -269,10 +271,13 @@ struct RemoteSnapshotBuilder {
         return record.summary
     }
 
-    static func row(_ record: LocalTransferRecord, history: [LocalTransferRecord]) -> RemoteQueueRow {
+    static let changedCardSummary = "Keep the card. Verify again before erasing."
+
+    static func row(_ record: LocalTransferRecord, history: [LocalTransferRecord], changed: Bool = false) -> RemoteQueueRow {
         // The queue can outlive a live claim or its connection lease.
         let verified = TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase
-        var label = verified ? "Verified at transfer" : TransferLibraryPresentation.stateLabel(for: record, in: history).title
+        let changedSince = verified && changed
+        var label = changedSince ? "Keep the card" : verified ? "Verified at transfer" : TransferLibraryPresentation.stateLabel(for: record, in: history).title
         if record.state == .queued {
             let mode = record.verificationMode == .quick ? "Quick (sizes only)" : record.verificationMode.rawValue
             let count = record.destinations.count
@@ -281,7 +286,7 @@ struct RemoteSnapshotBuilder {
         let actions = TransferLibraryPresentation.actions(for: record, history: history)
         var row = RemoteQueueRow(recordID: record.id, title: record.title,
             stateLabel: label,
-            summary: actions.folderConflict ?? historicalSummary(record, verified: verified, history: history), stateRaw: record.state.rawValue)
+            summary: changedSince ? changedCardSummary : actions.folderConflict ?? historicalSummary(record, verified: verified, history: history), stateRaw: record.state.rawValue)
         row.canRetry = actions.retry
         row.canExport = actions.export
         return row
@@ -303,7 +308,9 @@ struct RemoteSnapshotBuilder {
         guard let record = Self.lastFinished(in: surface.transferJournal.records, session: surface.queueSessionRecordIDs,
             stationRecordID: station?.projectID == nil ? nil : station?.id) else { return nil }
         let verified = TransferLibraryPresentation.safetyState(for: record, in: surface.transferJournal.records) == .safeToErase
-        var message = Self.historicalSummary(record, verified: verified, history: surface.transferJournal.records)
+        let changed = verified && surface.transferJournal.changedIDs.contains(record.id)
+        var message = changed ? Self.changedCardSummary
+            : Self.historicalSummary(record, verified: verified, history: surface.transferJournal.records)
         #if os(macOS)
         if let notice = surface.projectStation?.paraShootNotices[record.id] { message += "\n" + notice }
         #endif
@@ -311,7 +318,7 @@ struct RemoteSnapshotBuilder {
             message += " · " + end.formatted(date: .abbreviated, time: .shortened)
         }
         return RemoteOutcome(recordID: record.id, title: record.title, message: message,
-                             isSuccess: verified)
+                             isSuccess: verified && !changed)
     }
 
     /// Look up the newest attempt on this mount across the whole journal,

@@ -196,7 +196,8 @@ enum ReportExporter {
     }
 
     /// Re-renders saved evidence without touching the source or changing the journal verdict.
-    static func historyPDF(record: LocalTransferRecord, history: [LocalTransferRecord], includeThumbnails: Bool) async throws -> Data {
+    static func historyPDF(record: LocalTransferRecord, history: [LocalTransferRecord], includeThumbnails: Bool,
+                           cardChanged: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         var accesses: [(URL, LocalTransferReadAccess)] = []
         if includeThumbnails {
@@ -262,6 +263,7 @@ enum ReportExporter {
                 ? VerifiedReportSelection.saved(record) : nil)
         summary.finderSkipsProven = skipsProven
         summary.excludedFromFileCounts = excludedIDs
+        summary.laterCopy = cardChanged ? .cardChanged : .unchecked
         summary.verificationScope = VerificationScopeEvidence(record: record)
         if record.plannedFileCounts == nil {
             summary.verificationScopeNote = "Original selected-file plan was not saved; this export describes recorded results only."

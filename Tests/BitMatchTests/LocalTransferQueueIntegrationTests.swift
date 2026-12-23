@@ -3702,10 +3702,12 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let saved = f.root.appendingPathComponent("saved-session.json")
         try manager.moveItem(at: session, to: saved)
         try manager.createDirectory(at: session, withIntermediateDirectories: false)
-        XCTAssertThrowsError(try app.reorderWaitingTransfers(ids))
+        XCTAssertThrowsError(try app.reorderWaitingTransfers(ids)) {
+            XCTAssertTrue($0.localizedDescription.contains("Could not save the new order"))
+        }
         XCTAssertEqual(app.queueSessionRecordOrder, wanted)
         XCTAssertEqual(journal.records.reversed().map(\.id), wanted)
-        XCTAssertNotNil(app.queueMessage)
+        XCTAssertNil(app.queueMessage, "A failed reorder is not why the queue stopped")
     }
 
     /// Plant: remove the ejectability guard from queuePresentation.

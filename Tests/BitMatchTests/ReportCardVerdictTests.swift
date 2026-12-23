@@ -9,6 +9,11 @@ import BitMatchEngine
 @MainActor
 struct ReportCardVerdictTests {
     private func pdfText(state: CardSafetyState, rows: [ResultRow], source: String = "/Volumes/A001_CARD") throws -> String {
+        let document = try pdf(state: state, rows: rows, source: source)
+        return (0..<document.pageCount).compactMap { document.page(at: $0)?.string }.joined(separator: "\n")
+    }
+
+    private func pdf(state: CardSafetyState, rows: [ResultRow], source: String = "/Volumes/A001_CARD") throws -> PDFDocument {
         let summary = ReportSummary(
             jobID: UUID(), started: Date(), finished: Date().addingTimeInterval(1), mode: .copyAndVerify,
             source: source, destinations: ["/Volumes/Backup"], totalFiles: rows.count,
@@ -16,8 +21,7 @@ struct ReportCardVerdictTests {
             workers: 1, appVersion: "test", osVersion: "test", client: "", production: "", company: "",
             verificationMethod: "SHA-256", totalBytesProcessed: 10, averageSpeed: 1,
             clientLogoData: nil, companyLogoData: nil, photographyJob: nil, safetyState: state)
-        let document = try #require(PDFDocument(data: ReportPDFRenderer.renderPDF(summary: summary, results: rows)))
-        return (0..<document.pageCount).compactMap { document.page(at: $0)?.string }.joined(separator: "\n")
+        return try #require(PDFDocument(data: ReportPDFRenderer.renderPDF(summary: summary, results: rows)))
     }
 
     private func row(_ name: String, _ outcome: ResultOutcome) -> ResultRow {
@@ -25,11 +29,16 @@ struct ReportCardVerdictTests {
                   checksum: outcome == .verified ? "abc" : nil, destination: "/Volumes/Backup")
     }
 
+    /// Judged by place on the page. The text's order inside a PDF can differ.
     @Test func cardNameComesBeforeTheReportTitle() throws {
-        let text = try pdfText(state: .safeToErase, rows: [row("clip.mov", .verified)])
-        let card = try #require(text.range(of: "A001_CARD"))
-        let title = try #require(text.range(of: "BitMatch Verification Report"))
-        #expect(card.lowerBound < title.lowerBound)
+        let document = try pdf(state: .safeToErase, rows: [row("clip.mov", .verified)])
+        let page = try #require(document.page(at: 0))
+        let tops = ["A001_CARD", "BitMatch Verification Report"].map { text in
+            document.findString(text, withOptions: []).filter { $0.pages.first == page }.map { $0.bounds(for: page).maxY }.max()
+        }
+        let card = try #require(tops[0])
+        let title = try #require(tops[1])
+        #expect(card > title, "\(tops) \(page.string?.prefix(300) ?? "")")
     }
 
     @Test func missingSourceKeepsTheReportTitle() throws {

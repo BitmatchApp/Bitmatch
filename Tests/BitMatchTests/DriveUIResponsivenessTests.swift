@@ -168,7 +168,7 @@ struct DriveUIResponsivenessTests {
         if removeSource {
             let volumeID = try #require(journal.records.first { $0.id == id }?.source.volumeID)
             coordinator.markQueueSourceRemoved(volumeID: volumeID)
-            #expect(coordinator.liveVerdictHold(id) == nil)
+            #expect(coordinator.liveVerdictHold(id) == .notConnected)
         } else {
             let other = try journal.enqueue(sourceURL: folders.source, destinationURLs: [folders.secondary],
                 verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
@@ -181,11 +181,11 @@ struct DriveUIResponsivenessTests {
         #expect(!coordinator.ejectingQueueSourceIDs.contains(id))
         #expect(!coordinator.ejectedQueueSourceIDs.contains(id))
         #expect(!coordinator.removedQueueSourceIDs.contains(id))
-        #expect(coordinator.liveVerdictHold(id) == nil)
+        #expect(coordinator.liveVerdictHold(id) == .notConnected)
         if removeSource {
             #expect(!coordinator.hasLiveCardCheck(id))
             let row = try #require(coordinator.queuePresentation.rows.first { $0.id == id })
-            #expect(row.liveHold == nil)
+            #expect(row.liveHold == .notConnected)
             #expect(row.safetyState == .needsAttention)
         }
     }

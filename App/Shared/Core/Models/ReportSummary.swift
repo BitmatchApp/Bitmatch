@@ -45,6 +45,10 @@ struct ReportSummary {
     var finderSkipsProven: Bool = false
     /// Failed final checks of Start-skipped files remain issues, not copied files.
     var excludedFromFileCounts: Set<UUID> = []
+    /// Set for a PDF made later from History. It repeats what was verified
+    /// then and cannot say the card is safe to erase now.
+    var laterCopy: LaterCopy? = nil
+    enum LaterCopy { case unchecked, cardChanged }
 }
 
 extension ReportSummary {

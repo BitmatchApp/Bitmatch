@@ -7,7 +7,7 @@ Practice with files you've already backed up.
 1. Connect the card and your backup drives. In **Copy & Verify**, choose **One-time**.
 2. Choose the card itself, not a folder inside it such as DCIM. BitMatch can only clear a whole card.
 3. Add a folder on each backup drive. Use separate physical drives; two folders on one drive aren't independent backups.
-4. Leave verification on **Standard** and choose **Start verified copy**. If the button isn't ready, it says what's missing.
+4. Leave verification on **Standard** and choose **Start**. If the button isn't ready, it says what's missing.
 5. Wait for the final result. Copying can reach 100% while BitMatch is still reading the backups back.
 
 What the result means:

@@ -80,7 +80,7 @@ final class LocalTransferJournal: ObservableObject {
     var changedIDs: Set<UUID> = []
     var onChangedCard: (() -> Void)?
     /// Is the volume holding this selection unmounted? Tests replace it.
-    var isUnmounted: @Sendable (URL) -> Bool = { VolumePresence.isUnmounted($0) }
+    var isUnmounted: @Sendable (URL, LocalTransferResource) -> Bool = { VolumePresence.isUnmounted($0, resource: $1) }
     var pendingChecks: [UUID: UUID] = [:]
     var observations: [UUID: LiveCardObservation] = [:]
 
@@ -369,7 +369,7 @@ final class LocalTransferJournal: ObservableObject {
             pausedRecordID: pausedRecordID,
             now: now,
             unconfirmedIDs: requireLiveChecks ? sessionIDs.filter { !hasLiveCheck($0) || busySourceIDs.contains($0) } : [],
-            notConnectedIDs: requireLiveChecks ? notConnectedIDs.subtracting(busySourceIDs) : [],
+            notConnectedIDs: requireLiveChecks ? notConnectedIDs : [],
             recheckingIDs: requireLiveChecks ? Set(pendingChecks.keys.filter { canRecheck($0) && !busySourceIDs.contains($0) }) : [],
             completedRows: isRefreshingRecords ? [:] : completedQueueRows,
             onCompletedRowBuilt: { self.completedQueueRowBuildCount += 1 }

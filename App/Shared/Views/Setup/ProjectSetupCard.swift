@@ -22,7 +22,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
 
     @State private var clientName = ""
     @State private var jobName = ""
-    @State private var eventDate = Date()
+    @State private var eventDate = ProjectDay.chosen(Date())
     @State private var contributorName = ""
     @State private var cameraName = ""
     @State private var isExpanded = true
@@ -347,7 +347,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     private var dateField: some View {
         VStack(alignment: .leading, spacing: 8) {
             fieldLabel("Date")
-            DatePicker("Date", selection: $eventDate, displayedComponents: .date)
+            DatePicker("Date", selection: Binding(get: { eventDate }, set: { eventDate = ProjectDay.chosen($0) }), displayedComponents: .date)
                 .labelsHidden()
                 .datePickerStyle(.compact)
                 .frame(maxWidth: .infinity, alignment: .leading)

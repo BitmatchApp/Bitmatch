@@ -262,7 +262,7 @@ struct MainScreenQueueTests {
             await MainActor.run {
                 coordinator.markQueueSourceRemoved(volumeID: volumeID)
                 #expect(coordinator.removedQueueSourceIDs.contains(record.id))
-                #expect(coordinator.liveVerdictHold(record.id) == nil)
+                #expect(coordinator.liveVerdictHold(record.id) == .notConnected)
             }
             return "Busy"
         })
@@ -278,7 +278,7 @@ struct MainScreenQueueTests {
         let error = await coordinator.ejectQueueSource(record.id) { _ in
             await MainActor.run {
                 coordinator.markQueueSourceRemoved(volumeID: volumeID)
-                #expect(coordinator.liveVerdictHold(record.id) == nil)
+                #expect(coordinator.liveVerdictHold(record.id) == .notConnected)
                 #expect(!coordinator.hasLiveCardCheck(record.id))
             }
             return nil

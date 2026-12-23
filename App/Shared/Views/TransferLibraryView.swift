@@ -645,7 +645,10 @@ struct TransferLibraryView: View {
             defer { preparingPDF = false }
             do {
                 let history = journal.records
-                let work = Task.detached { try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: previews) }
+                let changed = journal.changedIDs.contains(record.id)
+                let work = Task.detached {
+                    try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: previews, cardChanged: changed)
+                }
                 let data = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
                 try Task.checkCancellation()
                 exportDocument = TransferHistoryDocument(data: data)
@@ -670,7 +673,12 @@ struct TransferLibraryView: View {
             defer { retryTask = nil }
             let retryID = await coordinator.retryTransferPrepared(id, generateASCMHL: generateASCMHL)
             // Keep the error and Reconnect action on screen if admission failed.
-            guard !Task.isCancelled, retryID != nil else { return }
+            guard !Task.isCancelled else { return }
+            guard retryID != nil else {
+                errorMessage = coordinator.takeRetryRefusal() ?? errorMessage
+                if let errorMessage { AccessibilityNotification.Announcement(errorMessage).post() }
+                return
+            }
             onBack?()
         }
     }
