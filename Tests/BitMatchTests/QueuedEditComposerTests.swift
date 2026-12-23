@@ -1,0 +1,83 @@
+import Foundation
+import Testing
+import BitMatchEngine
+@testable import BitMatch
+
+/// Saving an edit to a queued card must not lose the card already chosen in
+/// Setup but not added yet.
+@MainActor
+@Suite(.serialized)
+struct QueuedEditComposerTests {
+    /// Queues the fixture's card, then chooses a second card without adding it.
+    private func fixtureWithChosenCard(
+        blocked: Bool = false
+    ) async throws -> (fixture: SharedProjectFixture, queuedID: UUID, chosen: URL) {
+        let fixture = try await SharedProjectFixture.make(blocked: blocked, prepareCard: false)
+        let coordinator = fixture.coordinator
+        coordinator.verificationMode = .standard
+        let queuedID = try await coordinator.enqueueSelectionPrepared()
+        let chosen = fixture.folders.root.appendingPathComponent("chosen-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        try Data("chosen".utf8).write(to: chosen.appendingPathComponent("B.ARW"))
+        coordinator.sourceURL = chosen
+        coordinator.destinationURLs = [fixture.folders.primary]
+        coordinator.verificationMode = .thorough
+        coordinator.reportSettings.notes = "For the chosen card"
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+        return (fixture, queuedID, chosen)
+    }
+
+    private func beginEdit(_ coordinator: SharedAppCoordinator, id: UUID, backup: URL) async throws {
+        try await coordinator.editSetupTransferPrepared(id: id)
+        coordinator.destinationURLs = [backup]
+        coordinator.verificationMode = .paranoid
+        coordinator.reportSettings.notes = "For the queued card"
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+    }
+
+    private func expectChosenCard(_ coordinator: SharedAppCoordinator, _ chosen: URL, backup: URL) {
+        #expect(coordinator.editingSetupTransferID == nil)
+        #expect(coordinator.sourceURL == chosen)
+        #expect(coordinator.destinationURLs == [backup])
+        #expect(coordinator.verificationMode == .thorough)
+        #expect(coordinator.reportSettings.notes == "For the chosen card")
+    }
+
+    @Test(arguments: [true, false])
+    func updateBringsBackTheChosenCard(prepared: Bool) async throws {
+        let (fixture, id, chosen) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+
+        if prepared {
+            _ = try await coordinator.enqueueSelectionPrepared()
+        } else {
+            _ = try coordinator.enqueueSelection()
+        }
+
+        expectChosenCard(coordinator, chosen, backup: fixture.folders.primary)
+        let updated = try #require(coordinator.stagedSetupTransfers.first)
+        #expect(updated.id == id)
+        #expect(updated.verificationMode == .paranoid)
+        #expect(updated.destinations.map(\.url.lastPathComponent) == ["secondary"])
+        // The chosen card was never added, so Update must not queue it.
+        #expect(coordinator.transferJournal.records.count == 1)
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+    }
+
+    @Test func startDuringAnEditLeavesTheChosenCardInSetup() async throws {
+        let (fixture, id, chosen) = try await fixtureWithChosenCard(blocked: true)
+        let coordinator = fixture.coordinator
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+
+        _ = try await coordinator.startSetupTransfersPrepared()
+
+        #expect(await waitUntil(timeout: .seconds(10)) { await fixture.operations.starts.count == 1 })
+        #expect(await fixture.operations.starts.first?.source.lastPathComponent == "card")
+        expectChosenCard(coordinator, chosen, backup: fixture.folders.primary)
+        #expect(coordinator.transferJournal.records.map(\.id) == [id])
+        coordinator.cancelOperation()
+        await fixture.cleanup()
+    }
+}

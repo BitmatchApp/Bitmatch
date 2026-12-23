@@ -888,13 +888,7 @@ class SharedAppCoordinator: ObservableObject {
         // the next card while the journal was being saved.
         if selectionGeneration == generation, sourceURL == source.url, destinationURLs == destinations,
            editingSetupTransferID == editingID {
-            editingSetupTransferID = nil
-            composerBeforeEditing = nil
-            editingOriginalAccess = nil
-            isClearingSnapshottedComposerSource = true
-            cameraLabels.clearDetectionPreservingSettings()
-            sourceURL = nil
-            isClearingSnapshottedComposerSource = false
+            settleComposerAfterCommit()
         }
         if !Task.isCancelled && start?.cancelled != true && (isOperationInProgress || queueIsRunning) { startQueue() }
         return id
@@ -1819,9 +1813,6 @@ class SharedAppCoordinator: ObservableObject {
                     $0.url.standardizedFileURL == sourceURL.standardizedFileURL ? $0.totalSize : nil
                 }
             )
-            editingSetupTransferID = nil
-            composerBeforeEditing = nil
-            editingOriginalAccess = nil
             committedID = id
         } else {
             if let running = runningOneTimeTransfer {
@@ -1830,10 +1821,7 @@ class SharedAppCoordinator: ObservableObject {
             }
             committedID = try enqueue(source: sourceURL, destinations: destinationURLs)
         }
-        isClearingSnapshottedComposerSource = true
-        cameraLabels.clearDetectionPreservingSettings()
-        self.sourceURL = nil
-        isClearingSnapshottedComposerSource = false
+        settleComposerAfterCommit()
         if isOperationInProgress || queueIsRunning { startQueue() }
         return committedID
     }
@@ -1857,6 +1845,22 @@ class SharedAppCoordinator: ObservableObject {
         editingOriginalAccess = nil
     }
 
+    /// A saved edit puts back what Setup held before the edit, so a card that
+    /// was chosen but not added yet is not lost. It is not queued: the user
+    /// never added it. Any other saved card leaves Setup empty.
+    private func settleComposerAfterCommit() {
+        guard composerBeforeEditing == nil else {
+            cancelSetupTransferEdit()
+            return
+        }
+        endSetupTransferEdit()
+        isClearingSnapshottedComposerSource = true
+        cameraLabels.clearDetectionPreservingSettings()
+        sourceURL = nil
+        isClearingSnapshottedComposerSource = false
+    }
+
+    /// Ends the edit and restores what Setup held before it.
     func cancelSetupTransferEdit() {
         guard let snapshot = composerBeforeEditing else { return }
         cameraLabels.clearDetectionPreservingSettings()
