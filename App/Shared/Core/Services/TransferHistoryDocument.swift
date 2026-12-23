@@ -146,6 +146,24 @@ struct TransferHistoryDocument: FileDocument {
     }
 }
 
+/// The reports that the queue and History export. The journal knows which
+/// cards changed after their transfer, so no screen has to pass that on.
+extension LocalTransferJournal {
+    func historyDocument(for record: LocalTransferRecord, asCSV: Bool) throws -> TransferHistoryDocument {
+        try TransferHistoryDocument(record: record, history: records, asCSV: asCSV,
+                                    cardChanged: changedIDs.contains(record.id))
+    }
+
+    func historyPDF(for record: LocalTransferRecord, includeThumbnails: Bool) async throws -> Data {
+        let history = records
+        let changed = changedIDs.contains(record.id)
+        let work = Task.detached {
+            try await ReportExporter.historyPDF(record: record, history: history, includeThumbnails: includeThumbnails, cardChanged: changed)
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+}
+
 /// Export the interpreted status without changing the saved journal row.
 /// `recordedStatus` retains old wording when it could overstate verification.
 private struct HistoryResult: Encodable {
