@@ -43,6 +43,9 @@ enum MasterReportNextStep: Equatable {
 /// names the next step while one is missing, like Copy's Start button.
 struct MasterReportPresentation: Equatable {
     static let locationTitle = "Choose a backup drive…"
+    static let unreadableTitle = "BitMatch couldn’t read everything here"
+    static let unreadableDetail = "Some transfers may be missing. Check that the drive is connected, then choose it again."
+    static let noReportsDetail = "BitMatch looks for saved reports by the day they were written. Each transfer’s report is saved on its first backup only. Pick another day, or a different drive or folder."
 
     let actionTitle: String
     let canGenerate: Bool

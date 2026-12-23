@@ -22,6 +22,10 @@ final class MasterReportModel: ObservableObject {
     /// cancelled, and throws when writing failed.
     typealias Deliver = @MainActor (_ result: MasterReportResult, _ suggestedName: String) async throws -> MasterReportDelivery?
 
+    /// Keeps the device awake until the returned closure is called. Calling it
+    /// again does nothing.
+    typealias KeepAwake = @MainActor () -> @MainActor () -> Void
+
     enum Phase: Equatable {
         /// No folder scanned yet.
         case idle
@@ -52,10 +56,18 @@ final class MasterReportModel: ObservableObject {
     @Published private(set) var skipped: [ReportScanner.SkippedReport] = []
     @Published private(set) var selection: Set<UUID> = []
     @Published private(set) var generation: Generation = .idle
+    /// Notes for this report only, and which parts of the screen are open.
+    /// Kept here so they last as long as the scan they belong to.
+    @Published var productionNotes = ""
+    @Published var detailsExpanded = false
+    @Published var collapsedCameras: Set<String> = []
 
     private let calendar: Calendar
     private let scanner: ScanFunction
     private let renderer: Renderer
+    private let keepAwake: KeepAwake
+    /// Ends the wake request of the scan in progress.
+    private var releaseWake: (@MainActor () -> Void)?
     private var scanTask: Task<Void, Never>?
     /// Only the newest scan may publish results; an older one that finishes
     /// late is dropped.
@@ -65,10 +77,15 @@ final class MasterReportModel: ObservableObject {
         day: Date = Date(),
         calendar: Calendar = .current,
         scanner: ScanFunction? = nil,
-        renderer: Renderer? = nil
+        renderer: Renderer? = nil,
+        keepAwake: KeepAwake? = nil
     ) {
         self.day = day
         self.calendar = calendar
+        self.keepAwake = keepAwake ?? {
+            let wake = CheckKeepAwake(reason: "Looking for transfer reports")
+            return { wake.release() }
+        }
         self.scanner = scanner ?? { url, day in
             await ReportScanner.scanReports(at: url, day: day, calendar: calendar)
         }
@@ -85,6 +102,11 @@ final class MasterReportModel: ObservableObject {
     var groups: [MasterReportCameraGroup] { MasterReportPresentation.groups(cards) }
     var selectedCards: [TransferCard] { cards.filter { selection.contains($0.id) } }
     var selectedTotals: MasterReportTotals { MasterReportPresentation.totals(selectedCards) }
+    /// Reports that were found but could not be listed.
+    var skippedReports: [ReportScanner.SkippedReport] { skipped.filter { !$0.isFolder } }
+    /// True when the drive, or a folder on it, could not be opened, so some
+    /// transfers may be missing from `cards`.
+    var couldNotReadEverything: Bool { skipped.contains(where: \.isFolder) }
     var isScanning: Bool { phase == .scanning }
     var isGenerating: Bool { generation == .generating }
     var isToday: Bool { calendar.isDateInToday(day) }
@@ -121,6 +143,10 @@ final class MasterReportModel: ObservableObject {
     func scan() -> Task<Void, Never>? {
         guard let location else { return nil }
         scanTask?.cancel()
+        let previousWake = releaseWake
+        let release = keepAwake()
+        releaseWake = release
+        previousWake?()
         let scanID = UUID()
         activeScanID = scanID
         phase = .scanning
@@ -129,6 +155,8 @@ final class MasterReportModel: ObservableObject {
         let scanner = self.scanner
         let task = Task { [weak self] in
             let result = await scanner(location, day)
+            // Before the guard: the screen may have closed during the scan.
+            release()
             guard let self, self.activeScanID == scanID else { return }
             self.cards = result.cards
             self.skipped = result.skipped
@@ -136,6 +164,7 @@ final class MasterReportModel: ObservableObject {
             self.selection = Set(result.cards.map(\.id))
             self.phase = .scanned
             self.scanTask = nil
+            self.releaseWake = nil
         }
         scanTask = task
         return task
@@ -145,6 +174,8 @@ final class MasterReportModel: ObservableObject {
     func cancelScan() {
         scanTask?.cancel()
         scanTask = nil
+        releaseWake?()
+        releaseWake = nil
         activeScanID = nil
         cards = []
         skipped = []
@@ -188,6 +219,8 @@ final class MasterReportModel: ObservableObject {
         let chosen = selectedCards
         guard !chosen.isEmpty, !isGenerating, !isScanning else { return }
         generation = .generating
+        var configuration = configuration
+        configuration.reportDay = day
         do {
             let result = try await renderer(chosen, configuration)
             guard let delivery = try await deliver(result, MasterReportPresentation.fileName(for: day, calendar: calendar)) else {

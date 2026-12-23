@@ -36,6 +36,12 @@ struct MasterReportBarKey: PreferenceKey {
     }
 }
 
+extension EnvironmentValues {
+    /// The window's Master Report, where the window outlives the screen: on
+    /// iPad and iPhone, History and a resize replace the screen.
+    @Entry var masterReportModel: MasterReportModel? = nil
+}
+
 /// One Master Report screen for Mac, iPad and iPhone (UI plan step 4.10):
 /// choose a backup drive or folder and a day (today unless changed), pick
 /// which of that day's transfers to include, then save or share one PDF
@@ -49,10 +55,32 @@ struct MasterReportScreen: View {
     /// gets its presentation and action through `MasterReportBarKey`.
     var showsInlineAction = true
 
-    @StateObject private var model = MasterReportModel()
-    @State private var productionNotes = ""
-    @State private var detailsExpanded = false
-    @State private var collapsedCameras: Set<String> = []
+    @Environment(\.masterReportModel) private var windowModel
+    /// Used where the window provides no model.
+    @StateObject private var ownModel = MasterReportModel()
+
+    init(reportSettings: Binding<ReportPrefs>, platform: MasterReportPlatform, showsInlineAction: Bool = true) {
+        _reportSettings = reportSettings
+        self.platform = platform
+        self.showsInlineAction = showsInlineAction
+    }
+
+    var body: some View {
+        MasterReportContent(
+            model: windowModel ?? ownModel,
+            reportSettings: $reportSettings,
+            platform: platform,
+            showsInlineAction: showsInlineAction
+        )
+    }
+}
+
+private struct MasterReportContent: View {
+    @ObservedObject var model: MasterReportModel
+    @Binding var reportSettings: ReportPrefs
+    let platform: MasterReportPlatform
+    let showsInlineAction: Bool
+
     @State private var width: CGFloat = 0
 
     private var layout: AdaptiveNavigationPresentation {
@@ -125,6 +153,7 @@ struct MasterReportScreen: View {
 
     private var scanAnnouncement: String {
         switch model.cards.count {
+        case _ where model.couldNotReadEverything: return MasterReportPresentation.unreadableTitle
         case 0: return "No reports found"
         case 1: return "Found 1 transfer"
         default: return "Found \(model.cards.count) transfers"
@@ -239,6 +268,7 @@ struct MasterReportScreen: View {
         case .scanning:
             scanning
         case .scanned:
+            if model.couldNotReadEverything { unreadableNotice }
             skippedNotice
             if model.cards.isEmpty {
                 noReports
@@ -280,21 +310,41 @@ struct MasterReportScreen: View {
     /// the transfers off screen on a Mac window, an iPad or an iPhone.
     @ViewBuilder
     private var skippedNotice: some View {
-        if SkippedReportsPresentation.scrolls(count: model.skipped.count) {
+        if SkippedReportsPresentation.scrolls(count: model.skippedReports.count) {
             ScrollView {
-                SkippedReportsNotice(reports: model.skipped)
+                SkippedReportsNotice(reports: model.skippedReports)
             }
             .frame(maxHeight: 220)
         } else {
-            SkippedReportsNotice(reports: model.skipped)
+            SkippedReportsNotice(reports: model.skippedReports)
         }
+    }
+
+    private var unreadableNotice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label {
+                Text(MasterReportPresentation.unreadableTitle)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(ResultStatusTone.warning.color)
+            }
+            .font(.headline)
+            Text(MasterReportPresentation.unreadableDetail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(WorkflowPanel())
+        .accessibilityElement(children: .combine)
     }
 
     private var noReports: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("No BitMatch reports from \(dayText)")
+            Text("No BitMatch reports found from \(dayText)")
                 .font(.headline)
-            Text("BitMatch looks for saved reports by the day they were written. Pick another day, or a different drive or folder.")
+            Text(MasterReportPresentation.noReportsDetail)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -358,9 +408,9 @@ struct MasterReportScreen: View {
                 MasterReportCameraGroupView(
                     group: group,
                     isExpanded: Binding(
-                        get: { !collapsedCameras.contains(group.name) },
+                        get: { !model.collapsedCameras.contains(group.name) },
                         set: { expanded in
-                            if expanded { collapsedCameras.remove(group.name) } else { collapsedCameras.insert(group.name) }
+                            if expanded { model.collapsedCameras.remove(group.name) } else { model.collapsedCameras.insert(group.name) }
                         }
                     ),
                     isFullySelected: model.isFullySelected(group),
@@ -377,12 +427,12 @@ struct MasterReportScreen: View {
     // MARK: Report details
 
     private var reportDetails: some View {
-        DisclosureGroup(isExpanded: $detailsExpanded) {
+        DisclosureGroup(isExpanded: $model.detailsExpanded) {
             VStack(alignment: .leading, spacing: 10) {
                 TextField("Production", text: $reportSettings.production)
                 TextField("Client", text: $reportSettings.clientName)
                 TextField("Company", text: $reportSettings.company)
-                TextField("Notes for this report", text: $productionNotes, axis: .vertical)
+                TextField("Notes for this report", text: $model.productionNotes, axis: .vertical)
                     .lineLimit(2...5)
                 Text("Production, client and company are saved for later reports. Notes are for this report only.")
                     .font(.caption)
@@ -463,7 +513,7 @@ struct MasterReportScreen: View {
     private func generate() {
         let configuration = SharedReportGenerationService.ReportConfiguration.make(
             from: reportSettings,
-            productionNotes: productionNotes
+            productionNotes: model.productionNotes
         )
         Task { @MainActor in
             await model.generate(configuration: configuration, deliver: platform.deliver)
