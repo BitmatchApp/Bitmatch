@@ -116,6 +116,7 @@ public enum ASCMHLGenerator: Sendable {
         case emptyInventory, existingHistory, invalidPath(String), duplicatePath(String)
         case changedFile(String), invalidChecksum(String), unsupportedFile(String)
         case differsFromRecord(String, count: Int), missingFromCard(String, count: Int), differsFromEarlierCopy(String)
+        case notInThisCopy(String, count: Int)
         public var errorDescription: String? {
             switch self {
             case .sourceOverlap: return "ASC MHL cannot write inside the source or to a destination containing the source."
@@ -129,6 +130,8 @@ public enum ASCMHLGenerator: Sendable {
                 return "Nothing was added to the card’s own record, because \(count == 1 ? "1 file does" : "\(count) files do") not match it: \(path)\(count == 1 ? "" : " and more")."
             case .missingFromCard(let path, let count):
                 return "Nothing was added to the card’s own record, because it lists \(count == 1 ? "a file" : "\(count) files") the card no longer has: \(path)\(count == 1 ? "" : " and more")."
+            case .notInThisCopy(let path, let count):
+                return "Nothing was added to the card’s own record, because it lists \(count == 1 ? "a file that is" : "\(count) files that are") not in this copy: \(path)\(count == 1 ? "" : " and more")."
             case .differsFromEarlierCopy(let path):
                 return "\(path) changed since BitMatch last added to the record on this backup. Copy the card to a new folder to record it."
             case .unsupportedFile(let path): return "ASC MHL requires a regular file without symbolic links: \(path)"
@@ -220,8 +223,11 @@ public enum ASCMHLGenerator: Sendable {
         guard !files.isEmpty else { throw GenerationError.emptyInventory }
         if let existing {
             let present = Set(files.map(\.relativePath))
-            let missing = existing.recorded.keys.filter { !present.contains($0) && !skippedFinderFiles.contains($0) }.sorted()
-            if let path = missing.first { throw GenerationError.missingFromCard(path, count: missing.count) }
+            let absent = existing.recorded.keys
+                .filter { !present.contains($0) && !skippedFinderFiles.contains($0) && !isVolumeMetadata($0) }.sorted()
+            let gone = goneFromCard(absent, card: sourceURL ?? root)
+            if let path = gone.first { throw GenerationError.missingFromCard(path, count: gone.count) }
+            if let path = absent.first { throw GenerationError.notInThisCopy(path, count: absent.count) }
         }
         var differing: [String] = []
         // A stop, or an error in another file, does not unlearn a difference
@@ -1129,6 +1135,27 @@ public enum ASCMHLGenerator: Sendable {
         try synchronizeDirectory(fd)
     }
 
+    /// macOS keeps folders of its own at the top of a card. They change on
+    /// their own and are never copied, so a record that lists them is ignored
+    /// there and followed for everything else.
+    private static func isVolumeMetadata(_ path: String) -> Bool {
+        guard let parts = PathContainment.validatedRelativeComponents(path), parts.count > 1 else { return false }
+        return CardSource.skippedVolumeMetadataDirectories.contains(parts[0])
+    }
+
+    /// Which recorded files the card itself no longer has. The copy leaves some
+    /// out, by the settings or by rule, so the card is asked and not the copy.
+    /// Finder's own files come and go, and say nothing about the footage.
+    private static func goneFromCard(_ paths: [String], card: URL) -> [String] {
+        func isGone(_ path: String) -> Bool {
+            var info = stat()
+            return lstat(card.appendingPathComponent(path).path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+        }
+        let gone = paths.filter { !FolderComparer.isFinderMetadata($0) && isGone($0) }
+        // A card that was taken out meanwhile has not lost its files.
+        return isGone("ascmhl/" + chainName) ? [] : gone
+    }
+
     /// Why a card's own record could not be continued, checked before copying.
     /// Nil when there is no record or BitMatch can add to it. Checksums are
     /// compared after the copy, from the backup.
@@ -1153,15 +1180,20 @@ public enum ASCMHLGenerator: Sendable {
             guard ASCMHLExtension.adding("0000_BitMatch_2026-01-01_000000Z.mhl", c4: c4(Data()), to: chain) != nil else {
                 return "It is written in a way BitMatch cannot add to."
             }
-            let recorded = merged(try SavedChecksumCheck.recordedFiles(in: snapshot, root: card)[...])
+            let recorded = merged(try SavedChecksumCheck.recordedFiles(in: snapshot, root: card)[...]).filter { !isVolumeMetadata($0.key) }
             if let path = recorded.filter({ $0.value.contradictsItself }).keys.min() {
                 return "It has two different entries for the same file: \(path)."
             }
             let present = Set(paths)
-            let missing = recorded.keys.filter { !present.contains($0) }
-            guard let path = missing.min() else { return nil }
-            return missing.count == 1 ? "It lists a file the card no longer has: \(path)."
-                : "It lists \(missing.count) files the card no longer has, starting with \(path)."
+            let absent = recorded.keys.filter { !present.contains($0) }.sorted()
+            let gone = goneFromCard(absent, card: card)
+            if let path = gone.first {
+                return gone.count == 1 ? "It lists a file the card no longer has: \(path)."
+                    : "It lists \(gone.count) files the card no longer has, starting with \(path)."
+            }
+            guard let path = absent.first else { return nil }
+            return absent.count == 1 ? "It lists a file that will not be in the copy: \(path)."
+                : "It lists \(absent.count) files that will not be in the copy, starting with \(path)."
         } catch is CancellationError {
             throw CancellationError()
         } catch SavedChecksumCheck.CheckError.unsupportedEvidence {
