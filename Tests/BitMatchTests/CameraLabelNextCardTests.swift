@@ -81,4 +81,60 @@ struct CameraLabelNextCardTests {
 
         #expect(first.settings.label == "B-Cam")
     }
+
+    /// Plant: in `detectCameraWithMemory`, delete
+    /// `if labelIsAutomatic { settings.label = "" }`.
+    @Test func anAutomaticNameIsReplacedByTheNextCamera() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model()
+        await detect(try fixture.fx6(), serial: "FX6-0001", in: model)
+        #expect(model.settings.label == "FX6")
+        // Start clears the source but keeps the settings for the next card.
+        model.clearDetectionPreservingSettings()
+
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: model)
+
+        #expect(model.settings.label == "A7SIII")
+    }
+
+    /// Same plant. The old name is gone before the new card is identified.
+    @Test func anAutomaticNameIsClearedForAnUnknownCamera() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model()
+        await detect(try fixture.fx6(), serial: "FX6-0001", in: model)
+        let plain = fixture.root.appendingPathComponent("plain")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+
+        model.detectCameraWithMemory(at: plain)
+
+        #expect(model.settings.label.isEmpty)
+        #expect(await waitUntil(timeout: .seconds(10)) { model.detectedCameraName == nil })
+        #expect(model.settings.label.isEmpty)
+    }
+
+    /// Plant: in `settings`' `didSet`, delete the `labelIsAutomatic` line.
+    @Test func aTypedNameStaysForTheNextCamera() async throws {
+        let fixture = try Fixture()
+        let model = fixture.model()
+        await detect(try fixture.fx6(), serial: "FX6-0001", in: model)
+        model.settings.label = "Ceremony"
+        // Another naming choice does not make the label automatic again.
+        model.settings.groupByCamera = true
+
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: model)
+
+        #expect(model.settings.label == "Ceremony")
+    }
+
+    /// Plant: in `init`, delete the `labelIsAutomatic` line.
+    @Test func anAutomaticNameIsStillReplacedAfterARelaunch() async throws {
+        let fixture = try Fixture()
+        await detect(try fixture.fx6(), serial: "FX6-0001", in: fixture.model())
+
+        let relaunched = fixture.model()
+        #expect(relaunched.settings.label == "FX6")
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: relaunched)
+
+        #expect(relaunched.settings.label == "A7SIII")
+    }
 }
