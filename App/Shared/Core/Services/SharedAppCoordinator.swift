@@ -407,6 +407,8 @@ class SharedAppCoordinator: ObservableObject {
     /// Cards that already had their own finish notice this launch, or get one
     /// when a check of them ends.
     private var noticedRecordIDs: Set<UUID> = []
+    /// Cards whose files automatic eject is still checking.
+    private var ejectCheckIDs: Set<UUID> = []
     private var queueStopWasRequested = false
     private var queueSessionSourceVolumeIDs: Set<String> = []
     /// Screenshot seam (`-BitMatchDemoSlow`): journal record IDs enqueued by
@@ -1514,7 +1516,8 @@ class SharedAppCoordinator: ObservableObject {
     // MARK: - Finish notification
 
     /// A card's row does not say "Safe to erase" while a check of it runs. Its
-    /// notice and sound wait for that check too, and then use what it found.
+    /// notice and sound wait for that check too, and for the one before an
+    /// automatic eject. Then they use what it found.
     private func afterRunningChecks(of ids: Set<UUID>, _ announce: @escaping @MainActor () -> Void) {
         guard isChecking(ids) else { return announce() }
         Task {
@@ -1530,7 +1533,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     private func isChecking(_ ids: Set<UUID>) -> Bool {
-        ids.contains { transferJournal.pendingChecks[$0] != nil }
+        ids.contains { transferJournal.pendingChecks[$0] != nil || ejectCheckIDs.contains($0) }
     }
 
     private func notifyIfTransferEnded(record: LocalTransferRecord) {
@@ -3812,13 +3815,15 @@ class SharedAppCoordinator: ObservableObject {
                 updateProjectLifecycle(for: .completed(info), projectIdentity: projectIdentity)
                 copyVerifyExecutor.forgetSettledReport()
                 SharedLogger.transferEvent(.journalFinished, run: startID)
-                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
                 #if os(macOS)
+                // The handoff looks at the card once more. Do that before the
+                // notice and the sound say anything about it.
                 if publicationFailure == nil, !startCancellationRequested, let handoff {
                     let notice = await handoff.finish(recordID, original: originalCard, coordinator: self)
                     if let notice { paraShootNotices[recordID] = notice }
                 }
                 #endif
+                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } else {
                 try transferJournal.interrupt(id: recordID, summary: "Transfer did not reach verified completion.", results: runResults.rows, removedStagingPaths: removedStagingPaths())
                 SharedLogger.transferEvent(.journalInterrupted, run: startID)
@@ -4017,7 +4022,10 @@ class SharedAppCoordinator: ObservableObject {
         queueSessionEnded = true
         queueStopWasRequested = false
         persistQueueSession()
-        finishQueueSessionIfNeeded()
+        // The summary counts a card as safe while automatic eject checks it.
+        afterRunningChecks(of: ejectCheckIDs.intersection(queueSessionRecordIDs)) {
+            self.finishQueueSessionIfNeeded()
+        }
         notifySingleCardQueueFinished()
     }
 
@@ -4027,8 +4035,12 @@ class SharedAppCoordinator: ObservableObject {
            operationState != settled {
             operationState = settled
         }
-        notifyIfTransferEnded(record: record)
         let safety = TransferLibraryPresentation.safetyState(for: record, in: transferJournal.records)
+        #if os(macOS)
+        // First, so that the notice and the sound wait for its check.
+        if safety == .safeToErase { autoEject(recordID) }
+        #endif
+        notifyIfTransferEnded(record: record)
         let belongs = belongsToQueueSession
             ?? (isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID))
         switch safety {
@@ -4050,9 +4062,6 @@ class SharedAppCoordinator: ObservableObject {
             afterRunningChecks(of: [recordID]) {
                 self.transferSignals.send(self.transferJournal.changedIDs.contains(recordID) ? .attention : .safeToErase)
             }
-            #if os(macOS)
-            autoEject(recordID)
-            #endif
         case .copiedNotVerified:
             // Quick mode completed exactly as requested. It remains amber,
             // but it neither pauses a queue nor requests critical attention.
@@ -4148,7 +4157,9 @@ class SharedAppCoordinator: ObservableObject {
         guard autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id),
               let source = transferJournal.records.first(where: { $0.id == id })?.source else { return }
         let probe = sourceEjectability ?? { CardEjectService.isEjectable($0) }
+        ejectCheckIDs.insert(id)
         Task {
+            defer { ejectCheckIDs.remove(id) }
             // An internal folder is not a card, so ask before its row says
             // "Ejecting…". A card that can't be opened goes on, because the
             // eject then says what is wrong.
@@ -4159,6 +4170,8 @@ class SharedAppCoordinator: ObservableObject {
             }.value
             guard isCard, autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id) else { return }
             let failure = await ejectCheckedCard(id, onlyIf: { [weak self] url in
+                // The check passed, so the notice and the sound can go out.
+                self?.ejectCheckIDs.remove(id)
                 // Ask again. The choice can change in Settings while the
                 // files are being checked.
                 guard await Task.detached(operation: { probe(url) }).value else { return false }
