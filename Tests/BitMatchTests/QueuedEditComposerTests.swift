@@ -96,6 +96,29 @@ struct QueuedEditComposerTests {
         #expect(coordinator.stagedSetupTransfers.first?.cameraSettings.label.isEmpty == true)
     }
 
+    /// Settings shows some of the values that Setup holds. An edit fills them
+    /// with the queued card's values and then puts the earlier ones back, so a
+    /// change made there meanwhile would be lost. Those controls are off.
+    /// Plant: let `settingsLockReason` always be nil.
+    @Test(arguments: [true, false])
+    func settingsThatAnEditPutsBackAreOffUntilItEnds(saved: Bool) async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        #expect(coordinator.settingsLockReason == nil)
+
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+        #expect(coordinator.settingsLockReason == "Finish editing the queued card to change this.")
+
+        if saved {
+            _ = try await coordinator.enqueueSelectionPrepared()
+        } else {
+            coordinator.cancelSetupTransferEdit()
+        }
+        #expect(coordinator.editingSetupTransferID == nil)
+        #expect(coordinator.settingsLockReason == nil)
+    }
+
     @Test func startDuringAnEditLeavesTheChosenCardInSetup() async throws {
         let (fixture, id, chosen) = try await fixtureWithChosenCard(blocked: true)
         let coordinator = fixture.coordinator
