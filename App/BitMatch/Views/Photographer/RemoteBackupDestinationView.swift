@@ -89,7 +89,7 @@ struct RemoteBackupDestinationManager: View {
     @ObservedObject var viewModel: PhotographerJobViewModel
     /// Passed explicitly (not from the environment): this view is shown in
     /// a sheet and in the Preferences window.
-    let remoteBackups: MacRemoteBackupController
+    @ObservedObject var remoteBackups: MacRemoteBackupController
     var showsDoneButton = true
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -187,10 +187,12 @@ struct RemoteBackupDestinationManager: View {
                 Text(profile.verificationMode == .sha256 ? "SHA-256 read-back" : "Upload only")
                     .font(.caption2)
                     .foregroundStyle(profile.verificationMode == .sha256 ? Color.secondary : Color.orange)
+                connectionTestResult(for: profile)
             }
             Spacer(minLength: 8)
             Menu {
                 Button("Test connection") { remoteBackups.testRemoteProfile(profile) }
+                    .disabled(remoteBackups.connectionTest(for: profile) == .testing)
                 Button("Edit") { load(profile) }
                 Divider()
                 Button("Delete", role: .destructive) {
@@ -205,6 +207,30 @@ struct RemoteBackupDestinationManager: View {
             .fixedSize()
             // Audit H4: an icon-only Menu has no accessible name otherwise.
             .accessibilityLabel("More actions for \(profile.name)")
+        }
+    }
+
+    @ViewBuilder
+    private func connectionTestResult(for profile: RemoteDestinationProfile) -> some View {
+        switch remoteBackups.connectionTest(for: profile) {
+        case .testing:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Testing connection…")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        case .ready:
+            Text("Connection works.")
+                .font(.caption)
+                .foregroundStyle(NonVerificationSuccessPresentation.tone.color)
+        case .failed(let reason):
+            Label("Test failed. \(reason)", systemImage: "exclamationmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        case nil:
+            EmptyView()
         }
     }
 

@@ -10,11 +10,26 @@ import BitMatchEngine
 @MainActor
 final class CameraLabelModel: ObservableObject {
     static let settingsKey = "destLabelSettings"
+    static let automaticLabelKey = "destLabelIsAutomatic"
 
     /// Saved on every change, and remembered for the current camera.
     @Published var settings = CameraLabelSettings() {
-        didSet { settingsDidChange() }
+        didSet {
+            if settings.label != oldValue.label {
+                labelIsAutomatic = !settings.label.isEmpty
+                    && (isApplyingAutomaticLabel || settings.label == setAsideAutomaticLabel)
+            }
+            settingsDidChange()
+        }
     }
+    /// True while the label is one BitMatch filled in from a card. The next
+    /// card replaces it; a typed label stays. Saved with the settings.
+    private var labelIsAutomatic = false
+    private var isApplyingAutomaticLabel = false
+    /// The automatic label showing when the source was last set aside.
+    /// Cancelling a queued card's edit puts it back, still automatic. The
+    /// next card's detection forgets it.
+    private var setAsideAutomaticLabel: String?
     @Published private(set) var detectedCamera: CameraType = .generic
     @Published private(set) var currentFingerprint: CameraMemoryService.CameraFingerprint?
     /// The detected camera's clean display name ("Sony FX6"), for showing
@@ -26,16 +41,20 @@ final class CameraLabelModel: ObservableObject {
     var suspendsSaving = false
 
     private let defaults: UserDefaults
+    private let cameraMemory: CameraMemoryService
     /// Owned detection task and its generation: reselecting or clearing the
     /// source cancels the in-flight detection and only the latest may publish.
     private var detectionTask: Task<Void, Never>?
     private var detectionGeneration = 0
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, cameraMemory: CameraMemoryService = .shared) {
         self.defaults = defaults
+        self.cameraMemory = cameraMemory
         if let data = defaults.data(forKey: Self.settingsKey),
            let saved = try? JSONDecoder().decode(CameraLabelSettings.self, from: data) {
-            settings = saved
+            // Set the storage directly: loading is not an edit.
+            _settings = Published(initialValue: saved)
+            labelIsAutomatic = defaults.bool(forKey: Self.automaticLabelKey)
         }
     }
 
@@ -62,8 +81,14 @@ final class CameraLabelModel: ObservableObject {
         // Supersede any in-flight detection: only the latest source may
         // publish.
         let generation = supersedeDetection()
+        // The previous camera's automatic name must not label this card,
+        // and an edit made while detection runs is not about that camera.
+        currentFingerprint = nil
+        setAsideAutomaticLabel = nil
+        if labelIsAutomatic { settings.label = "" }
         let worker = Self.detectionWorker
         let jobNamespace = jobNamespace
+        let cameraMemory = cameraMemory
         detectionTask = Task { [weak self] in
             let outcome: DetectionOutcome
             do {
@@ -81,7 +106,7 @@ final class CameraLabelModel: ObservableObject {
                     let detectedName = CameraDetectionOrchestrator.shared.detectCamera(at: url, isCancelled: isCancelled)
                     try check()
                     // Then try to get the camera's fingerprint
-                    let fingerprint = CameraMemoryService.shared.getCameraFingerprint(at: url)
+                    let fingerprint = cameraMemory.getCameraFingerprint(at: url)
                     try check()
                     // Folder-analysis naming suggestion.
                     let suggestion = CameraNamingService.getBestCameraSuggestion(for: url)
@@ -105,24 +130,24 @@ final class CameraLabelModel: ObservableObject {
 
                 // Check if we remember this specific camera
                 if let fingerprint = fingerprint,
-                   let rememberedLabel = CameraMemoryService.shared.getRememberedLabel(for: fingerprint) {
+                   let rememberedLabel = cameraMemory.getRememberedLabel(for: fingerprint) {
                     // We've seen this exact camera before! Use its remembered label
-                    self.settings.label = rememberedLabel
+                    self.applyAutomaticLabel(rememberedLabel)
                     SharedLogger.info("Recognized camera: \(fingerprint.displayName) → Auto-applied label: \"\(rememberedLabel)\"", category: .transfer)
 
                 } else if self.settings.label.isEmpty {
                     // Try intelligent camera naming from video files first
                     if let cameraSuggestion = suggestion {
-                        self.settings.label = cameraSuggestion.suggestedName
+                        self.applyAutomaticLabel(cameraSuggestion.suggestedName)
                         SharedLogger.info("Auto-detected camera designation: \(cameraSuggestion.cameraDesignation) from \(cameraSuggestion.sourceFilename)", category: .transfer)
                         SharedLogger.debug("Suggested folder name: \"\(cameraSuggestion.suggestedName)\" (confidence: \(cameraSuggestion.confidence * 100)%)", category: .transfer)
 
                     } else if cameraType != .generic {
                         // Fallback to model-based naming using clean camera names
                         if let cleanName {
-                            self.settings.label = cleanName
+                            self.applyAutomaticLabel(cleanName)
                         } else {
-                            self.settings.label = Self.cameraModelLabel(for: cameraType)
+                            self.applyAutomaticLabel(Self.cameraModelLabel(for: cameraType))
                         }
                     }
                     SharedLogger.info("New camera detected: \(cameraType.rawValue)", category: .transfer)
@@ -131,10 +156,17 @@ final class CameraLabelModel: ObservableObject {
         }
     }
 
+    private func applyAutomaticLabel(_ label: String) {
+        isApplyingAutomaticLabel = true
+        defer { isApplyingAutomaticLabel = false }
+        settings.label = label
+    }
+
     /// No source: no label, no detected camera, and any detection still
     /// running for the previous source is dropped.
     func clearCameraLabel() {
         supersedeDetection()
+        setAsideAutomaticLabel = nil
         settings.label = ""
         detectedCamera = .generic
         currentFingerprint = nil
@@ -147,6 +179,7 @@ final class CameraLabelModel: ObservableObject {
     /// the next composer card.
     func clearDetectionPreservingSettings() {
         supersedeDetection()
+        if labelIsAutomatic { setAsideAutomaticLabel = settings.label }
         detectedCamera = .generic
         currentFingerprint = nil
         detectedCameraName = nil
@@ -168,8 +201,9 @@ final class CameraLabelModel: ObservableObject {
         guard !suspendsSaving else { return }
         // Remember the label for this exact camera for next time.
         if let fingerprint = currentFingerprint, !settings.label.isEmpty {
-            CameraMemoryService.shared.updateLabel(settings.label, for: fingerprint)
+            cameraMemory.updateLabel(settings.label, for: fingerprint)
         }
+        defaults.set(labelIsAutomatic, forKey: Self.automaticLabelKey)
         do {
             defaults.set(try JSONEncoder().encode(settings), forKey: Self.settingsKey)
         } catch {

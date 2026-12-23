@@ -14,7 +14,7 @@ struct SFTPRemoteBackupProviderContractTests {
         #expect(arguments.contains("PasswordAuthentication=no"))
         #expect(arguments.contains("KbdInteractiveAuthentication=no"))
         #expect(arguments.contains("PreferredAuthentications=publickey"))
-        #expect(arguments.contains("UserKnownHostsFile=/tmp/profile/known_hosts"))
+        #expect(arguments.contains("UserKnownHostsFile=\"/tmp/profile/known_hosts\""))
 
         let sftpArguments = SFTPRemoteBackupProvider.fixedArguments(
             knownHostsURL: URL(fileURLWithPath: "/tmp/profile/known_hosts"), port: 2222, username: nil, portFlag: "-P"
