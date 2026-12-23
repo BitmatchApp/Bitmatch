@@ -185,7 +185,10 @@ final class RemoteCommandExecutor {
                 return refused("no such record")
             }
             let actions = TransferLibraryPresentation.actions(for: record, history: surface.transferJournal.records)
-            if let conflict = actions.folderConflict { return refused(conflict) }
+            if let conflict = actions.folderConflict {
+                return refused(TransferLibraryPresentation.isBlockedByPartialFile(record)
+                    ? TransferLibraryPresentation.remotePartialFileNotice : conflict)
+            }
             guard actions.retry else {
                 return refused(record.projectID == nil ? "This transfer cannot be retried." : "Review this card in its project on the Mac.")
             }

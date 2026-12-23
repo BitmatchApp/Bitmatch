@@ -795,7 +795,7 @@ struct TransferQueueSection: View {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Text(outcome.verdict.detail)
                         .font(.callout.weight(.medium))
-                    if let cause = row.cause, !outcome.verdict.detail.localizedCaseInsensitiveContains(cause) {
+                    if let cause = row.causeBeyond(outcome.verdict.detail) {
                         Label(cause, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(outcome.tint.color(scheme: scheme, increasedContrast: false))
                     }

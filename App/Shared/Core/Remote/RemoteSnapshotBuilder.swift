@@ -279,9 +279,16 @@ struct RemoteSnapshotBuilder {
             label += " · " + mode + " · " + (count == 1 ? "1 backup folder" : "\(count) backup folders")
         }
         let actions = TransferLibraryPresentation.actions(for: record, history: history)
+        let summary: String
+        if TransferLibraryPresentation.isBlockedByPartialFile(record) {
+            summary = TransferLibraryPresentation.adding(TransferLibraryPresentation.remotePartialFileNotice,
+                                                         to: historicalSummary(record, verified: verified, history: history))
+        } else {
+            summary = actions.folderConflict ?? historicalSummary(record, verified: verified, history: history)
+        }
         var row = RemoteQueueRow(recordID: record.id, title: record.title,
             stateLabel: label,
-            summary: actions.folderConflict ?? historicalSummary(record, verified: verified, history: history), stateRaw: record.state.rawValue)
+            summary: summary, stateRaw: record.state.rawValue)
         row.canRetry = actions.retry
         row.canExport = actions.export
         return row

@@ -498,6 +498,19 @@ enum TransferLibraryPresentation {
     }
 
     static let partialFileNotice = "A partly copied file may still be in the original folder. Choose Review recovery in History."
+    /// A paired device lists History but cannot open the recovery review.
+    static let remotePartialFileNotice = "A partly copied file may still be in the original folder. Keep the card and choose Review recovery in History on the Mac."
+
+    /// Only a partial file blocks Retry; no saved row names a conflict.
+    static func isBlockedByPartialFile(_ record: LocalTransferRecord) -> Bool {
+        actions(for: record).folderConflict == partialFileNotice
+    }
+
+    /// The notice never says why the attempt stopped, so it follows the reason.
+    static func adding(_ notice: String, to reason: String?) -> String {
+        guard let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), let last = reason.last else { return notice }
+        return reason + (".!?".contains(last) ? " " : ". ") + notice
+    }
 
     /// Why retrying in the original folders would run into a file there. A
     /// stopped attempt can have no rows and still have left a partial file.

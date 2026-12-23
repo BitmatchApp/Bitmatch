@@ -47,7 +47,71 @@ struct RecoveryReviewPresentationTests {
         let guidance = try #require(TransferLibraryPresentation.reconnectGuidance(for: record, stale: []))
         #expect(guidance.contains("new folders") && !guidance.contains("Retry"))
         let remote = RemoteSnapshotBuilder.row(record, history: [record])
-        #expect(remote.canRetry == false && remote.summary == TransferLibraryPresentation.partialFileNotice)
+        #expect(remote.canRetry == false && remote.summary.hasSuffix(TransferLibraryPresentation.remotePartialFileNotice))
+    }
+
+    private func queueRow(_ record: LocalTransferRecord) throws -> QueueSessionRow {
+        try #require(QueueSessionPresentation.completedRow(for: record, in: [record]))
+    }
+
+    /// Plant: hide Retry in the queue without saying where to go.
+    @Test(arguments: [LocalTransferState.interrupted, .cancelled, .failed])
+    func aStoppedQueueRowKeepsItsReasonAndPointsToRecovery(state: LocalTransferState) throws {
+        var record = try attempt(state: state)
+        record.summary = "Cancelled by user (Mac)."
+        let row = try queueRow(record)
+        let outcome = try #require(row.outcome)
+        #expect(!outcome.canRetry)
+        #expect(row.cause == "Cancelled by user (Mac). " + TransferLibraryPresentation.partialFileNotice)
+        #expect(row.metaLine().contains("Review recovery in History"))
+        // The expanded row already shows the reason above this line.
+        #expect(outcome.verdict.detail.contains("Cancelled by user (Mac)"))
+        #expect(row.causeBeyond(outcome.verdict.detail) == TransferLibraryPresentation.partialFileNotice)
+
+        var plain = try attempt(state: state, recoverable: false)
+        plain.summary = record.summary
+        let plainRow = try queueRow(plain)
+        #expect(plainRow.outcome?.canRetry == true && plainRow.cause == record.summary)
+    }
+
+    /// Plant: let the partial-file notice replace the drive and its reason.
+    @Test func aLostBackupIsStillNamedBesideTheRecoveryPointer() throws {
+        var record = try attempt(state: .issues)
+        let backup = try #require(record.resultDestinationURLs.first)
+        record.results = [ResultRow(
+            path: "DCIM/clip.mov", status: ResultOutcome.failed.statusText, size: 10, checksum: nil,
+            destination: backup.lastPathComponent, destinationPath: backup.appendingPathComponent("clip.mov").path,
+            failureReason: ResultFailureReason.destinationUnavailable.rawValue)]
+        let row = try queueRow(record)
+        let drive = DestinationIdentityPresentation.title(for: backup)
+        let reason = "\(drive) could not be opened or written · 1 file failed"
+        #expect(row.cause == reason + ". " + TransferLibraryPresentation.partialFileNotice)
+        #expect(row.copySummary.contains(reason))
+        #expect(row.outcome?.canRetry == false)
+    }
+
+    /// Plant: replace the saved summary, or name a button the paired device lacks.
+    @Test func aPairedDeviceKeepsTheReasonAndPointsToTheMac() async throws {
+        var record = try attempt(state: .interrupted)
+        record.summary = "Backup disconnected"
+        let notice = TransferLibraryPresentation.remotePartialFileNotice
+        #expect(notice.contains("Keep the card") && notice.contains("on the Mac"))
+        #expect(RemoteSnapshotBuilder.row(record, history: [record]).summary == "Backup disconnected. " + notice)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("recovery-remote-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("history.json")
+        try JSONEncoder().encode([record]).write(to: file)
+        let surface = FakeRemoteSurface(journal: LocalTransferJournal(fileURL: file))
+        let host = RemoteHostState(revisions: ResourceRevisions(selection: 1, queue: 2, operation: 1, settings: 1, state: 1))
+        let admission = try RemoteAdmissionStore(fileURL: directory.appendingPathComponent("admissions.json"))
+        let executor = RemoteCommandExecutor(surface: surface, host: host, admission: admission, safeToErase: { _, _ in false })
+        let outcome = await executor.execute(RemoteCommand(
+            client: ClientID(), request: RequestID(), session: SessionID(),
+            body: .retry(recordID: record.id, queueRevision: 2)))
+        #expect(outcome == .rejected(.hostRefused(wording: notice)))
+        #expect(surface.calls.isEmpty)
     }
 
     @Test func anAttemptWithNoPartialFileKeepsRetry() throws {

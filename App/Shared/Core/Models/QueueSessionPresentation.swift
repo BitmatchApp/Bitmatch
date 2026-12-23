@@ -211,6 +211,17 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         return "\(cardName), \(statusText)\(warning)" + (cause.map { ", \($0)" } ?? "")
     }
 
+    /// The part of `cause` that the expanded row's verdict line does not
+    /// already say, so a stop reason is never shown twice.
+    func causeBeyond(_ detail: String) -> String? {
+        guard let cause, !detail.localizedCaseInsensitiveContains(cause) else { return nil }
+        let notice = TransferLibraryPresentation.partialFileNotice
+        guard cause.hasSuffix(notice) else { return cause }
+        var reason = cause.dropLast(notice.count).trimmingCharacters(in: .whitespaces)
+        if reason.hasSuffix(".") { reason.removeLast() }
+        return detail.localizedCaseInsensitiveContains(reason) ? notice : cause
+    }
+
     func oneLineStatus(timeRemaining: String? = nil) -> String {
         let prefix = compactWaitingText
         if isRunning {
@@ -733,6 +744,13 @@ struct QueueSessionPresentation: Equatable, Sendable {
 
     private static func cause(for record: LocalTransferRecord, state: CardSafetyState, history: [LocalTransferRecord]) -> String? {
         guard state == .needsAttention || state == .failed || state == .interrupted else { return nil }
+        let reason = stopReason(for: record, state: state, history: history)
+        // The row has no Retry then, so it says where to go instead.
+        guard TransferLibraryPresentation.isBlockedByPartialFile(record) else { return reason }
+        return TransferLibraryPresentation.adding(TransferLibraryPresentation.partialFileNotice, to: reason)
+    }
+
+    private static func stopReason(for record: LocalTransferRecord, state: CardSafetyState, history: [LocalTransferRecord]) -> String? {
         if state == .needsAttention {
             if record.state == .completed,
                let concern = TransferLibraryPresentation.recordingReviewMessage(for: record, in: history) {
@@ -754,7 +772,9 @@ struct QueueSessionPresentation: Equatable, Sendable {
             if record.results.contains(where: { !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue }) {
                 return "The card could not be read · Review all backups"
             }
-            if let warning = TransferLibraryPresentation.actions(for: record).folderConflict { return warning }
+            // A partial file never replaces the drive and its reason below.
+            if let warning = TransferLibraryPresentation.actions(for: record).folderConflict,
+               warning != TransferLibraryPresentation.partialFileNotice { return warning }
             let issues = DestinationResultSummary.make(
                 rows: record.results,
                 destinations: record.resultDestinationURLs
