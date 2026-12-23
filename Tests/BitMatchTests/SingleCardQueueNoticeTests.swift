@@ -148,6 +148,27 @@ struct SingleCardQueueNoticeTests {
         heard.expectOne(safe: unchanged)
     }
 
+    /// Finish notices are off, but a card that needs attention still gets one.
+    /// Plant: in `notifyIfTransferEnded`, return when no kind was chosen.
+    @Test(arguments: [CoordinatorFolders.Start.direct, .queued])
+    func aChangedCardIsAnnouncedWithFinishNoticesOff(start: CoordinatorFolders.Start) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let journal = coordinator.transferJournal
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = false
+        coordinator.generalSettings.notifyWhenCardNeedsAttention = true
+        let heard = HeardAnnouncements(coordinator)
+        let change = journal.$records.sink { records in
+            for record in records where record.state == .completed { journal.changedIDs.insert(record.id) }
+        }
+        defer { change.cancel() }
+
+        try await folders.runCard(in: coordinator, start)
+        try await heard.settle()
+        heard.expectOne(safe: false)
+    }
+
     /// Automatic eject checks the card and its backups once more. Nothing is
     /// announced before that check has an answer.
     /// Plant: in `isChecking`, drop `ejectCheckIDs`.
