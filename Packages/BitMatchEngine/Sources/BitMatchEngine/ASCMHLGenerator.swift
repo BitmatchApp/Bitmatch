@@ -186,7 +186,8 @@ public enum ASCMHLGenerator: Sendable {
         readHooks: ReadHooks? = nil, progress: ProgressHandler? = nil, diagnosticRun: UUID? = nil,
         operatorName: String = "", notes: String = "",
         skippedFinderFiles: Set<String> = [],
-        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil
+        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil,
+        cardConcern: ((String) -> Void)? = nil
     ) throws -> URL {
         guard !files.isEmpty else { throw GenerationError.emptyInventory }
         let sourceFD: Int32
@@ -223,6 +224,13 @@ public enum ASCMHLGenerator: Sendable {
             if let path = missing.first { throw GenerationError.missingFromCard(path, count: missing.count) }
         }
         var differing: [String] = []
+        // A stop, or an error in another file, does not unlearn a difference
+        // already found. This may be the only run that compares the card.
+        var comparedAll = false
+        defer {
+            if !comparedAll, let path = differing.first,
+               let concern = GenerationError.differsFromRecord(path, count: differing.count).cardConcern { cardConcern?(concern) }
+        }
         let totalBytes = files.reduce(Int64(0)) { $0 + max(0, $1.size) }
         var processedBytes: Int64 = 0
         var processedFiles = 0
@@ -349,6 +357,7 @@ public enum ASCMHLGenerator: Sendable {
             let hashes = compared.map { "<\($0.name) action=\"\(action)\" hashdate=\"\(date.string(from: Date()))\">\($0.value)</\($0.name)>" }.joined()
             entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escape(actualParts.joined(separator: "/")))</path>\(hashes)</hash>")
         }
+        comparedAll = true
         if let path = differing.first { throw GenerationError.differsFromRecord(path, count: differing.count) }
         if let existing, let name = existing.latestAdded(listing: paths) {
             // An earlier run already recorded exactly these files here, and

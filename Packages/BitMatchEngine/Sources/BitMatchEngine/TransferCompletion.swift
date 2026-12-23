@@ -557,7 +557,7 @@ public enum TransferCompletion: Sendable {
                             filesProcessed: fileOffset + update.filesProcessed, totalFiles: totalFiles,
                             published: precedingJobsSucceeded && update.published && fileOffset + update.filesProcessed == totalFiles))
                     }, diagnosticRun: diagnosticRun, operatorName: operatorName, notes: notes,
-                    skippedFinderFiles: job.skippedFinderFiles, chainExtended: chainExtended
+                    skippedFinderFiles: job.skippedFinderFiles, chainExtended: chainExtended, cardConcern: cardConcern
                 )
                 saved.append(job.label)
             } catch is CancellationError {
