@@ -278,7 +278,9 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
     let transferJournal: LocalTransferJournal
-    @Published private(set) var queueIsRunning = false
+    @Published private(set) var queueIsRunning = false {
+        didSet { updateTransferKeepAwake() }
+    }
     @Published private(set) var inspectingBackup = false
     private var inspectionWake: CheckKeepAwake?
     private var inspectionTask: Task<Void, Never>?
@@ -352,7 +354,9 @@ class SharedAppCoordinator: ObservableObject {
         editingSkipFinderViewFiles ?? generalSettings.skipFinderViewFiles
     }
     private(set) var queueSessionRecordOrder: [UUID] = []
-    private var isProcessingQueue = false
+    private var isProcessingQueue = false {
+        didSet { updateTransferKeepAwake() }
+    }
     // Retained through access.release(), not just until the engine starts.
     private var queueInvocationID: UUID?
     // Access resolution and scanning begin before the journal changes from
@@ -1177,7 +1181,24 @@ class SharedAppCoordinator: ObservableObject {
         if pendingStart === preparation { pendingStart = nil }
     }
 
-    private var activeStartID: UUID?
+    private var activeStartID: UUID? {
+        didSet { updateTransferKeepAwake() }
+    }
+    private let sleepPreventer: any TransferSleepPreventing
+    private var transferKeepAwake: TransferKeepAwake?
+
+    /// The copy itself keeps the Mac awake. This also covers what surrounds
+    /// it: saving results, the final checks and preparing the next card.
+    private func updateTransferKeepAwake() {
+        guard queueIsRunning || isProcessingQueue || activeStartID != nil else {
+            transferKeepAwake?.release()
+            transferKeepAwake = nil
+            return
+        }
+        guard transferKeepAwake == nil else { return }
+        transferKeepAwake = TransferKeepAwake(preventer: sleepPreventer, reason: "Copying and verifying cards")
+    }
+
     private var pausedCopyID: UUID?
     // Receipt publication and handoff may continue after History has committed.
     private var settledStartID: UUID?
@@ -1207,6 +1228,7 @@ class SharedAppCoordinator: ObservableObject {
         connectionProvider: any DriveConnectionInfoProviding = SystemDriveConnectionInfoProvider(),
         sourceEjectability: (@Sendable (URL) -> Bool)? = nil,
         driveAccessWorker: DriveAccessWorker? = nil,
+        sleepPreventer: any TransferSleepPreventing = ProcessInfoSleepPreventer(),
         beforeFinalReportSettlement: (() throws -> Void)? = nil,
         beforeRecoveryReportSettlement: (() throws -> Void)? = nil,
         beforeRecoveryReportSettlementAsync: (() async -> Void)? = nil,
@@ -1225,6 +1247,7 @@ class SharedAppCoordinator: ObservableObject {
         self.beforeRecoveryReportSettlementAsync = beforeRecoveryReportSettlementAsync
         self.beforeFinalReportSettlement = beforeFinalReportSettlement
         self.platformManager = platformManager
+        self.sleepPreventer = sleepPreventer
         let worker = driveAccessWorker ?? DriveAccessWorker(useBlockingThreads: true)
         self.driveAccessWorker = worker
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
