@@ -1933,7 +1933,9 @@ public final class DestinationWriter {
                         if Self.isOutOfSpace(error) { spaceExhausted.pause(file.destination.index) }
                         active.removeAll { $0 === file }
                         file.cleanup()
-                        await onError(file.destination.index, relativePath, Self.classifyingOutOfSpace(error))
+                        // Only the backup is touched in a write lane.
+                        await onError(file.destination.index, relativePath,
+                                      ResultFailureReason.taggingBackupFault(Self.classifyingOutOfSpace(error)))
                     })
                 guard active.isEmpty || bytesRead == sourceSize else { throw sourceChangedError() }
             }
