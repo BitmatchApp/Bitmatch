@@ -497,13 +497,37 @@ enum TransferLibraryPresentation {
         return actions
     }
 
+    static let partialFileNotice = "A partly copied file may still be in the original folder. Choose Review recovery in History."
+
+    /// Why retrying in the original folders would run into a file there. A
+    /// stopped attempt can have no rows and still have left a partial file.
+    private static func retryConflict(for record: LocalTransferRecord) -> String? {
+        if let conflict = TransferRecoverySummary.folderConflict(in: record.results) { return conflict }
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        if record.offersFreshRecovery { return partialFileNotice }
+        #endif
+        return nil
+    }
+
+    /// Recovery is a retry, so it inherits what earlier attempts say about
+    /// the card. Asks the same rule that will judge it. Nil when a verified
+    /// recovery could still clear the card.
+    static func recoveryKeepsCardNotice(for record: LocalTransferRecord, in history: [LocalTransferRecord]) -> String? {
+        let recovery = LocalTransferRecord(
+            id: UUID(), createdAt: Date(), source: record.source, destinations: record.destinations,
+            verificationMode: record.verificationMode, cameraSettings: record.cameraSettings,
+            reportSettings: record.reportSettings, retryOf: record.id)
+        guard SourceFaultLineage.assess(for: recovery, in: history).preventsSafeToEraseClaim else { return nil }
+        return "BitMatch can’t confirm that an earlier attempt read the card correctly, so it will still tell you to keep the card, even if every file verifies."
+    }
+
     static func hasActiveRetry(_ id: UUID, in history: [LocalTransferRecord]) -> Bool {
         history.contains { $0.retryOf == id && $0.state.showsInQueue }
     }
 
     static func actions(for record: LocalTransferRecord, history: [LocalTransferRecord] = []) -> Actions {
         var available = actions(state: record.state, isProjectCard: record.projectID != nil, generateASCMHL: record.generateASCMHL)
-        if available.retry, let conflict = TransferRecoverySummary.folderConflict(in: record.results) {
+        if available.retry, let conflict = retryConflict(for: record) {
             // The same output reservation would be reused, even without ASC MHL.
             // A deliberate recheck remains available through Reconnect.
             available.folderConflict = conflict
@@ -550,6 +574,9 @@ enum TransferLibraryPresentation {
         }
         let available = actions(for: record)
         if let conflict = available.folderConflict {
+            if conflict == partialFileNotice {
+                return "All folders are connected. A partly copied file may still be in the original folder. Recovering in new folders leaves it untouched."
+            }
             return conflict + " Only retry in the original folders if you’ve resolved the conflict."
         }
         if available.retry {

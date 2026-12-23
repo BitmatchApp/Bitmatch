@@ -796,6 +796,16 @@ struct ReauthorizeLocationsView: View {
         !isBusy && !showingPicker && accessError == nil && reconnectAction == .retry
     }
 
+    /// A partial file in the original folder always leads to the conflict
+    /// review, so a plain retry never sits beside this.
+    private var offersRecovery: Bool {
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        return record?.offersFreshRecovery == true && reconnectAction == .reviewConflict
+        #else
+        return false
+        #endif
+    }
+
     private var locationLayout: AnyLayout {
         #if os(iOS)
         if sizeClass == .compact || textSize.isAccessibilitySize {
@@ -840,18 +850,24 @@ struct ReauthorizeLocationsView: View {
                         } else {
                             ProgressView("Checking folder access…")
                         }
+                        if offersRecovery {
+                            Button { confirmingRecovery = true } label: { mainActionLabel("Recover in new folders…") }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(isBusy || showingPicker || accessError != nil)
+                                .confirmationDialog("Make another full backup on every drive?",
+                                                    isPresented: $confirmingRecovery, titleVisibility: .visible) {
+                                    Button("Recover in new folders") { retry(conflictReviewed: true, recoverInNewFolders: true) }
+                                    Button("Cancel", role: .cancel) {}
+                                } message: {
+                                    Text(recoveryMessage(for: record))
+                                }
+                                #if os(iOS)
+                                .tint(CardSafetyTint.blue.lightComponents.color)
+                                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                                #endif
+                        }
                         if canRetry {
-                            Button { retry() } label: {
-                                // A Form lays out a Label's icon in a separate gutter.
-                                // Keep the title centered inside the button itself.
-                                Text("Retry transfer")
-                                    #if os(iOS)
-                                    .fontWeight(.semibold)
-                                    .multilineTextAlignment(.center)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, minHeight: 34)
-                                    #endif
-                            }
+                            Button { retry() } label: { mainActionLabel("Retry transfer") }
                             .buttonStyle(.borderedProminent)
                             #if os(iOS)
                             .tint(CardSafetyTint.blue.lightComponents.color)
@@ -868,25 +884,10 @@ struct ReauthorizeLocationsView: View {
                                     Text("Retry checks the same folders and won’t replace conflicting files. To use an empty folder, start a new transfer.")
                                 }
                         }
-                        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-                        if record.offersFreshRecovery && (reconnectAction == .retry || reconnectAction == .reviewConflict) {
-                            Button("Recover in new folders…") { confirmingRecovery = true }
-                                .disabled(isBusy || showingPicker || accessError != nil)
-                                .confirmationDialog("Make another full backup on every drive?",
-                                                    isPresented: $confirmingRecovery, titleVisibility: .visible) {
-                                    Button("Recover in new folders") {
-                                        retry(conflictReviewed: reconnectAction == .reviewConflict, recoverInNewFolders: true)
-                                    }
-                                    Button("Cancel", role: .cancel) {}
-                                } message: {
-                                    Text("Keep the original connected. BitMatch will check the saved portion, copy the entire selection into new folders and verify it. Each drive needs space for another full copy. The old folders stay untouched.")
-                                }
-                        }
-                        #endif
                         Button { refresh() } label: {
                             Text("Check again")
                                 #if os(iOS)
-                                .frame(maxWidth: .infinity, alignment: canRetry ? .center : .leading)
+                                .frame(maxWidth: .infinity, alignment: canRetry || offersRecovery ? .center : .leading)
                                 #endif
                         }
                         .disabled(isBusy)
@@ -988,6 +989,24 @@ struct ReauthorizeLocationsView: View {
         #if os(macOS)
         .frame(minWidth: 480, idealWidth: 560, minHeight: 440)
         #endif
+    }
+
+    // A Form lays out a Label's icon in a separate gutter.
+    // Keep the title centered inside the button itself.
+    private func mainActionLabel(_ title: String) -> some View {
+        Text(title)
+            #if os(iOS)
+            .fontWeight(.semibold)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            #endif
+    }
+
+    private func recoveryMessage(for record: LocalTransferRecord) -> String {
+        let steps = "Keep the original connected. BitMatch will check the saved portion, copy the entire selection into new folders and verify it. Each drive needs space for another full copy. The old folders stay untouched."
+        guard let notice = TransferLibraryPresentation.recoveryKeepsCardNotice(for: record, in: journal.records) else { return steps }
+        return steps + " " + notice
     }
 
     private func pathText(_ url: URL) -> some View {
