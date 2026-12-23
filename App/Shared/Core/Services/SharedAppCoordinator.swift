@@ -4182,7 +4182,8 @@ class SharedAppCoordinator: ObservableObject {
                 defer { access.release() }
                 return probe(access.url)
             }.value
-            guard isCard, autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id) else { return }
+            guard isCard, autoEjectWhenSafe, !transferJournal.busySourceIDs.contains(id),
+                  !ejectedQueueSourceIDs.contains(id) else { return }
             let failure = await ejectCheckedCard(id, onlyIf: { [weak self] url in
                 // The check passed, so the notice and the sound can go out.
                 self?.ejectCheckIDs.remove(id)
