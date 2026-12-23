@@ -66,6 +66,36 @@ struct QueuedEditComposerTests {
         #expect(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
     }
 
+    /// An edit stops the read of the chosen card's camera. The card gets its
+    /// name after the edit, whether it was saved or cancelled.
+    /// Plant: in `cancelSetupTransferEdit`, do not start the read again.
+    @Test(arguments: [true, false])
+    func theChosenCardStillGetsItsCameraName(saved: Bool) async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        let card = fixture.folders.root.appendingPathComponent("wedding", isDirectory: true)
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        try Data("clip".utf8).write(to: card.appendingPathComponent("ACAM_0001.mov"))
+        // No suspension between these two lines, so the read cannot finish.
+        coordinator.sourceURL = card
+        try coordinator.editSetupTransfer(id)
+        #expect(coordinator.cameraLabelSettings.label.isEmpty)
+
+        if saved {
+            try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+            _ = try await coordinator.enqueueSelectionPrepared()
+        } else {
+            coordinator.cancelSetupTransferEdit()
+        }
+
+        #expect(coordinator.editingSetupTransferID == nil)
+        #expect(coordinator.sourceURL == card)
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.cameraLabelSettings.label == "wedding A-Cam" })
+        // The name belongs to the chosen card, not to the one that was edited.
+        #expect(coordinator.stagedSetupTransfers.first?.cameraSettings.label.isEmpty == true)
+    }
+
     @Test func startDuringAnEditLeavesTheChosenCardInSetup() async throws {
         let (fixture, id, chosen) = try await fixtureWithChosenCard(blocked: true)
         let coordinator = fixture.coordinator
