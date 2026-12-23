@@ -16,6 +16,19 @@ final class MacRemoteBackupController: ObservableObject {
         let id = UUID()
     }
 
+    /// The latest "Test connection" for a saved destination. It keeps the
+    /// profile it tested, so an edited destination never shows an old result.
+    struct ConnectionTest: Equatable {
+        enum State: Equatable {
+            case testing
+            case ready
+            case failed(String)
+        }
+
+        let profile: RemoteDestinationProfile
+        var state: State
+    }
+
     let photographerJobViewModel: PhotographerJobViewModel
     private let results: () -> [ResultRow]
     private var remoteBackupQueue: RemoteBackupQueue?
@@ -29,6 +42,7 @@ final class MacRemoteBackupController: ObservableObject {
     /// SSH subprocess after a durable user cancellation.
     private var remoteWorkerTasks: [UUID: Task<Void, Never>] = [:]
     private var remoteTimerGeneration: UInt64 = 0
+    @Published private var connectionTests: [UUID: ConnectionTest] = [:]
     @Published private(set) var hostTrustPrompt: HostTrustPrompt?
     private var hostTrustContinuation: CheckedContinuation<Bool, Never>?
 
@@ -89,17 +103,40 @@ final class MacRemoteBackupController: ObservableObject {
 
     func testRemoteProfile(_ profile: RemoteDestinationProfile) {
         Task { [weak self] in
-            guard let self else { return }
-            do {
-                let provider = try await SFTPRemoteBackupProviderFactory.make(
+            await self?.testRemoteProfileNow(profile) { [weak self] profile in
+                try await SFTPRemoteBackupProviderFactory.make(
                     profile: profile, credential: .sshAgent,
                     confirmUnknownHost: { [weak self] request in await self?.requestHostTrust(request) ?? false }
                 )
-                _ = try await provider.preflight(profile: profile, credential: .sshAgent)
-                await provider.close()
-                photographerJobViewModel.setRemoteFeedback("SFTP destination is ready.")
-            } catch { photographerJobViewModel.setRemoteFeedback("SFTP test failed: \(error.localizedDescription)") }
+            }
         }
+    }
+
+    /// Exposed internally so the row's result can be tested without a server.
+    func testRemoteProfileNow(
+        _ profile: RemoteDestinationProfile,
+        makeProvider: @Sendable (RemoteDestinationProfile) async throws -> any RemoteBackupProvider
+    ) async {
+        guard connectionTest(for: profile) != .testing else { return }
+        connectionTests[profile.id] = ConnectionTest(profile: profile, state: .testing)
+        let result: ConnectionTest.State
+        do {
+            let provider = try await makeProvider(profile)
+            _ = try await provider.preflight(profile: profile, credential: .sshAgent)
+            await provider.close()
+            result = .ready
+        } catch {
+            result = .failed(error.localizedDescription)
+        }
+        // The destination may have been edited and tested again meanwhile.
+        guard connectionTests[profile.id]?.profile == profile else { return }
+        connectionTests[profile.id]?.state = result
+    }
+
+    /// Nil when this exact destination has not been tested since launch.
+    func connectionTest(for profile: RemoteDestinationProfile) -> ConnectionTest.State? {
+        guard let test = connectionTests[profile.id], test.profile == profile else { return nil }
+        return test.state
     }
 
     // MARK: - Queue
