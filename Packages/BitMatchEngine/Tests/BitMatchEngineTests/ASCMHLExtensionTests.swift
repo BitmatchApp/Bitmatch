@@ -154,6 +154,32 @@ import Testing
         }
     }
 
+    /// A record the card brought is another matter. The card was not compared
+    /// with it, and it may say that a file failed. So the person is sent to
+    /// the record, and not to a retry that ends in "Safe to erase".
+    /// Plant: say the same about every record that is in the way.
+    @Test(arguments: ["failed file", "damaged", "inside a folder"])
+    func aCardsRecordThatCannotBeUsedIsNotWavedThrough(kind: String) async throws {
+        try await copiedCard { root in
+            switch kind {
+            case "failed file":
+                try write([[("Clips/A001.mov", "md5", String(repeating: "0", count: 32), nil)]], to: root, action: "failed")
+            case "damaged":
+                let name = try #require(try manifests(root).first)
+                let manifest = root.appendingPathComponent("ascmhl/\(name)")
+                try (Data(contentsOf: manifest) + Data("\n".utf8)).write(to: manifest)
+            default:
+                try FileManager.default.moveItem(at: root.appendingPathComponent("ascmhl"), to: root.appendingPathComponent("Clips/ascmhl"))
+            }
+            let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root) }
+            let text = try #require(error?.localizedDescription)
+            #expect(text.contains("before you erase the card"), "\(text)")
+            #expect(!text.contains("Retry without ASC MHL"), "\(text)")
+            #expect(!text.contains("earlier attempt"), "\(text)")
+            #expect(error?.cardConcern == nil, "a record that was not read proves nothing")
+        }
+    }
+
     @Test func aNestedHistoryIsStillRefused() async throws {
         try await copiedCard { root in
             try FileManager.default.copyItem(at: root.appendingPathComponent("ascmhl"), to: root.appendingPathComponent("Clips/ascmhl"))
@@ -193,7 +219,8 @@ import Testing
     }
 
     /// Writes a history by hand, one generation per element.
-    func write(_ generations: [[(path: String, element: String, value: String, size: Int?)]], to root: URL) throws {
+    func write(_ generations: [[(path: String, element: String, value: String, size: Int?)]], to root: URL,
+               action: String = "original") throws {
         let folder = root.appendingPathComponent("ascmhl")
         try? FileManager.default.removeItem(at: folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -201,7 +228,7 @@ import Testing
         for (index, files) in generations.enumerated() {
             let hashes = files.map { file in
                 let size = file.size.map { " size=\"\($0)\"" } ?? ""
-                return "<hash><path\(size)>\(file.path)</path><\(file.element) action=\"original\">\(file.value)</\(file.element)></hash>"
+                return "<hash><path\(size)>\(file.path)</path><\(file.element) action=\"\(action)\">\(file.value)</\(file.element)></hash>"
             }.joined()
             let xml = Data("""
                 <?xml version="1.0" encoding="UTF-8"?>

@@ -64,7 +64,20 @@ struct ExistingASCMHLWarningTests {
         }
     }
 
-    private func scan(_ names: [String], record: Bool = false, removing: String? = nil,
+    /// An entry that says a file failed its check reads as a feature BitMatch
+    /// does not support. The card is not compared with such a record, so Setup
+    /// sends the person to it, and not to a setting that ends in "Safe to erase".
+    // Plant: offer that setting here too, as for other records.
+    @Test func aRecordWithAFailedFileIsNotWavedThrough() async throws {
+        try await scan(["CLIPS/A001C001.mxf", "CLIPS/A001C002.mxf"], record: true, action: "failed") { info, _ in
+            let warning = try #require(TransferOptionsPresentation.existingASCMHLWarning(
+                problem: info.ascMHLProblem, generateASCMHL: true, mode: .standard))
+            #expect(warning.contains("before you erase the card"), "\(warning)")
+            #expect(!warning.localizedCaseInsensitiveContains("turn off"), "\(warning)")
+        }
+    }
+
+    private func scan(_ names: [String], record: Bool = false, action: String = "original", removing: String? = nil,
                       _ body: (EnhancedFolderInfo, URL) throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ascmhl-warning-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -76,9 +89,20 @@ struct ExistingASCMHLWarningTests {
         }
         if record {
             let digest = SHA256.hash(data: clip).map { String(format: "%02x", $0) }.joined()
-            _ = try ASCMHLGenerator.generateInitialHistory(destinationURL: root, files: names.map {
+            let manifest = try ASCMHLGenerator.generateInitialHistory(destinationURL: root, files: names.map {
                 .init(relativePath: $0, size: Int64(clip.count), expectedSHA256: digest)
             }, startTime: Date(), toolVersion: "test")
+            if action != "original" {
+                // BitMatch writes no such entry itself. The chain has to match it.
+                let chain = manifest.deletingLastPathComponent().appendingPathComponent("ascmhl_chain.xml")
+                let before = try Data(contentsOf: manifest)
+                let after = Data(String(decoding: before, as: UTF8.self)
+                    .replacingOccurrences(of: "action=\"original\"", with: "action=\"\(action)\"").utf8)
+                try after.write(to: manifest)
+                try String(contentsOf: chain, encoding: .utf8)
+                    .replacingOccurrences(of: ASCMHLGenerator.c4(before), with: ASCMHLGenerator.c4(after))
+                    .write(to: chain, atomically: false, encoding: .utf8)
+            }
         }
         if let removing { try FileManager.default.removeItem(at: root.appendingPathComponent(removing)) }
         let service = FolderInfoService()
