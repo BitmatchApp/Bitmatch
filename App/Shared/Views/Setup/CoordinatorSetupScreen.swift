@@ -68,6 +68,7 @@ extension SetupPresentation {
             isOperationInProgress: coordinator.isOperationInProgress || coordinator.queueIsRunning,
             isProjectRunInProgress: coordinator.isProjectRunInProgress,
             isQueuePaused: coordinator.hasUnresolvedQueueRecords,
+            isEditing: isEditingStagedTransfer,
             hasComposerCard: !isEditingStagedTransfer
                 && coordinator.sourceURL != nil && !coordinator.destinationURLs.isEmpty,
             composerDestinationNames: composerDestinationNames,

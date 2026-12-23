@@ -17,6 +17,8 @@ enum SetupStartPolicy {
 /// title, whether it can be pressed, and the one line under it.
 ///
 /// Rules, in order:
+/// - A queued card open for editing keeps Start and Add off until the edit is
+///   updated or cancelled.
 /// - A running transfer changes the primary action to Add to queue once the
 ///   next card is ready.
 /// - A source or backup not chosen yet is the next step: the button names it
@@ -68,6 +70,7 @@ struct StartButtonPresentation: Equatable, Sendable {
         projectUnit: String,
         isOperationInProgress: Bool,
         isQueuePaused: Bool = false,
+        isEditing: Bool = false,
         hasComposerCard: Bool,
         composerDestinationNames: [String] = [],
         composerDestinationIdentities: [String] = [],
@@ -96,8 +99,25 @@ struct StartButtonPresentation: Equatable, Sendable {
             ?? (stagedDestinationNames.contains { $0.count > 1 }
                 ? BackupIndependenceAssessment.unconfirmedStorageNote : nil)
 
+        // A queued card open in the composer is saved or left by its own
+        // Update and Cancel buttons. Start and Add wait for that.
+        if isEditing {
+            return Self(
+                title: isOperationInProgress ? "Add to queue" : "Start",
+                symbol: isOperationInProgress ? "plus" : "play.fill",
+                canStart: false,
+                action: isOperationInProgress ? .addToQueue : .start,
+                startsProject: isProject,
+                nextStep: nil,
+                blocker: "Update or cancel your edit first.",
+                readyLine: nil,
+                accessibilityHint: "Update or cancel your edit first"
+            )
+        }
+
         if isOperationInProgress {
             let canAdd = !isProject && hasComposerCard && plan.canStart
+            let blocker = canAdd ? nil : addToQueueBlocker(plan: plan, isProject: isProject)
             return Self(
                 title: "Add to queue",
                 symbol: "plus",
@@ -105,13 +125,13 @@ struct StartButtonPresentation: Equatable, Sendable {
                 action: .addToQueue,
                 startsProject: isProject,
                 nextStep: nil,
-                blocker: canAdd ? nil : "Choose a ready card and at least one backup for the next transfer.",
+                blocker: blocker,
                 readyLine: canAdd
                     ? withSeparationNote("Runs after the current card finishes.", physicalSeparationNote)
                     : nil,
                 accessibilityHint: canAdd
                     ? "Adds this card after the transfer already running"
-                    : "Choose a ready card and backups first",
+                    : (blocker ?? "Not ready to add"),
                 storageNote: canAdd ? physicalSeparationNote : nil
             )
         }
@@ -276,6 +296,25 @@ struct StartButtonPresentation: Equatable, Sendable {
         )
     }
 
+    /// The real reason the next card cannot be added while a copy runs.
+    private static func addToQueueBlocker(plan: TransferPlanPresentation, isProject: Bool) -> String {
+        if isProject {
+            #if os(iOS)
+            return "Project cards need a Mac."
+            #else
+            return "Project cards can start when the current transfers finish."
+            #endif
+        }
+        switch plan.status {
+        case .blocked: return TransferPlanStatusDisplay.make(plan.status).detail
+        case .analyzing: return "Checking the card and backups…"
+        case .incomplete, .ready, .warning:
+            return plan.nextStep == .addBackup
+                ? "Add a backup for the next transfer."
+                : "Choose a card for the next transfer."
+        }
+    }
+
     private static func startTitle(cardCount: Int, fallback: String) -> String {
         cardCount > 1 ? "Start \(cardCount) transfers" : fallback
     }
@@ -380,6 +419,7 @@ struct SetupPresentation: Equatable {
         isOperationInProgress: Bool,
         isProjectRunInProgress: Bool = false,
         isQueuePaused: Bool = false,
+        isEditing: Bool = false,
         hasComposerCard: Bool,
         composerDestinationNames: [String] = [],
         composerDestinationIdentities: [String] = [],
@@ -408,6 +448,7 @@ struct SetupPresentation: Equatable {
                 projectUnit: projectUnit,
                 isOperationInProgress: isOperationInProgress,
                 isQueuePaused: isQueuePaused,
+                isEditing: isEditing,
                 hasComposerCard: hasComposerCard,
                 composerDestinationNames: composerDestinationNames,
                 composerDestinationIdentities: composerDestinationIdentities,
