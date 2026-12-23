@@ -56,6 +56,14 @@ final class CameraLabelModel: ObservableObject {
     private var detectionTask: Task<Void, Never>?
     private var detectionGeneration = 0
 
+    /// A card whose camera is still being read.
+    struct UnfinishedRead: Equatable {
+        let card: URL
+        /// The label when the read began. Any other label was typed since.
+        let labelAtStart: String
+    }
+    private(set) var unfinishedRead: UnfinishedRead?
+
     init(defaults: UserDefaults = .standard, cameraMemory: CameraMemoryService = .shared) {
         self.defaults = defaults
         self.cameraMemory = cameraMemory
@@ -87,7 +95,9 @@ final class CameraLabelModel: ObservableObject {
         let suggestion: CameraNamingService.CameraNamingResult?
     }
 
-    func detectCameraWithMemory(at url: URL) {
+    /// Pass `labelAtStart` only to start a stopped read again, so that a
+    /// name typed since it first began still counts as the newest choice.
+    func detectCameraWithMemory(at url: URL, labelAtStart: String? = nil) {
         // Supersede any in-flight detection: only the latest source may
         // publish.
         let generation = supersedeDetection()
@@ -96,7 +106,8 @@ final class CameraLabelModel: ObservableObject {
         currentFingerprint = nil
         setAsideAutomaticLabel = nil
         if labelIsAutomatic { settings.label = "" }
-        let labelAtStart = settings.label
+        let labelAtStart = labelAtStart ?? settings.label
+        unfinishedRead = UnfinishedRead(card: url, labelAtStart: labelAtStart)
         let worker = Self.detectionWorker
         let jobNamespace = jobNamespace
         let cameraMemory = cameraMemory
@@ -135,6 +146,7 @@ final class CameraLabelModel: ObservableObject {
 
             await MainActor.run { [weak self] in
                 guard let self, generation == self.detectionGeneration else { return }
+                self.unfinishedRead = nil
                 self.detectedCamera = cameraType
                 self.currentFingerprint = fingerprint
                 self.detectedCameraName = cleanName
@@ -207,6 +219,7 @@ final class CameraLabelModel: ObservableObject {
     private func supersedeDetection() -> Int {
         detectionTask?.cancel()
         detectionTask = nil
+        unfinishedRead = nil
         detectionGeneration += 1
         return detectionGeneration
     }

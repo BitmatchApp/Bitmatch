@@ -421,6 +421,7 @@ class SharedAppCoordinator: ObservableObject {
         let verificationMode: VerificationMode
         let cameraSettings: CameraLabelSettings
         let cameraLabelIsAutomatic: Bool
+        let unfinishedCameraRead: CameraLabelModel.UnfinishedRead?
         let reportSettings: ReportPrefs
         let generateASCMHL: Bool
     }
@@ -989,6 +990,7 @@ class SharedAppCoordinator: ObservableObject {
             sourceIdentity: selectedSourceIdentity, destinationIdentities: selectedDestinationIdentities,
             source: sourceURL, destinations: destinationURLs, verificationMode: verificationMode,
             cameraSettings: cameraLabelSettings, cameraLabelIsAutomatic: cameraLabels.labelIsAutomatic,
+            unfinishedCameraRead: cameraLabels.unfinishedRead,
             reportSettings: reportSettings, generateASCMHL: generateASCMHL
         )
         editingSetupTransferID = record.id
@@ -1991,6 +1993,11 @@ class SharedAppCoordinator: ObservableObject {
         editingSetupTransferID = nil
         composerBeforeEditing = nil
         editingOriginalAccess = nil
+        // The edit stopped the read of this card's camera. Start it again,
+        // or the card's folder has no camera name.
+        if let read = snapshot.unfinishedCameraRead {
+            cameraLabels.detectCameraWithMemory(at: read.card, labelAtStart: read.labelAtStart)
+        }
     }
 
     /// Starts the cards assembled on Setup. If more than one card is ready,
