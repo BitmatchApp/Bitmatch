@@ -348,6 +348,16 @@ final class MacRemoteStation: ObservableObject {
         return drives.contains { path.hasPrefix($0.standardizedFileURL.path + "/") }
     }
 
+    /// The paired device sees no paths, so an unselected folder cannot be told
+    /// apart from another backup with the same name on the same drive.
+    static func isAmbiguous(_ folder: URL, among backups: [(name: String, url: URL)]) -> Bool {
+        let drive = DestinationVolumeLabel.mountedVolumeName(for: folder)
+        return backups.contains {
+            $0.url != folder && $0.name == folder.lastPathComponent
+                && DestinationVolumeLabel.mountedVolumeName(for: $0.url) == drive
+        }
+    }
+
     private func register(_ drives: [VolumeMonitorService.DetectedVolume], selected: [URL]) {
         let current = selected + drives.map(\.url)
         let currentPaths = Set(current.map { $0.standardizedFileURL.path })
@@ -356,7 +366,10 @@ final class MacRemoteStation: ObservableObject {
         let unselected = backupIDs.keys.filter {
             !currentPaths.contains($0.standardizedFileURL.path) && Self.staysOffered($0, drives: drives.map(\.url))
         }
-        let urls = Set(current + unselected)
+        let candidates = (current + unselected).map { url in
+            (name: drives.first { $0.url == url }?.name ?? url.lastPathComponent, url: url)
+        }
+        let urls = Set(current + unselected.filter { !Self.isAmbiguous($0, among: candidates) })
         for (url, id) in backupIDs where !urls.contains(url) { state.removeBackup(id: id); backupIDs[url] = nil }
         for url in urls {
             let drive = drives.first { $0.url == url }
