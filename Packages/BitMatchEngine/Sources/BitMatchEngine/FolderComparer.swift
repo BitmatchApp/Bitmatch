@@ -140,7 +140,8 @@ public struct FolderComparer: Sendable {
             onlyInLeftPaths: onlyInSource.sorted(),
             onlyInRightPaths: onlyInDest.sorted(),
             mismatchedPaths: mismatched.sorted(),
-            notComparedPaths: notCompared.sorted()
+            notComparedPaths: notCompared.sorted(),
+            matchingPaths: matched.sorted()
         )
     }
 

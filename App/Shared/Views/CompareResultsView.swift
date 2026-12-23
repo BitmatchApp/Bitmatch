@@ -10,10 +10,6 @@ struct CompareResultsView: View {
     let leftName: String
     let rightName: String
     let verificationMode: VerificationMode
-    @State private var exportDocument: CompareReportDocument?
-    @State private var showExport = false
-    @State private var exportType = UTType.json
-    @State private var errorMessage: String?
 
     /// Headline wording and tone come from the shared model, so Quick mode
     /// can only ever say "Sizes match, not verified" (amber), never green.
@@ -67,45 +63,64 @@ struct CompareResultsView: View {
                     .font(.callout.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if !stats.comparedNothing {
+                CheckExportMenu(filename: "BitMatch-compare") { asCSV in
+                    try CompareReportDocument(
+                        stats: stats,
+                        leftName: leftName,
+                        rightName: rightName,
+                        verificationMode: verificationMode,
+                        asCSV: asCSV
+                    )
+                }
+            }
+        }
+        .padding(14)
+        .background(WorkflowPanel())
+    }
+}
+
+/// Saves a finished check as a file list, whether or not it found a problem.
+struct CheckExportMenu: View {
+    let filename: String
+    let makeDocument: (_ asCSV: Bool) throws -> CompareReportDocument
+    @State private var exportDocument: CompareReportDocument?
+    @State private var showExport = false
+    @State private var exportType = UTType.commaSeparatedText
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !stats.isClean {
-                Menu("Export differences", systemImage: "square.and.arrow.up") {
-                    Button("JSON report") { export(asCSV: false) }
-                    Button("CSV paths") { export(asCSV: true) }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                Text("Exports include file paths. Diagnostics omit them.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            Menu("Export report", systemImage: "square.and.arrow.up") {
+                Button("Spreadsheet (CSV)") { export(asCSV: true) }
+                Button("JSON report") { export(asCSV: false) }
             }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            Text("Lists every file and its result.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .padding(14)
-        .background(WorkflowPanel())
         .fileExporter(
             isPresented: $showExport,
             document: exportDocument,
             contentType: exportType,
-            defaultFilename: "BitMatch-compare"
+            defaultFilename: filename
         ) { result in
             if case .failure(let error) = result { errorMessage = error.localizedDescription }
         }
     }
 
     private func export(asCSV: Bool) {
+        errorMessage = nil
         do {
-            exportDocument = try CompareReportDocument(
-                stats: stats,
-                leftName: leftName,
-                rightName: rightName,
-                verificationMode: verificationMode,
-                asCSV: asCSV
-            )
+            exportDocument = try makeDocument(asCSV)
             exportType = asCSV ? .commaSeparatedText : .json
             showExport = true
         } catch {
@@ -120,7 +135,6 @@ struct CheckPathGroup: View {
     let title: String
     let systemImage: String
     let paths: [String]
-    var canExport = true
     private static let maxListedPaths = 200
 
     var body: some View {
@@ -141,9 +155,7 @@ struct CheckPathGroup: View {
                         }
                         .frame(minHeight: 44)
                         if paths.count > Self.maxListedPaths {
-                            Text(canExport
-                                ? "Showing the first \(Self.maxListedPaths) paths. Export includes every path."
-                                : "Showing the first \(Self.maxListedPaths) of \(paths.count) paths.")
+                            Text("Showing the first \(Self.maxListedPaths) paths. Export includes every path.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -178,15 +190,15 @@ struct CompareReportDocument: FileDocument {
         asCSV: Bool
     ) throws {
         if asCSV {
-            func quote(_ value: String) -> String { "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-            let header = "category,path\n"
-            var rows: [String] = []
-            rows += stats.onlyInLeftPaths.map { ["only-in-source", $0].map(quote).joined(separator: ",") }
-            rows += stats.onlyInRightPaths.map { ["only-in-destination", $0].map(quote).joined(separator: ",") }
-            let mismatchCategory = verificationMode == .quick ? "size-differs" : "content-differs"
-            rows += stats.mismatchedPaths.map { [mismatchCategory, $0].map(quote).joined(separator: ",") }
-            rows += stats.notComparedPaths.map { ["not-compared", $0].map(quote).joined(separator: ",") }
-            data = Data((header + rows.joined(separator: "\n") + "\n").utf8)
+            // Problems first, so they are at the top of the spreadsheet.
+            let quick = verificationMode == .quick
+            data = Self.csv([
+                ("only-in-source", stats.onlyInLeftPaths),
+                ("only-in-destination", stats.onlyInRightPaths),
+                (quick ? "size-differs" : "content-differs", stats.mismatchedPaths),
+                ("not-compared", stats.notComparedPaths),
+                (quick ? "same-size-not-verified" : "matches", stats.matchingPaths)
+            ])
         } else {
             struct Report: Encodable {
                 let left: String
@@ -202,11 +214,9 @@ struct CompareReportDocument: FileDocument {
                 let onlyInDestination: [String]
                 let mismatched: [String]
                 let notCompared: [String]
+                let matching: [String]
             }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            data = try encoder.encode(Report(
+            data = try Self.json(Report(
                 left: leftName,
                 right: rightName,
                 verificationMode: verificationMode.rawValue,
@@ -219,8 +229,65 @@ struct CompareReportDocument: FileDocument {
                 onlyInSource: stats.onlyInLeftPaths,
                 onlyInDestination: stats.onlyInRightPaths,
                 mismatched: stats.mismatchedPaths,
-                notCompared: stats.notComparedPaths
+                notCompared: stats.notComparedPaths,
+                matching: stats.matchingPaths
             ))
         }
+    }
+
+    /// A check against saved checksums.
+    init(saved result: SavedChecksumCheck.Result, checkedAt: Date, asCSV: Bool) throws {
+        if asCSV {
+            data = Self.csv([
+                // A record with gaps cannot vouch for the whole folder.
+                ("record-incomplete", result.records.filter(\.incompleteReport).map(\.url.lastPathComponent)),
+                ("changed", result.changedPaths),
+                ("missing", result.missingPaths),
+                ("new-not-checked", result.newPaths),
+                ("matches", result.matchingPaths)
+            ])
+        } else {
+            struct Report: Encodable {
+                let folder: String
+                let checkedAt: Date
+                let intact: Bool
+                let recordIncomplete: Bool
+                let algorithms: [String]
+                let recordsUsed: [String]
+                let matching: [String]
+                let changed: [String]
+                let missing: [String]
+                let new: [String]
+                let possibleMoves: [String: String]
+            }
+            data = try Self.json(Report(
+                folder: result.root.lastPathComponent,
+                checkedAt: checkedAt,
+                intact: result.isIntact,
+                recordIncomplete: result.hasIncompleteReport,
+                algorithms: result.recordedAlgorithms.map(\.rawValue),
+                recordsUsed: result.records.map(\.url.lastPathComponent),
+                matching: result.matchingPaths,
+                changed: result.changedPaths,
+                missing: result.missingPaths,
+                new: result.newPaths,
+                possibleMoves: result.possibleMoves
+            ))
+        }
+    }
+
+    private static func csv(_ groups: [(category: String, paths: [String])]) -> Data {
+        var text = EvidenceWriter.csvRow(["category", "path"])
+        for group in groups {
+            for path in group.paths { text += EvidenceWriter.csvRow([group.category, path]) }
+        }
+        return Data(text.utf8)
+    }
+
+    private static func json(_ report: some Encodable) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(report)
     }
 }

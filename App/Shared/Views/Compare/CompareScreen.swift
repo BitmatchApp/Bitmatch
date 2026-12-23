@@ -339,14 +339,16 @@ struct CompareScreen: View {
 
 private struct SavedChecksumResultsView: View {
     let result: SavedChecksumCheck.Result
+    /// When this result appeared, not when it is exported.
+    @State private var checkedAt = Date()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             CompareVerdictHeader(verdict: CompareVerdictPresentation.makeSaved(result))
             CheckPathGroup(title: "Changed", systemImage: "exclamationmark.triangle",
-                           paths: result.changedPaths, canExport: false)
+                           paths: result.changedPaths)
             CheckPathGroup(title: "Missing", systemImage: "questionmark.folder",
-                           paths: result.missingPaths, canExport: false)
+                           paths: result.missingPaths)
             if !result.possibleMoves.isEmpty {
                 DisclosureGroup("Possible moves (\(result.possibleMoves.count))") {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -365,7 +367,7 @@ private struct SavedChecksumResultsView: View {
                 }
             }
             CheckPathGroup(title: "New files", systemImage: "plus.circle",
-                           paths: result.newPaths, canExport: false)
+                           paths: result.newPaths)
             if let message = ComparePresentation.keepOriginals(for: result) {
                 Text(message)
                     .font(.callout.weight(.medium))
@@ -380,6 +382,9 @@ private struct SavedChecksumResultsView: View {
                             .textSelection(.enabled)
                     }
                 }
+            }
+            CheckExportMenu(filename: "BitMatch-check") { asCSV in
+                try CompareReportDocument(saved: result, checkedAt: checkedAt, asCSV: asCSV)
             }
         }
         .padding(14)

@@ -10,6 +10,8 @@ public struct CompareStats: Equatable, Sendable {
     /// Retained so a reported difference (e.g. one destination-only item from a
     /// camera-card offload) names the file instead of ending at a count.
     public let onlyInLeftPaths: [String]
+    /// Files behind `commonCount`. In Quick mode these are only the same size.
+    public let matchingPaths: [String]
     public let onlyInRightPaths: [String]
     public let mismatchedPaths: [String]
     /// Links, pipes and other entries that are not regular files, on either
@@ -25,7 +27,8 @@ public struct CompareStats: Equatable, Sendable {
         onlyInLeftPaths: [String] = [],
         onlyInRightPaths: [String] = [],
         mismatchedPaths: [String] = [],
-        notComparedPaths: [String] = []
+        notComparedPaths: [String] = [],
+        matchingPaths: [String] = []
     ) {
         self.onlyInLeftCount = onlyInLeftCount
         self.onlyInRightCount = onlyInRightCount
@@ -35,6 +38,7 @@ public struct CompareStats: Equatable, Sendable {
         self.onlyInRightPaths = onlyInRightPaths
         self.mismatchedPaths = mismatchedPaths
         self.notComparedPaths = notComparedPaths
+        self.matchingPaths = matchingPaths
     }
 
     /// True only when both folders contain the same files with matching content.
