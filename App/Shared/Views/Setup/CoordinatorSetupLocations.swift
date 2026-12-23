@@ -241,6 +241,7 @@ struct SetupLocationSelection {
         let source = coordinator.sourceURL
         let editingID = coordinator.editingSetupTransferID
         return try await rechecking(
+            editingID: editingID,
             stillWanted: { coordinator.sourceURL == source && coordinator.editingSetupTransferID == editingID }
         ) {
             try await chooseSourcePrepared(url, worker: worker, jobKey: jobKey)
@@ -248,9 +249,12 @@ struct SetupLocationSelection {
     }
 
     /// `addBackupsPrepared`, checked once more against the latest selection
-    /// when the card or the other backups changed meanwhile.
-    func addBackupsRechecking(_ urls: [URL], worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
-        try await rechecking {
+    /// when the card or the other backups changed meanwhile. `editingID` is the
+    /// queued card open for editing when the user made the choice.
+    func addBackupsRechecking(
+        _ urls: [URL], editingID: UUID?, worker: DriveAccessWorker, jobKey: String
+    ) async throws -> [String] {
+        try await rechecking(editingID: editingID) {
             try await addBackupsPrepared(urls, worker: worker, jobKey: jobKey)
         }
     }
@@ -258,9 +262,9 @@ struct SetupLocationSelection {
     /// `replaceBackupPrepared` for the backup `old`, wherever it is in the
     /// list by the time the check runs.
     func replaceBackupRechecking(
-        _ old: URL, with url: URL, worker: DriveAccessWorker, jobKey: String
+        _ old: URL, with url: URL, editingID: UUID?, worker: DriveAccessWorker, jobKey: String
     ) async throws -> [String] {
-        try await rechecking {
+        try await rechecking(editingID: editingID) {
             guard let index = coordinator.destinationURLs.firstIndex(of: old) else {
                 return [Self.selectionChangedReason]
             }
@@ -271,24 +275,101 @@ struct SetupLocationSelection {
     /// The prepared checks throw `CancellationError` when the selection they
     /// were made against is gone. Every attempt runs the full check again.
     private func rechecking(
+        editingID: UUID?,
         stillWanted: @MainActor () -> Bool = { true },
         _ check: @MainActor () async throws -> [String]
     ) async throws -> [String] {
-        let editingID = coordinator.editingSetupTransferID
         for _ in 0..<2 {
+            // Never carry a choice into or out of a queued card's edit.
+            guard coordinator.editingSetupTransferID == editingID else {
+                return [Self.selectionChangedReason]
+            }
             do {
                 return try await check()
             } catch is CancellationError {
                 try Task.checkCancellation()
                 if coordinator.isDestinationSelectionLocked { return [Self.selectionLockedReason] }
                 guard stillWanted() else { throw CancellationError() }
-                // Never carry a choice into or out of a queued card's edit.
-                guard coordinator.editingSetupTransferID == editingID else {
-                    return [Self.selectionChangedReason]
-                }
             }
         }
         return [Self.selectionChangedReason]
+    }
+
+    // MARK: A backup choice in its turn
+
+    /// Touches the same parts of a chosen drive that the full check reads.
+    /// The answer is not used: only the full check can accept a backup.
+    nonisolated static let readDrive: @Sendable (URL) -> Void = { url in
+        _ = DestinationSelectionPolicy.evaluateBackup(url, source: nil, existing: [])
+    }
+
+    /// `addBackupsRechecking` once the drives have answered.
+    func addBackupsInTurn(
+        _ urls: [URL], editingID: UUID?, queue: BackupSelectionQueue,
+        worker: DriveAccessWorker, jobKey: String,
+        limit: Duration = .seconds(10), readDrive: @escaping @Sendable (URL) -> Void = SetupLocationSelection.readDrive
+    ) async throws -> [String] {
+        guard try await drivesAnswer(
+            urls, queue: queue, worker: worker, jobKey: jobKey, limit: limit, readDrive: readDrive
+        ) else { return [Self.noAnswerReason(urls)] }
+        return try await addBackupsRechecking(urls, editingID: editingID, worker: worker, jobKey: jobKey)
+    }
+
+    /// `replaceBackupRechecking` once the new drive has answered.
+    func replaceBackupInTurn(
+        _ old: URL, with url: URL, editingID: UUID?, queue: BackupSelectionQueue,
+        worker: DriveAccessWorker, jobKey: String,
+        limit: Duration = .seconds(10), readDrive: @escaping @Sendable (URL) -> Void = SetupLocationSelection.readDrive
+    ) async throws -> [String] {
+        guard try await drivesAnswer(
+            [url], queue: queue, worker: worker, jobKey: jobKey, limit: limit, readDrive: readDrive
+        ) else { return [Self.noAnswerReason([url])] }
+        return try await replaceBackupRechecking(old, with: url, editingID: editingID, worker: worker, jobKey: jobKey)
+    }
+
+    /// Reads the chosen drives before the full check. A read that hangs keeps
+    /// its drives reserved in the worker, so this reserves only the chosen
+    /// ones: the card and the other backups stay free for the next choice.
+    /// Returns false when the read passed `limit` while another choice waited.
+    /// With nothing waiting, a slow drive has all the time it needs.
+    private func drivesAnswer(
+        _ urls: [URL], queue: BackupSelectionQueue, worker: DriveAccessWorker, jobKey: String,
+        limit: Duration, readDrive: @escaping @Sendable (URL) -> Void
+    ) async throws -> Bool {
+        let watchdog = Task { @MainActor () -> Bool in
+            // Does not count time the computer spent asleep.
+            let clock = SuspendingClock()
+            let start = clock.now
+            while !(queue.hasWaiting && start.duration(to: clock.now) >= limit) {
+                try? await Task.sleep(for: .milliseconds(100))
+                if Task.isCancelled { return false }
+            }
+            worker.cancel(jobKey: jobKey)
+            return true
+        }
+        defer { watchdog.cancel() }
+        do {
+            try await worker.perform(
+                mountKeys: Set(urls.map(DriveAccessWorker.mountKey(for:))), jobKey: jobKey
+            ) {
+                for url in urls { readDrive(url) }
+            }
+            return true
+        } catch is CancellationError {
+            watchdog.cancel()
+            try Task.checkCancellation()
+            guard await watchdog.value else { throw CancellationError() }
+            return false
+        }
+    }
+
+    /// Names the drive from its path alone: asking the drive could hang too.
+    static func noAnswerReason(_ urls: [URL]) -> String {
+        guard urls.count == 1, let url = urls.first else {
+            return "BitMatch could not check those folders. A drive may be busy or not responding. Choose them again when it is ready."
+        }
+        let name = URL(fileURLWithPath: DriveAccessWorker.mountKey(for: url), isDirectory: true).lastPathComponent
+        return "BitMatch could not check “\(name)”. The drive may be busy or not responding. Choose it again when it is ready."
     }
 }
 
@@ -299,6 +380,9 @@ final class BackupSelectionQueue {
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var last: Task<Void, Never>?
     private var pendingPaths: Set<String> = []
+
+    /// Whether another choice waits behind the one being checked.
+    var hasWaiting: Bool { tasks.count > 1 }
 
     /// Adds folders. A second click on a drive still being checked is ignored.
     func add(_ urls: [URL], operation: @escaping @MainActor ([URL]) async -> Void) {
@@ -562,9 +646,13 @@ struct CoordinatorSetupLocations: View {
         let platform = self.platform
         let worker = coordinator.selectionWorker
         let jobKey = backupSelectionJobKey
-        backupSelectionQueue.add(urls) { waiting in
+        let queue = backupSelectionQueue
+        // Read now, not when this choice's turn comes.
+        let editingID = coordinator.editingSetupTransferID
+        queue.add(urls) { waiting in
             await presentBackupSelection(platform: platform) {
-                try await selection.addBackupsRechecking(waiting, worker: worker, jobKey: jobKey)
+                try await selection.addBackupsInTurn(
+                    waiting, editingID: editingID, queue: queue, worker: worker, jobKey: jobKey)
             }
         }
     }
@@ -574,9 +662,12 @@ struct CoordinatorSetupLocations: View {
         let platform = self.platform
         let worker = coordinator.selectionWorker
         let jobKey = backupSelectionJobKey
-        backupSelectionQueue.run {
+        let queue = backupSelectionQueue
+        let editingID = coordinator.editingSetupTransferID
+        queue.run {
             await presentBackupSelection(platform: platform) {
-                try await selection.replaceBackupRechecking(old, with: url, worker: worker, jobKey: jobKey)
+                try await selection.replaceBackupInTurn(
+                    old, with: url, editingID: editingID, queue: queue, worker: worker, jobKey: jobKey)
             }
         }
     }

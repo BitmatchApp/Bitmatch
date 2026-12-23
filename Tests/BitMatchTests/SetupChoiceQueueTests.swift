@@ -63,7 +63,7 @@ struct SetupChoiceQueueTests {
         for folder in [held.folders.primary, held.folders.secondary] {
             queue.add([folder]) { urls in
                 let refused = try? await selection.addBackupsRechecking(
-                    urls, worker: worker, jobKey: "test.backup")
+                    urls, editingID: nil, worker: worker, jobKey: "test.backup")
                 log.refusals += refused ?? ["cancelled"]
             }
         }
@@ -98,7 +98,7 @@ struct SetupChoiceQueueTests {
         let held = try await hold(\.primary)
         defer { held.gate.release(); held.folders.cleanup() }
         let (selection, worker, primary) = (held.selection, held.worker, held.folders.primary)
-        let choice = Task { try await selection.addBackupsRechecking([primary], worker: worker, jobKey: "test.backup") }
+        let choice = Task { try await selection.addBackupsRechecking([primary], editingID: nil, worker: worker, jobKey: "test.backup") }
         try #require(await waitUntil(timeout: .seconds(10)) { worker.queuedCount > 0 })
 
         held.coordinator.sourceURL = held.folders.source
@@ -114,7 +114,7 @@ struct SetupChoiceQueueTests {
         let held = try await hold(\.primary)
         defer { held.gate.release(); held.folders.cleanup() }
         let (selection, worker, primary) = (held.selection, held.worker, held.folders.primary)
-        let choice = Task { try await selection.addBackupsRechecking([primary], worker: worker, jobKey: "test.backup") }
+        let choice = Task { try await selection.addBackupsRechecking([primary], editingID: nil, worker: worker, jobKey: "test.backup") }
         try #require(await waitUntil(timeout: .seconds(10)) { worker.queuedCount > 0 })
 
         held.coordinator.sourceURL = primary
