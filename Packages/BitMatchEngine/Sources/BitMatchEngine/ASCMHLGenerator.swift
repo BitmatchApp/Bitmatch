@@ -124,7 +124,7 @@ public enum ASCMHLGenerator: Sendable {
             switch self {
             case .sourceOverlap: return "ASC MHL cannot write inside the source or to a destination containing the source."
             case .emptyInventory: return "ASC MHL needs at least one verified file."
-            case .existingHistory: return "The existing ASC MHL record was kept as it is. BitMatch can’t add to it; it may be from an earlier attempt. To finish without a new record, choose Retry without ASC MHL in History."
+            case .existingHistory: return "The existing ASC MHL record was kept as it is. BitMatch can’t add to it; it may be from an earlier attempt. To finish without a new record, choose Retry without ASC MHL in History. For a project card, turn off ASC MHL handoff record under Advanced before you start the retry."
             case .invalidPath(let path): return "Unsafe ASC MHL file path: \(path)"
             case .duplicatePath(let path): return "Duplicate ASC MHL file path: \(path)"
             case .changedFile(let path): return "File changed or did not match its verified copy: \(path)"
