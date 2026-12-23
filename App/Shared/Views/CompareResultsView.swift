@@ -245,8 +245,9 @@ struct CompareReportDocument: FileDocument {
         }
     }
 
-    /// A check against saved checksums.
-    init(saved result: SavedChecksumCheck.Result, checkedAt: Date, asCSV: Bool) throws {
+    /// A check against saved checksums. An unknown `checkedAt` is left out,
+    /// never replaced with the time of the export.
+    init(saved result: SavedChecksumCheck.Result, checkedAt: Date?, asCSV: Bool) throws {
         if asCSV {
             data = Self.csv([
                 // A record with gaps cannot vouch for the whole folder.
@@ -259,7 +260,7 @@ struct CompareReportDocument: FileDocument {
         } else {
             struct Report: Encodable {
                 let folder: String
-                let checkedAt: Date
+                let checkedAt: Date?
                 let intact: Bool
                 let recordIncomplete: Bool
                 let algorithms: [String]

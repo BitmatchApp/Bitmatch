@@ -437,6 +437,8 @@ struct ComparePresentation: Equatable, Sendable {
     let readiness: CompareReadiness
     let phase: ComparePhase
     let stats: CompareStats?
+    /// When the saved-checksum check finished, for its report.
+    let savedCheckedAt: Date?
 
     /// Shown under a saved-checksum result with changed or missing files.
     static func keepOriginals(for result: SavedChecksumCheck.Result) -> String? {
@@ -546,6 +548,7 @@ struct ComparePresentation: Equatable, Sendable {
         progress: CompareProgressPresentation?,
         stats: CompareStats?,
         savedResult: SavedChecksumCheck.Result? = nil,
+        savedCheckedAt: Date? = nil,
         end: CompareRunEnd?
     ) -> Self {
         let readiness = CompareReadiness.resolve(
@@ -573,7 +576,8 @@ struct ComparePresentation: Equatable, Sendable {
             mode: mode,
             readiness: readiness,
             phase: phase,
-            stats: stats
+            stats: stats,
+            savedCheckedAt: savedCheckedAt
         )
     }
 }
@@ -607,6 +611,7 @@ extension ComparePresentation {
             },
             stats: coordinator.lastCompareStats,
             savedResult: coordinator.lastSavedChecksumResult,
+            savedCheckedAt: coordinator.lastSavedChecksumCheckedAt,
             end: coordinator.lastCompareEnd
         )
     }

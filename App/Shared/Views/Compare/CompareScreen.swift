@@ -332,15 +332,15 @@ struct CompareScreen: View {
                 }
             }
         case .savedFinished(let result):
-            SavedChecksumResultsView(result: result)
+            SavedChecksumResultsView(result: result, checkedAt: presentation.savedCheckedAt)
         }
     }
 }
 
 private struct SavedChecksumResultsView: View {
     let result: SavedChecksumCheck.Result
-    /// When this result appeared, not when it is exported.
-    @State private var checkedAt = Date()
+    /// When the check finished, not when this view appeared or was exported.
+    let checkedAt: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

@@ -1151,6 +1151,8 @@ class SharedAppCoordinator: ObservableObject {
     }
     @Published private(set) var savedChecksumAvailability: SavedChecksumAvailability = .notFound
     @Published private(set) var lastSavedChecksumResult: SavedChecksumCheck.Result?
+    /// When that check finished, for its report.
+    private(set) var lastSavedChecksumCheckedAt: Date?
     private var savedChecksumDiscovery: SavedChecksumCheck.Discovery?
     private var savedChecksumDiscoveryTask: Task<Void, Never>?
     /// True when the most recent operation was a compare, so the shared
@@ -1160,6 +1162,7 @@ class SharedAppCoordinator: ObservableObject {
     private func clearCompareOutcome() {
         lastCompareStats = nil
         lastSavedChecksumResult = nil
+        lastSavedChecksumCheckedAt = nil
         lastCompareEnd = nil
     }
 
@@ -4726,6 +4729,7 @@ class SharedAppCoordinator: ObservableObject {
                 progress = nil
                 return
             }
+            lastSavedChecksumCheckedAt = Date()
             lastSavedChecksumResult = result
             lastCompareEnd = .completed
             isOperationInProgress = false
