@@ -827,7 +827,19 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             }
         }
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        let sourceConcern = try operation.settings.reviewSource?(sourceEnumeration)
+        // This reads the card's own record, so it can block like the scan
+        // above and runs the same way. What it finds after a stop is saved
+        // only while the journal still has this run as running.
+        let sourceConcern: String?
+        if let review = operation.settings.reviewSource {
+            sourceConcern = try await BoundedBlockingExecutor.transfer.performCancellable { _ in
+                let scoped = fileSystem.startAccessing(url: sourceURL)
+                defer { if scoped { fileSystem.stopAccessing(url: sourceURL) } }
+                return try review(sourceEnumeration)
+            }
+        } else {
+            sourceConcern = nil
+        }
         try Task.checkCancellation()
         #endif
         let completeSourceManifest = sourceEnumeration.files
