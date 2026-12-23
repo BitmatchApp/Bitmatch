@@ -37,7 +37,7 @@ struct TransferFinishNoticeTests {
         #expect(quick?.kind == .standaloneFinish)
         #expect(quick?.title.contains("safe") == false)
         let attention = notice(.completed(.init(success: false, message: "")), issues: 3)
-        #expect(attention?.body == "Do not erase the card.")
+        #expect(attention?.body == "The transfer finished but needs review. Open BitMatch to see why. Do not erase the card.")
         #expect(attention?.kind == .attention)
         #expect(notice(.failed)?.title == "A001: keep the card")
         #expect(notice(.failed)?.kind == .attention)
@@ -57,7 +57,7 @@ struct TransferFinishNoticeTests {
             state: .completed(.init(success: true, message: "")), sourceName: "SD_CARD_042",
             destinations: [URL(fileURLWithPath: "/Volumes/A")], issueCount: 1, kind: .standaloneFinish)
         #expect(attention?.title == "SD_CARD_042: keep the card")
-        #expect(attention?.body == "Do not erase the card.")
+        #expect(attention?.body == "The transfer finished but needs review. Open BitMatch to see why. Do not erase the card.")
     }
 
     @Test func quickWithAnotherFailureNeedsAttention() {
@@ -67,7 +67,7 @@ struct TransferFinishNoticeTests {
     @Test func interruptedIsAttentionAndIdleSendsNothing() {
         #expect(notice(.cancelled) == .init(
             title: "A001: keep the card",
-            body: "Do not erase the card.",
+            body: "The transfer stopped before it finished. Open BitMatch to review it. Do not erase the card.",
             kind: .attention
         ))
         #expect(notice(.copying) == nil)

@@ -39,7 +39,8 @@ struct TransferFinishNotice: Equatable, Sendable {
             issueCount: record.results.filter { !$0.isSuccessStatus && !$0.isSkippedFinderMetadata }.count,
             kind: kind,
             priorSourceFault: priorSourceFault,
-            lineageIncomplete: lineageIncomplete
+            lineageIncomplete: lineageIncomplete,
+            independentDestinationCount: record.independentDestinationCount
         )
     }
 
@@ -53,7 +54,8 @@ struct TransferFinishNotice: Equatable, Sendable {
         issueCount: Int,
         kind: TransferNotificationKind,
         priorSourceFault: Bool = false,
-        lineageIncomplete: Bool = false
+        lineageIncomplete: Bool = false,
+        independentDestinationCount: Int? = nil
     ) -> TransferFinishNotice? {
         let card = sourceName.isEmpty ? "The card" : sourceName
         let verdict = completionVerdict(state: state, issueCount: issueCount)
@@ -63,21 +65,24 @@ struct TransferFinishNotice: Equatable, Sendable {
             ? CardSafetyState.needsAttention : resolvedSafetyState
         switch safetyState {
         case .safeToErase:
-            let count = destinations.count
             return .init(
                 title: "\(card) is safe to erase",
-                body: "\(card) is safe to erase. \(count) \(count == 1 ? "backup" : "backups") verified.",
+                body: "\(card) is safe to erase. " + verifiedBackups(
+                    folders: destinations.count, independent: independentDestinationCount),
                 kind: kind
             )
         case .copiedNotVerified:
             guard kind != .queuedCardSuccess else { return nil }
             return .init(title: "\(card) was copied without checksum verification", body: "Do not erase the card.", kind: kind)
         case .needsAttention:
-            return .init(title: "\(card): keep the card", body: "Do not erase the card.", kind: .attention)
+            return .init(title: "\(card): keep the card",
+                         body: "The transfer finished but needs review. Open BitMatch to see why. Do not erase the card.", kind: .attention)
         case .failed:
-            return .init(title: "\(card): keep the card", body: "Do not erase the card.", kind: .attention)
+            return .init(title: "\(card): keep the card",
+                         body: "The transfer failed. Open BitMatch to review it. Do not erase the card.", kind: .attention)
         case .interrupted:
-            return .init(title: "\(card): keep the card", body: "Do not erase the card.", kind: .attention)
+            return .init(title: "\(card): keep the card",
+                         body: "The transfer stopped before it finished. Open BitMatch to review it. Do not erase the card.", kind: .attention)
         case .waiting, .preparing, .copying, .verifying, .finishing:
             return nil
         }
@@ -85,6 +90,17 @@ struct TransferFinishNotice: Equatable, Sendable {
 
     static func queueFinished(title: String, tally: String) -> TransferFinishNotice {
         .init(title: "\(title): \(tally)", body: "", kind: .queueFinished)
+    }
+
+    /// Folders that share a disk are not separate backups. Zero means the
+    /// disks could not be told apart, so only the folders are counted.
+    private static func verifiedBackups(folders: Int, independent: Int?) -> String {
+        guard let independent, independent < folders else {
+            return "\(folders) \(folders == 1 ? "backup" : "backups") verified."
+        }
+        let verified = "\(folders) \(folders == 1 ? "folder" : "folders") verified."
+        guard independent > 0 else { return verified }
+        return verified + " They count as \(independent) \(independent == 1 ? "backup" : "backups")."
     }
 
     private static func completionVerdict(state: OperationState, issueCount: Int) -> CompletionVerdict {
