@@ -31,9 +31,10 @@ struct ReportCardVerdictTests {
 
     /// Judged by place on the page. The text's order inside a PDF can differ.
     @Test func cardNameComesBeforeTheReportTitle() throws {
-        let document = try pdf(state: .safeToErase, rows: [row("clip.mov", .verified)])
+        // No underscore: PDF text extraction puts it on a line of its own.
+        let document = try pdf(state: .safeToErase, rows: [row("clip.mov", .verified)], source: "/Volumes/ALEXA CARD")
         let page = try #require(document.page(at: 0))
-        let tops = ["A001_CARD", "BitMatch Verification Report"].map { text in
+        let tops = ["ALEXA CARD", "BitMatch Verification Report"].map { text in
             document.findString(text, withOptions: []).filter { $0.pages.first == page }.map { $0.bounds(for: page).maxY }.max()
         }
         let card = try #require(tops[0])
