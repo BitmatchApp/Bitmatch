@@ -19,6 +19,8 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     var currentOperation: FileOperation? { get }
     var queueIsRunning: Bool { get }
     var queueMessage: String? { get }
+    /// The refusal of the last retry, which is not why the queue stopped.
+    func takeRetryRefusal() -> String?
     func hasLiveCardCheck(_ id: UUID) -> Bool
     var queueSessionRecordIDs: Set<UUID> { get }
     /// The queue session's run order, including nonwaiting cards.

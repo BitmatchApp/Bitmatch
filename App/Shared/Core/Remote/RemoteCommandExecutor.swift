@@ -191,7 +191,7 @@ final class RemoteCommandExecutor {
             }
             guard let retryID = await surface.retryTransferPrepared(recordID, generateASCMHL: nil),
                   surface.transferJournal.records.contains(where: { $0.id == retryID && $0.retryOf == recordID }) else {
-                return refused(surface.queueMessage ?? "This request did not queue a retry. Check History on the Mac.")
+                return refused(surface.takeRetryRefusal() ?? "This request did not queue a retry. Check History on the Mac.")
             }
             return done(request)
 

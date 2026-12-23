@@ -32,6 +32,8 @@ final class RemoteProjectSubmission: ObservableObject {
             snapshot = current
             if let project = current.controls?.project { state = project }
             message = Self.changedMessage(current)
+        } else {
+            message = "This request didn’t run because the Mac isn’t connected. Try again when it reconnects."
         }
         return false
     }

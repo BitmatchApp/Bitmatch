@@ -38,7 +38,7 @@ import Testing
         try #require(!FileManager.default.isReadableFile(atPath: closed.path), "running as a user that can read mode 000 folders")
         let scan = await EvidenceReader.scanReports(at: root)
         #expect(scan.skipped.map(\.displayName) == (reported ? [name] : []))
-        #expect(scan.skipped.allSatisfy(\.isFolder))
+        #expect(scan.skipped.allSatisfy { $0.isFolder })
     }
 
     @Test func systemFoldersAreRecognisedOnlyWhereTheyBelong() {

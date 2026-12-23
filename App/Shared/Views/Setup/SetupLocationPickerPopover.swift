@@ -16,6 +16,7 @@ struct SetupPickerRowState: Equatable {
     /// The selection is this volume or a folder on it.
     let containsSelection: Bool
     let activation: Activation
+    var returnKeepsSelection: Bool { activation != .select }
 
     static func make(
         purpose: SetupLocationPickerPopover.Purpose, volume: URL, selectedURLs: [URL]
@@ -250,7 +251,9 @@ struct SetupLocationPickerPopover: View {
     }
 
     private var initialHighlightedIndex: Int {
-        orderedVolumes.firstIndex { rowState($0).containsSelection } ?? 0
+        guard let index = orderedVolumes.firstIndex(where: { rowState($0).containsSelection }) else { return 0 }
+        // A chosen folder on a card: Return must not widen it to the whole card.
+        return rowState(orderedVolumes[index]).returnKeepsSelection ? index : orderedVolumes.count
     }
 
     private func moveHighlight(by offset: Int) {

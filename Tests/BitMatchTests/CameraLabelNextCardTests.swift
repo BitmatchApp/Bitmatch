@@ -62,6 +62,24 @@ struct CameraLabelNextCardTests {
         #expect(model.settings.label == "A-Cam")
     }
 
+    /// Plant: in `detectCameraWithMemory`, delete the `labelAtStart` check.
+    @Test func aNameTypedDuringDetectionWins() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let model = fixture.model()
+        let card = try fixture.fx6()
+        await detect(card, serial: "FX6-0001", in: model)
+        model.settings.label = "Remembered"
+        #expect(await waitUntil(timeout: .seconds(5)) {
+            model.currentFingerprint.flatMap { fixture.memory.getRememberedLabel(for: $0) } == "Remembered"
+        })
+        model.settings.label = ""
+        model.detectCameraWithMemory(at: card)
+        model.settings.label = "Typed"
+        #expect(await waitUntil(timeout: .seconds(10)) { model.currentFingerprint != nil })
+        #expect(model.settings.label == "Typed")
+    }
+
     /// Same plant.
     @Test func aNewSonyCameraGetsItsAutomaticName() async throws {
         let fixture = try Fixture()

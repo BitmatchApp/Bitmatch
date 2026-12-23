@@ -86,6 +86,7 @@ final class CameraLabelModel: ObservableObject {
         currentFingerprint = nil
         setAsideAutomaticLabel = nil
         if labelIsAutomatic { settings.label = "" }
+        let labelAtStart = settings.label
         let worker = Self.detectionWorker
         let jobNamespace = jobNamespace
         let cameraMemory = cameraMemory
@@ -129,6 +130,11 @@ final class CameraLabelModel: ObservableObject {
                 self.detectedCameraName = cleanName
 
                 // Check if we remember this specific camera
+                // A name typed while the card was being read is the newest choice.
+                if self.settings.label != labelAtStart, !self.settings.label.isEmpty {
+                    self.settingsDidChange()
+                    return
+                }
                 if let fingerprint = fingerprint,
                    let rememberedLabel = cameraMemory.getRememberedLabel(for: fingerprint) {
                     // We've seen this exact camera before! Use its remembered label

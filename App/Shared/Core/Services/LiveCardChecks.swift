@@ -138,13 +138,18 @@ extension LocalTransferJournal {
                 && records.first(where: { $0.id == id })?.revision == record.revision
         } catch is CancellationError {
             return false
+        } catch is DriveAccessWorker.WorkerError {
+            // Too many checks at once says nothing about the files.
+            retireCheck(id)
+            return false
         } catch {
             // Withdraw the claim before asking why the check failed.
             let hold = ticket ?? UUID()
             pendingChecks[id] = hold
             objectWillChange.send()
             let gone = await wasUnplugged(record)
-            guard liveChecks[id] != nil else { return false }
+            // A newer check owns the answer now.
+            guard liveChecks[id] != nil, pendingChecks[id] == hold else { return false }
             if gone { retireCheck(id, notConnected: true) } else { retireChangedCard(id) }
             return false
         }
@@ -198,7 +203,8 @@ extension LocalTransferJournal {
                 guard let self, self.pendingChecks[id] == ticket else { return }
                 let valid = await self.recheck(id, using: worker, background: true)
                 guard self.pendingChecks[id] == ticket else { return }
-                if !valid { self.retireChangedCard(id) }
+                // `recheck` already recorded a change. Anything left is unknown.
+                if !valid { self.retireCheck(id) }
                 self.pendingChecks[id] = nil
                 self.objectWillChange.send()
             }

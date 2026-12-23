@@ -326,11 +326,20 @@ class SharedAppCoordinator: ObservableObject {
         if queueMessage == message { queueMessage = nil }
     }
 
+    private var retryRefusal: (text: String, replaced: String?)?
+
+    private func refuseRetry(_ text: String) {
+        retryRefusal = (text, queueMessage)
+        queueMessage = text
+    }
+
     /// A refused retry is shown where it was asked for. It is not the reason
-    /// the queue is stopped, so it must not stay behind as one.
+    /// the queue is stopped, so that reason comes back afterwards.
     func takeRetryRefusal() -> String? {
-        defer { queueMessage = nil }
-        return queueMessage
+        guard let refusal = retryRefusal else { return nil }
+        retryRefusal = nil
+        if queueMessage == refusal.text { queueMessage = refusal.replaced }
+        return refusal.text
     }
 
     @Published private(set) var queueMessage: String?
@@ -2592,26 +2601,30 @@ class SharedAppCoordinator: ObservableObject {
     /// Only the original-folder review can approve retrying a known conflict.
     /// A queued UI task may start after that record has changed.
     func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool? = nil, reviewedRevision: UInt64?) async -> UUID? {
-        guard !inspectingBackup, pendingRetryIDs.insert(id).inserted else { return nil }
+        retryRefusal = nil
+        if inspectingBackup { refuseRetry(Self.backupCheckBlocksQueue); return nil }
+        guard pendingRetryIDs.insert(id).inserted else { return nil }
         defer { pendingRetryIDs.remove(id) }
         let history = transferJournal.records
         guard let record = history.first(where: { $0.id == id }),
               reviewedRevision == nil || reviewedRevision == (record.revision ?? 0) else {
-            queueMessage = "This transfer changed. Check the folders again."
+            refuseRetry("This transfer changed. Check the folders again.")
             return nil
         }
         // Project retry prepares an in-memory card setup, then Start performs
         // its ordinary worker preflight. It does not enqueue a new attempt yet.
         if record.projectID != nil {
+            let before = queueMessage
             retryTransfer(id, generateASCMHL: generateASCMHL)
+            if let refusal = queueMessage, refusal != before { retryRefusal = (refusal, before) }
             return nil
         }
         if TransferLibraryPresentation.hasActiveRetry(id, in: history) {
-            queueMessage = "A retry is already in the queue."
+            refuseRetry("A retry is already in the queue.")
             return nil
         }
         if reviewedRevision == nil, let conflict = TransferLibraryPresentation.actions(for: record).folderConflict {
-            queueMessage = conflict
+            refuseRetry(conflict)
             return nil
         }
         do {
@@ -2632,7 +2645,7 @@ class SharedAppCoordinator: ObservableObject {
         } catch is CancellationError {
             // Nothing was admitted; a later durable save reports its actual
             // outcome through LocalTransferJournal's mutation wrapper.
-        } catch { queueMessage = error.localizedDescription }
+        } catch { refuseRetry(error.localizedDescription) }
         return nil
     }
 
@@ -2854,6 +2867,7 @@ class SharedAppCoordinator: ObservableObject {
         throw DriveAccessWorker.WorkerError.busy
     }
 
+    static let busyStartSummary = "Drive checks were busy, so nothing was copied. Start it again."
     private static let busyQueueMessage = "Drive checks are busy. The card is still queued. Choose Resume Queue to try again."
 
     /// The same wait for a transfer started directly, until it is cancelled.
@@ -3209,6 +3223,18 @@ class SharedAppCoordinator: ObservableObject {
                     liveProgress.updateActivity(.reset)
                     operationState = .cancelled
                     updateProjectLifecycle(for: .cancelled, context: initialContext)
+                    return
+                } else if isBusy {
+                    do {
+                        try transferJournal.stopBeforeCopy(id: id, summary: Self.busyStartSummary, cancelled: true)
+                        handleAttemptTerminal(recordID: id, belongsToQueueSession: queueSessionRecordIDs.contains(id))
+                    } catch {
+                        queueMessage = "Could not save transfer results: \(error.localizedDescription)"
+                    }
+                    liveProgress.updateActivity(.reset)
+                    operationState = .cancelled
+                    updateProjectLifecycle(for: .cancelled, context: initialContext)
+                    presentTransferFailure(FileOperationError.unsafeOperation(Self.busyStartSummary))
                     return
                 }
             }

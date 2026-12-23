@@ -132,7 +132,7 @@ The option follows the transfer into the queue and history. When every selected 
 
 Use **Settings → Transfer settings → Export settings…** to save your verification, ASC MHL, AppleDouble, Finder view file, report and basic folder-naming choices, along with your saved folder recipes. On another Mac, iPad or iPhone, choose **Import settings…**, review the changes, then Apply. Cancel leaves your settings alone.
 
-This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator and notes, project details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing the AppleDouble preference reviews the current source again before Start. Importing adds any folder recipes you don't already have and keeps yours. Recipe names and saved destinations aren't included.
+This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator and notes, project details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing the AppleDouble preference reviews the current source again before Start. Importing adds any folder recipes you don't already have and keeps yours. Recipes arrive without their names, and saved destinations aren't included.
 
 ## Optional transfer settings
 

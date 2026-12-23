@@ -57,6 +57,23 @@ struct VerifiedAtTransferTests {
         #expect(try row(run.app, run.id).safetyState != .safeToErase)
         #expect(!run.app.hasLiveCardCheck(run.id))
         #expect(await run.app.recheckCard(run.id) == false)
+        #expect(try row(run.app, run.id).action != .eject)
+        #expect(run.app.queuePresentation.ejectableCardIDs.isEmpty)
+    }
+
+    /// Plant: in `recheck`, delete the `WorkerError` catch.
+    @Test func aBusyDriveIsNotRememberedAsAChangedCard() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let worker = DriveAccessWorker(maxConcurrent: 1, maxQueued: 0, useBlockingThreads: true)
+        let gate = DriveWorkerGate()
+        let blocker = Task { try await worker.perform(mountKey: "other", jobKey: "block") { gate.wait() } }
+        try #require(await waitUntil(timeout: .seconds(10)) { gate.didEnter })
+        #expect(await run.journal.recheck(run.id, using: worker) == false)
+        #expect(run.journal.changedIDs.isEmpty)
+        #expect(try row(run.app, run.id).safetyState != .safeToErase)
+        gate.release()
+        _ = try? await blocker.value
     }
 
     @Test(arguments: [true, false])
@@ -121,6 +138,18 @@ struct VerifiedAtTransferTests {
         defer { run.folders.cleanup() }
         #expect(await run.app.retryTransferPrepared(UUID()) == nil)
         #expect(run.app.takeRetryRefusal() == "This transfer changed. Check the folders again.")
+        #expect(run.app.queueMessage == nil)
+        #expect(run.app.takeRetryRefusal() == nil)
+
+        // A real reason the queue stopped survives a refused retry.
+        #expect(run.app.beginBackupInspection())
+        run.app.startQueue()
+        let reason = run.app.queueMessage
+        try #require(reason != nil)
+        #expect(await run.app.retryTransferPrepared(UUID()) == nil)
+        #expect(run.app.takeRetryRefusal() != nil)
+        #expect(run.app.queueMessage == reason)
+        run.app.endBackupInspection()
         #expect(run.app.queueMessage == nil)
     }
 }

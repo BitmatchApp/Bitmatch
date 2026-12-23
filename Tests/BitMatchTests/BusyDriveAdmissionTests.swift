@@ -120,6 +120,19 @@ struct BusyDriveAdmissionTests {
         #expect(s.journal.records.count == 1)
     }
 
+    @Test func aDirectStartThatNeverGetsASlotIsNotAFailedCopy() async throws {
+        let door = Door()
+        let s = try setup { _ in try door.knock() }
+        defer { s.folders.cleanup() }
+        try await chooseCard(s)
+        await s.coordinator.startOperation()
+        let record = try #require(s.journal.records.first)
+        #expect(record.state == .cancelled)
+        #expect(record.summary == SharedAppCoordinator.busyStartSummary)
+        #expect(await s.operations.starts.isEmpty)
+        #expect(!s.coordinator.isOperationInProgress)
+    }
+
     @Test func cancellingADirectStartWhileItWaitsIsNotAFailure() async throws {
         let door = Door()
         let s = try setup { _ in try door.knock() }
