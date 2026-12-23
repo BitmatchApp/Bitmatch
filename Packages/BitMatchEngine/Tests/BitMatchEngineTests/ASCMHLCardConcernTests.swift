@@ -50,6 +50,13 @@ import Testing
         }
         let two = try #require(lostTwo)
         #expect(two.contains("2 files") && two.contains("A002.mov"))
+        // A folder under the clip's name is not the clip.
+        let replaced = try concern { root in
+            let clip = root.appendingPathComponent("A002.mov")
+            try FileManager.default.removeItem(at: clip)
+            try FileManager.default.createDirectory(at: clip, withIntermediateDirectories: false)
+        }
+        #expect(replaced?.contains("A002.mov") == true, "\(replaced ?? "nil")")
     }
 
     @Test func aFileThatChangedIsAConcernAboutTheCard() throws {
@@ -253,10 +260,13 @@ import Testing
 
     /// The switch decides whether BitMatch writes a record, not whether it
     /// looks at the card's. Plant: read the record only in the ASC MHL step.
-    @Test(arguments: ["lost clip", "lost clip, and no entry can be added", "two different entries"])
+    @Test(arguments: ["lost clip", "lost clip, and no entry can be added", "lost clip, and a folder has its name", "two different entries"])
     func everyRunKeepsWhatTheRecordShowsAboutTheCard(kind: String) throws {
         let contradicts = kind == "two different entries"
         let concern = try savedConcern(contradicts ? [[Self.good], [entry("A001.mov", "0")]] : [[Self.good, entry("lost.mov", "0")]]) { card in
+            if kind.contains("a folder") {
+                try FileManager.default.createDirectory(at: card.appendingPathComponent("lost.mov"), withIntermediateDirectories: false)
+            }
             guard kind.contains("no entry") else { return }
             // Good XML, but not the closing tag BitMatch adds in front of.
             let chain = card.appendingPathComponent("ascmhl/ascmhl_chain.xml")
