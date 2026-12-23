@@ -17,7 +17,29 @@ import BitMatchEngine
 /// end of a run) still announces itself on the coordinator.
 @MainActor
 final class LiveResultsFeed: ObservableObject {
-    @Published private(set) var rows: [ResultRow] = []
+    /// Not `@Published`: that wrapper copies the whole list on every change,
+    /// which grows with the square of the file count. Each change is
+    /// announced by hand instead, before it is made.
+    private(set) var rows: [ResultRow] = []
+
+    /// Files that failed so far, counted once per backup. A later good result
+    /// for the same file on the same backup takes it back out.
+    var problemCount: Int { problems.count }
+    private var problems: Set<ProblemKey> = []
+    /// Two backups can share a name, so the output path tells them apart.
+    private struct ProblemKey: Hashable {
+        let path: String
+        let output: String?
+    }
+
+    private func noteProblem(_ row: ResultRow) {
+        let key = ProblemKey(path: row.path, output: row.destinationPath ?? row.destination)
+        if row.isSuccessStatus || row.isOmittedBySelection {
+            problems.remove(key)
+        } else {
+            problems.insert(key)
+        }
+    }
 
     /// Rows are keyed by source path and backup name, as the coordinator's
     /// per-file update always was. The index holds each key's first row, so
@@ -40,13 +62,18 @@ final class LiveResultsFeed: ObservableObject {
             let key = Key(path: row.path, destination: row.destination)
             if index[key] == nil { index[key] = offset }
         }
+        objectWillChange.send()
         indexByKey = index
         rows = newRows
+        problems = []
+        newRows.forEach(noteProblem)
     }
 
     /// One live row from the engine: replaces the row for the same file and
     /// backup, or appends it. One change notification per call.
     func upsert(_ row: ResultRow) {
+        objectWillChange.send()
+        noteProblem(row)
         let key = Key(path: row.path, destination: row.destination)
         if let existing = indexByKey[key] {
             rows[existing] = row

@@ -20,7 +20,11 @@ extension TransferProgressPresentation {
             speed: smoothing.formattedAverageDataRate,
             timeRemaining: smoothing.formattedTimeRemaining,
             elapsed: coordinator.operationDuration,
-            issueCount: coordinator.errorCount,
+            // A failed file is a result row; the error list only fills when
+            // the whole run ends. Old rows never count against a check.
+            issueCount: coordinator.activeRunContext == nil
+                ? coordinator.errorCount
+                : max(coordinator.errorCount, coordinator.liveResults.problemCount),
             device: currentDevice(coordinator: coordinator)
         )
     }

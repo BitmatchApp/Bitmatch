@@ -208,10 +208,8 @@ final class CoordinatorManyFilesMemoryTests: XCTestCase {
             guard coordinator.canStartOperation else { throw ManyFilesError.notReady }
             let firstRender = renders.active
             var updates = 0
-            var finalLiveRows = 0
             var lastFraction = 0.0
             var rewound = false
-            let live = coordinator.liveResults.$rows.sink { rows in finalLiveRows = rows.count }
             let progress = coordinator.liveProgress.$progress.compactMap { $0 }.sink { value in
                 updates += 1
                 if value.overallProgress < lastFraction || value.overallProgress >= 1 { rewound = true }
@@ -221,10 +219,10 @@ final class CoordinatorManyFilesMemoryTests: XCTestCase {
             let started = ProcessInfo.processInfo.systemUptime
             memory.mark("run-\(pass)")
             await coordinator.startOperation()
-            live.cancel(); progress.cancel()
+            progress.cancel()
             host.layoutSubtreeIfNeeded()
             try memory.requireSafe()
-            guard !rewound, updates > 1, finalLiveRows == count * 2,
+            guard !rewound, updates > 1, coordinator.liveResults.rows.count == count * 2,
                   renders.active > firstRender,
                   coordinator.results.count == count * 2, coordinator.results.allSatisfy(\.isVerifiedStatus),
                   let record = coordinator.outcomeRecord, record.state == .completed,
