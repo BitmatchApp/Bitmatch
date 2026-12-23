@@ -164,9 +164,13 @@ The CSV includes project, sound roll, scene, take, circled status, channels, tra
 
 ## ASC MHL
 
-ASC MHL is on by default for verified copies. It creates an inventory someone else can use to check the backup. This may need another full read of the backup, including on exFAT; the handoff progress stays active while that happens. On supported filesystems, BitMatch can reuse the verified readback hashes after checking that the files have not changed. Existing ASC histories are left alone, with an issue shown instead of pretending they were extended. You can turn it off under **Advanced** when you don't need the handoff record.
+ASC MHL is on by default for verified copies. It creates an inventory someone else can use to check the backup. This may need another full read of the backup, including on exFAT; the handoff progress stays active while that happens. On supported filesystems, BitMatch can reuse the verified readback hashes after checking that the files have not changed. You can turn it off under **Advanced** when you don't need the handoff record.
 
-If a retry encounters an existing history, **History → the transfer's details → Retry without ASC MHL** rechecks the copies without replacing that history. The one workflow BitMatch supports—verify locally, hand over an initial inventory, receiver validates—is written down in [SUPPORTED_WORKFLOW.md](validation/ascmhl/SUPPORTED_WORKFLOW.md); there is no chain-of-custody claim. See the [scope and validation](validation/ascmhl/README.md) too.
+If the card brings its own ASC MHL record, BitMatch adds one entry to the copy on each backup and keeps every earlier entry. It never writes to the card. First it checks each file against the card's earlier record. If a file differs or is missing, BitMatch adds nothing and tells you to keep the card. That stays with the card through later retries, even with ASC MHL turned off. Copying the same card to the same backup folder again adds no second entry.
+
+BitMatch can add to one complete record at the top of the card. It leaves a record inside a folder, a damaged record or one with renamed files as it is, and Setup says so before you start. If you start anyway with ASC MHL on, the transfer ends with an issue.
+
+If BitMatch can't add to a record on the backup, **History → the transfer's details → Retry without ASC MHL** rechecks the copies without changing that record. The one workflow BitMatch supports (verify locally, hand over the record, receiver validates) is written down in [SUPPORTED_WORKFLOW.md](validation/ascmhl/SUPPORTED_WORKFLOW.md); there is no chain-of-custody claim. See the [scope and validation](validation/ascmhl/README.md) too.
 
 ## Photographer Jobs
 

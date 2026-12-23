@@ -12,6 +12,11 @@ it is refused or reported, never silently claimed.
    2.0 inventory** (`ascmhl/` with a C4-protected chain). Generation details,
    limits, and the recorded official-reference validation live in
    [README.md](README.md).
+   If the card brought one complete history at its top level, BitMatch adds
+   one generation to the copy on each backup instead, and keeps every earlier
+   one. It first checks each file against the card's record. If a file differs
+   or is missing, it adds nothing and says to keep the card. The card itself is
+   never changed.
 3. The receiver validates the inventory with the official ASC tooling
    (`ascmhl verify`, `ascmhl diff`) or their production pipeline before
    treating the media as handed off. Handoff status is the receiver's
@@ -19,9 +24,11 @@ it is refused or reported, never silently claimed.
 
 ## Explicitly unsupported
 
-- Appending to, merging, flattening, importing, or validating inherited
-  histories. Existing destination histories are preserved and reported as
-  unsupported; retries can recheck copies without creating new ones.
+- Adding to any other history: one inside a folder or above the backup
+  folder, a damaged or incomplete one, one with renamed files, or one already
+  on the backup that this transfer did not copy from the card. These are
+  preserved and reported; retries can recheck copies without changing them.
+- Merging, flattening, or importing histories.
 - Chain-of-custody tracking across handoffs. BitMatch does not claim it.
 - Acceptance by receiving tools (other offload and DIT tools),
   production camera media, or physical iOS storage. Those checks are

@@ -248,7 +248,7 @@ The public mode is **Check**; many source types retain their Compare names. It o
 
 ## ASC MHL
 
-`ASCMHLGenerator` (`Packages/BitMatchEngine/Sources/BitMatchEngine/ASCMHLGenerator.swift`) writes a first-generation ASC MHL v2.0 history into each destination's resolved output root.
+`ASCMHLGenerator` (`Packages/BitMatchEngine/Sources/BitMatchEngine/ASCMHLGenerator.swift`) writes a first-generation ASC MHL v2.0 history into each destination's resolved output root. If the card brought its own complete history, it adds one generation to the copy there instead.
 
 - **When it runs.** Only from `CopyVerifyExecutor`, after results are authoritative and before the report. All of these must hold:
   - `generateASCMHL` is on. It is a `SharedAppCoordinator` property stored in the `BitMatchGenerateASCMHL` user default, on by default.
@@ -257,15 +257,17 @@ The public mode is **Check**; many source types retain their Compare names. It o
 
   If a destination fails these checks, it gets no history, and the transfer completes with issues.
 - **Checks before writing.**
-  - Refuses to extend or replace an existing history: an `ascmhl` folder in, above, or below the root is an error.
+  - Extends only a complete history at the root whose files this run copied from the card and verified. Any other `ascmhl` folder in, above, or below the root is an error and is left as it is.
+  - Before extending, compares every file with the card's record, using the checksum that record used. A file that differs or is missing adds nothing. `GenerationError.cardConcern` is then saved as the record's `sourceMediaConcern`, which keeps later retries from being safe to erase.
   - Rejects unsafe or duplicate paths and symlinks.
   - Opens each file through a pinned descriptor with `O_NOFOLLOW`. It reuses verified SHA-256/MD5 readback evidence only on a filesystem with a real change time and matching descriptor identity, size and timestamps; otherwise it re-reads and requires SHA-256 to match the transfer. exFAT takes the re-read path. Progress includes this handoff work.
   - Refuses to write if the source and destination overlap.
-- **Output.**
+- **Output for a new history.**
   - `ascmhl/0001_BitMatch_<UTC timestamp>Z.mhl`, with one MD5 hash per file.
   - `ascmhl/ascmhl_chain.xml`, which references the manifest by its C4 ID.
 
   Both files are written into a hidden staging folder, then published together with `renameatx_np(..., RENAME_EXCL)`. On unsupported filesystems such as exFAT, the fallback exclusively creates an empty `ascmhl` directory, checks its identity, and renames the staged directory over that claim. It cannot replace a nonempty history. An interruption can leave an empty reservation; retry refuses it rather than treating it as a complete history. Publication diagnostics record errno without paths.
+- **Output for an extended history.** `ascmhl/<next number>_BitMatch_<UTC timestamp>Z.mhl` and a longer `ascmhl_chain.xml` that keeps every earlier entry. Both are staged under private names in `ascmhl/`. The manifest is put in place first, then the chain. A later run removes what an interrupted one left, but only files it can prove are BitMatch's. If BitMatch's latest entry already lists the same files and they still match, nothing is written.
 - **Reference check.**
   - `Scripts/ascmhl/validate_reference.sh` builds a fixture with `Scripts/ascmhl/GenerateFixture.swift`.
   - It then validates the output against the official ascmitc/mhl XSDs and CLI, confirms that CLI can append a second generation, and confirms that a corrupted file fails verification.
