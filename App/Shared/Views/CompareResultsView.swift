@@ -63,7 +63,7 @@ struct CompareResultsView: View {
                     paths: stats.notComparedPaths
                 )
                 Divider()
-                Text("Keep the originals until you’ve checked the differences.")
+                Text(ComparePresentation.keepOriginalsMessage)
                     .font(.callout.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
             }
