@@ -250,14 +250,18 @@ struct CompareReportDocument: FileDocument {
     /// never replaced with the time of the export.
     init(saved result: SavedChecksumCheck.Result, checkedAt: Date?, asCSV: Bool) throws {
         if asCSV {
-            data = Self.csv([
-                // A record with gaps cannot vouch for the whole folder.
-                ("record-incomplete", result.records.filter(\.incompleteReport).map(\.url.lastPathComponent)),
-                ("changed", result.changedPaths),
-                ("missing", result.missingPaths),
-                ("new-not-checked", result.newPaths),
-                ("matches", result.matchingPaths)
-            ])
+            // Check read a moved file and found the content of a missing one,
+            // so its row gives both paths. The old path still counts as missing.
+            let oldPaths = Dictionary(result.possibleMoves.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+            var rows = [["category", "path", "old-path"]]
+            // A record with gaps cannot vouch for the whole folder.
+            rows += result.records.filter(\.incompleteReport).map { ["record-incomplete", $0.url.lastPathComponent, ""] }
+            rows += result.changedPaths.map { ["changed", $0, ""] }
+            rows += result.missingPaths.map { ["missing", $0, ""] }
+            rows += result.newPaths.compactMap { path in oldPaths[path].map { ["possible-move", path, $0] } }
+            rows += result.newPaths.filter { oldPaths[$0] == nil }.map { ["new-not-checked", $0, ""] }
+            rows += result.matchingPaths.map { ["matches", $0, ""] }
+            data = Data(rows.map(EvidenceWriter.csvRow).joined(separator: "").utf8)
         } else {
             struct Report: Encodable {
                 let folder: String

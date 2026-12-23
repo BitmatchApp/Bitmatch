@@ -364,12 +364,12 @@ struct SharedCompareFlowTests {
         let checkedAt = Date(timeIntervalSince1970: 1_700_000_000)
         let csv = try CompareReportDocument(saved: result, checkedAt: checkedAt, asCSV: true)
         #expect(String(decoding: csv.data, as: UTF8.self) == """
-            category,path
-            record-incomplete,r.json
-            changed,b.mov
-            missing,c.mov
-            new-not-checked,d.mov
-            matches,a.mov
+            category,path,old-path
+            record-incomplete,r.json,
+            changed,b.mov,
+            missing,c.mov,
+            new-not-checked,d.mov,
+            matches,a.mov,
 
             """)
         let json = try CompareReportDocument(saved: result, checkedAt: checkedAt, asCSV: false)
