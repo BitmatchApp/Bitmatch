@@ -221,10 +221,13 @@ struct SingleCardQueueNoticeTests {
 
         coordinator.startQueue()
         try #require(await waitUntil(timeout: .seconds(30)) {
-            coordinator.queueSessionEnded && !coordinator.isOperationInProgress
+            heard.notices.contains { $0.kind == .queueFinished }
         })
         try await heard.settle()
-        #expect(heard.notices.map(\.kind) == [.queueFinished])
-        #expect(heard.notices.first?.title.contains("1 to review") == true)
+        // The changed card also has its own notice.
+        #expect(heard.notices.filter { $0.kind == .attention }.count == 1)
+        let summaries = heard.notices.filter { $0.kind == .queueFinished }
+        #expect(summaries.count == 1)
+        #expect(summaries.first?.title.contains("1 to review") == true)
     }
 }

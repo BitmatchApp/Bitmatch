@@ -1539,7 +1539,7 @@ class SharedAppCoordinator: ObservableObject {
     private func notifyIfTransferEnded(record: LocalTransferRecord) {
         guard currentMode == .copyAndVerify else { return }
         // Decided now, because the queue can end while the notice waits.
-        guard let kind = TransferNotificationDecision.kind(
+        let kind = TransferNotificationDecision.kind(
             record: record,
             in: transferJournal.records,
             queueIsRunning: queueIsRunning,
@@ -1547,9 +1547,19 @@ class SharedAppCoordinator: ObservableObject {
             notifyAttention: generalSettings.notifyWhenCardNeedsAttention,
             notifyFinish: generalSettings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
-        ) else { return }
-        noticedRecordIDs.insert(record.id)
-        afterRunningChecks(of: [record.id]) { self.postFinishNotice(for: record, kind: kind) }
+        )
+        if kind != nil { noticedRecordIDs.insert(record.id) }
+        afterRunningChecks(of: [record.id]) {
+            if let kind {
+                self.postFinishNotice(for: record, kind: kind)
+            } else if self.transferJournal.changedIDs.contains(record.id),
+                      self.generalSettings.notifyWhenCardNeedsAttention,
+                      !self.noticedRecordIDs.contains(record.id) {
+                // The choice above went by the saved verdict. A card that
+                // changed since then needs attention.
+                self.postFinishNotice(for: record, kind: .attention)
+            }
+        }
     }
 
     private func postFinishNotice(for record: LocalTransferRecord, kind: TransferNotificationKind) {
@@ -3938,7 +3948,11 @@ class SharedAppCoordinator: ObservableObject {
                 notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
               ) == .standaloneFinish else { return }
         queueFinishNotificationWasPosted = true
-        afterRunningChecks(of: [id]) { self.postFinishNotice(for: record, kind: .standaloneFinish) }
+        afterRunningChecks(of: [id]) {
+            // A change found meanwhile may have had its own notice.
+            guard !self.noticedRecordIDs.contains(id) else { return }
+            self.postFinishNotice(for: record, kind: .standaloneFinish)
+        }
     }
 
     private func finishQueueSessionIfNeeded() {
