@@ -4,15 +4,17 @@ import BitMatchEngine
 
 @MainActor
 struct CancellationSummaryTests {
-    @Test(arguments: [
-        (TransferCancelOrigin.user, "You cancelled this transfer."),
-        (.menu, "You cancelled this transfer."),
-        (.appQuit, "Stopped because BitMatch was closed."),
-        (.windowClose, "Stopped because BitMatch was closed."),
-        (.remote, "Cancelled from a paired device."),
-    ])
-    func saysWhoStoppedItInPlainWords(origin: TransferCancelOrigin, expected: String) {
-        #expect(SharedAppCoordinator.cancellationSummary(origin) == expected)
+    @Test func saysWhoStoppedItInPlainWords() {
+        let expected: [TransferCancelOrigin: String] = [
+            .user: "You cancelled this transfer.",
+            .menu: "You cancelled this transfer.",
+            .appQuit: "Stopped because BitMatch was closed.",
+            .windowClose: "Stopped because BitMatch was closed.",
+            .remote: "Cancelled from a paired device.",
+        ]
+        for (origin, text) in expected {
+            #expect(SharedAppCoordinator.cancellationSummary(origin) == text)
+        }
     }
 
     /// The saved record is what History, the queue row and the result show.

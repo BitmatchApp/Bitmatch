@@ -4,13 +4,15 @@ import Testing
 
 @MainActor
 struct BackgroundTimeWarningTests {
+    @MainActor private final class Choice { var isOn = false }
+
     @Test func lowBackgroundTimeWarningFollowsTheAttentionChoice() {
         let service = IOSBackgroundTaskService()
         #expect(service.warnsAboutLowBackgroundTime)
-        var enabled = false
-        service.attentionNoticesEnabled = { enabled }
+        let choice = Choice()
+        service.attentionNoticesEnabled = { choice.isOn }
         #expect(!service.warnsAboutLowBackgroundTime)
-        enabled = true
+        choice.isOn = true
         #expect(service.warnsAboutLowBackgroundTime)
     }
 }
