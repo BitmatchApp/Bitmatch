@@ -1,5 +1,21 @@
 # BitMatch Guide
 
+## Your first card
+
+Practice with files you've already backed up.
+
+1. Connect the card and your backup drives. In **Copy & Verify**, choose **One-time**.
+2. Choose the card itself, not a folder inside it such as DCIM. BitMatch can only clear a whole card.
+3. Add a folder on each backup drive. Use separate physical drives; two folders on one drive aren't independent backups.
+4. Leave verification on **Standard** and choose **Start verified copy**. If the button isn't ready, it says what's missing.
+5. Wait for the final result. Copying can reach 100% while BitMatch is still reading the backups back.
+
+What the result means:
+
+- **is safe to erase**: every file BitMatch needed to copy was verified on every backup you chose. This is the only result that clears the card.
+- **Selected files verified**: the files you selected match, but BitMatch didn't check or copy everything on the card. Keep the card.
+- **needs attention** or **Transfer failed**: something didn't verify or still needs review. Keep the card and read the reason shown.
+
 ## Queue, Recovery, and Handoff
 
 Choose the next source, backups, and settings, then use **Add to queue** while another transfer is running, right on the main screen. Open **History** from the toolbar to see what happened earlier. Each queued transfer keeps its own source, backups, and settings. The queue stops when something needs attention. Reviewed AppleDouble exclusions can let it continue when every selected file verified; the exclusions stay in the report, and the whole card stays unsafe to erase. A retry keeps the old attempt in history and checks the original folders before starting again; verified existing files can be reused after checking them.
@@ -110,11 +126,13 @@ Verified transfers count only selected files; recognized metadata exclusions sta
 
 The option follows the transfer into the queue and history. When every selected file and requested handoff checks out, PDFs show the selected files with a small metadata count. Details and CSV/JSON keep the full exclusion list, and ASC MHL describes the selected destination files. **Keep the source:** “selected files verified” does not mean the whole card is backed up or safe to erase. Existing destination metadata is left alone, including companions macOS creates itself. This option doesn't repair conflicting files or filter an existing checksum inventory during Check. exFAT and FAT backups keep their own hidden companion files, so with the option off the card's `._` files cannot be copied there: each such row is reported as failed with "the backup keeps its own hidden companion file", the summary says to turn the option on, and the setting shows the same note while it is off.
 
+**To clear a card that has these files,** turn the option off, then copy the whole card to backups formatted as APFS or Mac OS Extended. The `._` files are then copied and checked like any others. Leaving the option on, or using an exFAT or FAT backup, means the card can't be called safe to erase.
+
 ## Move Transfer Settings Between Devices
 
-Use **Settings → Transfer settings → Export settings…** to save your verification, ASC MHL, AppleDouble, report and basic folder-naming choices. On another Mac, iPad or iPhone, choose **Import settings…**, review the changes, then Apply. Cancel leaves your settings alone.
+Use **Settings → Transfer settings → Export settings…** to save your verification, ASC MHL, AppleDouble, Finder view file, report and basic folder-naming choices, along with your saved folder recipes. On another Mac, iPad or iPhone, choose **Import settings…**, review the changes, then Apply. Cancel leaves your settings alone.
 
-This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator and notes, project details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing the AppleDouble preference reviews the current source again before Start. Folder recipes and saved destinations aren't included.
+This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator and notes, project details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing the AppleDouble preference reviews the current source again before Start. Importing adds any folder recipes you don't already have and keeps yours. Recipe names and saved destinations aren't included.
 
 ## Optional transfer settings
 
@@ -154,7 +172,7 @@ Automatic PDF, JSON and CSV transfer reports go in **Reports** on the first dest
 
 Master Report flags short gaps in numbered rolls in the selected reports, for example A001 followed by A003. It groups by camera, date, prefix and number width. Check the report selection and ask the crew about intentional skips. This reminder does not change verification totals or establish that footage was lost.
 
-**Advanced → Transfer details** has optional operator and notes fields. They're remembered for the next card; use **Clear details** when the job changes. Each queued card keeps the details it had when you added it. PDF, CSV, JSON and ASC MHL carry those saved details, including exports from History. They stay out of diagnostic logs.
+**Transfer details** has optional operator and notes fields. They're remembered for the next card; use **Clear details** when the job changes. On Mac it's under **Advanced**; on iPhone and iPad it has its own row in Setup. Each queued card keeps the details it had when you added it. PDF, CSV, JSON and ASC MHL carry those saved details, including exports from History. They stay out of diagnostic logs.
 
 ### Production sound report
 
@@ -279,7 +297,7 @@ Run the relevant tests locally before submitting changes. Shared-code changes ne
 
 ## PDF clip previews and History
 
-Turn on **Settings → Reports → Include clip thumbnails in PDFs** to add small previews to new PDF reports. It starts off. Previews come from verified backup files after transfer verification; Quick copies do not supply verified previews. MOV, MP4 and M4V are supported when Apple's decoder can read them. Proprietary or unreadable clips remain in the file list without an image.
+Turn on **Settings → Reports → Include clip thumbnails in PDFs** to add small previews to new PDF reports. It starts off. Previews come from verified backup files after transfer verification; Quick copies do not supply verified previews. MOV, MP4, M4V and ProRes in MXF are supported when Apple's decoder can read them. Other MXF recordings have no preview. Proprietary or unreadable clips remain in the file list without an image.
 
 In **History**, expand a transfer and choose **Export report → PDF report** or **PDF with clip previews**. The original card does not need to be connected. Previews need an accessible original backup location whose saved folder identity still matches. Missing or changed-size backup files are skipped. The report retains the saved outcome and says that no new verification was performed; an image shows backup contents at report time, not proof that the backup is still unchanged.
 

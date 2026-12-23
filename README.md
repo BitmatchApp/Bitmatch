@@ -34,7 +34,7 @@ brew install --cask bitmatchapp/tap/bitmatch
 
 **iPhone and iPad** · [Join the TestFlight alpha](https://testflight.apple.com/join/eYvCADyn) on iOS or iPadOS 18.5 or later. Try your reader, hub and drives with spare media before relying on them on a shoot. [Tell me how it went](https://github.com/BitmatchApp/Bitmatch/discussions/99).
 
-[Website](https://bitmatchapp.github.io/) · [Guide](docs/GUIDE.md) · [What’s new](CHANGELOG.md) · [Hardware compatibility](docs/HARDWARE_COMPATIBILITY.md)
+[Website](https://bitmatchapp.github.io/) · [Your first card](docs/GUIDE.md#your-first-card) · [Guide](docs/GUIDE.md) · [What’s new](CHANGELOG.md) · [Hardware compatibility](docs/HARDWARE_COMPATIBILITY.md)
 
 ## Copy directly on iPad or iPhone
 
