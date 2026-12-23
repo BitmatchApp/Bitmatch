@@ -10,6 +10,8 @@ enum BackgroundCopyEnd: Sendable {
     case copiedNotVerified
     /// Failed, cancelled, interrupted, or ended early for any reason.
     case notFinished
+    /// The last card ended, but others wait until BitMatch is open again.
+    case queuePaused
 
     static func savedResult(_ record: LocalTransferRecord, history: [LocalTransferRecord]) -> Self {
         if TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: history) {
@@ -412,6 +414,7 @@ final class IOSBackgroundTaskService: ObservableObject {
         case .verified: ("Verified. Open BitMatch for the result.", true)
         case .selectedFilesVerified: ("Selected files verified. Keep the card.", true)
         case .copiedNotVerified: ("Copied, not verified. Open BitMatch for the result.", true)
+        case .queuePaused: ("Queue paused. Open BitMatch to continue.", false)
         case .notFinished: ("Not finished. Open BitMatch to see what happened.", false)
         }
     }
@@ -430,6 +433,19 @@ final class IOSBackgroundTaskService: ObservableObject {
             self?.endContinuedProcessing()
         }
         #endif
+    }
+
+    /// A brief inactive moment, such as Control Center, does not stop a queue.
+    static func queueCanStartNextCard(in state: UIApplication.State) -> Bool {
+        state != .background
+    }
+
+    /// Ends the system banner now, so it does not report the last card's
+    /// result while other cards are still waiting.
+    func endForPausedQueue() {
+        lastOperationEnd = .queuePaused
+        continuedTaskLinger?.cancel()
+        endContinuedProcessing()
     }
 
     private func endContinuedProcessing() {

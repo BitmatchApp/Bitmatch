@@ -88,6 +88,11 @@ struct TransferFinishNotice: Equatable, Sendable {
         }
     }
 
+    /// iPhone and iPad start the next card only while BitMatch is open.
+    static let queuePausedInBackground = TransferFinishNotice(
+        title: "Queue paused", body: "Open BitMatch to continue with the next card.", kind: .attention
+    )
+
     static func queueFinished(title: String, tally: String) -> TransferFinishNotice {
         .init(title: "\(title): \(tally)", body: "", kind: .queueFinished)
     }

@@ -2609,13 +2609,6 @@ class SharedAppCoordinator: ObservableObject {
 
     private func processNextQueuedTransfer() async {
         guard queueIsRunning, !isProcessingQueue, !isOperationInProgress, activeStartID == nil else { return }
-        #if os(iOS)
-        guard UIApplication.shared.applicationState == .active else {
-            queueIsRunning = false
-            queueMessage = "Queue paused. Choose Resume Queue to continue."
-            return
-        }
-        #endif
         let recordsByID = Dictionary(uniqueKeysWithValues: transferJournal.records.map { ($0.id, $0) })
         guard let record = queueSessionRecordOrder.lazy.compactMap({ recordsByID[$0] }).first(where: {
             $0.state == .queued && $0.projectID == nil
@@ -2623,6 +2616,15 @@ class SharedAppCoordinator: ObservableObject {
             endQueueSession()
             return
         }
+        #if os(iOS)
+        guard IOSBackgroundTaskService.queueCanStartNextCard(in: UIApplication.shared.applicationState) else {
+            queueIsRunning = false
+            queueMessage = "Queue paused. Choose Resume Queue to continue."
+            backgroundTaskService.endForPausedQueue()
+            transferNotifier.post(.queuePausedInBackground)
+            return
+        }
+        #endif
         guard record.id != editingSetupTransferID else {
             queueIsRunning = false
             queueMessage = "Finish editing the next card, then resume the queue."
