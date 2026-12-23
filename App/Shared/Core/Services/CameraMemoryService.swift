@@ -9,7 +9,7 @@ import BitMatchEngine
 /// written under `memoryLock` (the load in `init` runs before sharing).
 final class CameraMemoryService: @unchecked Sendable {
     static let shared = CameraMemoryService()
-    private let userDefaults = UserDefaults.standard
+    private let userDefaults: UserDefaults
     private let memoryKey = "CameraMemory"
     
     // MARK: - Camera Fingerprint Model
@@ -42,7 +42,9 @@ final class CameraMemoryService: @unchecked Sendable {
         }
     }
     
-    private init() {
+    /// Tests pass their own defaults so they never touch the saved cameras.
+    init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
         loadMemory()
     }
     
@@ -150,9 +152,12 @@ final class CameraMemoryService: @unchecked Sendable {
         SharedLogger.info("Remembered: \(fingerprint.displayName) = \"\(label)\"", category: .transfer)
     }
 
-    /// Get the remembered label for a camera
+    /// The remembered label for a camera, or nil when none was ever given.
+    /// A new Sony camera is stored with an empty label before it has one.
     func getRememberedLabel(for fingerprint: CameraFingerprint) -> String? {
-        cachedFingerprint(for: fingerprint.uniqueID)?.assignedLabel
+        guard let label = cachedFingerprint(for: fingerprint.uniqueID)?.assignedLabel,
+              !label.isEmpty else { return nil }
+        return label
     }
 
     /// Update label if user changes it

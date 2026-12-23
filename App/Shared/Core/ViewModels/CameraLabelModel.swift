@@ -26,13 +26,15 @@ final class CameraLabelModel: ObservableObject {
     var suspendsSaving = false
 
     private let defaults: UserDefaults
+    private let cameraMemory: CameraMemoryService
     /// Owned detection task and its generation: reselecting or clearing the
     /// source cancels the in-flight detection and only the latest may publish.
     private var detectionTask: Task<Void, Never>?
     private var detectionGeneration = 0
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, cameraMemory: CameraMemoryService = .shared) {
         self.defaults = defaults
+        self.cameraMemory = cameraMemory
         if let data = defaults.data(forKey: Self.settingsKey),
            let saved = try? JSONDecoder().decode(CameraLabelSettings.self, from: data) {
             settings = saved
@@ -64,6 +66,7 @@ final class CameraLabelModel: ObservableObject {
         let generation = supersedeDetection()
         let worker = Self.detectionWorker
         let jobNamespace = jobNamespace
+        let cameraMemory = cameraMemory
         detectionTask = Task { [weak self] in
             let outcome: DetectionOutcome
             do {
@@ -81,7 +84,7 @@ final class CameraLabelModel: ObservableObject {
                     let detectedName = CameraDetectionOrchestrator.shared.detectCamera(at: url, isCancelled: isCancelled)
                     try check()
                     // Then try to get the camera's fingerprint
-                    let fingerprint = CameraMemoryService.shared.getCameraFingerprint(at: url)
+                    let fingerprint = cameraMemory.getCameraFingerprint(at: url)
                     try check()
                     // Folder-analysis naming suggestion.
                     let suggestion = CameraNamingService.getBestCameraSuggestion(for: url)
@@ -105,7 +108,7 @@ final class CameraLabelModel: ObservableObject {
 
                 // Check if we remember this specific camera
                 if let fingerprint = fingerprint,
-                   let rememberedLabel = CameraMemoryService.shared.getRememberedLabel(for: fingerprint) {
+                   let rememberedLabel = cameraMemory.getRememberedLabel(for: fingerprint) {
                     // We've seen this exact camera before! Use its remembered label
                     self.settings.label = rememberedLabel
                     SharedLogger.info("Recognized camera: \(fingerprint.displayName) → Auto-applied label: \"\(rememberedLabel)\"", category: .transfer)
@@ -168,7 +171,7 @@ final class CameraLabelModel: ObservableObject {
         guard !suspendsSaving else { return }
         // Remember the label for this exact camera for next time.
         if let fingerprint = currentFingerprint, !settings.label.isEmpty {
-            CameraMemoryService.shared.updateLabel(settings.label, for: fingerprint)
+            cameraMemory.updateLabel(settings.label, for: fingerprint)
         }
         do {
             defaults.set(try JSONEncoder().encode(settings), forKey: Self.settingsKey)
