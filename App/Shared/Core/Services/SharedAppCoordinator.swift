@@ -242,11 +242,9 @@ class SharedAppCoordinator: ObservableObject {
         get {
             var settings = cameraLabels.settings
             settings.excludedAppleDoublePaths = appleDoubleSelection.enabled ? (appleDoubleSelection.paths ?? []) : nil
-            // The person's Settings choice, except while a saved record's
-            // settings are replayed for one run.
-            if !isReplayingQueuedTransfer {
-                settings.skipFinderViewFiles = composerSkipFinderViewFiles
-            }
+            // The person's Settings choice, also while a queued card runs.
+            // That card uses the choice in its own record.
+            settings.skipFinderViewFiles = composerSkipFinderViewFiles
             return settings
         }
         set {
