@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import Testing
 @testable import BitMatch
+import BitMatchEngine
 
 /// The start and project-lifecycle rules the retired Mac-only coordinator
 /// enforced, checked against `SharedAppCoordinator`, which every platform
@@ -296,6 +297,116 @@ struct SharedCoordinatorMacParityTests {
         #expect(fixture.coordinator.usesProjectWorkflow)
         #expect(fixture.coordinator.sourceURL == fixture.folders.source)
         fixture.folders.cleanup()
+    }
+
+    /// Runs the prepared card once with the choices of its own project, then
+    /// puts the person's usual choices back and retries that card.
+    private func retriedProjectCard() async throws -> SharedProjectFixture {
+        let fixture = try await SharedProjectFixture.make()
+        let app = fixture.coordinator
+        app.verificationMode = .thorough
+        app.cameraLabelSettings.label = "SMITH"
+        app.reportSettings.clientName = "Smith"
+        app.reportSettings.includeThumbnails = true
+        app.generateASCMHL = false
+        _ = await fixture.waitUntilSourceScanned()
+        #expect(await app.startProjectOperation())
+        await fixture.waitUntilIdle()
+        app.verificationMode = .standard
+        app.cameraLabelSettings = CameraLabelSettings(label: "MINE", groupByCamera: true)
+        app.reportSettings.clientName = ""
+        app.reportSettings.includeThumbnails = false
+        app.reportSettings.operatorName = "Sam"
+        app.generateASCMHL = true
+        _ = await fixture.waitUntilSourceScanned()
+        let row = try #require(app.queuePresentation.rows.first)
+        app.retryTransfer(row.id)
+        #expect(fixture.jobs.pendingProjectRetry?.id == row.id)
+        #expect(app.verificationMode == .thorough)
+        #expect(app.reportSettings.clientName == "Smith")
+        #expect(!app.generateASCMHL)
+        return fixture
+    }
+
+    /// Both what Setup shows and what the next launch reads.
+    private func expectUsualChoices(_ fixture: SharedProjectFixture) throws {
+        let app = fixture.coordinator
+        let defaults = fixture.folders.defaults
+        #expect(app.verificationMode == .standard)
+        #expect(defaults.string(forKey: "lastVerificationMode") == VerificationMode.standard.rawValue)
+        #expect(app.generateASCMHL)
+        #expect(defaults.bool(forKey: "BitMatchGenerateASCMHL"))
+        for reports in [app.reportSettings, ReportPrefsStore(defaults: defaults).load()] {
+            #expect(reports.clientName == "")
+            #expect(!reports.includeThumbnails)
+            #expect(reports.operatorName == "Sam")
+        }
+        let saved = try JSONDecoder().decode(
+            CameraLabelSettings.self, from: #require(defaults.data(forKey: CameraLabelModel.settingsKey)))
+        for naming in [app.cameraLabelSettings, saved] {
+            #expect(naming.label == "MINE")
+            #expect(naming.groupByCamera)
+            #expect(naming.destinationPathComponents == nil)
+        }
+    }
+
+    /// A project card that is copied again keeps its project's folders and
+    /// choices. The next card is filed and reported the person's usual way.
+    /// Plant: in `SharedAppCoordinator.init`, delete the
+    /// `photographerJobViewModel.$pendingProjectRetry` line.
+    @Test func theCardAfterARetriedProjectCardUsesTheUsualChoices() async throws {
+        let fixture = try await retriedProjectCard()
+        defer { fixture.folders.cleanup() }
+        let app = fixture.coordinator
+        let folders = try #require(fixture.jobs.renderedRecipe?.components)
+        try fixture.prepareCardAgain()
+        _ = await fixture.waitUntilSourceScanned()
+        #expect(await app.startProjectOperation())
+        await fixture.waitUntilIdle()
+
+        let retried = try #require(await fixture.operations.starts.last)
+        #expect(await fixture.operations.starts.count == 2)
+        #expect(retried.destinationPathComponents == folders)
+        #expect(retried.mode == .thorough)
+        let record = try #require(app.transferJournal.records.first { $0.retryOf != nil })
+        #expect(record.reportSettings.clientName == "Smith")
+        #expect(!record.generateASCMHL)
+        try expectUsualChoices(fixture)
+
+        app.usesProjectWorkflow = false
+        let nextCard = fixture.folders.root.appendingPathComponent("next-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: nextCard, withIntermediateDirectories: true)
+        try Data("next".utf8).write(to: nextCard.appendingPathComponent("B.ARW"))
+        app.sourceURL = nextCard
+        app.destinationURLs = [fixture.folders.primary]
+        // The fixture's copies verify nothing, so they wait for a review.
+        for row in app.queuePresentation.rows { app.markQueueTransferReviewed(row.id) }
+        try #require(await waitUntil(timeout: .seconds(10)) { app.canStartOperation })
+        await app.startCurrentMode()
+        await fixture.waitUntilIdle()
+        let next = try #require(await fixture.operations.starts.last)
+        #expect(await fixture.operations.starts.count == 3)
+        #expect(next.destinationPathComponents == nil)
+        #expect(next.label == "MINE")
+        #expect(next.mode == .standard)
+    }
+
+    /// The same when the card is not copied after all, or Setup goes back to
+    /// one-time cards. What the person changed meanwhile stays changed.
+    /// Plant: in `usesProjectWorkflow`, delete the
+    /// `restoreChoicesAfterProjectRetry()` line.
+    @Test func leavingARetriedProjectCardBringsTheUsualChoicesBack() async throws {
+        let cancelled = try await retriedProjectCard()
+        defer { cancelled.folders.cleanup() }
+        cancelled.jobs.cancelIngest()
+        try expectUsualChoices(cancelled)
+
+        let switched = try await retriedProjectCard()
+        defer { switched.folders.cleanup() }
+        switched.coordinator.reportSettings.notes = "Second unit"
+        switched.coordinator.usesProjectWorkflow = false
+        try expectUsualChoices(switched)
+        #expect(switched.coordinator.reportSettings.notes == "Second unit")
     }
 
     /// A store that refuses the downgrade still leaves the card in issues.

@@ -42,3 +42,19 @@ struct ReportPrefsStore {
         }
     }
 }
+
+extension ReportPrefs {
+    /// These settings, with every field that differs between `loaded` and
+    /// `shown` taken from `shown`.
+    func keepingChanges(from loaded: ReportPrefs, to shown: ReportPrefs) -> ReportPrefs {
+        var kept = self
+        func keep<Value: Equatable>(_ field: WritableKeyPath<ReportPrefs, Value>) {
+            if shown[keyPath: field] != loaded[keyPath: field] { kept[keyPath: field] = shown[keyPath: field] }
+        }
+        [\.clientName, \.projectName, \.production, \.company, \.operatorName, \.notes].forEach { keep($0) }
+        [\.includeThumbnails, \.makeReport, \.verifyWithChecksum, \.enableAutoCameraDetection,
+         \.autoPopulateSource, \.showCameraDetectionNotifications].forEach { keep($0) }
+        keep(\.checksumAlgorithm)
+        return kept
+    }
+}

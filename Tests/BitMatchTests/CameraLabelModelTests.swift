@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import BitMatch
+import BitMatchEngine
 
 /// The shared camera label: saved across launches on every platform,
 /// suggested from the card off the main actor, and never overwritten by a
@@ -28,6 +29,20 @@ struct CameraLabelModelTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("x".utf8).write(to: dir.appendingPathComponent("notes.txt"))
         return dir
+    }
+
+    /// An earlier version could save a project's folders with the naming.
+    /// Plant: in `CameraLabelModel.init`, delete the
+    /// `saved.destinationPathComponents` line.
+    @Test func aProjectsFoldersAreNotPartOfTheSavedNaming() throws {
+        let suite = try Defaults()
+        suite.defaults.set(try JSONEncoder().encode(CameraLabelSettings(
+            label: "B Cam", groupByCamera: true, destinationPathComponents: ["Smith Wedding", "Card 1"]
+        )), forKey: CameraLabelModel.settingsKey)
+        let model = CameraLabelModel(defaults: suite.defaults)
+        #expect(model.settings.destinationPathComponents == nil)
+        #expect(model.settings.label == "B Cam")
+        #expect(model.settings.groupByCamera)
     }
 
     /// Plant: in `CameraLabelModel.settingsDidChange`, delete the
