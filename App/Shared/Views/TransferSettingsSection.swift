@@ -25,8 +25,7 @@ struct TransferSettingsSection: View {
             Button(SettingsText.importSettings, systemImage: "square.and.arrow.down") { choosingFile = true }
                 .disabled(coordinator.settingsLock(.moveSettings) != nil || isReading)
             if let warning = coordinator.pendingTransferSettingsImportWarning {
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                WarningLabel(text: warning)
             }
         } header: {
             Text(SettingsText.moveSettings)

@@ -159,13 +159,13 @@ extension SharedAppCoordinator {
             return
         }
         guard Date().timeIntervalSince(record.recordedAt) <= Self.pendingTransferSettingsImportMaximumAge else {
-            discard("A settings import from an earlier day was never finished and was not applied. Review your transfer settings.",
+            discard(SettingsText.importInterrupted,
                     "Discarded an expired pending transfer-settings import.")
             return
         }
         let now = portableTransferSettings
         guard now.liesBetween(record.current, and: record.proposed) else {
-            discard("Your transfer settings changed after an import was interrupted, so the import was not applied. Review your transfer settings.",
+            discard(SettingsText.importInterrupted,
                     "Discarded a pending transfer-settings import that no longer matches the current settings.")
             return
         }

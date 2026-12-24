@@ -32,6 +32,8 @@ enum SettingsText {
     /// First in the import review: with Quick no card is called safe to erase.
     static let quickImport = "Quick checks file sizes"
     static let quickImportHelp = "Quick never calls a card safe to erase. Keep the card."
+    /// An import saves step by step, so nobody can say that none of it applied.
+    static let importInterrupted = "A settings import was interrupted and may be only partly applied. Check your settings, or import the file again."
     static let crashes = "If BitMatch crashes"
     static let crashDetails = "Save crash details on this device"
     static let crashDetailsHelp = "Never uploaded. Added when you export diagnostics. Turning this off deletes them."

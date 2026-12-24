@@ -444,6 +444,7 @@ struct PortableTransferSettingsTests {
 
     /// The person changed settings by hand after an import was interrupted:
     /// the stale intent must not overwrite their choices.
+    /// Plant: say in this case that the import was not applied.
     @Test func pendingRecordWhoseSnapshotNoLongerMatchesIsDiscardedWithWarning() throws {
         let fixture = try Fixture()
         let original = fixture.coordinator.portableTransferSettings
@@ -461,7 +462,8 @@ struct PortableTransferSettingsTests {
             transferJournal: LocalTransferJournal(fileURL: fixture.folders.root.appendingPathComponent("relaunch.json")),
             projectStore: InMemoryPhotographerJobStore(), defaults: fixture.defaults)
         #expect(relaunched.portableTransferSettings == manual)
-        #expect(relaunched.pendingTransferSettingsImportWarning != nil)
+        #expect(relaunched.pendingTransferSettingsImportWarning
+            == "A settings import was interrupted and may be only partly applied. Check your settings, or import the file again.")
         #expect(fixture.defaults.data(forKey: SharedAppCoordinator.pendingTransferSettingsImportKey) == nil)
     }
 
@@ -494,6 +496,7 @@ struct PortableTransferSettingsTests {
         #expect(target.defaults.data(forKey: SharedAppCoordinator.pendingTransferSettingsImportKey) == nil)
     }
 
+    /// Plant: say in this case that the import was not applied.
     @Test func expiredPendingRecordIsDiscardedWithWarning() throws {
         let fixture = try Fixture()
         let original = fixture.coordinator.portableTransferSettings
@@ -506,7 +509,8 @@ struct PortableTransferSettingsTests {
             transferJournal: LocalTransferJournal(fileURL: fixture.folders.root.appendingPathComponent("relaunch.json")),
             projectStore: InMemoryPhotographerJobStore(), defaults: fixture.defaults)
         #expect(relaunched.portableTransferSettings == original)
-        #expect(relaunched.pendingTransferSettingsImportWarning != nil)
+        #expect(relaunched.pendingTransferSettingsImportWarning
+            == "A settings import was interrupted and may be only partly applied. Check your settings, or import the file again.")
         #expect(fixture.defaults.data(forKey: SharedAppCoordinator.pendingTransferSettingsImportKey) == nil)
     }
 
