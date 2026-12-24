@@ -427,7 +427,8 @@ struct PhotographerReportTests {
 
     /// Its saved error asks for things BitMatch can no longer do ("Retry to continue.").
     /// Plants: in `RemoteBackupStatusPresentation.make`, return "Remote Paused" for `.paused` again;
-    /// in `ReportExporter.projectCSVEvidence`, add the saved error to the row.
+    /// in `ReportExporter.projectCSVEvidence`, add the saved error to the row; in
+    /// `PhotographerReportPayload.make`, pass `card` on as it was saved.
     @Test func unfinishedServerUploadIsReportedWithoutTouchingTheLocalVerdict() throws {
         let rows = exactTwoDestinationResults()
         let fingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(results: Array(rows.prefix(2)).sorted { $0.path < $1.path })
@@ -446,7 +447,8 @@ struct PhotographerReportTests {
         #expect(payload.remoteBackupEvidence.first?.status == "Server upload never finished")
         let csv = try ReportExporter.projectCSVEvidence(context: context, results: rows)
         #expect(csv.summaryRows.contains(["Off-site Backup", "Server upload never finished", "—", ""]))
-        #expect(!String(decoding: try JSONEncoder().encode(payload.remoteBackupEvidence), as: UTF8.self).contains("Retry"))
+        #expect(!String(decoding: try JSONEncoder().encode(payload), as: UTF8.self).contains("Retry"))
+        #expect(payload.card.remoteBackupSummaries[targetID]?.state == .paused)
     }
 
     @Test func persistedSafeContextWithMoreThanRequiredVerifiedDestinationsKeepsSafeVerdict() throws {

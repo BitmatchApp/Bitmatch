@@ -458,6 +458,10 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
             results: results
         )
         let card = finalized.card
+        // The saved project keeps the old upload's error. A report must not
+        // repeat its "Retry to continue": nothing can retry it any more.
+        var reported = card
+        for id in card.remoteBackupSummaries.keys { reported.remoteBackupSummaries[id]?.errorSummary = nil }
 
         let groups = context.analysis.companionGroups
         return PhotographerReportPayload(
@@ -466,7 +470,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
             clientName: context.job.clientName,
             eventDate: context.job.eventDate,
             eventType: context.job.eventType,
-            card: card,
+            card: reported,
             analysis: context.analysis,
             companionCounts: CompanionCounts(
                 raw: groups.reduce(0) { $0 + $1.rawPaths.count },
