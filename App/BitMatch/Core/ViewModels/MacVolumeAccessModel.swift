@@ -37,14 +37,26 @@ private struct MacBookmarkLoadResult: Sendable {
     let legacyLeases: [MacSecurityScopeLease]
     let legacyURLsToAnalyze: [URL]
     let staleLegacyKeys: [String]
-    let shouldDeleteVolumesBookmark: Bool
-    let hasStoredVolumesBookmark: Bool
+    /// The permission to save in place of one that macOS calls stale.
+    let renewedVolumesBookmark: Data?
 }
 
 private struct MacVolumesGrantResult: Sendable {
     let bookmarkData: Data
     let lease: MacSecurityScopeLease?
     let isVolumesDirectory: Bool
+}
+
+/// What to do with the saved permission for all drives. It is never deleted: a
+/// permission that does not open today can open again, and a new grant
+/// replaces it.
+enum VolumesBookmarkPolicy: Equatable {
+    case use, useAndRenew, keepUnused
+
+    static func decide(opened: Bool, isStale: Bool, folderIsThere: Bool) -> Self {
+        guard opened, folderIsThere else { return .keepUnused }
+        return isStale ? .useAndRenew : .use
+    }
 }
 
 enum DriveAccessPolicy {
@@ -512,16 +524,13 @@ final class MacVolumeAccessModel: ObservableObject {
                             includingResourceValuesForKeys: nil,
                             relativeTo: nil
                         )
-                        _ = KeychainHelper.save(bookmarkData, forKey: "volumesDirectoryBookmark")
                         let lease = MacSecurityScopeLease(startingAccessTo: selectedURL)
                         return MacVolumesGrantResult(bookmarkData: bookmarkData,
                             lease: lease.didStart ? lease : nil,
                             isVolumesDirectory: lease.isVolumesDirectory)
                     }
                     guard let self, !Task.isCancelled, self.accessRequestGeneration == generation else { return }
-                    // UserDefaults is kept on MainActor; bookmark creation and
-                    // Keychain persistence happened on the bounded worker.
-                    self.defaults.set(result.bookmarkData, forKey: "volumesDirectoryBookmark")
+                    self.saveVolumesBookmark(result.bookmarkData, using: worker)
                     self.hasVolumeAccess = true
                     if let lease = result.lease {
                         self.trackSecurityScope(lease)
@@ -548,6 +557,19 @@ final class MacVolumeAccessModel: ObservableObject {
         #endif
     }
     
+    /// Preferences first: saving to the keychain deletes the old entry before
+    /// it writes the new one, and loading falls back to the preferences.
+    private func saveVolumesBookmark(_ data: Data, using worker: DriveAccessWorker) {
+        defaults.set(data, forKey: "volumesDirectoryBookmark")
+        let jobKey = "\(workerNamespace).bookmark-save"
+        let mountKey = DriveAccessWorker.mountKey(for: URL(fileURLWithPath: "/Volumes"))
+        Task {
+            _ = try? await worker.perform(mountKey: mountKey, jobKey: jobKey) {
+                KeychainHelper.save(data, forKey: "volumesDirectoryBookmark")
+            }
+        }
+    }
+
     func loadSavedBookmarks() {
         bookmarkLoadGeneration &+= 1
         let generation = bookmarkLoadGeneration
@@ -564,30 +586,27 @@ final class MacVolumeAccessModel: ObservableObject {
                 let result = try await worker.perform(mountKey: mountKey, jobKey: jobKey) {
                     let options: URL.BookmarkResolutionOptions = [.withSecurityScope]
                     var volumesLease: MacSecurityScopeLease?
-                    var shouldDeleteVolumesBookmark = false
-                    let storedBookmark = KeychainHelper.load(forKey: "volumesDirectoryBookmark") ?? fallbackBookmark
-                    if let data = storedBookmark {
-                        do {
-                            var isStale = false
-                            let url = try URL(resolvingBookmarkData: data, options: options,
-                                              relativeTo: nil, bookmarkDataIsStale: &isStale)
-                            if !isStale {
-                                let lease = MacSecurityScopeLease(startingAccessTo: url)
-                                if lease.didStart {
-                                    if FileManager.default.fileExists(atPath: url.path) {
-                                        volumesLease = lease
-                                    } else {
-                                        shouldDeleteVolumesBookmark = true
-                                        _ = KeychainHelper.delete(forKey: "volumesDirectoryBookmark")
-                                    }
-                                }
-                            } else {
-                                shouldDeleteVolumesBookmark = true
-                                _ = KeychainHelper.delete(forKey: "volumesDirectoryBookmark")
+                    var renewedBookmark: Data?
+                    // An old one that no longer opens must not hide a newer one.
+                    let stored = [KeychainHelper.load(forKey: "volumesDirectoryBookmark"), fallbackBookmark]
+                    for data in stored.compactMap({ $0 }) where volumesLease == nil {
+                        var isStale = false
+                        if let url = try? URL(resolvingBookmarkData: data, options: options,
+                                              relativeTo: nil, bookmarkDataIsStale: &isStale) {
+                            let lease = MacSecurityScopeLease(startingAccessTo: url)
+                            switch VolumesBookmarkPolicy.decide(
+                                opened: lease.didStart, isStale: isStale,
+                                folderIsThere: FileManager.default.fileExists(atPath: url.path)
+                            ) {
+                            case .use:
+                                volumesLease = lease
+                            case .useAndRenew:
+                                volumesLease = lease
+                                renewedBookmark = try? url.bookmarkData(options: [.withSecurityScope],
+                                    includingResourceValuesForKeys: nil, relativeTo: nil)
+                            case .keepUnused:
+                                break
                             }
-                        } catch {
-                            shouldDeleteVolumesBookmark = true
-                            _ = KeychainHelper.delete(forKey: "volumesDirectoryBookmark")
                         }
                     }
 
@@ -619,14 +638,11 @@ final class MacVolumeAccessModel: ObservableObject {
                     return MacBookmarkLoadResult(volumesLease: volumesLease,
                         legacyLeases: legacyLeases, legacyURLsToAnalyze: legacyURLsToAnalyze,
                         staleLegacyKeys: staleLegacyKeys,
-                        shouldDeleteVolumesBookmark: shouldDeleteVolumesBookmark,
-                        hasStoredVolumesBookmark: storedBookmark != nil && !shouldDeleteVolumesBookmark)
+                        renewedVolumesBookmark: renewedBookmark)
                 }
                 guard let self, !Task.isCancelled, self.bookmarkLoadGeneration == generation else { return }
-                self.hasVolumeAccess = result.hasStoredVolumesBookmark
-                if result.shouldDeleteVolumesBookmark {
-                    self.defaults.removeObject(forKey: "volumesDirectoryBookmark")
-                }
+                self.hasVolumeAccess = result.volumesLease != nil
+                if let data = result.renewedVolumesBookmark { self.saveVolumesBookmark(data, using: worker) }
                 for key in result.staleLegacyKeys { self.defaults.removeObject(forKey: key) }
                 if let lease = result.volumesLease {
                     self.trackSecurityScope(lease)
