@@ -9,12 +9,24 @@ struct TransferFinishNotice: Equatable, Sendable {
     let title: String
     let body: String
     let kind: TransferNotificationKind
+    /// The history records it speaks about, so it can be taken back.
+    private(set) var cards: [UUID] = []
 
-    init(title: String, body: String, kind: TransferNotificationKind) {
+    init(title: String, body: String, kind: TransferNotificationKind, cards: [UUID] = []) {
         self.title = title
         self.body = body
         self.kind = kind
+        self.cards = cards
     }
+
+    /// The name in Notification Center. A newer notice about the same card
+    /// takes the place of the older one.
+    var name: String {
+        guard let first = cards.first else { return UUID().uuidString }
+        return kind == .queueFinished ? "queue.\(first.uuidString)" : Self.name(card: first)
+    }
+
+    static func name(card: UUID) -> String { "card.\(card.uuidString)" }
 
     /// Use only a settled journal record. The executor may report success
     /// before the journal has persisted its plan and final verdict.
@@ -27,10 +39,10 @@ struct TransferFinishNotice: Equatable, Sendable {
             return .init(
                 title: "\(record.title): selected files verified",
                 body: "Finished on \(naturalList(names)). Keep the card.",
-                kind: kind
+                kind: kind, cards: [record.id]
             )
         }
-        return make(
+        var notice = make(
             state: state,
             sourceName: record.title,
             destinations: record.resultDestinationURLs,
@@ -42,6 +54,8 @@ struct TransferFinishNotice: Equatable, Sendable {
             lineageIncomplete: lineageIncomplete,
             independentDestinationCount: record.independentDestinationCount
         )
+        notice?.cards = [record.id]
+        return notice
     }
 
     /// `nil` while a transfer is active or has not started. `kind` is how
@@ -93,8 +107,8 @@ struct TransferFinishNotice: Equatable, Sendable {
         title: "Queue paused", body: "Open BitMatch to continue with the next card.", kind: .attention
     )
 
-    static func queueFinished(title: String, tally: String) -> TransferFinishNotice {
-        .init(title: "\(title): \(tally)", body: "", kind: .queueFinished)
+    static func queueFinished(title: String, tally: String, cards: [UUID] = []) -> TransferFinishNotice {
+        .init(title: "\(title): \(tally)", body: "", kind: .queueFinished, cards: cards)
     }
 
     /// Folders that share a disk are not separate backups. Zero means the

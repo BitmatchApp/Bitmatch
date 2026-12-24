@@ -62,6 +62,36 @@ struct VerifiedAtTransferTests {
         #expect(run.app.queuePresentation.ejectableCardIDs.isEmpty)
     }
 
+    /// Notification Center may not go on saying "safe to erase" about a card
+    /// that changed. Unplugging it takes nothing back.
+    /// Plant: don't call `onClaimWithdrawn` in `markChanged`.
+    @Test(arguments: [true, false])
+    func theNoticeGoesWhenTheClaimEnds(changes: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let center = ListedNotices()
+        let notifier = run.app.transferNotifier
+        notifier.center = center
+        notifier.appIsInFront = { false }
+        let record = try #require(run.journal.records.first)
+        notifier.post(try #require(TransferFinishNotice.make(record: record, kind: .standaloneFinish)))
+        #expect(await waitUntil(timeout: .seconds(10)) { center.names == [TransferFinishNotice.name(card: run.id)] })
+
+        if changes {
+            try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
+            #expect(await waitUntil(timeout: .seconds(15)) {
+                _ = await run.app.recheckCard(run.id)
+                return run.journal.liveChecks[run.id] == nil
+            })
+            #expect(await waitUntil(timeout: .seconds(10)) { center.names.isEmpty })
+        } else {
+            run.app.markQueueSourceRemoved(volumeID: try #require(record.source.volumeID))
+            #expect(!run.app.hasLiveCardCheck(run.id))
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(center.names == [TransferFinishNotice.name(card: run.id)])
+        }
+    }
+
     /// Reading the card again, or another card with its name, is no warning.
     /// Writing onto it is, and that survives a relaunch.
     /// Plant: in `retireChecksUsed`, drop the `isSameVolume` branch.

@@ -194,12 +194,14 @@ extension LocalTransferJournal {
         if forGood { changedForGoodIDs.insert(id) }
         retireCheck(id)
         onChangedCard?()
+        onClaimWithdrawn?(id)
     }
 
     private func withdrawWithoutAnswer(_ id: UUID) {
         guard liveChecks[id] != nil else { return }
         unansweredIDs.insert(id)
         retireCheck(id)
+        onClaimWithdrawn?(id)
     }
 
     /// The project's cards that were found changed after their copy.

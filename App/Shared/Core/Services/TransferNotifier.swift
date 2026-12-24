@@ -42,6 +42,42 @@ final class SystemNotificationAuthorizationClient: NotificationAuthorizationClie
     }
 }
 
+/// What is in Notification Center. Tests use a list instead.
+@MainActor
+protocol NoticeCenter {
+    func add(_ request: UNNotificationRequest) async throws
+    func delivered() async -> [(name: String, cards: [UUID])]
+    func remove(_ names: [String])
+}
+
+@MainActor
+final class SystemNoticeCenter: NoticeCenter {
+    private let center = UNUserNotificationCenter.current()
+
+    func add(_ request: UNNotificationRequest) async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            center.add(request) { @Sendable error in
+                if let error { done.resume(throwing: error) } else { done.resume() }
+            }
+        }
+    }
+
+    func delivered() async -> [(name: String, cards: [UUID])] {
+        await withCheckedContinuation { done in
+            center.getDeliveredNotifications { @Sendable notices in
+                done.resume(returning: notices.map {
+                    (name: $0.request.identifier, cards: TransferNotifier.cards(in: $0.request.content))
+                })
+            }
+        }
+    }
+
+    func remove(_ names: [String]) {
+        center.removePendingNotificationRequests(withIdentifiers: names)
+        center.removeDeliveredNotifications(withIdentifiers: names)
+    }
+}
+
 /// Applies the saved notification choices and never posts while BitMatch is
 /// in front: the screen already shows the verdict.
 @MainActor
@@ -108,6 +144,12 @@ final class TransferNotifier: ObservableObject {
         if !authorizationIsKnown { authorizationIsKnown = true }
     }
 
+    /// Tests replace both.
+    var center: any NoticeCenter = SystemNoticeCenter()
+    var appIsInFront: @MainActor () -> Bool = { TransferNotifier.appIsActive }
+    /// Sending and taking back happen in the order they were asked for.
+    private var lastWork: Task<Void, Never>?
+
     /// Tests set this to see each notice instead of sending it.
     var interceptNotice: ((TransferFinishNotice) -> Void)?
 
@@ -118,17 +160,44 @@ final class TransferNotifier: ObservableObject {
         }
         guard TransferNotificationPolicy.shouldPost(
             kind: notice.kind,
-            appIsInFront: Self.appIsInFront,
+            appIsInFront: appIsInFront(),
             notifyAttention: settings.notifyWhenCardNeedsAttention,
             notifyFinish: settings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: settings.notifyForEachCardInQueue
         ) else { return }
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: Self.content(for: notice), trigger: nil)
-        UNUserNotificationCenter.current().add(request) { error in
-            if let error {
+        let request = UNNotificationRequest(identifier: notice.name, content: Self.content(for: notice), trigger: nil)
+        inOrder { [center] in
+            do { try await center.add(request) } catch {
                 SharedLogger.warning("Could not post the finish notification: \(error.localizedDescription)", category: .transfer)
             }
         }
+    }
+
+    /// Takes back every notice that speaks about these cards. Notification
+    /// Center must not go on saying "safe to erase" once that has ended.
+    @discardableResult
+    func withdraw(cards: Set<UUID>) -> Task<Void, Never> {
+        inOrder { [center] in
+            let about = await center.delivered().filter { !cards.isDisjoint(with: $0.cards) }.map(\.name)
+            center.remove(Array(Set(about + cards.map(TransferFinishNotice.name(card:)))))
+        }
+    }
+
+    @discardableResult
+    private func inOrder(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = lastWork
+        let task = Task { @MainActor in
+            await previous?.value
+            await work()
+        }
+        lastWork = task
+        return task
+    }
+
+    private nonisolated static let cardsKey = "cards"
+
+    nonisolated static func cards(in content: UNNotificationContent) -> [UUID] {
+        (content.userInfo[cardsKey] as? [String] ?? []).compactMap(UUID.init(uuidString:))
     }
 
     /// Uses the system's notification sound. The person turns it off in the
@@ -138,10 +207,11 @@ final class TransferNotifier: ObservableObject {
         content.title = notice.title
         content.body = notice.body
         content.sound = .default
+        if !notice.cards.isEmpty { content.userInfo = [cardsKey: notice.cards.map(\.uuidString)] }
         return content
     }
 
-    private static var appIsInFront: Bool {
+    private static var appIsActive: Bool {
         #if os(macOS)
         NSApp?.isActive ?? false
         #else

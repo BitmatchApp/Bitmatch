@@ -35,11 +35,16 @@ struct UnansweredCardCheckTests {
             id: id, results: [row], summary: "Verified", hadIssues: false,
             liveCheck: LiveCardCheck { _, _ in throw CocoaError(.fileReadNoPermission) })
         try #require(journal.canRecheck(id))
+        var withdrawn: [UUID] = []
+        journal.onClaimWithdrawn = { withdrawn.append($0) }
 
         let unchanged = await journal.recheck(id, using: DriveAccessWorker(useBlockingThreads: true))
         #expect(!unchanged)
         #expect(!journal.canRecheck(id))
         #expect(!journal.changedIDs.contains(id))
         #expect(journal.claimWasWithdrawn(id))
+        // Its notice goes too.
+        // Plant: don't call `onClaimWithdrawn` in `withdrawWithoutAnswer`.
+        #expect(withdrawn == [id])
     }
 }

@@ -1477,6 +1477,7 @@ class SharedAppCoordinator: ObservableObject {
         sourceAvailability.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         selectedJournal.onChangedCard = { [weak self] in self?.persistChangedCards() }
+        selectedJournal.onClaimWithdrawn = { [weak self] id in self?.transferNotifier.withdraw(cards: [id]) }
         recoverPendingTransferSettingsImport()
         scheduleSourceAvailability()
         scheduleReadinessAssessment()
@@ -4069,7 +4070,8 @@ class SharedAppCoordinator: ObservableObject {
         queueFinishNotificationWasPosted = true
         transferNotifier.post(.queueFinished(
             title: presentation.summaryTitle ?? "Queue",
-            tally: presentation.tally.text
+            tally: presentation.tally.text,
+            cards: queueSessionRecordOrder
         ))
     }
 

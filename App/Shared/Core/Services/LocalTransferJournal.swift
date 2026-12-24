@@ -81,6 +81,9 @@ final class LocalTransferJournal: ObservableObject {
     /// Those that a check saw changed. They stay marked after their row is gone.
     var changedForGoodIDs: Set<UUID> = []
     var onChangedCard: (() -> Void)?
+    /// The card's claim "safe to erase" has ended: it changed, or a check got
+    /// no answer. A card that was only unplugged keeps what was said.
+    var onClaimWithdrawn: ((UUID) -> Void)?
     /// Checks that ended without an answer. Nothing is known to be wrong, but
     /// the row asks to keep the card.
     var unansweredIDs: Set<UUID> = []
