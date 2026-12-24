@@ -11,12 +11,17 @@ struct TransferFinishNotice: Equatable, Sendable {
     let kind: TransferNotificationKind
     /// The history records it speaks about, so it can be taken back.
     private(set) var cards: [UUID] = []
+    /// It calls at least one card safe to erase. Such a notice may stay only
+    /// while BitMatch still checks its cards. Any other one is a warning or
+    /// harmless.
+    let saysSafeToErase: Bool
 
-    init(title: String, body: String, kind: TransferNotificationKind, cards: [UUID] = []) {
+    init(title: String, body: String, kind: TransferNotificationKind, cards: [UUID] = [], saysSafeToErase: Bool = false) {
         self.title = title
         self.body = body
         self.kind = kind
         self.cards = cards
+        self.saysSafeToErase = saysSafeToErase
     }
 
     /// The name in Notification Center. A newer notice about the same card
@@ -83,7 +88,7 @@ struct TransferFinishNotice: Equatable, Sendable {
                 title: "\(card) is safe to erase",
                 body: "\(card) is safe to erase. " + verifiedBackups(
                     folders: destinations.count, independent: independentDestinationCount),
-                kind: kind
+                kind: kind, saysSafeToErase: true
             )
         case .copiedNotVerified:
             guard kind != .queuedCardSuccess else { return nil }
@@ -107,8 +112,8 @@ struct TransferFinishNotice: Equatable, Sendable {
         title: "Queue paused", body: "Open BitMatch to continue with the next card.", kind: .attention
     )
 
-    static func queueFinished(title: String, tally: String, cards: [UUID] = []) -> TransferFinishNotice {
-        .init(title: "\(title): \(tally)", body: "", kind: .queueFinished, cards: cards)
+    static func queueFinished(title: String, tally: String, cards: [UUID] = [], saysSafeToErase: Bool) -> TransferFinishNotice {
+        .init(title: "\(title): \(tally)", body: "", kind: .queueFinished, cards: cards, saysSafeToErase: saysSafeToErase)
     }
 
     /// Folders that share a disk are not separate backups. Zero means the

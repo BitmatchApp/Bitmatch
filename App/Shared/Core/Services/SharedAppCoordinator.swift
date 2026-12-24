@@ -2455,8 +2455,8 @@ class SharedAppCoordinator: ObservableObject {
             receiptNotices[id] = nil
         }
         // Nothing checks these cards any more, so nothing could take back
-        // a "safe to erase" notice later.
-        transferNotifier.withdraw(cards: ids)
+        // a "safe to erase" notice later. A warning stays.
+        transferNotifier.withdraw(cards: ids, onlySafeClaims: true)
         queueSessionRecordIDs.subtract(ids)
         queueSessionRecordOrder.removeAll { ids.contains($0) }
         reviewedQueueAttentionIDs.subtract(ids)
@@ -4079,7 +4079,8 @@ class SharedAppCoordinator: ObservableObject {
         transferNotifier.post(.queueFinished(
             title: presentation.summaryTitle ?? "Queue",
             tally: presentation.tally.text,
-            cards: queueSessionRecordOrder
+            cards: queueSessionRecordOrder,
+            saysSafeToErase: presentation.tally.safeToErase > 0
         ))
     }
 
@@ -4123,7 +4124,7 @@ class SharedAppCoordinator: ObservableObject {
 
     private func clearQueueSessionState() {
         for id in queueSessionRecordIDs { transferJournal.retireCheck(id) }
-        transferNotifier.withdraw(cards: queueSessionRecordIDs)
+        transferNotifier.withdraw(cards: queueSessionRecordIDs, onlySafeClaims: true)
         queueSessionRecordIDs.removeAll()
         queueSessionRecordOrder.removeAll()
         reviewedQueueAttentionIDs.removeAll()

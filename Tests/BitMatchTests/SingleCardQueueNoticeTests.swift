@@ -41,7 +41,10 @@ struct SingleCardQueueNoticeTests {
         if notifyFinish || eachCard { await waitUntil(timeout: .seconds(20)) { !notices.isEmpty } }
         try await Task.sleep(for: .milliseconds(300))
         // Every card, or a change to one of them could not take it back.
-        for notice in notices { #expect(notice.cards == ids) }
+        for notice in notices {
+            #expect(notice.cards == ids)
+            #expect(notice.saysSafeToErase == notice.title.contains("safe to erase"))
+        }
         return notices
     }
 
@@ -204,28 +207,47 @@ struct SingleCardQueueNoticeTests {
         #expect(await waitUntil { coordinator.ejectedQueueSourceIDs.isEmpty == !unchanged })
     }
 
-    /// Without its row a card is no longer checked, so its notice could never
-    /// be taken back.
-    /// Plant: in `removeQueueSessionRows` (true) or `clearQueueSessionState`
-    /// (false), don't withdraw the notices.
-    @Test(arguments: [true, false])
-    func aNoticeGoesWithTheRowOfItsCard(clearsRows: Bool) async throws {
+    enum Leaving: CaseIterable, Sendable { case clearedRows, newTransfer, newQueue }
+
+    /// Without its row a card is no longer checked, so "safe to erase" could
+    /// never be taken back. A warning stays: starting the next queue does not
+    /// answer it.
+    /// Plant: in `removeQueueSessionRows` (cleared rows) or
+    /// `clearQueueSessionState` (the others), don't withdraw the notices, or
+    /// leave out `onlySafeClaims`.
+    @Test(arguments: Leaving.allCases, [true, false])
+    func onlyASafeNoticeGoesWithTheRowOfItsCard(leaving: Leaving, safe: Bool) async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
         let coordinator = app(folders)
         coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        coordinator.generalSettings.notifyWhenCardNeedsAttention = true
         let center = ListedNotices()
         coordinator.transferNotifier.center = center
         coordinator.transferNotifier.appIsInFront = { false }
+        // What a check records when it finds a change.
+        let journal = coordinator.transferJournal
+        let change = journal.$records.sink { records in
+            guard !safe else { return }
+            for record in records where record.state == .completed { journal.changedIDs.insert(record.id) }
+        }
+        defer { change.cancel() }
 
         try await folders.runCard(in: coordinator, .queued)
         let id = try #require(coordinator.transferJournal.records.first?.id)
         try #require(await waitUntil(timeout: .seconds(20)) {
             center.names == [TransferFinishNotice.name(card: id)]
         })
-        if clearsRows { coordinator.clearFinishedQueueRows() } else { coordinator.startNewTransfer() }
+        try #require(center.titles.first?.hasSuffix(safe ? " is safe to erase" : ": keep the card") == true)
+        switch leaving {
+        case .clearedRows: coordinator.clearFinishedQueueRows()
+        case .newTransfer: coordinator.startNewTransfer()
+        case .newQueue: coordinator.startQueue()
+        }
         #expect(coordinator.queueSessionRecordIDs.isEmpty)
-        #expect(await waitUntil(timeout: .seconds(10)) { center.names.isEmpty })
+        // Whatever was asked for has been done after this.
+        await coordinator.transferNotifier.withdraw(cards: []).value
+        #expect(center.names.isEmpty == safe)
     }
 
     /// The last card of a longer queue can still be in the check before its

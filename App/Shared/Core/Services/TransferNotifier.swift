@@ -42,11 +42,17 @@ final class SystemNotificationAuthorizationClient: NotificationAuthorizationClie
     }
 }
 
+/// What a notice in Notification Center speaks about.
+struct NoticeSubject: Sendable {
+    let cards: [UUID]
+    let saysSafeToErase: Bool
+}
+
 /// What is in Notification Center. Tests use a list instead.
 @MainActor
 protocol NoticeCenter {
     func add(_ request: UNNotificationRequest) async throws
-    func delivered() async -> [(name: String, cards: [UUID])]
+    func delivered() async -> [(name: String, subject: NoticeSubject)]
     func remove(_ names: [String])
 }
 
@@ -62,11 +68,11 @@ final class SystemNoticeCenter: NoticeCenter {
         }
     }
 
-    func delivered() async -> [(name: String, cards: [UUID])] {
+    func delivered() async -> [(name: String, subject: NoticeSubject)] {
         await withCheckedContinuation { done in
             center.getDeliveredNotifications { @Sendable notices in
                 done.resume(returning: notices.map {
-                    (name: $0.request.identifier, cards: TransferNotifier.cards(in: $0.request.content))
+                    (name: $0.request.identifier, subject: TransferNotifier.subject(of: $0.request.content))
                 })
             }
         }
@@ -149,9 +155,9 @@ final class TransferNotifier: ObservableObject {
     var appIsInFront: @MainActor () -> Bool = { TransferNotifier.appIsActive }
     /// Sending and taking back happen in the order they were asked for.
     private var lastWork: Task<Void, Never>?
-    /// The cards of each notice sent since launch, by its name. The system can
-    /// list a notice late, and a queue's notice has only one card in its name.
-    private var sent: [String: [UUID]] = [:]
+    /// The notices sent since launch, by name. The system can list a notice
+    /// late, and a queue's notice has only one card in its name.
+    private var sent: [String: NoticeSubject] = [:]
 
     /// Tests set this to see each notice instead of sending it.
     var interceptNotice: ((TransferFinishNotice) -> Void)?
@@ -170,8 +176,10 @@ final class TransferNotifier: ObservableObject {
         ) else { return }
         let request = UNNotificationRequest(identifier: notice.name, content: Self.content(for: notice), trigger: nil)
         inOrder { [self, center] in
-            if !notice.cards.isEmpty { sent[request.identifier] = notice.cards }
-            do { try await center.add(request) } catch {
+            do {
+                try await center.add(request)
+                if !notice.cards.isEmpty { sent[request.identifier] = Self.subject(of: request.content) }
+            } catch {
                 SharedLogger.warning("Could not post the finish notification: \(error.localizedDescription)", category: .transfer)
             }
         }
@@ -179,12 +187,17 @@ final class TransferNotifier: ObservableObject {
 
     /// Takes back every notice that speaks about these cards. Notification
     /// Center must not go on saying "safe to erase" once that has ended.
+    /// With `onlySafeClaims`, a notice that says to keep a card stays.
     @discardableResult
-    func withdraw(cards: Set<UUID>) -> Task<Void, Never> {
+    func withdraw(cards: Set<UUID>, onlySafeClaims: Bool = false) -> Task<Void, Never> {
         inOrder { [self, center] in
-            let listed = await center.delivered().filter { !cards.isDisjoint(with: $0.cards) }.map(\.name)
-            let known = sent.filter { !cards.isDisjoint(with: $0.value) }.map(\.key)
-            let names = Set(listed + known + cards.map(TransferFinishNotice.name(card:)))
+            var notices = Dictionary(await center.delivered().map { ($0.name, $0.subject) }, uniquingKeysWith: { $1 })
+            // The list can still show the notice that a newer one replaced.
+            notices.merge(sent) { $1 }
+            var names = Set(notices.filter {
+                !cards.isDisjoint(with: $0.value.cards) && (!onlySafeClaims || $0.value.saysSafeToErase)
+            }.keys)
+            if !onlySafeClaims { names.formUnion(cards.map(TransferFinishNotice.name(card:))) }
             for name in names { sent[name] = nil }
             center.remove(Array(names))
         }
@@ -203,8 +216,15 @@ final class TransferNotifier: ObservableObject {
 
     private nonisolated static let cardsKey = "cards"
 
-    nonisolated static func cards(in content: UNNotificationContent) -> [UUID] {
-        (content.userInfo[cardsKey] as? [String] ?? []).compactMap(UUID.init(uuidString:))
+    private nonisolated static let safeKey = "saysSafeToErase"
+
+    /// A notice that names cards but has no mark may say "safe to erase", so
+    /// it counts as if it did: a lost warning still stands in History, but a
+    /// wrong "safe to erase" can cost the footage. Version 0.3.3 and earlier
+    /// named no cards, so their notices are never taken back.
+    nonisolated static func subject(of content: UNNotificationContent) -> NoticeSubject {
+        NoticeSubject(cards: (content.userInfo[cardsKey] as? [String] ?? []).compactMap(UUID.init(uuidString:)),
+                      saysSafeToErase: content.userInfo[safeKey] as? Bool ?? true)
     }
 
     /// Uses the system's notification sound. The person turns it off in the
@@ -214,7 +234,9 @@ final class TransferNotifier: ObservableObject {
         content.title = notice.title
         content.body = notice.body
         content.sound = .default
-        if !notice.cards.isEmpty { content.userInfo = [cardsKey: notice.cards.map(\.uuidString)] }
+        if !notice.cards.isEmpty {
+            content.userInfo = [cardsKey: notice.cards.map(\.uuidString), safeKey: notice.saysSafeToErase]
+        }
         return content
     }
 

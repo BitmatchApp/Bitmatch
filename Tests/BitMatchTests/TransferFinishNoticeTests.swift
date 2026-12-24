@@ -30,7 +30,7 @@ struct TransferFinishNoticeTests {
         #expect(notice(.completed(.init(success: true, message: ""))) == .init(
             title: "A001 is safe to erase",
             body: "A001 is safe to erase. 2 backups verified.",
-            kind: .standaloneFinish
+            kind: .standaloneFinish, saysSafeToErase: true
         ))
         let quick = notice(.completed(.init(success: false, message: "", copiedNotVerified: true)))
         #expect(quick?.title == "A001 was copied without checksum verification")
@@ -84,6 +84,7 @@ struct TransferFinishNoticeTests {
             let words = "\(notice.title) \(notice.body)".lowercased()
             #expect(!words.contains("safe to erase"))
             #expect(!words.contains("verified"))
+            #expect(!notice.saysSafeToErase)
         }
 
         let safe = notice(.completed(.init(success: true, message: "")))
@@ -104,11 +105,11 @@ struct TransferFinishNoticeTests {
 
     @Test func queueFinishWordingIncludesItsTally() {
         #expect(TransferFinishNotice.queueFinished(
-            title: "Queue stopped", tally: "3 safe to erase · 1 needs attention"
+            title: "Queue stopped", tally: "3 safe to erase · 1 needs attention", saysSafeToErase: true
         ) == .init(
             title: "Queue stopped: 3 safe to erase · 1 needs attention",
             body: "",
-            kind: .queueFinished
+            kind: .queueFinished, saysSafeToErase: true
         ))
     }
 

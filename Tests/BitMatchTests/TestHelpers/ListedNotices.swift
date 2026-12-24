@@ -17,11 +17,11 @@ final class ListedNotices: NoticeCenter {
         shown.append(request)
     }
 
-    func delivered() async -> [(name: String, cards: [UUID])] {
+    func delivered() async -> [(name: String, subject: NoticeSubject)] {
         // The real one answers later, so an order that only holds by luck shows.
         try? await Task.sleep(for: .milliseconds(20))
         guard listsNotices else { return [] }
-        return shown.map { (name: $0.identifier, cards: TransferNotifier.cards(in: $0.content)) }
+        return shown.map { (name: $0.identifier, subject: TransferNotifier.subject(of: $0.content)) }
     }
 
     func remove(_ names: [String]) { shown.removeAll { names.contains($0.identifier) } }
