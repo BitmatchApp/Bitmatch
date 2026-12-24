@@ -355,7 +355,7 @@ class SharedAppCoordinator: ObservableObject {
     /// Setup shows the person's own choices, so a change is saved. This does
     /// not depend on whether a card is copying: every copy started from Setup
     /// runs as a queued card, with the choices in its own record.
-    private var savesChoices: Bool { !isLoadingRecordChoices && editingSetupTransferID == nil }
+    var savesChoices: Bool { !isLoadingRecordChoices && editingSetupTransferID == nil }
 
     private func updateChoiceSaving() {
         cameraLabels.suspendsSaving = !savesChoices

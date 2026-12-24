@@ -287,4 +287,28 @@ struct QueuedEditComposerTests {
         // The waiting card still has its own.
         #expect(coordinator.stagedSetupTransfers.first?.verificationMode == .standard)
     }
+
+    /// The backups chosen while a card copies are for the next card, so they
+    /// are the last used ones. A waiting card's are not.
+    /// Plants: in `MacVolumeAccessModel.observeSelection`, ask
+    /// `isReplayingQueuedTransfer` again; ask nothing.
+    @Test func lastUsedBackupsAreTheOnesThePersonChose() async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard(blocked: true)
+        let coordinator = fixture.coordinator
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        volumes.saveLastDestinations([fixture.folders.primary])
+        func lastUsed() -> [String]? { fixture.folders.defaults.stringArray(forKey: "lastUsedDestinations") }
+
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+        #expect(lastUsed() == [fixture.folders.primary.path])
+        coordinator.cancelSetupTransferEdit()
+        #expect(lastUsed() == [fixture.folders.primary.path])
+
+        coordinator.startQueue()
+        #expect(await waitUntil(timeout: .seconds(10)) { await fixture.operations.starts.count == 1 })
+        coordinator.destinationURLs = [fixture.folders.secondary]
+        #expect(lastUsed() == [fixture.folders.secondary.path])
+        coordinator.cancelOperation()
+        await fixture.cleanup()
+    }
 }

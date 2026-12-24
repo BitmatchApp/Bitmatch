@@ -209,7 +209,7 @@ final class MacVolumeAccessModel: ObservableObject {
                 guard let self else { return }
                 self.restoreGeneration &+= 1
                 self.restoreTask?.cancel()
-                guard self.shared?.isReplayingQueuedTransfer != true else { return }
+                guard self.shared?.savesChoices != false else { return }
                 if !urls.isEmpty { self.saveLastDestinations(urls) }
             }
             .store(in: &cancellables)
