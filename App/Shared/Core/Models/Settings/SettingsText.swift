@@ -141,8 +141,8 @@ enum SettingsText {
     static let hiddenFiles = "Hidden Mac files"
     static let companionFiles = "Leave out “._” companion files"
     static let companionFilesHelp = "macOS makes these beside your files to hold tags and other extras. Camera files are always kept."
-    static let companionFilesOn = "If a card has any, BitMatch checks everything else but won’t call the card safe to erase."
-    static let companionFilesOff = "exFAT and FAT backups keep their own versions, so the card’s can’t be copied there and will be reported as failed."
+    static let companionFilesOn = "Cards with these files won’t be called safe to erase. To get such a card called safe, turn this off and use APFS or Mac OS Extended backups."
+    static let companionFilesOff = "APFS and Mac OS Extended backups can hold these files. On exFAT and FAT they usually fail, and the card won’t be called safe to erase."
     static func leftOut(_ count: Int) -> String { "Left out (\(count))" }
     static let finderFiles = "Leave out Finder view files"
     static let finderFilesHelp = "Only .DS_Store files that hold window layout. A card can still be safe to erase."

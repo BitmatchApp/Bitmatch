@@ -10,6 +10,9 @@ struct SettingsToggle: View {
     var helper: String? = nil
     /// Stays readable while the switch is locked.
     var consequence: String? = nil
+    /// False where the consequence is not about the chosen card. It then
+    /// reads as ordinary helper text.
+    var warns = true
     var isLocked = false
     @Binding var isOn: Bool
 
@@ -26,9 +29,15 @@ struct SettingsToggle: View {
             .accessibilityLabel(Self.spoken(title: spokenTitle ?? title, helper: helper, consequence: consequence))
             .disabled(isLocked)
             if let consequence {
-                WarningLabel(text: consequence)
-                    .font(.footnote)
-                    .accessibilityHidden(true)
+                Group {
+                    if warns {
+                        WarningLabel(text: consequence)
+                    } else {
+                        Text(consequence).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.footnote)
+                .accessibilityHidden(true)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

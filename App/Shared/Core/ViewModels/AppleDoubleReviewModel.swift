@@ -37,6 +37,10 @@ final class AppleDoubleReviewModel: ObservableObject {
         return paths.isEmpty ? nil : SettingsText.companionFilesLeftOut(paths.count)
     }
 
+    /// The switch costs the chosen card its verdict, so Settings warns. For
+    /// any other card the same words are only information.
+    var leavesOutFilesOfChosenCard: Bool { enabled && paths?.isEmpty == false }
+
     var isReviewing: Bool { enabled && source != nil && paths == nil && error == nil }
 
     var readinessIssue: String? {

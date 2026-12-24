@@ -10,7 +10,7 @@ struct AppleDoubleSelectionView: View {
         SettingsToggle(
             title: SettingsText.companionFiles, helper: SettingsText.companionFilesHelp,
             consequence: review.enabled ? SettingsText.companionFilesOn : SettingsText.companionFilesOff,
-            isLocked: isLocked, isOn: $review.enabled
+            warns: review.leavesOutFilesOfChosenCard, isLocked: isLocked, isOn: $review.enabled
         )
         if review.enabled, let paths = review.paths, !paths.isEmpty {
             DisclosureGroup(SettingsText.leftOut(paths.count)) {

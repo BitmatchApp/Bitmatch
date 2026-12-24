@@ -339,6 +339,9 @@ final class AppleDoubleWorkflowTests: XCTestCase {
         let review = coordinator.appleDoubleSelection
         XCTAssertTrue(review.enabled)
         XCTAssertNil(folders.defaults.object(forKey: "BitMatchExcludeAppleDouble"))
+        // Settings warns only about the chosen card.
+        // Plant: return `enabled` alone in `leavesOutFilesOfChosenCard`.
+        XCTAssertFalse(review.leavesOutFilesOfChosenCard)
         review.refresh(source: folders.source)
         XCTAssertNotNil(review.readinessIssue)
         let ready = await waitUntil {
@@ -349,6 +352,7 @@ final class AppleDoubleWorkflowTests: XCTestCase {
         }
         XCTAssertTrue(ready)
         XCTAssertEqual(review.paths, ["._A.ARW"])
+        XCTAssertTrue(review.leavesOutFilesOfChosenCard)
         XCTAssertEqual(coordinator.sourceFolderInfo?.fileCount, 3)
         let ignoredSetup = SetupPresentation.make(coordinator: coordinator)
         XCTAssertTrue(try XCTUnwrap(ignoredSetup.start.readyLine).contains("2 files to 1 backup"))
@@ -358,6 +362,7 @@ final class AppleDoubleWorkflowTests: XCTestCase {
         })
         XCTAssertTrue(AppleDoubleReviewModel(defaults: folders.defaults).enabled)
         review.enabled = false
+        XCTAssertFalse(review.leavesOutFilesOfChosenCard)
         let unfilteredReady = await waitUntil {
             coordinator.transferReadiness.isReady
                 && SetupPresentation.make(coordinator: coordinator).start.readyLine?.contains("3 files (") == true

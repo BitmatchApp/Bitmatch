@@ -218,7 +218,7 @@ struct PortableTransferSettings: Codable, Equatable, Sendable {
         func onOff(_ value: Bool) -> String { value ? "On" : "Off" }
         add("Verification", current.verificationMode.rawValue, verificationMode.rawValue)
         add("ASC MHL handoff record", onOff(current.generateASCMHL), onOff(generateASCMHL))
-        add("Leave out companion files", onOff(current.ignoreAppleDouble), onOff(ignoreAppleDouble))
+        add(SettingsText.companionFiles, onOff(current.ignoreAppleDouble), onOff(ignoreAppleDouble))
         add(SettingsText.finderFiles, onOff(current.skipFinderViewFiles), onOff(skipFinderViewFiles))
         add("Reports", onOff(current.reports.makeReport), onOff(reports.makeReport))
         add("Clip pictures in PDFs", onOff(current.reports.includeThumbnails), onOff(reports.includeThumbnails))

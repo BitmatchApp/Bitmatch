@@ -31,7 +31,17 @@ struct SettingsConsequenceTests {
         #expect(isSafe([row("A.MXF")]))
         #expect(!isSafe([row("A.MXF"), row("._A.MXF", .excludedAppleDouble)]))
         #expect(SettingsText.companionFilesOn
-            == "If a card has any, BitMatch checks everything else but won’t call the card safe to erase.")
+            == "Cards with these files won’t be called safe to erase. To get such a card called safe, turn this off and use APFS or Mac OS Extended backups.")
+    }
+
+    /// The way out: copied like any other file, they cost the card nothing.
+    /// Where a backup refuses one, the card is not safe.
+    /// Plant: give the last row `.verified`.
+    @Test func aCardWhoseCompanionFilesWereCopiedCanBeSafe() {
+        #expect(isSafe([row("A.MXF"), row("._A.MXF")]))
+        #expect(!isSafe([row("A.MXF"), row("._A.MXF", .failed)]))
+        #expect(SettingsText.companionFilesOff
+            == "APFS and Mac OS Extended backups can hold these files. On exFAT and FAT they usually fail, and the card won’t be called safe to erase.")
     }
 
     /// Plant: in `TransferCompletion.verdict`, count a proven Finder view file
