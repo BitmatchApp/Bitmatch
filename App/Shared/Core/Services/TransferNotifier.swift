@@ -49,6 +49,9 @@ final class TransferNotifier: ObservableObject {
     private let settings: GeneralSettings
     private let authorizationClient: any NotificationAuthorizationClient
     @Published private(set) var authorization = NotificationAuthorizationPresentation.notAsked
+    /// False until the system has answered once. Until then "not asked" is
+    /// only a starting value, and Settings says nothing about it.
+    @Published private(set) var authorizationIsKnown = false
     @Published private(set) var isRequestingAuthorization = false
     @Published private(set) var authorizationRequestFailed = false
 
@@ -102,6 +105,7 @@ final class TransferNotifier: ObservableObject {
             status: await authorizationClient.authorizationStatus()
         )
         if authorization != .notAsked { authorizationRequestFailed = false }
+        if !authorizationIsKnown { authorizationIsKnown = true }
     }
 
     /// Tests set this to see each notice instead of sending it.

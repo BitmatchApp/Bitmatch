@@ -10,6 +10,8 @@ struct SettingsTextTests {
         (SettingsText.spokenNotify(SettingsText.notifyAttention), "Notify me when a card needs attention"),
         (SettingsText.spokenNotify(SettingsText.notifyEachCard), "Notify me when each card in a queue finishes"),
         (SettingsText.notifyFootnote, "Only when BitMatch isn’t the active app."),
+        (SettingsText.notifyNeedsPermission, "BitMatch needs your permission to notify you."),
+        (SettingsText.notifyIsOff, "Notifications are off for BitMatch."),
         (SettingsText.playSounds, "Play sounds in BitMatch"),
         (SettingsText.playSoundsHelp,
          "When a card is safe to erase or needs attention. Notification sounds are set in System Settings."),

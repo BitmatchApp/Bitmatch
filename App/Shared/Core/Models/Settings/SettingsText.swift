@@ -12,6 +12,8 @@ enum SettingsText {
     static let notifyFootnote = "Only when BitMatch isn’t the active app."
     /// For VoiceOver, which reads a switch without its heading.
     static func spokenNotify(_ title: String) -> String { "\(notifyMe) \(title.prefix(1).lowercased())\(title.dropFirst())" }
+    static let notifyNeedsPermission = "BitMatch needs your permission to notify you."
+    static let notifyIsOff = "Notifications are off for BitMatch."
     static let sound = "Sound"
     static let playSounds = "Play sounds in BitMatch"
     static let playSoundsHelp = "When a card is safe to erase or needs attention. Notification sounds are set in System Settings."

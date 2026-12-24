@@ -208,44 +208,7 @@ struct PreferencesWindow: View {
     @ViewBuilder
     private var generalPreferences: some View {
         Form {
-            Section {
-                SettingsToggle(title: SettingsText.notifyAttention, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyAttention),
-                               isOn: $generalSettings.notifyWhenCardNeedsAttention)
-                SettingsToggle(title: SettingsText.notifyFinish, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyFinish),
-                               isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
-                SettingsToggle(title: SettingsText.notifyEachCard, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyEachCard),
-                               isOn: $generalSettings.notifyForEachCardInQueue)
-
-                LabeledContent(GeneralSettingsPresentation.systemPermission) {
-                    HStack(spacing: 10) {
-                        Text(notifier.authorization.title).foregroundStyle(.secondary)
-                        if notifier.isRequestingAuthorization {
-                            ProgressView().controlSize(.small)
-                                .accessibilityLabel("Requesting notification permission")
-                        }
-                        if notifier.authorization.showsEnableButton {
-                            Button(NotificationPermissionPromptPresentation.enableTitle) {
-                                Task { await coordinator.enableNotificationsFromPrompt() }
-                            }
-                            .disabled(notifier.isRequestingAuthorization)
-                        }
-                        if notifier.authorization.showsSettingsButton || notifier.authorizationRequestFailed {
-                            Button(GeneralSettingsPresentation.openNotificationSettings) {
-                                openURL(GeneralSettingsPresentation.macNotificationSettingsURL())
-                            }
-                        }
-                    }
-                }
-                if notifier.authorizationRequestFailed {
-                    Text(GeneralSettingsPresentation.notificationRequestFailed)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text(SettingsText.notifyMe)
-            } footer: {
-                Text(SettingsText.notifyFootnote)
-            }
+            NotifySection(coordinator: coordinator)
 
             Section(GeneralSettingsPresentation.queueSection) {
                 Toggle(GeneralSettingsPresentation.queueCardsAutomatically, isOn: $generalSettings.queueNewCardsAutomatically)

@@ -220,7 +220,7 @@ struct GeneralSettingsTests {
 
         #expect(await notifier.enable() == false)
         #expect(notifier.authorizationRequestFailed == (status == .notDetermined))
-        #expect(notifier.authorization.showsSettingsButton == (status == .denied))
+        #expect((notifier.authorization == .denied) == (status == .denied))
         #expect(!notifier.isRequestingAuthorization)
     }
 
@@ -345,17 +345,44 @@ struct GeneralSettingsTests {
         #expect(NotificationAuthorizationPresentation.make(status: .provisional) == .authorized)
         #expect(NotificationAuthorizationPresentation.make(status: .notDetermined) == .notAsked)
         #expect(NotificationAuthorizationPresentation.make(status: .denied) == .denied)
-        #expect(NotificationAuthorizationPresentation.denied.showsSettingsButton)
-        #expect(!NotificationAuthorizationPresentation.authorized.showsSettingsButton)
-        #expect(NotificationAuthorizationPresentation.notAsked.showsEnableButton)
-        #expect(!NotificationAuthorizationPresentation.authorized.showsEnableButton)
-        #expect(!NotificationAuthorizationPresentation.denied.showsEnableButton)
     }
 
     @Test func backgroundWarningNeverRequestsUndeterminedPermission() {
         #expect(!NotificationPermissionPolicy.canPostWithoutRequest(status: .notDetermined))
         #expect(!NotificationPermissionPolicy.canPostWithoutRequest(status: .denied))
         #expect(NotificationPermissionPolicy.canPostWithoutRequest(status: .authorized))
+    }
+
+    /// Before the system answers, "not asked" is only a starting value.
+    /// Plant: start `authorizationIsKnown` as true.
+    @Test func nothingIsSaidBeforeTheSystemAnswers() async throws {
+        let box = try DefaultsBox()
+        let client = FakeAuthorizationClient(granted: false)
+        client.status = .notDetermined
+        let notifier = TransferNotifier(settings: GeneralSettings(defaults: box.defaults), authorizationClient: client)
+        func notice() -> NotificationPermissionNotice? {
+            .make(wantsNotices: true, isKnown: notifier.authorizationIsKnown, authorization: notifier.authorization,
+                  isRequesting: notifier.isRequestingAuthorization, requestFailed: notifier.authorizationRequestFailed)
+        }
+        #expect(notice() == nil)
+        await notifier.refreshAuthorizationStatus()
+        #expect(notice() == .ask(isAsking: false))
+    }
+
+    /// Plant: drop `wantsNotices` from the guard.
+    @Test func thePermissionRowAppearsOnlyWhenSomethingIsWrong() {
+        func notice(_ authorization: NotificationAuthorizationPresentation, wants: Bool = true,
+                    asking: Bool = false, failed: Bool = false) -> NotificationPermissionNotice? {
+            .make(wantsNotices: wants, isKnown: true, authorization: authorization, isRequesting: asking, requestFailed: failed)
+        }
+        #expect(notice(.authorized) == nil)
+        #expect(notice(.denied) == .off)
+        #expect(notice(.notAsked) == .ask(isAsking: false))
+        #expect(notice(.notAsked, asking: true, failed: true) == .ask(isAsking: true))
+        #expect(notice(.notAsked, failed: true) == .failed)
+        for answer in [NotificationAuthorizationPresentation.authorized, .denied, .notAsked] {
+            #expect(notice(answer, wants: false, failed: true) == nil)
+        }
     }
 
     private func preferenceValues(_ settings: GeneralSettings) -> [Bool] {

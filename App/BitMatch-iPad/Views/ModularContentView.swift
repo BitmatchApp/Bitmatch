@@ -342,41 +342,7 @@ struct SettingsSheetView: View {
 
             TransferSettingsSection(coordinator: coordinator)
 
-            Section {
-                SettingsToggle(title: SettingsText.notifyAttention, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyAttention),
-                               isOn: $generalSettings.notifyWhenCardNeedsAttention)
-                SettingsToggle(title: SettingsText.notifyFinish, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyFinish),
-                               isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
-                SettingsToggle(title: SettingsText.notifyEachCard, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyEachCard),
-                               isOn: $generalSettings.notifyForEachCardInQueue)
-                Text("\(GeneralSettingsPresentation.systemPermission): \(notifier.authorization.title)")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                if notifier.isRequestingAuthorization {
-                    ProgressView("Requesting notification permission")
-                }
-                if notifier.authorization.showsEnableButton {
-                    Button(NotificationPermissionPromptPresentation.enableTitle) {
-                        Task { await coordinator.enableNotificationsFromPrompt() }
-                    }
-                    .disabled(notifier.isRequestingAuthorization)
-                }
-                if notifier.authorizationRequestFailed {
-                    Text(GeneralSettingsPresentation.notificationRequestFailed)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                if notifier.authorization.showsSettingsButton || notifier.authorizationRequestFailed,
-                   let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                    Button(GeneralSettingsPresentation.openNotificationSettings) {
-                        openURL(settingsURL)
-                    }
-                }
-            } header: {
-                Text(SettingsText.notifyMe)
-            } footer: {
-                Text(SettingsText.notifyFootnote)
-            }
+            NotifySection(coordinator: coordinator)
 
             Section("Display during transfers") {
                 Toggle("Keep screen awake", isOn: Binding(

@@ -192,17 +192,6 @@ enum NotificationAuthorizationPresentation: Equatable, Sendable {
     case notAsked
     case denied
 
-    var title: String {
-        switch self {
-        case .authorized: "Authorized"
-        case .notAsked: "Not asked yet"
-        case .denied: "Denied"
-        }
-    }
-
-    var showsSettingsButton: Bool { self == .denied }
-    var showsEnableButton: Bool { self == .notAsked }
-
     static func make(status: UNAuthorizationStatus) -> Self {
         switch status {
         case .notDetermined: .notAsked
@@ -220,7 +209,6 @@ enum NotificationPermissionPromptPresentation {
 }
 
 enum GeneralSettingsPresentation {
-    static let systemPermission = "System permission"
     static let openNotificationSettings = "Open Notification Settings"
     static let queueSection = "Queue"
     static let queueCardsAutomatically = "Queue new cards automatically"
