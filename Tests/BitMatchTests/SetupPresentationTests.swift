@@ -247,6 +247,47 @@ struct SetupPresentationTests {
         #expect(coordinator.alreadyBackedUpLine?.hasPrefix("Backed up before to \(destinationTitle) on ") == true)
     }
 
+    /// A check saw that the card or a backup changed after the transfer. The
+    /// card must not pass as one that is already backed up.
+    /// Plant: in `alreadyBackedUpLine`, leave out the `changedForGoodIDs` check.
+    @MainActor
+    @Test func aCardThatChangedSinceIsNotCalledBackedUp() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let fingerprint = SourceFingerprint.make(try CardSource.enumerateRegularFiles(base: folders.source))
+        func finishACopy() throws -> UUID {
+            let id = try journal.enqueue(sourceURL: folders.source, destinationURLs: [folders.primary],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+            try journal.markRunning(id: id)
+            try journal.recordPlan(id: id, fileCounts: [1])
+            try journal.finish(id: id, results: [ResultRow(
+                path: folders.source.appendingPathComponent("A.ARW").path,
+                status: ResultOutcome.verified.statusText, size: 4, checksum: "verified",
+                destination: folders.primary.lastPathComponent,
+                destinationPath: folders.primary.appendingPathComponent("A.ARW").path
+            )], summary: "Verified", hadIssues: false, sourceFingerprint: fingerprint)
+            return id
+        }
+        let first = try finishACopy()
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: journal, defaults: folders.defaults
+        )
+        coordinator.sourceURL = folders.source
+        try #require(await waitUntil(timeout: .seconds(15)) { coordinator.alreadyBackedUpLine != nil })
+
+        journal.changedForGoodIDs.insert(first)
+        let line = try #require(coordinator.alreadyBackedUpLine)
+        #expect(line.hasPrefix("Copied "))
+        #expect(line.hasSuffix(", but the card or a backup has changed since. Copy this card again."))
+
+        // A newer clean copy is the one that counts.
+        try await Task.sleep(for: .milliseconds(10))
+        _ = try finishACopy()
+        #expect(coordinator.alreadyBackedUpLine?.hasPrefix("Backed up before to ") == true)
+    }
+
     @MainActor
     @Test func coordinatorFeedsSameDiskCountAndWarningIntoSetupReadiness() async {
         let coordinator = SharedAppCoordinator(

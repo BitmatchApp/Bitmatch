@@ -5096,6 +5096,9 @@ class SharedAppCoordinator: ObservableObject {
         guard let fingerprint = folderInfoService.sourceFingerprint,
               let record = transferJournal.matchingVerifiedRecord(sourceFingerprint: fingerprint),
               let endedAt = record.endedAt else { return nil }
+        guard !transferJournal.changedForGoodIDs.contains(record.id) else {
+            return "Copied \(Self.priorBackupDate(endedAt)), but the card or a backup has changed since. Copy this card again."
+        }
         let names = record.destinations.map { DestinationIdentityPresentation.title(for: $0.url) }
         return Self.priorBackupLine(destinationNames: names, endedAt: endedAt)
     }
@@ -5105,12 +5108,16 @@ class SharedAppCoordinator: ObservableObject {
         endedAt: Date,
         now: Date = Date()
     ) -> String {
+        "Backed up before to \(Self.joinedNames(names)) on \(priorBackupDate(endedAt, now: now))"
+    }
+
+    private static func priorBackupDate(_ endedAt: Date, now: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = Calendar.current.isDate(endedAt, equalTo: now, toGranularity: .year)
             ? "MMM d"
             : "MMM d, yyyy"
-        return "Backed up before to \(Self.joinedNames(names)) on \(formatter.string(from: endedAt))"
+        return formatter.string(from: endedAt)
     }
 
     private static func joinedNames(_ names: [String]) -> String {
