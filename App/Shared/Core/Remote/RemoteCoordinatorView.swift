@@ -14,6 +14,16 @@ extension RemoteCommandBody {
         default: false
         }
     }
+
+    /// Reads or changes the values Setup shows. While a waiting card is edited
+    /// on the Mac those belong to that card, and a start would save the
+    /// unfinished edit.
+    var usesSetupValues: Bool {
+        switch self {
+        case .start, .enqueue, .setSettings, .setVerificationMode: true
+        default: false
+        }
+    }
 }
 
 /// Both Start buttons share one request. A receipt confirms admission only.

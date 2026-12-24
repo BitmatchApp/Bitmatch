@@ -86,6 +86,9 @@ final class RemoteCommandExecutor {
 
     private func run(_ body: RemoteCommandBody, request: RequestID) async -> RemoteCommandOutcome {
         guard surface.currentMode == .copyAndVerify else { return refused("Choose Copy & Verify on the Mac.") }
+        if body.usesSetupValues, surface.projectStation?.editingSetupTransferID != nil {
+            return refused(Self.editingOnTheMacWording)
+        }
         // One executor serves every paired controller. Admission has already
         // answered retries of the same request. A different request cannot
         // take credit for a queue another operator started during an await.
@@ -313,6 +316,7 @@ final class RemoteCommandExecutor {
 
     static let selectionChangedWording = "the selection changed on the Mac"
     static let selectionLockedWording = "selection is locked"
+    static let editingOnTheMacWording = "Finish editing the waiting card on the Mac first."
 
     /// Through the intent the Mac's own Setup screen uses: the staged-card
     /// check, `DestinationSelectionPolicy.evaluateSource` on the drive

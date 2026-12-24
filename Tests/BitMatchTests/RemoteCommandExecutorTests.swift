@@ -3,6 +3,12 @@ import Testing
 import BitMatchEngine
 @testable import BitMatch
 
+private let turningTheHandoffRecordOff: RemoteSettingsPatch = {
+    var patch = RemoteSettingsPatch(generateASCMHL: false)
+    patch.settingsRevision = 1
+    return patch
+}()
+
 @MainActor
 struct RemoteCommandExecutorTests {
     private struct Harness {
@@ -95,6 +101,40 @@ struct RemoteCommandExecutorTests {
                                                                         selectionRevision: 3)))
         #expect(refused == .rejected(.hostRefused(wording: "Choose a backup that is not on the card.")))
         #expect(h.surface.destinationURLs == [shuttle])
+    }
+
+    /// Setup shows a waiting card's values while it is edited on the Mac. A
+    /// paired iPad must neither save the unfinished edit nor change its values.
+    /// Plant: in `RemoteCommandExecutor.run`, drop the `usesSetupValues` check.
+    @Test(arguments: [
+        RemoteCommandBody.start(selectionRevision: 3), .enqueue(selectionRevision: 3),
+        .setVerificationMode(.quick, settingsRevision: 1),
+        .setSettings(turningTheHandoffRecordOff)
+    ])
+    func anEditOnTheMacIsNotTouched(body: RemoteCommandBody) async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.verificationMode = .standard
+        coordinator.generateASCMHL = true
+        let id = try await coordinator.enqueueSelectionPrepared()
+        try await coordinator.editSetupTransferPrepared(id: id)
+        coordinator.verificationMode = .paranoid
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+        let waiting = coordinator.stagedSetupTransfers.map(\.revision)
+        let executor = RemoteCommandExecutor(surface: coordinator, host: h.host, admission: h.admission, safeToErase: { _, _ in true })
+
+        let outcome = await executor.execute(command(body))
+
+        #expect(outcome == .rejected(.hostRefused(wording: "Finish editing the waiting card on the Mac first.")))
+        #expect(coordinator.editingSetupTransferID == id)
+        #expect(coordinator.stagedSetupTransfers.map(\.id) == [id])
+        #expect(coordinator.stagedSetupTransfers.map(\.revision) == waiting)
+        #expect(coordinator.verificationMode == .paranoid)
+        #expect(coordinator.generateASCMHL)
+        #expect(!coordinator.queueIsRunning)
     }
 
     private func makeFolder(_ name: String, in h: Harness) throws -> URL {
