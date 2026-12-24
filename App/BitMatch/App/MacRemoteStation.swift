@@ -23,7 +23,7 @@ final class MacRemoteStation: ObservableObject {
         if listenerIssues.values.contains(.permission) {
             return "Allow BitMatch in System Settings → Privacy & Security → Local Network on this Mac."
         }
-        if listenerIssues.values.contains(.retrying) { return "Remote is restarting discovery. Paired devices will try to reconnect." }
+        if listenerIssues.values.contains(.retrying) { return "Remote is restarting. Paired devices will try to reconnect." }
         return listenerIssues.isEmpty ? nil : "Waiting for a local network. Check the network connection on this Mac."
     }
     private let retryScheduler: any RemoteScheduler
@@ -63,10 +63,8 @@ final class MacRemoteStation: ObservableObject {
     func enable(alias: String) {
         guard !enabled else { return }
         let name = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.utf8.count <= 60 else {
-            status = "Enter a station name of up to 60 bytes."
-            return
-        }
+        guard !name.isEmpty else { status = "Enter a name for this Mac first."; return }
+        guard name.utf8.count <= 60 else { status = "That name is too long. Use a shorter one."; return }
         do {
             pairs = try loadPairs()
             let directory = coordinator.transferJournal.fileURL.deletingLastPathComponent()
@@ -116,6 +114,7 @@ final class MacRemoteStation: ObservableObject {
     func invite() {
         guard enabled, pairs.count < 12 else { status = "Remove a paired device before adding another."; return }
         endInvitation()
+        status = ""
         let key = RemoteNetworkKey()
         attempts = 0
         invitation = key
@@ -135,6 +134,7 @@ final class MacRemoteStation: ObservableObject {
             close(key: pair.key)
             if let session = sessions.removeValue(forKey: pair.client) { core?.detach(session: session, revoked: true) }
             connected.remove(pair.client)
+            status = ""
         } catch { status = error.localizedDescription }
     }
 
@@ -292,7 +292,7 @@ final class MacRemoteStation: ObservableObject {
             Task {
                 defer { connection.cancel() }
                 do { try await RemoteWire.write(pair, on: connection) }
-                catch { status = "The device lost the pairing reply. Revoke it and pair again." }
+                catch { status = "The device didn’t get the answer. Remove it and pair again." }
             }
         } catch { connection.cancel(); status = error.localizedDescription }
     }

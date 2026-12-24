@@ -113,6 +113,41 @@ final class RemoteNetworkTests: XCTestCase {
         XCTAssertNil(station.networkMessage)
     }
 
+    /// Plant: leave `status = ""` out of `invite()`.
+    func testTheStationSaysWhatIsWrongAndForgetsItAgain() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        let pairs = (1...12).map { RemotePair(client: ClientID(), key: RemoteNetworkKey(), name: "iPad \($0)") }
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes, loadPairs: { pairs }, savePairs: { _ in },
+                                       retryScheduler: ManualRemoteScheduler(start: Date()), startListener: { _ in })
+        defer { station.disable() }
+        station.enable(alias: "  ")
+        XCTAssertEqual(station.status, "Enter a name for this Mac first.")
+        station.enable(alias: String(repeating: "n", count: 61))
+        XCTAssertEqual(station.status, "That name is too long. Use a shorter one.")
+        XCTAssertFalse(station.enabled)
+        station.enable(alias: String(repeating: "n", count: 60))
+        XCTAssertTrue(station.enabled)
+        XCTAssertEqual(station.status, "")
+
+        station.invite()
+        XCTAssertNil(station.invitation)
+        XCTAssertEqual(station.status, "Remove a paired device before adding another.")
+        station.revoke(pairs[0])
+        XCTAssertEqual(station.status, "")
+        station.invite()
+        func step() -> PairingSheetStep { .make(code: station.invitation?.code, requestedName: station.requestedName) }
+        let code = try XCTUnwrap(station.invitation).code
+        XCTAssertEqual(step(), .code(code))
+        // The two minutes, a decline and closing the sheet all end here.
+        station.endInvitation()
+        XCTAssertEqual(step(), .ended)
+    }
+
     func testPairingReplySurvivesDelayedDiscoveryOfTheNewPair() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }

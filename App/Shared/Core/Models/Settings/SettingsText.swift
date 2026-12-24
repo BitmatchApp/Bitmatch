@@ -118,6 +118,21 @@ enum SettingsText {
     static let clipPictures = "Include clip pictures in PDFs"
     static let clipPicturesHelp = "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."
 
+    // MARK: Connections
+
+    static let remote = "iPad and iPhone remote"
+    static let letDevicesControl = "Let paired devices control this Mac"
+    static let letDevicesControlHelp = "They can start and stop copies and change some settings."
+    static let macName = "This Mac’s name"
+    static let macNameLocked = "Turn remote control off to rename."
+    static let pairDevice = "Pair a Device…"
+    static let removeDeviceMessage = "It can’t control this Mac until you pair it again. Transfers on this Mac continue."
+    static let pairDeviceTitle = "Pair a Device"
+    static let pairDeviceHelp = "Scan this in BitMatch Remote, or type the code. Expires in two minutes."
+    static func allowQuestion(_ name: String) -> String { "Allow \(name) to control this Mac?" }
+    static let allowMeaning = "It can start and stop copies and change some settings."
+    static let codeEnded = "This code no longer works."
+
     // MARK: Hidden Mac files
 
     static let hiddenFiles = "Hidden Mac files"

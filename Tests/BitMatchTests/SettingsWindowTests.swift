@@ -41,7 +41,14 @@ struct SettingsWindowTests {
 
     /// Plant: take `SheetAllowsLogOut` off one sheet.
     @Test func anOpenSheetLetsTheMacLogOut() async throws {
-        let sheets: [AnyView] = [AnyView(ParaShootSetupSheet()), AnyView(ExperimentsSettingsSheet())]
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let app = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+                                       transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+                                       projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        let companions = MacAppEnvironment.makeForTesting(coordinator: app)
+        let sheets: [AnyView] = [AnyView(ParaShootSetupSheet()), AnyView(ExperimentsSettingsSheet()),
+                                 AnyView(PairDeviceSheet().environmentObject(companions.remoteStation))]
         for sheet in sheets {
             let window = try await show(sheet)
             #expect(!window.preventsApplicationTerminationWhenModal)

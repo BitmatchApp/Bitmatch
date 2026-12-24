@@ -26,7 +26,7 @@ struct PreferencesWindow: View {
     @State private var sheet: Sheet?
 
     enum Sheet: String, Identifiable {
-        case paraShoot, experiments
+        case paraShoot, experiments, pairing
         var id: String { rawValue }
     }
 
@@ -71,6 +71,7 @@ struct PreferencesWindow: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .paraShoot: ParaShootSetupSheet()
+            case .pairing: PairDeviceSheet()
             case .experiments:
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 ExperimentsSettingsSheet()
@@ -109,7 +110,7 @@ struct PreferencesWindow: View {
         case .reports:
             ReportsPage(coordinator: coordinator)
         case .connections:
-            MacRemoteSettings()
+            ConnectionsPage { sheet = $0 }
         }
     }
 
