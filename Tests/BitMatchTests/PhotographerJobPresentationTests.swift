@@ -156,31 +156,15 @@ struct PhotographerJobPresentationTests {
         }
     }
 
-    @Test func disabledOffSiteBackupUsesOneCompactSetupRowAndUnverifiedIsWarning() {
+    @Test func disabledOffSiteBackupUsesOneCompactSetupRow() {
         let disabled = RemoteBackupDestinationPresentation.make(
             isEnabled: false,
             profiles: []
         )
-        let unverified = RemoteBackupStatusPresentation.make(state: .uploadedUnverified, evidence: .none)
 
         #expect(disabled.title == "Off-site Backup")
         #expect(disabled.detail == "Optional")
         #expect(!disabled.isExpanded)
-        #expect(unverified.title == "Uploaded · Unverified")
-        #expect(unverified.isWarning)
-    }
-
-    /// Audit M11: "Remote Failed" used the same orange as a retry-pending
-    /// warning; a failed off-site backup needs the red error tint.
-    /// Plant: in `RemoteBackupStatusPresentation.make`, change the `.failed`
-    /// case to `isError: false`.
-    @Test func remoteFailedIsErrorNotWarning() {
-        let failed = RemoteBackupStatusPresentation.make(state: .failed, evidence: .none)
-        #expect(failed.isError)
-
-        let retrying = RemoteBackupStatusPresentation.make(state: .retrying, evidence: .none)
-        #expect(!retrying.isError)
-        #expect(retrying.isWarning)
     }
 
     /// Plant: in `PhotographerCardRowPresentation.make`, leave out the `Set`.

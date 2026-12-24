@@ -142,15 +142,7 @@ struct RemoteBackupStatusPresentation: Equatable, Sendable {
     static let unfinishedTitle = "Server upload never finished"
 
     let title: String
-    let symbol: String
     let isFullyBackedUp: Bool
-    let isWarning: Bool
-    /// Audit M11: a failed off-site backup is an error, not merely a
-    /// warning like "retrying" or "unverified" — it needs the red tint.
-    var isError: Bool = false
-    /// The underlying item state, so views can offer valid next actions
-    /// (retry for parked/failed work, cancel for runnable work).
-    let state: RemoteBackupState
 
     static func make(summary: RemoteBackupCardSummary) -> Self {
         make(state: summary.state, evidence: summary.verificationEvidence)
@@ -161,18 +153,10 @@ struct RemoteBackupStatusPresentation: Equatable, Sendable {
         evidence: RemoteVerificationEvidence
     ) -> Self {
         switch state {
-        case .queued:
-            return Self(title: unfinishedTitle, symbol: "clock", isFullyBackedUp: false, isWarning: false, state: state)
-        case .uploading:
-            return Self(title: unfinishedTitle, symbol: "arrow.up.circle", isFullyBackedUp: false, isWarning: false, state: state)
-        case .retrying:
-            return Self(title: unfinishedTitle, symbol: "arrow.clockwise", isFullyBackedUp: false, isWarning: true, state: state)
-        case .paused:
-            return Self(title: unfinishedTitle, symbol: "pause.circle", isFullyBackedUp: false, isWarning: true, state: state)
+        case .queued, .uploading, .retrying, .paused, .verifying, .failed, .cancelled, .conflict:
+            return Self(title: unfinishedTitle, isFullyBackedUp: false)
         case .uploadedUnverified:
-            return Self(title: "Uploaded · Unverified", symbol: "exclamationmark.shield", isFullyBackedUp: false, isWarning: true, state: state)
-        case .verifying:
-            return Self(title: unfinishedTitle, symbol: "arrow.up.circle", isFullyBackedUp: false, isWarning: false, state: state)
+            return Self(title: "Uploaded · Unverified", isFullyBackedUp: false)
         case .verified where evidence.digest != nil:
             // This value describes one remote destination, not source health
             // or a whole-card safe-to-erase verdict. Preserve older server-side
@@ -180,15 +164,9 @@ struct RemoteBackupStatusPresentation: Equatable, Sendable {
             let title: String
             if case .readBackSHA256 = evidence { title = "Uploaded · Downloaded and checked" }
             else { title = "Remote checksum verified" }
-            return Self(title: title, symbol: "checkmark.icloud.fill", isFullyBackedUp: true, isWarning: false, state: state)
+            return Self(title: title, isFullyBackedUp: true)
         case .verified:
-            return Self(title: "Verification Evidence Missing", symbol: "exclamationmark.shield", isFullyBackedUp: false, isWarning: true, state: state)
-        case .failed:
-            return Self(title: unfinishedTitle, symbol: "exclamationmark.triangle.fill", isFullyBackedUp: false, isWarning: false, isError: true, state: state)
-        case .cancelled:
-            return Self(title: unfinishedTitle, symbol: "xmark.circle.fill", isFullyBackedUp: false, isWarning: true, state: state)
-        case .conflict:
-            return Self(title: unfinishedTitle, symbol: "arrow.triangle.branch", isFullyBackedUp: false, isWarning: true, state: state)
+            return Self(title: "Verification Evidence Missing", isFullyBackedUp: false)
         }
     }
 }
@@ -222,7 +200,6 @@ struct PhotographerCardRowPresentation: Identifiable, Equatable, Sendable {
     let status: ResultStatusPresentation
     let verifiedDestinationCount: Int
     let verifiedCopyTitle: String
-    let remoteBackupPresentations: [UUID: RemoteBackupStatusPresentation]
     /// Each server result once, in plain words. It never influences the
     /// card's own status.
     let serverUploadLines: [String]
@@ -257,7 +234,6 @@ struct PhotographerCardRowPresentation: Identifiable, Equatable, Sendable {
                 ? .init(tone: .neutral, symbol: "questionmark.circle") : .make(localState: card.localState),
             verifiedDestinationCount: verifiedDestinationCount,
             verifiedCopyTitle: copyTitle,
-            remoteBackupPresentations: card.remoteBackupSummaries.mapValues(RemoteBackupStatusPresentation.make),
             serverUploadLines: Set(card.remoteBackupSummaries.values.map {
                 RemoteBackupStatusPresentation.make(summary: $0).title
             }).sorted()
