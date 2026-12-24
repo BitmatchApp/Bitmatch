@@ -12,12 +12,12 @@ struct MasterReportView: View {
     var body: some View {
         MasterReportScreen(
             reportSettings: $coordinator.reportSettings,
-            platform: Self.platform,
+            platform: Self.platform(journal: coordinator.transferJournal),
             showsInlineAction: false
         )
     }
 
-    static var platform: MasterReportPlatform {
+    static func platform(journal: LocalTransferJournal) -> MasterReportPlatform {
         MasterReportPlatform(
             chooseLocationTitle: MasterReportPresentation.locationTitle,
             locationHint: "Choose the backup drive, or a folder on it, that holds the day's BitMatch reports.",
@@ -27,7 +27,8 @@ struct MasterReportView: View {
             deliver: { result, suggestedName in
                 try await MasterReportView.save(result, suggestedName: suggestedName)
             },
-            reveal: { url in NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            reveal: { url in NSWorkspace.shared.activateFileViewerSelecting([url]) },
+            hasChanged: { journal.changedForGoodIDs.contains($0) }
         )
     }
 

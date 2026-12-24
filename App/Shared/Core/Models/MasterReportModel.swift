@@ -62,6 +62,10 @@ final class MasterReportModel: ObservableObject {
     @Published var detailsExpanded = false
     @Published var collapsedCameras: Set<String> = []
 
+    /// True for a transfer whose card or backup this device found changed
+    /// after its report was written.
+    var hasChanged: @MainActor (UUID) -> Bool = { _ in false }
+
     private let calendar: Calendar
     private let scanner: ScanFunction
     private let renderer: Renderer
@@ -159,6 +163,7 @@ final class MasterReportModel: ObservableObject {
             release()
             guard let self, self.activeScanID == scanID else { return }
             self.cards = result.cards
+            self.withholdChangedCards()
             self.skipped = result.skipped
             // Everything found is included until the person says otherwise.
             self.selection = Set(result.cards.map(\.id))
@@ -168,6 +173,13 @@ final class MasterReportModel: ObservableObject {
         }
         scanTask = task
         return task
+    }
+
+    /// The report file still says verified; this device knows better.
+    private func withholdChangedCards() {
+        for index in cards.indices where cards[index].verified && cards[index].jobID.map(hasChanged) == true {
+            cards[index] = cards[index].withheld()
+        }
     }
 
     /// Stops the scan and shows nothing from it.
@@ -216,6 +228,8 @@ final class MasterReportModel: ObservableObject {
         configuration: SharedReportGenerationService.ReportConfiguration,
         deliver: Deliver
     ) async {
+        // A check may have finished since the scan.
+        if !isGenerating, !isScanning { withholdChangedCards() }
         let chosen = selectedCards
         guard !chosen.isEmpty, !isGenerating, !isScanning else { return }
         generation = .generating

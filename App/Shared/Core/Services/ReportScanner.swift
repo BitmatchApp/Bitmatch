@@ -105,7 +105,8 @@ enum ReportScanner {
             cameraCard: cameraCard,
             metadata: metadata,
             progress: 1.0,
-            state: .completed(OperationCompletionInfo(success: verified, message: message))
+            state: .completed(OperationCompletionInfo(success: verified, message: message)),
+            jobID: report.jobId.flatMap(UUID.init(uuidString:))
         )
     }
 

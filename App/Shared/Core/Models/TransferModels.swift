@@ -28,8 +28,19 @@ struct TransferCard: Identifiable {
     let cameraCard: CameraCard?
     let metadata: TransferMetadata?
     let progress: Double
-    let state: OperationState
-    
+    var state: OperationState
+    /// The transfer's id in this device's History, when its report has one.
+    var jobID: UUID? = nil
+
+    static let changedMessage = "Keep the card"
+
+    /// The same transfer after the card or a backup was found changed.
+    func withheld() -> TransferCard {
+        var card = self
+        card.state = .completed(OperationCompletionInfo(success: false, message: Self.changedMessage))
+        return card
+    }
+
     var cameraName: String {
         return cameraCard?.name ?? "Unknown Camera"
     }
