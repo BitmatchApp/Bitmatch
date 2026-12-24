@@ -112,7 +112,8 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
         for (name, size) in [("smallphone-transfer-settings-preview", CGSize(width: 320, height: 568)),
                              ("phone-transfer-settings-preview", CGSize(width: 390, height: 844)),
                              ("narrowpad-transfer-settings-preview", CGSize(width: 500, height: 700))] {
-            let host = UIHostingController(rootView: TransferSettingsReviewView(review: review, apply: {}, cancel: {})
+            let host = UIHostingController(rootView: TransferSettingsReviewView(review: review, errorMessage: "Finish current work first.",
+                                                                                        apply: {}, cancel: {})
                 .preferredColorScheme(.dark)
                 .frame(width: size.width, height: size.height)
                 .transaction { $0.disablesAnimations = true })
@@ -132,7 +133,9 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             host.view.layoutIfNeeded()
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
             host.view.layoutIfNeeded()
-            try capture(host.view, size: size, name: name, expected: ["verification", "apply", "cancel"])
+            try capture(host.view, size: size, name: name, expected: ["quick checks file sizes", "keep the card", "finish current work first", "apply", "cancel"])
+            // The Quick warning and a failed Apply show without scrolling.
+            // Plant: move either below the changes again.
             // A short screen must keep the disclosure and actions reachable;
             // a tall render alone would conceal missing scrolling behavior.
             let scroll = try XCTUnwrap(findScrollView(in: host.view))
@@ -145,7 +148,7 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
                 host.view.layoutIfNeeded()
             }
-            try capture(host.view, size: size, name: name + "-scrolled", expected: ["quick checks file sizes", "keep the card", "future transfers", "apply", "cancel"])
+            try capture(host.view, size: size, name: name + "-scrolled", expected: ["finish current work first", "future transfers", "apply", "cancel"])
         }
     }
 

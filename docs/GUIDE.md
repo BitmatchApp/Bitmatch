@@ -144,7 +144,7 @@ The option follows the transfer into the queue and history. When every selected 
 
 ## Move Transfer Settings Between Devices
 
-Use **Settings → General → Export Settings…** to save your choices for verification, ASC MHL, hidden Mac files, reports and basic folder names, along with your saved folder recipes. On another Mac, iPad or iPhone, choose **Import Settings…**, review the changes, then Apply. Cancel leaves your settings alone.
+Use **Settings → General → Export Settings…** to save your choices for verification, ASC MHL, hidden Mac files, reports and basic folder names, along with your saved folder recipes. On another Mac, iPad or iPhone, choose **Import Settings…**, review the changes, then Apply. If the file turns on Quick, the review starts with a warning: Quick never calls a card safe to erase. Cancel leaves your settings alone.
 
 This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator, job details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing **Leave out “._” companion files** reviews the current source again before Start. Importing adds any folder recipes you don't already have and keeps yours. Recipes arrive without their names, and saved destinations aren't included.
 

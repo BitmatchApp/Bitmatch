@@ -29,10 +29,14 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
         let fullHeight = try captureReview(fullReview, name: "mac-import-seven-changes", requiresScroll: true)
         let fewHeight = try captureReview(fewReview, name: "mac-import-two-changes", requiresScroll: false)
         XCTAssertLessThan(fewHeight, fullHeight - 80, "A short review should size to its content")
+        // Plant: move the error back into the scrolled content.
+        _ = try captureReview(fullReview, name: "mac-import-failed-apply", requiresScroll: true,
+                              errorMessage: "Finish current work first.")
     }
 
-    private func captureReview(_ review: TransferSettingsReview, name: String, requiresScroll: Bool) throws -> CGFloat {
-        let host = NSHostingView(rootView: TransferSettingsReviewView(review: review, apply: {}, cancel: {})
+    private func captureReview(_ review: TransferSettingsReview, name: String, requiresScroll: Bool,
+                               errorMessage: String? = nil) throws -> CGFloat {
+        let host = NSHostingView(rootView: TransferSettingsReviewView(review: review, errorMessage: errorMessage, apply: {}, cancel: {})
             .background(Color(nsColor: .windowBackgroundColor))
             .preferredColorScheme(.dark).transaction { $0.disablesAnimations = true })
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 480, height: 600),
@@ -81,6 +85,14 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             add(attachment)
         }
         try record("-top")
+        // What must be read before Apply is there without scrolling.
+        let top = seen.joined(separator: " ")
+        if review.proposed.verificationMode == .quick {
+            XCTAssertTrue(top.contains("never calls a card safe to erase"), "Quick warning must show first: \(top)")
+        }
+        if let errorMessage {
+            XCTAssertTrue(top.contains(errorMessage.lowercased()), "A failed Apply must show without scrolling: \(top)")
+        }
         if requiresScroll {
             let scroll = try XCTUnwrap(findOverflowingScrollView(in: host), "Seven changes need a scrollable review")
             let document = try XCTUnwrap(scroll.documentView)
@@ -98,9 +110,6 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
         }
         let text = seen.joined(separator: " ")
         for change in review.changes { XCTAssertTrue(text.contains(change.title.lowercased()), "Unreachable change: \(change.title)") }
-        if review.proposed.verificationMode == .quick {
-            XCTAssertTrue(text.contains("does not verify contents"), "Quick assurance warning must be reachable")
-        }
         XCTAssertTrue(text.contains("changes apply to future transfers"))
         return height
     }

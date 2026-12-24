@@ -29,6 +29,9 @@ enum SettingsText {
     static let exportSettings = "Export Settings…"
     static let importSettings = "Import Settings…"
     static let moveSettingsHelp = "Copies what you chose for checking, hidden files, reports and folder names, and your folder recipes. Backups, job details and passwords aren’t included."
+    /// First in the import review: with Quick no card is called safe to erase.
+    static let quickImport = "Quick checks file sizes"
+    static let quickImportHelp = "Quick never calls a card safe to erase. Keep the card."
     static let crashes = "If BitMatch crashes"
     static let crashDetails = "Save crash details on this device"
     static let crashDetailsHelp = "Never uploaded. Added when you export diagnostics. Turning this off deletes them."

@@ -102,10 +102,17 @@ struct TransferSettingsReviewView: View {
                         }
                     }
             }
-            // Size short reviews to their content; keep long lists and errors
-            // in a bounded viewport while the actions remain visible.
+            // Size short reviews to their content; keep long lists in a
+            // bounded viewport while an error and the actions remain visible.
             .frame(height: min(440, contentHeight))
             Divider()
+            if let errorMessage {
+                Text(errorMessage)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 12)
+            }
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
@@ -120,6 +127,17 @@ struct TransferSettingsReviewView: View {
         #else
         NavigationStack {
             Form { reviewFields }
+            // Outside the list, so a failed Apply shows wherever it is scrolled.
+            .safeAreaInset(edge: .bottom) {
+                if let errorMessage {
+                    Text(errorMessage)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .background(.bar)
+                }
+            }
             .navigationTitle("Import")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -135,6 +153,7 @@ struct TransferSettingsReviewView: View {
     #if os(macOS)
     private var macReviewContent: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if review.proposed.verificationMode == .quick { quickWarning.fixedSize(horizontal: false, vertical: true) }
             if review.changes.isEmpty {
                 Text("These transfer settings already match.")
             } else {
@@ -150,8 +169,6 @@ struct TransferSettingsReviewView: View {
                     .padding(.horizontal, 8)
                 }
             }
-            if review.proposed.verificationMode == .quick { quickWarning.fixedSize(horizontal: false, vertical: true) }
-            if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
             preservationNote.fixedSize(horizontal: false, vertical: true)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -162,6 +179,7 @@ struct TransferSettingsReviewView: View {
 
     @ViewBuilder
     private var reviewFields: some View {
+        if review.proposed.verificationMode == .quick { Section { quickWarning } }
         if review.changes.isEmpty {
             Section { Text("These transfer settings already match.") }
         } else {
@@ -171,8 +189,6 @@ struct TransferSettingsReviewView: View {
                 }
             }
         }
-        if review.proposed.verificationMode == .quick { Section { quickWarning } }
-        if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red) } }
         Section { preservationNote }
     }
 
@@ -188,8 +204,8 @@ struct TransferSettingsReviewView: View {
     private var quickWarning: some View {
         Label {
             VStack(alignment: .leading, spacing: Spacing.xs) {
-                Text("Quick checks file sizes").font(.headline)
-                Text("It does not verify contents. Keep the card.")
+                Text(SettingsText.quickImport).font(.headline)
+                Text(SettingsText.quickImportHelp)
                     .font(.subheadline)
             }
             .foregroundStyle(.primary)

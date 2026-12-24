@@ -17,6 +17,8 @@ struct SettingsTextTests {
          "When a card is safe to erase or needs attention. Notification sounds are set in System Settings."),
         (SettingsText.moveSettingsHelp,
          "Copies what you chose for checking, hidden files, reports and folder names, and your folder recipes. Backups, job details and passwords aren’t included."),
+        (SettingsText.quickImport, "Quick checks file sizes"),
+        (SettingsText.quickImportHelp, "Quick never calls a card safe to erase. Keep the card."),
         (SettingsText.crashDetails, "Save crash details on this device"),
         (SettingsText.crashDetailsHelp, "Never uploaded. Added when you export diagnostics. Turning this off deletes them."),
         (SettingsText.crashDetailsUnavailable, "Crash details couldn’t be turned on for this device. Nothing is being saved."),
