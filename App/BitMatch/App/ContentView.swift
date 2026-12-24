@@ -69,8 +69,7 @@ struct ContentView: View {
 
     var body: some View {
         MacMainView(
-            coordinator: environment.coordinator,
-            remoteBackups: environment.remoteBackups
+            coordinator: environment.coordinator
         )
         .macCompanions(environment)
     }
@@ -78,7 +77,6 @@ struct ContentView: View {
 
 struct MacMainView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
-    @ObservedObject var remoteBackups: MacRemoteBackupController
     @State private var showingTransfers = false
     @State private var isEditingText = false
     @State private var transferToReviewID: UUID?
@@ -117,7 +115,7 @@ struct MacMainView: View {
     @State private var showingExperiments = false
     private var canInvite: Bool {
         !showingTransfers && !isEditingText && !confirmingTransferCancel
-            && remoteBackups.hostTrustPrompt == nil && coordinator.canOfferExperiments
+            && coordinator.canOfferExperiments
     }
     #endif
 
@@ -187,14 +185,6 @@ struct MacMainView: View {
                 }
             } message: {
                 Text(TransferProgressPresentation.cancelConfirmationMessage)
-            }
-            .alert("Confirm SFTP Host Key", isPresented: Binding(get: { remoteBackups.hostTrustPrompt != nil }, set: { if !$0 { remoteBackups.confirmHostTrust(false) } })) {
-                Button("Trust Host Key") { remoteBackups.confirmHostTrust(true) }
-                Button("Cancel", role: .cancel) { remoteBackups.confirmHostTrust(false) }
-            } message: {
-                if let prompt = remoteBackups.hostTrustPrompt {
-                    Text("Verify this SHA-256 fingerprint for \(prompt.request.host):\(prompt.request.port) before continuing with SSH-agent authentication:\n\n\(prompt.request.sha256Fingerprint)")
-                }
             }
     }
     

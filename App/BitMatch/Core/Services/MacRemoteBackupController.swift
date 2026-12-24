@@ -5,6 +5,9 @@
 // SSH host-key trust prompt. It keeps no copy of shared state: it reads the
 // finished transfer's results through a closure and writes project state
 // only through the photographer job view model.
+//
+// The app no longer builds this controller. People's saved servers and
+// uploads stay in the data.
 import Foundation
 import Combine
 import BitMatchEngine

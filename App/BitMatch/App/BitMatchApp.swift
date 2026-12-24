@@ -227,7 +227,6 @@ struct BitMatchApp: App {
             PreferencesWindow(
                 coordinator: environment.coordinator,
                 cameraAutoSource: environment.cameraAutoSource,
-                remoteBackups: environment.remoteBackups,
                 updater: updater
             )
             .environmentObject(environment.remoteStation)

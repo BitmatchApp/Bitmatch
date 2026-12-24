@@ -1,9 +1,8 @@
 // MacAppEnvironment.swift - builds the Mac app's state once
 //
 // SharedAppCoordinator is the only state owner, as on iPad and iPhone. The
-// Mac adds three small companions that read from and write to it and keep no
-// copy of its state: SFTP off-site backups (the thesis's named Mac
-// exception), volume access and backup-drive discovery, and choosing a
+// Mac adds small companions that read from and write to it and keep no copy of
+// its state, such as volume access and backup-drive discovery, and choosing a
 // detected camera card as the source.
 import Foundation
 import SwiftUI
@@ -43,7 +42,6 @@ enum MacUnitTestHost {
 @MainActor
 final class MacAppEnvironment: ObservableObject {
     let coordinator: SharedAppCoordinator
-    let remoteBackups: MacRemoteBackupController
     let remoteStation: MacRemoteStation
     let volumeAccess: MacVolumeAccessModel
     let cameraAutoSource: MacCameraAutoSourceController
@@ -53,11 +51,9 @@ final class MacAppEnvironment: ObservableObject {
 
     init(
         coordinator: SharedAppCoordinator,
-        remoteBackups: MacRemoteBackupController,
         monitorsVolumes: Bool = true
     ) {
         self.coordinator = coordinator
-        self.remoteBackups = remoteBackups
         let volumeAccess = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: monitorsVolumes)
         self.volumeAccess = volumeAccess
         self.remoteStation = MacRemoteStation(coordinator: coordinator, volumes: volumeAccess)
@@ -96,12 +92,7 @@ final class MacAppEnvironment: ObservableObject {
                                         journal: journal, workflowDefaults: defaults)
         let coordinator = SharedAppCoordinator(platformManager: platformManager, transferJournal: journal,
                                                photographerJobViewModel: jobs, defaults: defaults)
-        // No queue: saved server uploads stay as they are.
-        let remoteBackups = MacRemoteBackupController(
-            photographerJobViewModel: jobs,
-            results: { [weak coordinator] in coordinator?.results ?? [] }
-        )
-        return MacAppEnvironment(coordinator: coordinator, remoteBackups: remoteBackups, monitorsVolumes: monitorsVolumes)
+        return MacAppEnvironment(coordinator: coordinator, monitorsVolumes: monitorsVolumes)
     }
 
     static func makeProjectViewModel(store: any PhotographerJobStore,
@@ -114,21 +105,14 @@ final class MacAppEnvironment: ObservableObject {
     }
 
     /// Tests and previews: the given coordinator, no volume or camera
-    /// monitoring, and no SFTP queue or scheduler.
+    /// monitoring.
     static func makeForTesting(coordinator: SharedAppCoordinator) -> MacAppEnvironment {
-        MacAppEnvironment(
-            coordinator: coordinator,
-            remoteBackups: MacRemoteBackupController(
-                photographerJobViewModel: coordinator.photographerJobViewModel,
-                results: { [weak coordinator] in coordinator?.results ?? [] }
-            ),
-            monitorsVolumes: false
-        )
+        MacAppEnvironment(coordinator: coordinator, monitorsVolumes: false)
     }
 
     #if DEBUG
     /// The XCTest app host needs a window, but no live drive discovery,
-    /// persisted projects, transfer history or remote queue scheduler.
+    /// persisted projects or transfer history.
     static func makeForUnitTestHost() -> MacAppEnvironment {
         let persistence = BitMatchPersistenceController(inMemory: true)
         let store = CoreDataPhotographerJobStore(persistence: persistence)
@@ -149,7 +133,6 @@ extension View {
     /// Apply at every hosting root (the main window).
     func macCompanions(_ environment: MacAppEnvironment) -> some View {
         self
-            .environmentObject(environment.remoteBackups)
             .environmentObject(environment.volumeAccess)
     }
 }

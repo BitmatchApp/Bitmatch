@@ -24,7 +24,6 @@ struct MacAppEnvironmentTests {
         let coordinator = environment.coordinator
         #expect(coordinator.defaults !== UserDefaults.standard)
         #expect(coordinator.transferJournal.fileURL == MacUnitTestHost.journalURL)
-        #expect(!environment.remoteBackups.hasRemoteQueueForTests)
         #expect(!VolumeMonitorService.shared.startedLiveMonitoring)
         #expect(!VolumeMonitorService.shared.scannedExistingVolumes)
     }
@@ -39,16 +38,6 @@ struct MacAppEnvironmentTests {
             defaults: folders.defaults
         )
         return (MacAppEnvironment.makeForTesting(coordinator: coordinator), folders)
-    }
-
-    /// Plant: in `MacAppEnvironment.makeForTesting`, give the controller
-    /// `PhotographerJobViewModel(store: InMemoryPhotographerJobStore())`
-    /// (or, in `make()`, build a second job view model for it).
-    @Test func sftpControllerUsesTheCoordinatorsJobViewModel() throws {
-        let (environment, folders) = try makeEnvironment()
-        defer { folders.cleanup() }
-
-        #expect(environment.remoteBackups.photographerJobViewModel === environment.coordinator.photographerJobViewModel)
     }
 
     /// Backups added through the Mac volume model land in the shared

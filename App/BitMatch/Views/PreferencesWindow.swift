@@ -87,7 +87,6 @@ struct PreferencesWindow: View {
     @ObservedObject private var generalSettings: GeneralSettings
     @ObservedObject private var notifier: TransferNotifier
     let cameraAutoSource: MacCameraAutoSourceController
-    let remoteBackups: MacRemoteBackupController
     @ObservedObject var updater: UpdaterController
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -99,14 +98,12 @@ struct PreferencesWindow: View {
     init(
         coordinator: SharedAppCoordinator,
         cameraAutoSource: MacCameraAutoSourceController,
-        remoteBackups: MacRemoteBackupController,
         updater: UpdaterController
     ) {
         self.coordinator = coordinator
         _generalSettings = ObservedObject(wrappedValue: coordinator.generalSettings)
         _notifier = ObservedObject(wrappedValue: coordinator.transferNotifier)
         self.cameraAutoSource = cameraAutoSource
-        self.remoteBackups = remoteBackups
         self.updater = updater
     }
 
@@ -551,7 +548,6 @@ struct PreferencesWindow_Previews: PreviewProvider {
         return PreferencesWindow(
             coordinator: environment.coordinator,
             cameraAutoSource: environment.cameraAutoSource,
-            remoteBackups: environment.remoteBackups,
             updater: UpdaterController(coordinator: environment.coordinator)
         ).environmentObject(environment.remoteStation)
     }

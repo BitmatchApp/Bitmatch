@@ -125,25 +125,25 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             else { UserDefaults.standard.removeObject(forKey: "BitMatchSelectedSettingsPane") }
         }
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
-            remoteBackups: companions.remoteBackups, updater: updater), size: CGSize(width: 680, height: 720),
+            updater: updater), size: CGSize(width: 680, height: 720),
             name: "mac-transfer-settings", expected: ["notifications", "notify when a card needs attention"],
             scrolledExpected: ["transfer settings", "import settings", "export settings", "updates", "check now"],
             exactHeading: "notifications")
         app.generalSettings.verifiedCardAction = .paraShoot
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
-            remoteBackups: companions.remoteBackups, updater: updater), size: CGSize(width: 680, height: 720),
+            updater: updater), size: CGSize(width: 680, height: 720),
             name: "mac-parashoot-settings", expected: ["after card verification", "parashoot", "erase request"],
             scrolledExpected: ["import settings", "export settings", "check now"])
         UserDefaults.standard.set("Reports", forKey: "BitMatchSelectedSettingsPane")
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
-            remoteBackups: companions.remoteBackups, updater: updater), size: CGSize(width: 680, height: 720),
+            updater: updater), size: CGSize(width: 680, height: 720),
             name: "mac-report-settings", expected: ["reports", "create pdf"],
             scrolledExpected: ["include clip thumbnails in pdfs", "unavailable clips stay listed"],
             exactHeading: "reports", allowFittingContent: true)
         // The page last open in an older version may be gone from this one.
         UserDefaults.standard.set("Backups", forKey: "BitMatchSelectedSettingsPane")
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
-            remoteBackups: companions.remoteBackups, updater: updater), size: CGSize(width: 680, height: 720),
+            updater: updater), size: CGSize(width: 680, height: 720),
             name: "mac-settings-after-removed-page", expected: ["notifications"],
             exactHeading: "notifications")
         let current = app.portableTransferSettings
