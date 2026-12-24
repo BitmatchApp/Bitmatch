@@ -9,9 +9,6 @@ extension SharedAppCoordinator {
         let picker = FolderPresetPickerPresentation.make(defaultRecipe: model.selectedWorkflow.defaultRecipe,
             presets: model.presets, selectedRecipeID: model.draftRecipe.id)
         let card = model.activeCard
-        let upload = card?.remoteBackupSummaries.values.sorted { $0.targetID.uuidString < $1.targetID.uuidString }.map {
-            "\($0.state.rawValue) · \($0.uploadedFileCount) of \($0.totalFileCount) files"
-        } ?? []
         return RemoteProjectState(enabled: usesProjectWorkflow, prepared: model.hasPreparedIngestAwaitingStart,
             jobs: model.jobs.map { RemoteProjectChoice(id: $0.id, name: $0.jobName) },
             presets: picker.options.map { RemoteProjectChoice(id: $0.id, name: $0.name) }, activeJob: active?.id,
@@ -19,7 +16,8 @@ extension SharedAppCoordinator {
             clientName: active?.clientName ?? "", jobName: active?.jobName ?? "", eventDate: active?.eventDate,
             camera: card?.provenance.cameraName ?? cameraLabels.detectedCameraName ?? "",
             contributor: card?.provenance.photographerName ?? "", route: model.renderedRecipe?.relativePath,
-            uploadStatus: upload, setupMessage: model.isPreparing ? "Preparing card…" : model.preparationError)
+            uploadStatus: [], // An older iPad cannot read the message without it.
+            setupMessage: model.isPreparing ? "Preparing card…" : model.preparationError)
     }
 
     func configureRemoteProject(_ action: RemoteProjectAction) throws {

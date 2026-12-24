@@ -223,9 +223,6 @@ struct RemoteTransferControls: View {
                                     projectSheet = ProjectSheet(snapshot: snapshot, state: project)
                                 }.disabled(snapshot.operationID != nil)
                             }
-                            ForEach(project.uploadStatus.indices, id: \.self) { index in
-                                Text("Off-site backup · " + project.uploadStatus[index])
-                            }
                         }
                     }
                 }

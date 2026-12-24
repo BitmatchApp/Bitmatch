@@ -198,4 +198,22 @@ struct ServerUploadRetirementTests {
         withExtendedLifetime(app) {}
         #expect(projects.lastError?.hasPrefix(message) == true)
     }
+
+    // MARK: - BitMatch Remote
+
+    /// Plant: in `remoteProjectState`, fill `uploadStatus` from the card's summaries again.
+    @Test func remoteNoLongerCarriesServerUploadProgress() async throws {
+        let fixture = try await SharedProjectFixture.make()
+        let project = try #require(fixture.jobs.activeJob)
+        let active = try #require(fixture.jobs.activeCard)
+        let old = try savedServer(updatedAt: date(1_000), jobID: project.id, cardID: active.id)
+        fixture.jobs.refreshRemoteBackupSummary(for: active.id, items: [old.item])
+        #expect(fixture.jobs.activeCard?.remoteBackupSummaries.isEmpty == false)
+
+        let state = fixture.coordinator.remoteProjectState
+        #expect(state.uploadStatus.isEmpty)
+        let sent = String(decoding: try JSONEncoder().encode(state), as: UTF8.self)
+        #expect(sent.contains("\"uploadStatus\""))   // an older iPad still needs the field
+        await fixture.cleanup()
+    }
 }
