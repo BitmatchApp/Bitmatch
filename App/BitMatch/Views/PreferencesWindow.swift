@@ -113,7 +113,6 @@ struct PreferencesWindow: View {
     enum PreferencesPane: String, CaseIterable {
         case general = "General"
         case verification = "Verification"
-        case backups = "Backups"
         case reports = "Reports"
         case remote = "Remote"
         case paraShoot = "ParaShoot"
@@ -126,7 +125,6 @@ struct PreferencesWindow: View {
             switch self {
             case .general: return "gearshape"
             case .verification: return "checkmark.shield"
-            case .backups: return "externaldrive.badge.plus"
             case .reports: return "doc.text"
             case .remote: return "ipad.and.iphone"
             case .paraShoot: return "sdcard"
@@ -137,9 +135,7 @@ struct PreferencesWindow: View {
             }
         }
 
-        var title: String {
-            self == .backups ? "Off-site" : rawValue
-        }
+        var title: String { rawValue }
     }
 
     var body: some View {
@@ -150,9 +146,6 @@ struct PreferencesWindow: View {
             settingsPane(verificationPreferences, pane: .verification)
                 .tabItem { Label(PreferencesPane.verification.title, systemImage: PreferencesPane.verification.icon) }
                 .tag(PreferencesPane.verification)
-            settingsPane(backupsPreferences, pane: .backups)
-                .tabItem { Label(PreferencesPane.backups.title, systemImage: PreferencesPane.backups.icon) }
-                .tag(PreferencesPane.backups)
             settingsPane(reportPreferences, pane: .reports)
                 .tabItem { Label(PreferencesPane.reports.title, systemImage: PreferencesPane.reports.icon) }
                 .tag(PreferencesPane.reports)
@@ -370,17 +363,6 @@ struct PreferencesWindow: View {
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
-    }
-
-    // MARK: - Off-site
-
-    @ViewBuilder
-    private var backupsPreferences: some View {
-        RemoteBackupDestinationManager(
-            viewModel: coordinator.photographerJobViewModel,
-            remoteBackups: remoteBackups,
-            showsDoneButton: false
-        )
     }
 
     // MARK: - Reports

@@ -370,7 +370,8 @@ final class WorkflowSnapshotTests: XCTestCase {
         await settle()
         try capture(ContentView(environment: fixture.environment), size: CGSize(width: 980, height: 1400),
                     name: "mac-project-old-server-upload", expectedText: ["Server upload never finished"],
-                    textOccurrences: ["queue off-site": 0, "retry off-site": 0, "cancel off-site": 0])
+                    textOccurrences: ["queue off-site": 0, "retry off-site": 0, "cancel off-site": 0,
+                                      "off-site backup": 0])
     }
 
     func testCaptureMacWorkflowSnapshots() async throws {

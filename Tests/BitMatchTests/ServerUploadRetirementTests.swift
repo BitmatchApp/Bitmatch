@@ -1,5 +1,6 @@
 import BitMatchEngine
 import Foundation
+import SwiftUI
 import Testing
 @testable import BitMatch
 
@@ -119,5 +120,20 @@ struct ServerUploadRetirementTests {
         #expect(manifest.entries.count == 1)
         #expect(item.state == .paused)
         #expect(item.manifestID == manifest.id)
+    }
+
+    // MARK: - Settings
+
+    /// Someone whose Settings were last open on that page gets General.
+    /// Plant: put `case backups = "Backups"` back into `PreferencesPane`.
+    @Test func settingsHaveNoServerPage() throws {
+        typealias Pane = PreferencesWindow.PreferencesPane
+        #expect(Pane(rawValue: "Backups") == nil)
+        #expect(!Pane.allCases.contains { $0.title == "Off-site" })
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        folders.defaults.set("Backups", forKey: PreferencesWindow.selectedPaneKey)
+        let selected = AppStorage(wrappedValue: Pane.general, PreferencesWindow.selectedPaneKey, store: folders.defaults)
+        #expect(selected.wrappedValue == .general)
     }
 }

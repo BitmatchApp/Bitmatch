@@ -156,17 +156,6 @@ struct PhotographerJobPresentationTests {
         }
     }
 
-    @Test func disabledOffSiteBackupUsesOneCompactSetupRow() {
-        let disabled = RemoteBackupDestinationPresentation.make(
-            isEnabled: false,
-            profiles: []
-        )
-
-        #expect(disabled.title == "Off-site Backup")
-        #expect(disabled.detail == "Optional")
-        #expect(!disabled.isExpanded)
-    }
-
     /// Plant: in `PhotographerCardRowPresentation.make`, leave out the `Set`.
     @Test func rowNamesAnUnfinishedServerUploadOnceAndKeepsTheLocalVerdict() {
         var saved = card(number: 1, state: .locallySafe)

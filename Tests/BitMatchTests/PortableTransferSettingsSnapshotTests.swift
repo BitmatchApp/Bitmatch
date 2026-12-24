@@ -140,6 +140,12 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             name: "mac-report-settings", expected: ["reports", "create pdf"],
             scrolledExpected: ["include clip thumbnails in pdfs", "unavailable clips stay listed"],
             exactHeading: "reports", allowFittingContent: true)
+        // The page last open in an older version may be gone from this one.
+        UserDefaults.standard.set("Backups", forKey: "BitMatchSelectedSettingsPane")
+        try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
+            remoteBackups: companions.remoteBackups, updater: updater), size: CGSize(width: 680, height: 720),
+            name: "mac-settings-after-removed-page", expected: ["notifications"],
+            exactHeading: "notifications")
         let current = app.portableTransferSettings
         let proposed = PortableTransferSettings(verificationMode: .quick, generateASCMHL: !current.generateASCMHL,
             ignoreAppleDouble: !current.ignoreAppleDouble,

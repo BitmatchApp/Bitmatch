@@ -42,8 +42,7 @@ struct MacSetupView: View {
                 coordinator: coordinator,
                 claimsDefaultAction: !SetupPresentation.make(coordinator: coordinator).start.canStart
             ) {
-                // SFTP is a documented Mac-only exception (AGENTS.md).
-                RemoteBackupDestinationView(coordinator: coordinator)
+                EmptyView()
             }
         } labelContent: {
             MacCameraLabelSlot(coordinator: coordinator, cameraLabels: coordinator.cameraLabels)
