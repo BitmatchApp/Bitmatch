@@ -63,8 +63,12 @@ import Testing
         #expect(summary(["outOfSpace", "outOfSpace", "outOfSpace"]).hasPrefix("3 files failed; a backup ran out of space"))
     }
 
+    /// The same way out as Settings gives. Leaving the files out would never
+    /// make the card safe to erase, so the message may not suggest it.
     @Test func summaryNamesCompanionConflictWhenEveryFailureSharesIt() {
-        #expect(summary(["companionConflict"]).contains("Turn on Leave out “._” companion files in Settings"))
+        let text = summary(["companionConflict"])
+        #expect(text.contains("Keep the card. To get it called safe to erase, turn off Leave out “._” companion files in Settings and use APFS or Mac OS Extended backups"))
+        #expect(!text.contains("Turn on"))
     }
 
     @Test func summaryDistinguishesAnUnstableSource() {
