@@ -476,32 +476,8 @@ struct PreferencesWindow: View {
                 Section("When detected") {
                     Toggle("Use as source", isOn: $coordinator.reportSettings.autoPopulateSource)
                         .help("Sets a detected camera card as the source")
-
-                    Toggle("Show a notification", isOn: $coordinator.reportSettings.showCameraDetectionNotifications)
-                        .help("Shows a notification when a camera card is detected")
                 }
                 .disabled(coordinator.settingsLockReason != nil)
-
-                Section("Status") {
-                    LabeledContent("Detection") {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 8, height: 8)
-                            Text("Active").foregroundStyle(.secondary)
-                        }
-                    }
-                    LabeledContent {
-                            Button {
-                                cameraAutoSource.rescanForCameras()
-                            } label: {
-                            Label("Rescan Now", systemImage: "arrow.clockwise")
-                            }
-                            .help("Scans for connected camera cards")
-                    } label: {
-                        Text("Scan")
-                    }
-                }
             }
         }
         .formStyle(.grouped)

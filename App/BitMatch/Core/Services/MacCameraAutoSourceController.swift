@@ -180,8 +180,4 @@ final class MacCameraAutoSourceController: ObservableObject {
         if enabled { detectionService.startMonitoring() }
         else { detectionService.stopMonitoring() }
     }
-
-    func rescanForCameras() {
-        detectionService.rescanVolumes()
-    }
 }
