@@ -68,22 +68,15 @@ final class MacAppEnvironment: ObservableObject {
         )
     }
 
-    /// The app: the Core Data project store and its job view model, the
-    /// coordinator on the real macOS services, and the SFTP queue with its
-    /// scheduler running.
+    /// The app: the Core Data project store and its job view model, and the
+    /// coordinator on the real macOS services.
     static func make(platformManager: PlatformManager = MacOSPlatformManager.shared) -> MacAppEnvironment {
-        let store = CoreDataPhotographerJobStore(persistence: BitMatchPersistenceController.shared)
-        let remoteBackupCoordinator = RemoteBackupCoordinator(store: store)
-        let journal = LocalTransferJournal()
-        let jobs = makeProjectViewModel(store: store, remoteBackupCoordinator: remoteBackupCoordinator, journal: journal)
-        let coordinator = SharedAppCoordinator(platformManager: platformManager, transferJournal: journal, photographerJobViewModel: jobs)
-        let remoteBackups = MacRemoteBackupController.makeDefault(
-            store: store,
-            photographerJobViewModel: jobs,
-            remoteBackupCoordinator: remoteBackupCoordinator,
-            results: { [weak coordinator] in coordinator?.results ?? [] }
+        let environment = assemble(
+            store: CoreDataPhotographerJobStore(persistence: BitMatchPersistenceController.shared),
+            journal: LocalTransferJournal(),
+            platformManager: platformManager
         )
-        let environment = MacAppEnvironment(coordinator: coordinator, remoteBackups: remoteBackups)
+        let coordinator = environment.coordinator
         if coordinator.defaults.bool(forKey: "BitMatchRemoteEnabled") {
             environment.remoteStation.enable(alias: coordinator.defaults.string(forKey: "BitMatchStationAlias") ?? "DIT cart")
         }
@@ -93,10 +86,30 @@ final class MacAppEnvironment: ObservableObject {
         return environment
     }
 
+    /// The app's state without its Dock icon, signals and remote station, so
+    /// that a test can launch it on a throwaway store.
+    static func assemble(store: CoreDataPhotographerJobStore, journal: LocalTransferJournal,
+                         platformManager: PlatformManager, defaults: UserDefaults = .standard,
+                         monitorsVolumes: Bool = true) -> MacAppEnvironment {
+        let remoteBackupCoordinator = RemoteBackupCoordinator(store: store)
+        let jobs = makeProjectViewModel(store: store, remoteBackupCoordinator: remoteBackupCoordinator,
+                                        journal: journal, workflowDefaults: defaults)
+        let coordinator = SharedAppCoordinator(platformManager: platformManager, transferJournal: journal,
+                                               photographerJobViewModel: jobs, defaults: defaults)
+        // No queue: saved server uploads stay as they are.
+        let remoteBackups = MacRemoteBackupController(
+            photographerJobViewModel: jobs,
+            results: { [weak coordinator] in coordinator?.results ?? [] }
+        )
+        return MacAppEnvironment(coordinator: coordinator, remoteBackups: remoteBackups, monitorsVolumes: monitorsVolumes)
+    }
+
     static func makeProjectViewModel(store: any PhotographerJobStore,
                                      remoteBackupCoordinator: any ProjectRemoteCoordinator,
-                                     journal: LocalTransferJournal) -> PhotographerJobViewModel {
+                                     journal: LocalTransferJournal,
+                                     workflowDefaults: UserDefaults = .standard) -> PhotographerJobViewModel {
         PhotographerJobViewModel(store: store, remoteBackupCoordinator: remoteBackupCoordinator,
+                                 workflowDefaults: workflowDefaults,
                                  recoveryRecords: journal.records, historyAvailable: journal.historyAvailable)
     }
 

@@ -136,4 +136,66 @@ struct ServerUploadRetirementTests {
         let selected = AppStorage(wrappedValue: Pane.general, PreferencesWindow.selectedPaneKey, store: folders.defaults)
         #expect(selected.wrappedValue == .general)
     }
+
+    // MARK: - Launch
+
+    private final class SaveCount { var value = 0 }
+
+    /// `history` gives a second launch its own file: the first one still holds the lock on its own.
+    private func launch(store: CoreDataPhotographerJobStore, folders: CoordinatorFolders,
+                        history: String = "history.json") -> MacAppEnvironment {
+        MacAppEnvironment.assemble(
+            store: store,
+            journal: LocalTransferJournal(fileURL: folders.root.appendingPathComponent(history)),
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            defaults: folders.defaults, monitorsVolumes: false)
+    }
+
+    /// Plant: in `MacAppEnvironment.assemble`, build `MacRemoteBackupController`
+    /// with `makeDefault` and keep it.
+    @Test func launchLeavesAnOldServerUploadAlone() async throws {
+        let persistence = BitMatchPersistenceController(inMemory: true)
+        let saves = SaveCount()
+        let store = CoreDataPhotographerJobStore(context: persistence.container.viewContext, saveContext: {
+            saves.value += 1
+            try $0.save()
+        })
+        let old = try savedServer(updatedAt: date(1_000))
+        try old.save(in: store)
+        let newer = job(name: "Today", updatedAt: date(2_000))
+        try store.save(newer)
+        let before = saves.value
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+
+        let app = launch(store: store, folders: folders)
+        // Something must not happen, so this is a fixed wait and not `waitUntil`.
+        try await Task.sleep(for: .milliseconds(500))
+        withExtendedLifetime(app) {}
+        #expect(saves.value == before)
+        let savedOld = try store.jobs().first { $0.id == old.job.id }
+        #expect(savedOld == old.job)
+        #expect(try store.queueItems() == [old.item])
+
+        let next = launch(store: store, folders: folders, history: "history-2.json")
+        #expect(next.coordinator.photographerJobViewModel.activeJob?.id == newer.id)
+    }
+
+    /// Plant: the same.
+    @Test func launchKeepsTheInterruptedCardMessage() async throws {
+        let persistence = BitMatchPersistenceController(inMemory: true)
+        let store = CoreDataPhotographerJobStore(context: persistence.container.viewContext)
+        try savedServer(updatedAt: date(1_000)).save(in: store)
+        try store.save(job(name: "Today", cards: [card(state: .copying)], updatedAt: date(2_000)))
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+
+        let app = launch(store: store, folders: folders)
+        let projects = app.coordinator.photographerJobViewModel
+        let message = "Recovered 1 interrupted photographer card"
+        #expect(projects.lastError?.hasPrefix(message) == true)
+        try await Task.sleep(for: .milliseconds(500))
+        withExtendedLifetime(app) {}
+        #expect(projects.lastError?.hasPrefix(message) == true)
+    }
 }
