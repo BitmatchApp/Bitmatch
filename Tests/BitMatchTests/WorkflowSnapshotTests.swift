@@ -362,6 +362,17 @@ final class WorkflowSnapshotTests: XCTestCase {
                     textOccurrences: ["Roll 06": 0])
     }
 
+    func testCaptureProjectWithAnOldServerUpload() async throws {
+        try requireCaptureConfiguration()
+        let fixture = try SnapshotFixture(seed: { try SnapshotFixture.saveProjectWithPausedServerUpload(in: $0) })
+        defer { fixture.restoreGlobalPreferences() }
+        fixture.sharedCoordinator.usesProjectWorkflow = true
+        await settle()
+        try capture(ContentView(environment: fixture.environment), size: CGSize(width: 980, height: 1400),
+                    name: "mac-project-old-server-upload", expectedText: ["Server upload never finished"],
+                    textOccurrences: ["queue off-site": 0, "retry off-site": 0, "cancel off-site": 0])
+    }
+
     func testCaptureMacWorkflowSnapshots() async throws {
         try requireCaptureConfiguration()
         let fixture = try SnapshotFixture()
@@ -1267,7 +1278,8 @@ private final class SnapshotFixture {
     private let isolatedDefaults: UserDefaults
     private let isolatedSuiteName: String
 
-    init(damagedResults: Bool = false) throws {
+    init(damagedResults: Bool = false,
+         seed: (UserDefaultsPhotographerJobStore) throws -> Void = { _ in }) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bitmatch-workflow-snapshots-\(UUID().uuidString)", isDirectory: true)
         source = root.appendingPathComponent("CameraCard", isDirectory: true)
@@ -1284,6 +1296,7 @@ private final class SnapshotFixture {
         isolatedDefaults.removePersistentDomain(forName: isolatedSuiteName)
         isolatedDefaults.set(ProjectWorkflow.photography.rawValue, forKey: PhotographerJobViewModel.lastWorkflowKey)
         store = UserDefaultsPhotographerJobStore(defaults: isolatedDefaults)
+        try seed(store)
         let history = root.appendingPathComponent("transfer-history.json")
         if damagedResults {
             var record = try LocalTransferRecord(id: UUID(), createdAt: .now, source: LocalTransferResource(url: source),
@@ -1308,6 +1321,29 @@ private final class SnapshotFixture {
             defaults: isolatedDefaults
         )
         environment = MacAppEnvironment.makeForTesting(coordinator: sharedCoordinator)
+    }
+
+    /// A project from an older version: one safe card whose server upload stopped.
+    @MainActor static func saveProjectWithPausedServerUpload(in store: any PhotographerJobStore) throws {
+        let when = Date(timeIntervalSince1970: 1_000)
+        let profile = RemoteDestinationProfile(
+            id: UUID(), name: "Studio archive", host: "archive.example", port: 2222, username: "anna",
+            root: try RemoteRelativePath(components: ["Backups"]), verificationMode: .sha256)
+        let card = CardIngest(
+            id: UUID(),
+            provenance: CardProvenance(
+                photographerID: UUID(), photographerName: "Anna", cameraName: "Sony A7 IV", cardNumber: 1,
+                preliminaryFingerprint: "preliminary", confirmedFingerprint: "confirmed"),
+            sourceDisplayName: "CARD1", renderedRelativePath: "Smith/Card-001", localState: .locallySafe,
+            startedAt: when, locallySafeAt: when, fileCount: 1, totalBytes: 10, verifiedDestinationCount: 2,
+            remoteBackupSummaries: [profile.id: RemoteBackupCardSummary(
+                targetID: profile.id, state: .paused, totalFileCount: 1, totalByteCount: 10, updatedAt: when)])
+        try store.save(profile)
+        try store.save(PhotographerJob(
+            id: UUID(), eventDate: when, clientName: "Smith", jobName: "Old project", eventType: .wedding,
+            photographers: [], recipe: .wedding, requiredLocalCopyCount: 2, cardIngests: [card],
+            remoteBackupConfiguration: RemoteBackupConfiguration(isEnabled: true, destinationProfileID: profile.id),
+            createdAt: when, updatedAt: when))
     }
 
     func seedSetup() {

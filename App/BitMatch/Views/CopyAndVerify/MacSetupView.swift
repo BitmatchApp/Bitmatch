@@ -7,12 +7,10 @@ import SwiftUI
 /// Everything else, including the boxes themselves, readiness and the Start
 /// button, is what iPad and iPhone show.
 ///
-/// Environment objects: `MacVolumeAccessModel` (read by `MacSetupLocations`),
-/// and `MacRemoteBackupController`, both from `macCompanions(_:)` on the
-/// window root.
+/// Environment objects: `MacVolumeAccessModel` (read by `MacSetupLocations`)
+/// from `macCompanions(_:)` on the window root.
 struct MacSetupView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
-    @EnvironmentObject var remoteBackups: MacRemoteBackupController
     @Binding var optionsExpanded: Bool
     let transferTransitionContext: QueueTransferTransitionContext
 
@@ -53,10 +51,7 @@ struct MacSetupView: View {
             if let job = coordinator.photographerJobViewModel.dashboardJob {
                 PhotographerSessionDashboard(
                     viewModel: coordinator.photographerJobViewModel,
-                    job: job,
-                    queueRemoteBackup: remoteBackups.queueRemoteBackup,
-                    retryRemoteBackup: remoteBackups.retryRemoteBackup,
-                    cancelRemoteBackup: remoteBackups.cancelRemoteBackup
+                    job: job
                 )
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 .environmentObject(coordinator)

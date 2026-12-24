@@ -223,8 +223,17 @@ struct PhotographerCardRowPresentation: Identifiable, Equatable, Sendable {
     let verifiedDestinationCount: Int
     let verifiedCopyTitle: String
     let remoteBackupPresentations: [UUID: RemoteBackupStatusPresentation]
+    /// Each server result once, in plain words. It never influences the
+    /// card's own status.
+    let serverUploadLines: [String]
 
     var statusSymbol: String { status.symbol }
+
+    /// What VoiceOver reads for the row.
+    var spokenLabel: String {
+        ([photographerName, cameraName, cardTitle, fileCountTitle, byteCountTitle, statusTitle,
+          verifiedCopyTitle, "package route \(renderedPath)"] + serverUploadLines).joined(separator: ", ")
+    }
 
     static func make(
         card: CardIngest,
@@ -248,7 +257,10 @@ struct PhotographerCardRowPresentation: Identifiable, Equatable, Sendable {
                 ? .init(tone: .neutral, symbol: "questionmark.circle") : .make(localState: card.localState),
             verifiedDestinationCount: verifiedDestinationCount,
             verifiedCopyTitle: copyTitle,
-            remoteBackupPresentations: card.remoteBackupSummaries.mapValues(RemoteBackupStatusPresentation.make)
+            remoteBackupPresentations: card.remoteBackupSummaries.mapValues(RemoteBackupStatusPresentation.make),
+            serverUploadLines: Set(card.remoteBackupSummaries.values.map {
+                RemoteBackupStatusPresentation.make(summary: $0).title
+            }).sorted()
         )
     }
 

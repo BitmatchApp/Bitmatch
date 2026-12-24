@@ -6,9 +6,6 @@ import BitMatchEngine
 struct PhotographerSessionDashboard: View {
     @ObservedObject var viewModel: PhotographerJobViewModel
     let job: PhotographerJob
-    let queueRemoteBackup: (UUID) -> Void
-    let retryRemoteBackup: (UUID) -> Void
-    let cancelRemoteBackup: (UUID) -> Void
     @AccessibilityFocusState private var accessibilityFocusedCardID: UUID?
     @FocusState private var keyboardFocusedCardID: UUID?
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -104,23 +101,10 @@ struct PhotographerSessionDashboard: View {
                     .foregroundColor(DesignSystem.Colors.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if row.statusTitle == "Locally Safe", job.remoteBackupConfiguration?.isEnabled == true {
-                    Button("Queue off-site backup") { queueRemoteBackup(row.id) }
+                ForEach(row.serverUploadLines, id: \.self) { line in
+                    Text(line)
                         .font(DesignSystem.Typography.caption)
-                        .disabled(job.remoteBackupConfiguration?.destinationProfileID == nil)
-                }
-                ForEach(row.remoteBackupPresentations.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
-                    if let remote = row.remoteBackupPresentations[id] {
-                        Label(remote.title, systemImage: remote.symbol)
-                            .font(DesignSystem.Typography.caption)
-                            .foregroundColor(
-                                // Audit M11: "Remote Failed" is an error, not
-                                // the same orange as "retrying"/"unverified".
-                                remote.isError ? DesignSystem.Colors.error
-                                    : remote.isWarning ? DesignSystem.Colors.warning
-                                    : (remote.isFullyBackedUp ? DesignSystem.Colors.success : DesignSystem.Colors.textSecondary)
-                            )
-                    }
+                        .foregroundColor(DesignSystem.Colors.textSecondary)
                 }
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 if experiments.enabled.contains(.projectRetry),
@@ -130,16 +114,6 @@ struct PhotographerSessionDashboard: View {
                         .accessibilityLabel("Review retry for \(row.cameraName), \(row.cardTitle)")
                 }
                 #endif
-                let remoteStates = Set(row.remoteBackupPresentations.values.map(\.state))
-                if remoteStates.contains(where: { [.paused, .retrying, .failed].contains($0) }) {
-                    Button("Retry off-site backup") { retryRemoteBackup(row.id) }
-                        .font(DesignSystem.Typography.caption)
-                }
-                if remoteStates.contains(where: { [.queued, .uploading, .retrying, .verifying].contains($0) }) {
-                    Button("Cancel off-site backup") { cancelRemoteBackup(row.id) }
-                        .font(DesignSystem.Typography.caption)
-                        .foregroundColor(DesignSystem.Colors.error)
-                }
             }
         }
         .padding(DesignSystem.Spacing.sm)
@@ -153,7 +127,7 @@ struct PhotographerSessionDashboard: View {
         .focusable()
         .focused($keyboardFocusedCardID, equals: row.id)
         .accessibilityFocused($accessibilityFocusedCardID, equals: row.id)
-        .accessibilityLabel("\(row.photographerName), \(row.cameraName), \(row.cardTitle), \(row.fileCountTitle), \(row.byteCountTitle), \(row.statusTitle), \(row.verifiedCopyTitle), package route \(row.renderedPath), \(row.remoteBackupPresentations.values.map(\.title).joined(separator: ", "))")
+        .accessibilityLabel(row.spokenLabel)
     }
 
     private func sourceUnitTitle(_ cardTitle: String) -> String {

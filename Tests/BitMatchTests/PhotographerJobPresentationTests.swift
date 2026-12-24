@@ -183,6 +183,25 @@ struct PhotographerJobPresentationTests {
         #expect(retrying.isWarning)
     }
 
+    /// Plant: in `PhotographerCardRowPresentation.make`, leave out the `Set`.
+    @Test func rowNamesAnUnfinishedServerUploadOnceAndKeepsTheLocalVerdict() {
+        var saved = card(number: 1, state: .locallySafe)
+        let before = PhotographerCardRowPresentation.make(card: saved, verifiedDestinationCount: 2, requiredCopyCount: 2)
+        for state in [RemoteBackupState.paused, .failed] {
+            let server = UUID()
+            saved.remoteBackupSummaries[server] = RemoteBackupCardSummary(
+                targetID: server, state: state, totalFileCount: 1, totalByteCount: 100)
+        }
+        let after = PhotographerCardRowPresentation.make(card: saved, verifiedDestinationCount: 2, requiredCopyCount: 2)
+        #expect(before.serverUploadLines.isEmpty)
+        #expect(after.serverUploadLines == ["Server upload never finished"])
+        #expect(after.statusTitle == before.statusTitle)
+        #expect(after.status == before.status)
+        #expect(after.verifiedCopyTitle == before.verifiedCopyTitle)
+        #expect(after.spokenLabel == before.spokenLabel + ", Server upload never finished")
+        #expect(!before.spokenLabel.hasSuffix(", "))
+    }
+
     @Test func sessionShowsRequiredAndVerifiedCopyCounts() {
         var completed = card(number: 1, state: .locallySafe)
         completed.verifiedDestinationCount = 3
