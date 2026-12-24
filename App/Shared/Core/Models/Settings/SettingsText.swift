@@ -98,6 +98,22 @@ enum SettingsText {
 
     // MARK: Reports
 
+    static let afterEachCopy = "After each copy"
+    static let yourName = "Your name"
+    static let operatorName = "Operator"
+    static let thisJob = "This job"
+    static let client = "Client"
+    static let production = "Production"
+    static let company = "Company"
+    static let project = "Project"
+    static let projectHelp = "Shown in History, not in the PDF."
+    static let notes = "Notes"
+    static let optional = "Optional"
+    static let clearJobDetails = "Clear Job Details…"
+    static let clearJobQuestion = "Clear job details?"
+    static let clearJobMessage = "Clear client, production, company, project and notes? Your operator name stays. Finished reports don’t change."
+    static let jobDetailsHelp = "Used for every new report until you clear it."
+    static let jobDetailsDuringEdit = "These details are for the queued card you are editing."
     static let reportsHelp = "Saved in Reports on your first backup. If a report can’t be saved, the card won’t be called safe to erase."
     static let clipPictures = "Include clip pictures in PDFs"
     static let clipPicturesHelp = "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."

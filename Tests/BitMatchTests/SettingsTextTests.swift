@@ -39,6 +39,11 @@ struct SettingsTextTests {
         (SettingsText.cardsNeedAccess, "BitMatch needs access to your drives to see new cards."),
         (SettingsText.reportsHelp,
          "Saved in Reports on your first backup. If a report can’t be saved, the card won’t be called safe to erase."),
+        (SettingsText.projectHelp, "Shown in History, not in the PDF."),
+        (SettingsText.clearJobMessage,
+         "Clear client, production, company, project and notes? Your operator name stays. Finished reports don’t change."),
+        (SettingsText.jobDetailsHelp, "Used for every new report until you clear it."),
+        (SettingsText.jobDetailsDuringEdit, "These details are for the queued card you are editing."),
         (SettingsText.clipPictures, "Include clip pictures in PDFs"),
         (SettingsText.clipPicturesHelp,
          "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check.")

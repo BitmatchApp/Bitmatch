@@ -627,7 +627,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             ("general", [.general], ["Notify me when", "Keep screen awake"]),
             ("transfers", [.transfers], ["Verification", "spot checks", "Technical details"]),
             ("cards", [.cards], ["Label first", "Label last", "A folder for each label", "Join with"]),
-            ("reports", [.reports], ["Create PDF", "clip pictures"])
+            ("reports", [.reports], ["Create PDF", "clip pictures", "Operator", "Client"])
         ]
         for page in pages {
             for appearance in [UIUserInterfaceStyle.light, .dark] {

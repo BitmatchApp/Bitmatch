@@ -407,11 +407,9 @@ class SharedAppCoordinator: ObservableObject {
     private var composerSkipFinderViewFiles: Bool {
         editingSkipFinderViewFiles ?? generalSettings.skipFinderViewFiles
     }
-    /// Stands beside the project details in Settings on the Mac.
-    var projectDetailsNote: String {
-        editingSetupTransferID == nil
-            ? "These details appear on every report until you clear them."
-            : "These details are for the queued card you are editing."
+    /// Stands below the job details in Settings.
+    var jobDetailsNote: String {
+        editingSetupTransferID == nil ? SettingsText.jobDetailsHelp : SettingsText.jobDetailsDuringEdit
     }
     private(set) var queueSessionRecordOrder: [UUID] = []
     private var isProcessingQueue = false {

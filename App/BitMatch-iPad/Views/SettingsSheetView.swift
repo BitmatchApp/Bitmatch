@@ -79,7 +79,7 @@ struct SettingsSheetView: View {
         case .general: general
         case .transfers: transfers
         case .cards: FolderNameSection(coordinator: coordinator)
-        case .reports: reports
+        case .reports: ReportSections(coordinator: coordinator)
         case .connections: EmptyView()
         }
     }
@@ -104,40 +104,6 @@ struct SettingsSheetView: View {
         CheckingSection(coordinator: coordinator)
         HiddenFilesSection(coordinator: coordinator)
         SpeedSection(settings: generalSettings)
-    }
-
-    // MARK: - Reports
-
-    @ViewBuilder private var reports: some View {
-        Section("Reports") {
-            SettingsToggle(title: TransferOptionsPresentation.reportToggleTitle(), helper: SettingsText.reportsHelp,
-                           isOn: $coordinator.reportSettings.makeReport)
-            SettingsToggle(title: SettingsText.clipPictures, helper: SettingsText.clipPicturesHelp,
-                           isLocked: !coordinator.reportSettings.makeReport || coordinator.settingsLock(.clipPictures) != nil,
-                           isOn: $coordinator.reportSettings.includeThumbnails)
-            if let reason = coordinator.settingsLock(.clipPictures) {
-                Text(reason).font(.footnote).foregroundStyle(.secondary)
-            }
-            Button(role: .destructive) {
-                clearReportInfo()
-            } label: {
-                HStack {
-                    Image(systemName: "trash")
-                    Text("Clear Project Details")
-                }
-            }
-            .disabled(coordinator.settingsLock(.clearJobDetails) != nil)
-        }
-    }
-
-    private func clearReportInfo() {
-        var prefs = coordinator.reportSettings
-        prefs.clientName = ""
-        prefs.projectName = ""
-        prefs.production = ""
-        prefs.company = ""
-        prefs.notes = ""
-        coordinator.reportSettings = prefs
     }
 }
 

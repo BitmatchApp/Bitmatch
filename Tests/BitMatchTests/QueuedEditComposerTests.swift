@@ -122,24 +122,24 @@ struct QueuedEditComposerTests {
         #expect(coordinator.settingsLock(.folderName) == nil)
     }
 
-    /// The project details in Settings are the queued card's during an edit.
-    /// Afterwards the earlier ones are back, so the text beside them may not
-    /// say that they stay on every report.
-    /// Plant: let `projectDetailsNote` ignore the edit.
-    @Test func settingsSaysWhoseProjectDetailsItShows() async throws {
+    /// The job details in Settings are the queued card's during an edit.
+    /// Afterwards the earlier ones are back, so the text below them may not
+    /// say that they are used for every new report.
+    /// Plant: let `jobDetailsNote` ignore the edit.
+    @Test func settingsSaysWhoseJobDetailsItShows() async throws {
         let (fixture, id, _) = try await fixtureWithChosenCard()
         defer { fixture.folders.cleanup() }
         let coordinator = fixture.coordinator
-        let usual = "These details appear on every report until you clear them."
-        #expect(coordinator.projectDetailsNote == usual)
+        let usual = "Used for every new report until you clear it."
+        #expect(coordinator.jobDetailsNote == usual)
 
         try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
         #expect(coordinator.reportSettings.notes == "For the queued card")
-        #expect(coordinator.projectDetailsNote == "These details are for the queued card you are editing.")
+        #expect(coordinator.jobDetailsNote == "These details are for the queued card you are editing.")
 
         _ = try await coordinator.enqueueSelectionPrepared()
         #expect(coordinator.reportSettings.notes == "For the chosen card")
-        #expect(coordinator.projectDetailsNote == usual)
+        #expect(coordinator.jobDetailsNote == usual)
     }
 
     @Test func startDuringAnEditLeavesTheChosenCardInSetup() async throws {
