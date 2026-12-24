@@ -224,6 +224,10 @@ final class SharedProjectFixture {
 
     func prepareCard() throws {
         jobs.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: Date(timeIntervalSince1970: 100))
+        try prepareCardAgain()
+    }
+
+    func prepareCardAgain() throws {
         try jobs.prepareCard(
             photographerName: "Mike",
             cameraName: "Sony A7 IV",

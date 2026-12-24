@@ -68,7 +68,10 @@ final class CameraLabelModel: ObservableObject {
         self.defaults = defaults
         self.cameraMemory = cameraMemory
         if let data = defaults.data(forKey: Self.settingsKey),
-           let saved = try? JSONDecoder().decode(CameraLabelSettings.self, from: data) {
+           var saved = try? JSONDecoder().decode(CameraLabelSettings.self, from: data) {
+            // Retrying a project card could save that project's folders here,
+            // and then every later card was filed in them.
+            saved.destinationPathComponents = nil
             // Set the storage directly: loading is not an edit.
             _settings = Published(initialValue: saved)
             labelIsAutomatic = defaults.object(forKey: Self.automaticLabelKey) as? Bool
@@ -302,5 +305,14 @@ final class CameraLabelModel: ObservableObject {
         if lowercased.contains("gopro") { return .gopro }
 
         return .generic
+    }
+}
+
+extension CameraLabelSettings {
+    /// The same choices on the folder naming page.
+    func namesFoldersLike(_ other: CameraLabelSettings) -> Bool {
+        label == other.label && position == other.position && separator == other.separator
+            && autoNumber == other.autoNumber && groupByCamera == other.groupByCamera
+            && generateUniqueName == other.generateUniqueName
     }
 }

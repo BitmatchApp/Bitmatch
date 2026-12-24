@@ -250,6 +250,8 @@ class SharedAppCoordinator: ObservableObject {
         set {
             var labelOnly = newValue
             labelOnly.excludedAppleDoublePaths = nil
+            // A project's folders belong to its own cards, never to the next one.
+            labelOnly.destinationPathComponents = nil
             cameraLabels.settings = labelOnly
             let excludes = newValue.excludedAppleDoublePaths != nil
             if appleDoubleSelection.enabled != excludes { appleDoubleSelection.enabled = excludes }
@@ -474,6 +476,38 @@ class SharedAppCoordinator: ObservableObject {
         let verificationMode: VerificationMode
     }
     private var reviewedSelectionSnapshot: ReviewedSelectionSnapshot?
+    /// What decides how a card is copied and reported, besides its folders.
+    private struct SetupChoices {
+        var verificationMode: VerificationMode
+        var cameraSettings: CameraLabelSettings
+        var cameraLabelIsAutomatic: Bool
+        var reportSettings: ReportPrefs
+        var generateASCMHL: Bool
+    }
+    private var shownChoices: SetupChoices {
+        SetupChoices(verificationMode: verificationMode, cameraSettings: cameraLabelSettings,
+                     cameraLabelIsAutomatic: cameraLabels.labelIsAutomatic,
+                     reportSettings: reportSettings, generateASCMHL: generateASCMHL)
+    }
+    /// Set while Setup shows the choices of a project card that is copied
+    /// again: the person's own choices, and what the card's record put there.
+    private var choicesBeforeProjectRetry: (own: SetupChoices, loaded: SetupChoices)?
+
+    /// The card has started, or won't. The next card gets the person's own
+    /// choices back; anything they changed meanwhile stays changed.
+    private func restoreChoicesAfterProjectRetry() {
+        guard let (own, loaded) = choicesBeforeProjectRetry else { return }
+        choicesBeforeProjectRetry = nil
+        let shown = shownChoices
+        if shown.verificationMode == loaded.verificationMode { verificationMode = own.verificationMode }
+        if shown.generateASCMHL == loaded.generateASCMHL { generateASCMHL = own.generateASCMHL }
+        reportSettings = own.reportSettings.keepingChanges(from: loaded.reportSettings, to: shown.reportSettings)
+        if shown.cameraSettings.namesFoldersLike(loaded.cameraSettings) {
+            cameraLabels.clearDetectionPreservingSettings()
+            cameraLabelSettings = own.cameraSettings
+            cameraLabels.restoreAutomaticLabel(own.cameraLabelIsAutomatic)
+        }
+    }
     @Published var photographerJobViewModel: PhotographerJobViewModel
     /// Setup's Quick/Project choice. Held here, not in a view, so every
     /// Start (button, ⌘R) obeys it: choosing Project blocks Start until a
@@ -481,6 +515,7 @@ class SharedAppCoordinator: ObservableObject {
     @Published var usesProjectWorkflow = false {
         didSet {
             if oldValue != usesProjectWorkflow { endSetupTransferEdit() }
+            if !usesProjectWorkflow { restoreChoicesAfterProjectRetry() }
         }
     }
     var photographerReportFinalizer: PhotographerReportFinalizer?
@@ -1445,6 +1480,9 @@ class SharedAppCoordinator: ObservableObject {
             .store(in: &cancellables)
         generalSettings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        self.photographerJobViewModel.$pendingProjectRetry.sink { [weak self] retry in
+            if retry == nil { self?.restoreChoicesAfterProjectRetry() }
+        }.store(in: &cancellables)
         // Views read the job view model through this coordinator too.
         self.photographerJobViewModel.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -2654,6 +2692,8 @@ class SharedAppCoordinator: ObservableObject {
                     jobID: projectID, cardID: projectCardID, retry: retry
                 )
                 usesProjectWorkflow = true
+                restoreChoicesAfterProjectRetry()
+                let own = shownChoices
                 isReplayingQueuedTransfer = true
                 isLoadingRecordChoices = true
                 defer {
@@ -2665,9 +2705,14 @@ class SharedAppCoordinator: ObservableObject {
                 isLoadingSavedSource = false
                 destinationURLs = record.destinations.map(\.url)
                 verificationMode = record.verificationMode
+                cameraLabels.clearDetectionPreservingSettings()
+                let suspended = cameraLabels.suspendsSaving
+                cameraLabels.suspendsSaving = true
                 cameraLabelSettings = record.cameraSettings
+                cameraLabels.suspendsSaving = suspended
                 reportSettings = record.reportSettings
                 self.generateASCMHL = generateASCMHL ?? record.generateASCMHL
+                choicesBeforeProjectRetry = (own: own, loaded: shownChoices)
                 reviewedQueueRecordID = nil
                 queueMessage = nil
                 return
