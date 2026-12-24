@@ -352,7 +352,7 @@ final class AppleDoubleWorkflowTests: XCTestCase {
         XCTAssertEqual(coordinator.sourceFolderInfo?.fileCount, 3)
         let ignoredSetup = SetupPresentation.make(coordinator: coordinator)
         XCTAssertTrue(try XCTUnwrap(ignoredSetup.start.readyLine).contains("2 files to 1 backup"))
-        XCTAssertTrue(try XCTUnwrap(review.summaryLine).contains("1 AppleDouble"))
+        XCTAssertTrue(try XCTUnwrap(review.summaryLine).contains("1 “._” companion file left out"))
         XCTAssertFalse(SetupPresentation.make(coordinator: coordinator).informationalLines.contains {
             $0.contains("AppleDouble") || $0.contains("excluded")
         })

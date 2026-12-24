@@ -338,15 +338,15 @@ struct SettingsSheetView: View {
 
     private var generalForm: some View {
         Form {
-            Section("File handling") {
-                AppleDoubleSelectionView(review: coordinator.appleDoubleSelection)
-                    .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer
-                              || coordinator.settingsLockReason != nil)
+            Section(SettingsText.hiddenFiles) {
+                AppleDoubleSelectionView(review: coordinator.appleDoubleSelection,
+                                         isLocked: coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer
+                                            || coordinator.settingsLockReason != nil)
                 if let reason = coordinator.settingsLockReason {
                     Text(reason).font(.footnote).foregroundStyle(.secondary)
                 }
-                FinderViewFilesSettingView(settings: generalSettings)
-                    .disabled(coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
+                FinderViewFilesSettingView(settings: generalSettings,
+                                           isLocked: coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
             }
 
             TransferSettingsSection(coordinator: coordinator)

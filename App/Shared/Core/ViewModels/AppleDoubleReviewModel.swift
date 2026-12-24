@@ -34,14 +34,14 @@ final class AppleDoubleReviewModel: ObservableObject {
 
     var summaryLine: String? {
         guard enabled, let paths else { return nil }
-        return paths.isEmpty ? nil : "\(paths.count) AppleDouble metadata \(paths.count == 1 ? "file" : "files") excluded"
+        return paths.isEmpty ? nil : SettingsText.companionFilesLeftOut(paths.count)
     }
 
     var isReviewing: Bool { enabled && source != nil && paths == nil && error == nil }
 
     var readinessIssue: String? {
         guard enabled, source != nil else { return nil }
-        return error ?? (paths == nil ? "Reviewing AppleDouble exclusions…" : nil)
+        return error ?? (paths == nil ? SettingsText.lookingForCompanionFiles : nil)
     }
 
     func refresh(source: URL?) {
@@ -68,7 +68,7 @@ final class AppleDoubleReviewModel: ObservableObject {
                 // A superseded preview must not publish either paths or an error.
             } catch {
                 guard !Task.isCancelled, let self, self.generation == token else { return }
-                self.error = "Could not review AppleDouble exclusions: \(error.localizedDescription)"
+                self.error = SettingsText.couldNotLookForCompanionFiles(error.localizedDescription)
             }
         }
     }

@@ -750,7 +750,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         try capture(ContentView(environment: fixture.environment), size: CGSize(width: 580, height: 1_000),
             name: "mac-selected-source-count-580", expectedText: ["2 files"],
             textOccurrences: ["3 files": 0, "excluded": 0])
-        try capture(Form { Section("File handling") { AppleDoubleSelectionView(review: review) } }.formStyle(.grouped), size: CGSize(width: 580, height: 260), name: "mac-appledouble-settings")
+        try capture(Form { Section(SettingsText.hiddenFiles) { AppleDoubleSelectionView(review: review) } }.formStyle(.grouped), size: CGSize(width: 580, height: 260), name: "mac-appledouble-settings")
     }
 
     func testCaptureImportedBackupLibrary() throws {

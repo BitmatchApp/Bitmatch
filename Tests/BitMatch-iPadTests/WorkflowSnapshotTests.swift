@@ -629,7 +629,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             }
             try await capture(
                 sheet, size: size, name: "\(device)-settings-\(style)",
-                expectedText: ["metadata files", "sidecars", "Skip Finder", "Finder writes",
+                expectedText: ["companion files", "Camera files", "Leave out Finder", "window layout",
                                "Export settings", "Import settings"],
                 appearance: appearance
             )
@@ -638,7 +638,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             SettingsSheetView(coordinator: fixture.coordinator).dynamicTypeSize(.accessibility2)
         }
         try await capture(largeTypeSheet, size: size, name: "\(device)-settings-large-type",
-                          expectedText: ["File handling", "Ignore AppleDouble"], appearance: .light)
+                          expectedText: ["Hidden Mac files", "companion files"], appearance: .light)
     }
 
     func testCaptureReconnectRetry() async throws {
@@ -674,7 +674,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let review = AppleDoubleReviewModel(defaults: defaults)
         XCTAssertTrue(review.enabled)
         for width in [320.0, 500.0, 820.0] {
-            try await capture(Form { Section("File handling") { AppleDoubleSelectionView(review: review) } },
+            try await capture(Form { Section(SettingsText.hiddenFiles) { AppleDoubleSelectionView(review: review) } },
                         size: CGSize(width: width, height: 300), name: "mobile-appledouble-settings-\(Int(width))")
         }
     }

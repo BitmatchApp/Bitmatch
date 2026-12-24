@@ -813,7 +813,7 @@ public enum TransferCompletion: Sendable {
                 case .outOfSpace:
                     failedMessage += "; a backup ran out of space"
                 case .companionConflict:
-                    failedMessage += "; the backup keeps its own hidden companion files, so the card's AppleDouble files could not be copied there. Turn on Ignore AppleDouble metadata files"
+                    failedMessage += "; the backup keeps its own hidden companion files, so the card's AppleDouble files could not be copied there. Turn on Leave out “._” companion files in Settings"
                 case .sourceUnstable:
                     failedMessage += "; the card changed or could not be read consistently. Keep the card"
                 case .sourceReadFailed:

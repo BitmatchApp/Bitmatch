@@ -71,10 +71,6 @@ struct GeneralSettingsTests {
         #expect(!GeneralSettings(defaults: box.defaults).skipFinderViewFiles)
         settings.skipFinderViewFiles = true
         #expect(GeneralSettings(defaults: box.defaults).skipFinderViewFiles)
-
-        #expect(GeneralSettingsPresentation.skipFinderViewFiles == "Skip Finder view files (.DS_Store)")
-        #expect(GeneralSettingsPresentation.skipFinderViewFilesFootnote
-            == "Finder writes .DS_Store when a folder is browsed; it holds view settings, not footage. Skipped files are listed in the report and do not block the safe-to-erase verdict.")
     }
 
     @Test func workerChoicesDefaultToAutoAndReachTheEngineClamped() throws {

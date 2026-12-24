@@ -244,8 +244,6 @@ enum GeneralSettingsPresentation {
     #endif
     static let verifyWhileCopyingFootnote = "Off verifies each backup in one pass after all of its files are copied, so the verify workers setting does not apply. On a hard drive this avoids reading back while it is still writing."
     static func workerChoice(_ value: Int) -> String { value == 0 ? "Auto" : "\(value)" }
-    static let skipFinderViewFiles = "Skip Finder view files (.DS_Store)"
-    static let skipFinderViewFilesFootnote = "Finder writes .DS_Store when a folder is browsed; it holds view settings, not footage. Skipped files are listed in the report and do not block the safe-to-erase verdict."
     static let notificationRequestFailed = "Couldn’t request permission. Try again or open Notification Settings."
     static func macNotificationSettingsURL(bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> URL {
         let base = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!

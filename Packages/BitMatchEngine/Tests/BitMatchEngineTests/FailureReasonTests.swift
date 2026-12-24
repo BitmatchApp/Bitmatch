@@ -64,7 +64,7 @@ import Testing
     }
 
     @Test func summaryNamesCompanionConflictWhenEveryFailureSharesIt() {
-        #expect(summary(["companionConflict"]).contains("Turn on Ignore AppleDouble metadata files"))
+        #expect(summary(["companionConflict"]).contains("Turn on Leave out “._” companion files in Settings"))
     }
 
     @Test func summaryDistinguishesAnUnstableSource() {
