@@ -8,6 +8,10 @@ import Foundation
 import Combine
 import BitMatchEngine
 
+extension ReportPrefs {
+    var choosesPluggedInCard: Bool { enableAutoCameraDetection && autoPopulateSource }
+}
+
 @MainActor
 final class MacCameraAutoSourceController: ObservableObject {
     let detectionService: CameraCardDetectionService
@@ -170,6 +174,14 @@ final class MacCameraAutoSourceController: ObservableObject {
             try? await Task.sleep(for: .milliseconds(10))
         }
         return true
+    }
+
+    /// One switch for two saved values. A card was only ever chosen with both
+    /// on, so one alone shows as off, and turning it on turns on both.
+    func setChoosesPluggedInCard(_ on: Bool) {
+        guard let shared, on != shared.reportSettings.choosesPluggedInCard else { return }
+        shared.reportSettings.autoPopulateSource = on
+        toggleCameraDetection(on)
     }
 
     func toggleCameraDetection(_ enabled: Bool) {

@@ -53,6 +53,13 @@ enum SettingsText {
 
     // MARK: Cards
 
+    static let pluggedIn = "When a card is plugged in"
+    static let chooseCard = "Choose it as the card to copy"
+    static let chooseCardHelp = "Only when no card is chosen yet."
+    static let queueCards = "Add it to the queue while copying"
+    static let queueCardsHelp = "Only while a copy or queue is running."
+    static let cardsNeedAccess = "BitMatch needs access to your drives to see new cards."
+    static let allowAccess = "Allow Access…"
     static let folderName = "Card folder name"
     static let joinWith = "Join with"
     static let folderNameHelp = "Example names. Projects use their own folder names. If a folder already exists, BitMatch adds a number."

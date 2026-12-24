@@ -210,8 +210,6 @@ enum NotificationPermissionPromptPresentation {
 
 enum GeneralSettingsPresentation {
     static let openNotificationSettings = "Open Notification Settings"
-    static let queueSection = "Queue"
-    static let queueCardsAutomatically = "Queue new cards automatically"
     static let performanceSection = "Performance"
     static let copyWorkers = "Copy workers"
     static let verifyWhileCopying = "Verify while copying"

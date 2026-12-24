@@ -6,7 +6,7 @@ struct CardsPage: View {
     @ObservedObject private var generalSettings: GeneralSettings
     let cameraAutoSource: MacCameraAutoSourceController
     @ObservedObject var volumeAccess: MacVolumeAccessModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var accessRefusal: String?
 
     init(coordinator: SharedAppCoordinator, cameraAutoSource: MacCameraAutoSourceController,
          volumeAccess: MacVolumeAccessModel) {
@@ -18,35 +18,42 @@ struct CardsPage: View {
 
     var body: some View {
         Form {
-            Section(GeneralSettingsPresentation.queueSection) {
-                Toggle(GeneralSettingsPresentation.queueCardsAutomatically, isOn: $generalSettings.queueNewCardsAutomatically)
-            }
-
-            Section {
-                Toggle("Detect camera cards automatically", isOn: $coordinator.reportSettings.enableAutoCameraDetection)
-                    .onChange(of: coordinator.reportSettings.enableAutoCameraDetection) { _, newValue in
-                        cameraAutoSource.toggleCameraDetection(newValue)
-                    }
-            } header: {
-                Text("Camera cards")
-            } footer: {
-                Text(coordinator.settingsLock(.pluggedInCard)
-                     ?? "Recognizes RED, ARRI, Blackmagic, Sony, Canon, Panasonic, GoPro, DJI, and Fujifilm cards.")
-            }
-            .disabled(coordinator.settingsLock(.pluggedInCard) != nil)
-
-            if coordinator.reportSettings.enableAutoCameraDetection {
-                Section("When detected") {
-                    Toggle("Use as source", isOn: $coordinator.reportSettings.autoPopulateSource)
-                        .help("Sets a detected camera card as the source")
-                }
-                .disabled(coordinator.settingsLock(.pluggedInCard) != nil)
-            }
-
+            pluggedIn
             FolderNameSection(coordinator: coordinator)
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: coordinator.reportSettings.enableAutoCameraDetection)
+    }
+
+    private var pluggedIn: some View {
+        Section(SettingsText.pluggedIn) {
+            let lock = coordinator.settingsLock(.pluggedInCard)
+            // Never `.onChange`: an edit fills in the queued card's values, and
+            // that must not stop the watching.
+            SettingsToggle(title: SettingsText.chooseCard, helper: SettingsText.chooseCardHelp, isLocked: lock != nil,
+                           isOn: Binding(get: { coordinator.reportSettings.choosesPluggedInCard },
+                                         set: { cameraAutoSource.setChoosesPluggedInCard($0) }))
+            if let lock { Text(lock).font(.footnote).foregroundStyle(.secondary) }
+            SettingsToggle(title: SettingsText.queueCards, helper: SettingsText.queueCardsHelp,
+                           isOn: $generalSettings.queueNewCardsAutomatically.onlyChanges)
+            if Self.asksForAccess(needsDriveAccess: volumeAccess.needsDriveAccess,
+                                  choosesCard: coordinator.reportSettings.choosesPluggedInCard,
+                                  queuesCards: generalSettings.queueNewCardsAutomatically) {
+                VStack(alignment: .leading, spacing: 8) {
+                    WarningLabel(text: SettingsText.cardsNeedAccess)
+                    Button(SettingsText.allowAccess) {
+                        accessRefusal = nil
+                        volumeAccess.requestVolumeAccess(explain: { accessRefusal = $0 })
+                    }
+                    if let accessRefusal { Text(accessRefusal).font(.footnote).foregroundStyle(.secondary) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Only somebody who wants plugged-in cards noticed is asked.
+    static func asksForAccess(needsDriveAccess: Bool, choosesCard: Bool, queuesCards: Bool) -> Bool {
+        needsDriveAccess && (choosesCard || queuesCards)
     }
 }
