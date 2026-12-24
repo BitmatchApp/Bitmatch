@@ -317,7 +317,8 @@ struct SetupScreen<Locations: View, Problems: View, ProjectSetup: View, LabelCon
             verificationMode: options.verificationMode,
             generateASCMHL: options.generateASCMHL,
             makeReport: options.makeReport,
-            cameraLabel: options.cameraLabel
+            cameraLabel: options.cameraLabel,
+            hasJobDetails: options.reportPrefs.wrappedValue.hasJobDetails
         ) {
             labelContent
         }

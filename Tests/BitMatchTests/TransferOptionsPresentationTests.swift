@@ -38,6 +38,19 @@ struct TransferOptionsPresentationTests {
         #expect(standardWithoutMHL.advancedNote == "ASC MHL off")
     }
 
+    /// Plant: in `make`, add the job's details after the label.
+    @Test
+    func jobDetailsAreNamedSoAnOldClientIsNotSentByAccident() {
+        func note(_ prefs: ReportPrefs, label: String = "") -> String {
+            TransferOptionsPresentation.make(verificationMode: .standard, generateASCMHL: true, makeReport: prefs.makeReport,
+                                             cameraLabel: label, hasJobDetails: prefs.hasJobDetails).advancedNote
+        }
+        #expect(note(ReportPrefs(clientName: "Northlight Films")) == "Job details added")
+        #expect(note(ReportPrefs(operatorName: "Mika")).isEmpty)
+        #expect(note(ReportPrefs(clientName: "Northlight Films", makeReport: false), label: "A-Cam")
+            == "Reports off · Job details added · Label: A-Cam")
+    }
+
     // Plant: in `make`, drop `, ascMHLEnabled(for: verificationMode)` from the ASC MHL note condition.
     @Test
     func quickModeDoesNotAlsoReportASCMHLOff() {

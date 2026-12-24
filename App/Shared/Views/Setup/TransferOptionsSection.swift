@@ -13,6 +13,7 @@ struct TransferOptionsSection<LabelContent: View>: View {
     private let generateASCMHL: Binding<Bool>?
     private let makeReport: Binding<Bool>?
     private let cameraLabel: String?
+    private let hasJobDetails: Bool
     private let showsLabelContent: Bool
     private let showsVerificationPicker: Bool
     private let labelContent: LabelContent
@@ -26,6 +27,7 @@ struct TransferOptionsSection<LabelContent: View>: View {
         generateASCMHL: Binding<Bool>,
         makeReport: Binding<Bool>,
         cameraLabel: String?,
+        hasJobDetails: Bool,
         @ViewBuilder labelContent: () -> LabelContent
     ) {
         _isExpanded = isExpanded
@@ -33,6 +35,7 @@ struct TransferOptionsSection<LabelContent: View>: View {
         self.generateASCMHL = generateASCMHL
         self.makeReport = makeReport
         self.cameraLabel = cameraLabel
+        self.hasJobDetails = hasJobDetails
         self.showsLabelContent = true
         self.showsVerificationPicker = false
         self.labelContent = labelContent()
@@ -44,6 +47,7 @@ struct TransferOptionsSection<LabelContent: View>: View {
             generateASCMHL: generateASCMHL?.wrappedValue,
             makeReport: makeReport?.wrappedValue,
             cameraLabel: cameraLabel,
+            hasJobDetails: hasJobDetails,
             includesVerificationNote: showsVerificationPicker,
             isCompare: showsVerificationPicker
         )
@@ -152,6 +156,7 @@ extension TransferOptionsSection where LabelContent == EmptyView {
         self.generateASCMHL = nil
         self.makeReport = nil
         self.cameraLabel = nil
+        self.hasJobDetails = false
         self.showsLabelContent = false
         self.showsVerificationPicker = true
         self.labelContent = EmptyView()

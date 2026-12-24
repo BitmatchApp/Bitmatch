@@ -29,6 +29,7 @@ struct TransferOptionsPresentation: Equatable, Sendable {
         generateASCMHL: Bool?,
         makeReport: Bool?,
         cameraLabel: String?,
+        hasJobDetails: Bool = false,
         includesVerificationNote: Bool = true,
         isCompare: Bool = false,
         writesPDF: Bool = TransferOptionsPresentation.platformWritesPDF
@@ -42,6 +43,11 @@ struct TransferOptionsPresentation: Equatable, Sendable {
         }
         if makeReport == false {
             notes.append("Reports off")
+        }
+        // Details stay for the next card, so an old client's name could go out
+        // by accident.
+        if hasJobDetails {
+            notes.append("Job details added")
         }
         if let label = cameraLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
             notes.append("Label: \(label)")
