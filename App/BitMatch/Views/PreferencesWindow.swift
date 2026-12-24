@@ -340,7 +340,6 @@ struct PreferencesWindow: View {
                     }
                     .pickerStyle(.menu)
                     .labelsHidden()
-                    .onChange(of: coordinator.verificationMode) { _, _ in coordinator.saveVerificationMode() }
                 }
                 Text(verificationExplanation)
                     .foregroundStyle(.secondary)

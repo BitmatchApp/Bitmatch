@@ -405,7 +405,6 @@ struct SettingsSheetView: View {
                             Text(mode.rawValue).tag(mode)
                         }
                     }
-                    .onChange(of: coordinator.verificationMode) { _, _ in coordinator.saveVerificationMode() }
                 }
             }
 
