@@ -19,29 +19,7 @@ struct TransfersPage: View {
 
     var body: some View {
         Form {
-            Section {
-                LabeledContent("Mode") {
-                    Picker("Mode", selection: $coordinator.verificationMode.onlyChanges) {
-                        ForEach(VerificationMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                }
-                Text(coordinator.verificationMode.description)
-                    .foregroundStyle(.secondary)
-                if coordinator.verificationMode == .quick {
-                    Label("Quick mode does not check file contents.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(ResultStatusTone.warning.color)
-                }
-            } header: {
-                Text("Verification")
-            }
-
-            Section("Handoff") {
-                ASCMHLPreferenceToggle(shared: coordinator)
-            }
+            CheckingSection(coordinator: coordinator)
             HiddenFilesSection(coordinator: coordinator)
             afterSafe
             SpeedSection(settings: generalSettings)
@@ -75,21 +53,5 @@ struct TransfersPage: View {
 
     private func note(_ text: String) -> some View {
         Text(text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// The same ASC MHL setting iOS Settings shows, bound to the shared coordinator.
-private struct ASCMHLPreferenceToggle: View {
-    @ObservedObject var shared: SharedAppCoordinator
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle("ASC MHL handoff record", isOn: $shared.generateASCMHL)
-                .toggleStyle(.switch)
-                .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: shared.verificationMode))
-            Text(TransferOptionsPresentation.ascMHLFootnote(for: shared.verificationMode))
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-        }
     }
 }

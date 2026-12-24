@@ -66,6 +66,15 @@ enum SettingsText {
 
     // MARK: Checking
 
+    static let checking = "Checking"
+    static let card = "Card"
+    static let eachBackup = "Each backup"
+    static let verification = "Verification"
+    static let technicalDetails = "Technical details"
+    static let checkingHelp = "Verification is the same setting as on the main screen. Check uses it too."
+    static let checkingDuringEdit = "These choices are for the queued card you are editing."
+    /// A warning in Setup names this switch, so the name stays.
+    static let ascMHL = "ASC MHL handoff record"
     static let ascMHLHelp = "A checksum list others can use to check the copies. If a card has its own list and BitMatch can’t add to it, the card won’t be called safe to erase."
     static let ascMHLInQuick = "Quick checks sizes only, so there is nothing to record."
 

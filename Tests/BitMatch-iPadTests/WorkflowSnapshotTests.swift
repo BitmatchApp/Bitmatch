@@ -625,7 +625,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let pages: [(name: String, path: [SettingsPane], expected: [String])] = [
             ("list", [], ["General", "Transfers", "Cards", "Reports", "BitMatch guide"]),
             ("general", [.general], ["Notify me when", "Keep screen awake"]),
-            ("transfers", [.transfers], ["companion files", "Camera files", "Leave out Finder", "window layout"]),
+            ("transfers", [.transfers], ["Verification", "spot checks", "Technical details"]),
             ("cards", [.cards], ["Label first", "Label last", "A folder for each label", "Join with"]),
             ("reports", [.reports], ["Create PDF", "clip pictures"])
         ]

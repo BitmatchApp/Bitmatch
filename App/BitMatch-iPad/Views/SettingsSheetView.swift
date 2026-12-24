@@ -101,22 +101,7 @@ struct SettingsSheetView: View {
     // MARK: - Transfers
 
     @ViewBuilder private var transfers: some View {
-        Section("Verification") {
-            Picker("Mode", selection: $coordinator.verificationMode.onlyChanges) {
-                ForEach(VerificationMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            Text(coordinator.verificationMode.description)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        Section("Handoff record") {
-            Toggle("ASC MHL handoff record", isOn: $coordinator.generateASCMHL)
-                .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: coordinator.verificationMode))
-            Text(TransferOptionsPresentation.ascMHLFootnote(for: coordinator.verificationMode))
-                .font(.footnote).foregroundStyle(.secondary)
-        }
+        CheckingSection(coordinator: coordinator)
         HiddenFilesSection(coordinator: coordinator)
         SpeedSection(settings: generalSettings)
     }

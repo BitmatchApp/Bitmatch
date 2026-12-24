@@ -137,8 +137,8 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
                      heading: "notify me when", dark: dark)
             app.generalSettings.verifiedCardAction = .paraShoot
             // An older page name still finds the settings that were on it.
-            try page("ParaShoot", "mac-settings-transfers" + suffix, expected: ["leave out", "companion files"],
-                     scrolled: ["when a card is safe to erase", "parashoot"], fits: true, dark: dark)
+            try page("ParaShoot", "mac-settings-transfers" + suffix, expected: ["verification", "read once", "read back in full"],
+                     scrolled: ["when a card is safe to erase", "parashoot", "copy and check speed"], dark: dark)
             app.generalSettings.verifiedCardAction = .none
             try page("Cameras", "mac-settings-cards" + suffix, expected: ["card folder name", "label first", "a folder for each label"], dark: dark)
             try page("Reports", "mac-settings-reports" + suffix, expected: ["after each copy", "create pdf"],

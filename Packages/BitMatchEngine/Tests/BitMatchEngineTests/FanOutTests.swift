@@ -2118,6 +2118,8 @@ struct FanOutTests {
         }
     }
 
+    /// Settings shows people these reads in words (`VerificationPicture` in the
+    /// app). Whoever changes a number here must change the words there.
     @Test
     func readPassCountsMatchEachVerificationMode() async throws {
         try await FileOperationsTestLock.shared.run {
