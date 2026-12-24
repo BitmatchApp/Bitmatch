@@ -21,9 +21,9 @@ struct TransferSettingsSection: View {
                     exporting = true
                 } catch { errorMessage = error.localizedDescription }
             }
-            .disabled(!coordinator.canImportTransferSettings)
+            .disabled(coordinator.settingsLock(.moveSettings) != nil)
             Button(SettingsText.importSettings, systemImage: "square.and.arrow.down") { choosingFile = true }
-                .disabled(!coordinator.canImportTransferSettings || isReading)
+                .disabled(coordinator.settingsLock(.moveSettings) != nil || isReading)
             if let warning = coordinator.pendingTransferSettingsImportWarning {
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -31,9 +31,7 @@ struct TransferSettingsSection: View {
         } header: {
             Text(SettingsText.moveSettings)
         } footer: {
-            Text(coordinator.canImportTransferSettings
-                ? SettingsText.moveSettingsHelp
-                : "Finish current or queued work before importing settings.")
+            Text(coordinator.settingsLock(.moveSettings) ?? SettingsText.moveSettingsHelp)
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json]) { result in
             switch result {

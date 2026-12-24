@@ -338,16 +338,7 @@ struct SettingsSheetView: View {
 
     private var generalForm: some View {
         Form {
-            Section(SettingsText.hiddenFiles) {
-                AppleDoubleSelectionView(review: coordinator.appleDoubleSelection,
-                                         isLocked: coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer
-                                            || coordinator.settingsLockReason != nil)
-                if let reason = coordinator.settingsLockReason {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary)
-                }
-                FinderViewFilesSettingView(settings: generalSettings,
-                                           isLocked: coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
-            }
+            HiddenFilesSection(coordinator: coordinator)
 
             TransferSettingsSection(coordinator: coordinator)
 
@@ -427,9 +418,9 @@ struct SettingsSheetView: View {
                 SettingsToggle(title: TransferOptionsPresentation.reportToggleTitle(), helper: SettingsText.reportsHelp,
                                isOn: $coordinator.reportSettings.makeReport)
                 SettingsToggle(title: SettingsText.clipPictures, helper: SettingsText.clipPicturesHelp,
-                               isLocked: !coordinator.reportSettings.makeReport || coordinator.settingsLockReason != nil,
+                               isLocked: !coordinator.reportSettings.makeReport || coordinator.settingsLock(.clipPictures) != nil,
                                isOn: $coordinator.reportSettings.includeThumbnails)
-                if let reason = coordinator.settingsLockReason {
+                if let reason = coordinator.settingsLock(.clipPictures) {
                     Text(reason).font(.footnote).foregroundStyle(.secondary)
                 }
                 Button(role: .destructive) {
@@ -440,7 +431,7 @@ struct SettingsSheetView: View {
                         Text("Clear Project Details")
                     }
                 }
-                .disabled(coordinator.settingsLockReason != nil)
+                .disabled(coordinator.settingsLock(.clearJobDetails) != nil)
             }
 
             Section {
@@ -459,9 +450,9 @@ struct SettingsSheetView: View {
             } header: {
                 Text("Camera folder naming")
             } footer: {
-                if let reason = coordinator.settingsLockReason { Text(reason) }
+                if let reason = coordinator.settingsLock(.folderName) { Text(reason) }
             }
-            .disabled(coordinator.settingsLockReason != nil)
+            .disabled(coordinator.settingsLock(.folderName) != nil)
 
             Section(SettingsText.crashes) {
                 LocalCrashEvidenceSettingView(settings: generalSettings)

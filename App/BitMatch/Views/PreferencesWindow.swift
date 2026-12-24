@@ -250,6 +250,7 @@ struct PreferencesWindow: View {
             Section(GeneralSettingsPresentation.queueSection) {
                 Toggle(GeneralSettingsPresentation.queueCardsAutomatically, isOn: $generalSettings.queueNewCardsAutomatically)
                 verifiedCardAction
+                lockNote(.afterSafe)
                 if generalSettings.verifiedCardAction == .paraShoot {
                     Label("An erase request goes to ParaShoot only after the whole card verifies. Check the card name before confirming in ParaShoot.",
                           systemImage: "sdcard")
@@ -265,16 +266,7 @@ struct PreferencesWindow: View {
                                isOn: $generalSettings.playSounds)
             }
 
-            Section(SettingsText.hiddenFiles) {
-                AppleDoubleSelectionView(review: coordinator.appleDoubleSelection,
-                                         isLocked: coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer
-                                            || coordinator.settingsLockReason != nil)
-                if let reason = coordinator.settingsLockReason {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary)
-                }
-                FinderViewFilesSettingView(settings: generalSettings,
-                                           isLocked: coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
-            }
+            HiddenFilesSection(coordinator: coordinator)
 
             Section(SettingsText.crashes) {
                 LocalCrashEvidenceSettingView(settings: generalSettings)
@@ -300,14 +292,19 @@ struct PreferencesWindow: View {
         .toggleStyle(.switch)
     }
 
+    @ViewBuilder private func lockNote(_ control: SettingsControl) -> some View {
+        if let reason = coordinator.settingsLock(control) {
+            Text(reason).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
     private var verifiedCardAction: some View {
         Picker("After card verification", selection: $generalSettings.verifiedCardAction) {
             Text("Do nothing").tag(GeneralSettings.VerifiedCardAction.none)
             Text("Eject automatically").tag(GeneralSettings.VerifiedCardAction.eject)
             Text("Send to ParaShoot").tag(GeneralSettings.VerifiedCardAction.paraShoot)
         }
-        .disabled(coordinator.isOperationInProgress || coordinator.queueIsRunning
-                  || coordinator.isPreparingTransferStart || coordinator.isCommittingSelection)
+        .disabled(coordinator.settingsLock(.afterSafe) != nil)
     }
 
     private var paraShootPreferences: some View {
@@ -316,6 +313,7 @@ struct PreferencesWindow: View {
                 ParaShootReceiverStatus(isVisible: selectedPane == .paraShoot)
                 verifiedCardAction
                     .pickerStyle(.radioGroup)
+                lockNote(.afterSafe)
                 if generalSettings.verifiedCardAction == .paraShoot {
                     Text("BitMatch leaves the card mounted and sends one request to ParaShoot after the whole card verifies. Check the card name before you confirm erasure on the Mac.")
                 } else {
@@ -412,7 +410,7 @@ struct PreferencesWindow: View {
                     Button("Clear Project Details", role: .destructive) {
                         clearReportMetadata()
                     }
-                    .disabled(coordinator.settingsLockReason != nil)
+                    .disabled(coordinator.settingsLock(.clearJobDetails) != nil)
                 } header: {
                     Text("Project details")
                 } footer: {
@@ -421,10 +419,10 @@ struct PreferencesWindow: View {
 
                 Section {
                     SettingsToggle(title: SettingsText.clipPictures, helper: SettingsText.clipPicturesHelp,
-                                   isLocked: coordinator.settingsLockReason != nil,
+                                   isLocked: coordinator.settingsLock(.clipPictures) != nil,
                                    isOn: $coordinator.reportSettings.includeThumbnails)
                 } footer: {
-                    if let reason = coordinator.settingsLockReason { Text(reason) }
+                    if let reason = coordinator.settingsLock(.clipPictures) { Text(reason) }
                 }
 
             }
@@ -455,9 +453,9 @@ struct PreferencesWindow: View {
             } header: {
                 Text("Folder naming")
             } footer: {
-                Text(coordinator.settingsLockReason ?? "These settings apply to camera labels on every transfer.")
+                Text(coordinator.settingsLock(.folderName) ?? "These settings apply to camera labels on every transfer.")
             }
-            .disabled(coordinator.settingsLockReason != nil)
+            .disabled(coordinator.settingsLock(.folderName) != nil)
 
             Section {
                 Toggle("Detect camera cards automatically", isOn: $coordinator.reportSettings.enableAutoCameraDetection)
@@ -467,17 +465,17 @@ struct PreferencesWindow: View {
             } header: {
                 Text("Camera cards")
             } footer: {
-                Text(coordinator.settingsLockReason
+                Text(coordinator.settingsLock(.pluggedInCard)
                      ?? "Recognizes RED, ARRI, Blackmagic, Sony, Canon, Panasonic, GoPro, DJI, and Fujifilm cards.")
             }
-            .disabled(coordinator.settingsLockReason != nil)
+            .disabled(coordinator.settingsLock(.pluggedInCard) != nil)
 
             if coordinator.reportSettings.enableAutoCameraDetection {
                 Section("When detected") {
                     Toggle("Use as source", isOn: $coordinator.reportSettings.autoPopulateSource)
                         .help("Sets a detected camera card as the source")
                 }
-                .disabled(coordinator.settingsLockReason != nil)
+                .disabled(coordinator.settingsLock(.pluggedInCard) != nil)
             }
         }
         .formStyle(.grouped)

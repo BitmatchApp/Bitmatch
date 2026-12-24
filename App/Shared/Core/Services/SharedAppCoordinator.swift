@@ -407,16 +407,6 @@ class SharedAppCoordinator: ObservableObject {
     private var composerSkipFinderViewFiles: Bool {
         editingSkipFinderViewFiles ?? generalSettings.skipFinderViewFiles
     }
-    /// Why some controls in Settings are off during an edit. The edit fills
-    /// their values from the queued card and then puts the earlier ones back,
-    /// so a change made there meanwhile would be lost. Off are ._ files, clip
-    /// thumbnails, folder naming, Clear Project Details and, on the Mac,
-    /// camera detection. The verification mode, ASC MHL, the report switch and
-    /// the project details stay on, because an edit may change them for the
-    /// queued card.
-    var settingsLockReason: String? {
-        editingSetupTransferID == nil ? nil : "Finish editing the queued card to change this."
-    }
     /// Stands beside the project details in Settings on the Mac.
     var projectDetailsNote: String {
         editingSetupTransferID == nil
@@ -4992,13 +4982,17 @@ class SharedAppCoordinator: ObservableObject {
     /// "New transfer" on the outcome screen, on every platform (decision
     /// O-1): the next card usually goes to the same backups, and keeping the
     /// old source risks copying the same card again by accident.
+    /// Whether cards of this queue are still waiting for their turn.
+    var queueHasWaitingCards: Bool {
+        transferJournal.records.contains {
+            queueSessionRecordIDs.contains($0.id) && $0.state == .queued
+        }
+    }
+
     func startNewTransfer() {
         // A stopped queue with cards still waiting keeps its session, or
         // those cards would be stranded without a Resume Queue action.
-        let hasWaitingCards = transferJournal.records.contains {
-            queueSessionRecordIDs.contains($0.id) && $0.state == .queued
-        }
-        if !hasWaitingCards && (queueSessionEnded || !hasUnresolvedQueueRecords) {
+        if !queueHasWaitingCards && (queueSessionEnded || !hasUnresolvedQueueRecords) {
             clearQueueSessionState()
         }
         let reviewedSetup = reviewedSelectionSnapshot
