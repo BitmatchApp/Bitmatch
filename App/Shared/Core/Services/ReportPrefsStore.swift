@@ -57,4 +57,12 @@ extension ReportPrefs {
         keep(\.checksumAlgorithm)
         return kept
     }
+
+    /// The switches of the whole app that are saved with the report details.
+    mutating func takeAppSwitches(from own: ReportPrefs) {
+        enableAutoCameraDetection = own.enableAutoCameraDetection
+        autoPopulateSource = own.autoPopulateSource
+        showCameraDetectionNotifications = own.showCameraDetectionNotifications
+        includeThumbnails = own.includeThumbnails
+    }
 }

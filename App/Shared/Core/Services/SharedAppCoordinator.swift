@@ -365,8 +365,6 @@ class SharedAppCoordinator: ObservableObject {
     /// An edit that ends by choosing another card leaves its values in Setup.
     /// Save what is shown.
     private func saveShownChoices() {
-        // Opening an old result ends an edit while it loads that record.
-        guard savesChoices else { return }
         saveVerificationMode()
         defaults.set(generateASCMHL, forKey: "BitMatchGenerateASCMHL")
         reportPrefsStore.save(reportSettings)
@@ -514,7 +512,9 @@ class SharedAppCoordinator: ObservableObject {
     /// card is prepared (thesis decision S-2).
     @Published var usesProjectWorkflow = false {
         didSet {
-            if oldValue != usesProjectWorkflow { endSetupTransferEdit() }
+            // The card and its backups stay for the project, as they always
+            // did; the person's own choices come back.
+            if oldValue != usesProjectWorkflow, let before = composerBeforeEditing { restoreChoices(from: before) }
             if !usesProjectWorkflow { restoreChoicesAfterProjectRetry() }
         }
     }
@@ -2074,12 +2074,35 @@ class SharedAppCoordinator: ObservableObject {
         loadSetupTransfer(record, access: access)
     }
 
+    /// The source changed during an edit. A newly chosen card uses what Setup
+    /// shows; without a card, Setup goes back to the person's own choices.
     private func endSetupTransferEdit() {
         guard editingSetupTransferID != nil else { return }
+        if let before = composerBeforeEditing {
+            guard sourceURL != nil else {
+                destinationURLs = before.destinations
+                selectedDestinationIdentities = before.destinationIdentities
+                restoreChoices(from: before)
+                return
+            }
+            reportSettings.takeAppSwitches(from: before.reportSettings)
+        }
         editingSetupTransferID = nil
         composerBeforeEditing = nil
         editingOriginalAccess = nil
         saveShownChoices()
+    }
+
+    /// Ends the edit too. Nothing is saved: the saved choices never changed.
+    private func restoreChoices(from snapshot: SetupComposerSnapshot) {
+        verificationMode = snapshot.verificationMode
+        cameraLabelSettings = snapshot.cameraSettings
+        cameraLabels.restoreAutomaticLabel(snapshot.cameraLabelIsAutomatic)
+        reportSettings = snapshot.reportSettings
+        generateASCMHL = snapshot.generateASCMHL
+        editingSetupTransferID = nil
+        composerBeforeEditing = nil
+        editingOriginalAccess = nil
     }
 
     /// A saved edit puts back what Setup held before the edit, so a card that
@@ -2112,14 +2135,7 @@ class SharedAppCoordinator: ObservableObject {
         selectedSourceIdentity = snapshot.sourceIdentity
         selectedDestinationIdentities = snapshot.destinationIdentities
         scheduleSelectionPreparation()
-        verificationMode = snapshot.verificationMode
-        cameraLabelSettings = snapshot.cameraSettings
-        cameraLabels.restoreAutomaticLabel(snapshot.cameraLabelIsAutomatic)
-        reportSettings = snapshot.reportSettings
-        generateASCMHL = snapshot.generateASCMHL
-        editingSetupTransferID = nil
-        composerBeforeEditing = nil
-        editingOriginalAccess = nil
+        restoreChoices(from: snapshot)
         // The edit stopped the read of this card's camera. Start it again,
         // or the card's folder has no camera name.
         if let read = snapshot.unfinishedCameraRead {
@@ -2559,6 +2575,7 @@ class SharedAppCoordinator: ObservableObject {
         guard !isOperationInProgress,
               let record = transferJournal.records.first(where: { $0.id == id }),
               let state = TransferOutcomePresentation.settledLiveState(for: record) else { return }
+        cancelSetupTransferEdit()
         reviewedQueueAttentionIDs.insert(id)
         standaloneAttentionRecordIDsSinceLaunch.remove(id)
         if queueSessionRecordIDs.contains(id) { persistQueueSession() }

@@ -218,6 +218,10 @@ struct QueuedEditComposerTests {
         defer { fixture.folders.cleanup() }
         let coordinator = fixture.coordinator
         coordinator.generateASCMHL = false
+        coordinator.reportSettings.enableAutoCameraDetection = false
+        coordinator.reportSettings.autoPopulateSource = false
+        coordinator.reportSettings.showCameraDetectionNotifications = false
+        coordinator.reportSettings.includeThumbnails = true
         try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
 
         coordinator.sourceURL = chosen
@@ -230,5 +234,57 @@ struct QueuedEditComposerTests {
         #expect(saved.mode == VerificationMode.paranoid.rawValue)
         #expect(saved.ascMHL == true)
         #expect(saved.notes == "For the queued card")
+        // These switches are about the app, not about one card.
+        for reports in [coordinator.reportSettings, ReportPrefsStore(defaults: fixture.folders.defaults).load()] {
+            #expect(!reports.enableAutoCameraDetection)
+            #expect(!reports.autoPopulateSource)
+            #expect(!reports.showCameraDetectionNotifications)
+            #expect(reports.includeThumbnails)
+        }
+    }
+
+    enum EditEnd: CaseIterable { case cardGone, projectChosen, oldResultOpened }
+
+    /// No other card takes over the waiting card's values, so the person's own
+    /// come back.
+    /// Plants: in `endSetupTransferEdit`, delete the `sourceURL != nil` check;
+    /// in `usesProjectWorkflow`, call `endSetupTransferEdit()`; in
+    /// `reviewQueuedTransfer`, delete `cancelSetupTransferEdit()`.
+    @Test(arguments: EditEnd.allCases)
+    func anEditThatEndsWithoutAnotherCardLeavesTheUsualChoices(end: EditEnd) async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.generateASCMHL = false
+        coordinator.cameraLabelSettings.label = "B Cam"
+        let history = coordinator.transferJournal
+        let old = try history.enqueue(
+            sourceURL: fixture.folders.source, destinationURLs: [fixture.folders.primary], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        try history.fail(id: old, summary: "Reader stopped", reason: .sourceReadFailed)
+        let before = SavedChoices(fixture.folders.defaults)
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+
+        switch end {
+        case .cardGone: coordinator.sourceURL = nil
+        case .projectChosen: coordinator.usesProjectWorkflow = true
+        case .oldResultOpened:
+            coordinator.reviewQueuedTransfer(old)
+            #expect(coordinator.verificationMode == .standard)
+            #expect(SavedChoices(fixture.folders.defaults) == before)
+            // A new transfer starts without a card, and so without a label.
+            coordinator.startNewTransfer()
+            coordinator.cameraLabelSettings.label = "B Cam"
+        }
+
+        #expect(coordinator.editingSetupTransferID == nil)
+        // A project keeps the card and backups that Setup shows.
+        #expect(coordinator.destinationURLs == [end == .projectChosen ? fixture.folders.secondary : fixture.folders.primary])
+        #expect(coordinator.verificationMode == .thorough)
+        #expect(!coordinator.generateASCMHL)
+        #expect(coordinator.reportSettings.notes == "For the chosen card")
+        #expect(SavedChoices(fixture.folders.defaults) == before)
+        // The waiting card still has its own.
+        #expect(coordinator.stagedSetupTransfers.first?.verificationMode == .standard)
     }
 }
