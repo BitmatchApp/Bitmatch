@@ -59,10 +59,10 @@ struct SharedSettingsPersistenceTests {
         #expect(!ReportPrefsStore(defaults: suite.defaults).load().makeReport)
     }
 
-    /// Plant (saved): in `reportSettings`' `didSet`, drop
-    /// `if !isReplayingQueuedTransfer`.
-    /// Plant (restored): in `processNextQueuedTransfer`, delete
-    /// `defer { reportSettings = userReportSettings }`.
+    /// A queued card runs with the choices in its own record, never through
+    /// Setup.
+    /// Plant: in `processNextQueuedTransfer`, set
+    /// `reportSettings = record.reportSettings` before the copy.
     @Test func queueReplayNeverReplacesTheUsersReportSettings() async throws {
         let suite = try Defaults()
         let folders = try CoordinatorFolders()
@@ -91,10 +91,8 @@ struct SharedSettingsPersistenceTests {
         #expect(ReportPrefsStore(defaults: suite.defaults).load().clientName == "My client")
     }
 
-    /// Plant (saved): in `CameraLabelModel.settingsDidChange`, delete
-    /// `guard !suspendsSaving else { return }`.
-    /// Plant (restored): in `processNextQueuedTransfer`'s `defer`, delete
-    /// `cameraLabelSettings = userCameraSettings`.
+    /// Plant: in `processNextQueuedTransfer`, set
+    /// `cameraLabelSettings = record.cameraSettings` before the copy.
     @Test func queueReplayNeverReplacesTheUsersCameraLabel() async throws {
         let suite = try Defaults()
         let folders = try CoordinatorFolders()
@@ -123,5 +121,30 @@ struct SharedSettingsPersistenceTests {
         })
         #expect(coordinator.cameraLabelSettings.label == "My cam")
         #expect(CameraLabelModel(defaults: suite.defaults).settings.label == "My cam")
+    }
+
+    /// Every copy from Setup runs as a queued card. What the person changes
+    /// meanwhile is still their own choice.
+    /// Plant: in `savesChoices`, add `&& !isReplayingQueuedTransfer`.
+    @Test func choicesChangedWhileACardCopiesAreKept() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let app = fixture.coordinator
+        _ = try await app.startSetupTransfersPrepared()
+        try #require(await waitUntil(timeout: .seconds(10)) { await fixture.operations.starts.count == 1 })
+        try #require(app.isReplayingQueuedTransfer)
+
+        app.verificationMode = .thorough
+        app.generateASCMHL = false
+        app.reportSettings.clientName = "Northlight Films"
+        app.cameraLabelSettings.separator = .dash
+
+        let other = LocalTransferJournal(fileURL: fixture.folders.root.appendingPathComponent("next-start.json"))
+        let next = makeCoordinator(fixture.folders.defaults, folders: fixture.folders, journal: other)
+        #expect(next.verificationMode == .thorough)
+        #expect(!next.generateASCMHL)
+        #expect(next.reportSettings.clientName == "Northlight Films")
+        #expect(next.cameraLabelSettings.separator == .dash)
+        app.cancelOperation()
+        await fixture.cleanup()
     }
 }

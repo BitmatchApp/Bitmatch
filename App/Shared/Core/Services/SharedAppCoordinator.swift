@@ -251,9 +251,8 @@ class SharedAppCoordinator: ObservableObject {
             var labelOnly = newValue
             labelOnly.excludedAppleDoublePaths = nil
             cameraLabels.settings = labelOnly
-            appleDoubleSelection.replaying = isReplayingQueuedTransfer
-            appleDoubleSelection.enabled = newValue.excludedAppleDoublePaths != nil
-            appleDoubleSelection.replaying = false
+            let excludes = newValue.excludedAppleDoublePaths != nil
+            if appleDoubleSelection.enabled != excludes { appleDoubleSelection.enabled = excludes }
         }
     }
     /// Camera settings for the next run only, used instead of
@@ -262,15 +261,15 @@ class SharedAppCoordinator: ObservableObject {
     /// becomes the saved label.
     var projectRunCameraSettings: CameraLabelSettings?
     /// Saved across launches with the Mac's keys (decision: iPad and iPhone
-    /// remember report settings too). A queued transfer's replay uses its
-    /// record's settings for that run only and never saves them.
+    /// remember report settings too). A queued transfer uses its record's
+    /// settings for that run only and never saves them.
     @Published var reportSettings = ReportPrefs() {
-        didSet { if !isReplayingQueuedTransfer { reportPrefsStore.save(reportSettings) } }
+        didSet { if savesChoices { reportPrefsStore.save(reportSettings) } }
     }
     private let reportPrefsStore: ReportPrefsStore
     @Published var generateASCMHL: Bool {
         didSet {
-            if !isReplayingQueuedTransfer {
+            if savesChoices {
                 defaults.set(generateASCMHL, forKey: "BitMatchGenerateASCMHL")
             }
         }
@@ -347,6 +346,31 @@ class SharedAppCoordinator: ObservableObject {
     /// Settings instead of silently retrying or discarding on each launch.
     @Published var pendingTransferSettingsImportWarning: String?
     @Published private(set) var isReplayingQueuedTransfer = false
+    /// Set while a record's values are being put into Setup.
+    private var isLoadingRecordChoices = false {
+        didSet { updateChoiceSaving() }
+    }
+    /// Setup shows the person's own choices, so a change is saved. This does
+    /// not depend on whether a card is copying: every copy started from Setup
+    /// runs as a queued card, with the choices in its own record.
+    private var savesChoices: Bool { !isLoadingRecordChoices && editingSetupTransferID == nil }
+
+    private func updateChoiceSaving() {
+        cameraLabels.suspendsSaving = !savesChoices
+        appleDoubleSelection.suspendsSaving = !savesChoices
+    }
+
+    /// An edit that ends by choosing another card leaves its values in Setup.
+    /// Save what is shown.
+    private func saveShownChoices() {
+        // Opening an old result ends an edit while it loads that record.
+        guard savesChoices else { return }
+        saveVerificationMode()
+        defaults.set(generateASCMHL, forKey: "BitMatchGenerateASCMHL")
+        reportPrefsStore.save(reportSettings)
+        appleDoubleSelection.saveChoice()
+        cameraLabels.saveChoice()
+    }
     /// Only while a saved card is put into Setup, never for a whole queue run.
     private var isLoadingSavedSource = false
     @Published private(set) var queueSessionRecordIDs: Set<UUID> = [] {
@@ -368,6 +392,7 @@ class SharedAppCoordinator: ObservableObject {
     @Published private(set) var queueSessionStarted = false
     @Published private(set) var editingSetupTransferID: UUID? {
         didSet {
+            updateChoiceSaving()
             guard editingSetupTransferID == nil else { return }
             editingSkipFinderViewFiles = nil
             clearQueueMessage(Self.editBlocksQueue)
@@ -1521,8 +1546,8 @@ class SharedAppCoordinator: ObservableObject {
         // Persist verification mode across launches
         $verificationMode
             .sink { [weak self] mode in
-                guard self?.isReplayingQueuedTransfer != true else { return }
-                self?.defaults.set(mode.rawValue, forKey: "lastVerificationMode")
+                guard let self, self.savesChoices else { return }
+                self.defaults.set(mode.rawValue, forKey: "lastVerificationMode")
             }
             .store(in: &cancellables)
     }
@@ -2007,6 +2032,7 @@ class SharedAppCoordinator: ObservableObject {
         editingSetupTransferID = nil
         composerBeforeEditing = nil
         editingOriginalAccess = nil
+        saveShownChoices()
     }
 
     /// A saved edit puts back what Setup held before the edit, so a card that
@@ -2498,7 +2524,11 @@ class SharedAppCoordinator: ObservableObject {
             )
         }
         isReplayingQueuedTransfer = true
-        defer { isReplayingQueuedTransfer = false }
+        isLoadingRecordChoices = true
+        defer {
+            isReplayingQueuedTransfer = false
+            isLoadingRecordChoices = false
+        }
         isLoadingSavedSource = true
         sourceURL = record.source.url
         isLoadingSavedSource = false
@@ -2616,7 +2646,11 @@ class SharedAppCoordinator: ObservableObject {
                 )
                 usesProjectWorkflow = true
                 isReplayingQueuedTransfer = true
-                defer { isReplayingQueuedTransfer = false }
+                isLoadingRecordChoices = true
+                defer {
+                    isReplayingQueuedTransfer = false
+                    isLoadingRecordChoices = false
+                }
                 isLoadingSavedSource = true
                 sourceURL = record.source.url
                 isLoadingSavedSource = false
@@ -4903,9 +4937,11 @@ class SharedAppCoordinator: ObservableObject {
         sourceURL = nil
         if let reviewedSetup {
             isReplayingQueuedTransfer = true
+            isLoadingRecordChoices = true
             destinationURLs = reviewedSetup.destinations
             verificationMode = reviewedSetup.verificationMode
             isReplayingQueuedTransfer = false
+            isLoadingRecordChoices = false
         }
         standaloneAttentionRecordIDsSinceLaunch.removeAll()
     }
@@ -4925,7 +4961,7 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     func saveVerificationMode() {
-        guard !isReplayingQueuedTransfer else { return }
+        guard savesChoices else { return }
         defaults.set(verificationMode.rawValue, forKey: "lastVerificationMode")
     }
 

@@ -9,13 +9,14 @@ final class AppleDoubleReviewModel: ObservableObject {
     private static let reviewWorker = DriveAccessWorker(maxConcurrent: 2, maxQueued: 8, useBlockingThreads: true)
     @Published var enabled: Bool {
         didSet {
-            if !replaying { defaults.set(enabled, forKey: "BitMatchExcludeAppleDouble") }
+            if !suspendsSaving { saveChoice() }
             if oldValue != enabled { refresh(source: source) }
         }
     }
     @Published private(set) var paths: [String]?
     @Published private(set) var error: String?
-    var replaying = false
+    /// While true, Setup shows a record's choice, which is not saved.
+    var suspendsSaving = false
     private let defaults: UserDefaults
     private var source: URL?
     private var generation = 0
@@ -28,6 +29,8 @@ final class AppleDoubleReviewModel: ObservableObject {
             ? true : defaults.bool(forKey: "BitMatchExcludeAppleDouble")
     }
     deinit { task?.cancel() }
+
+    func saveChoice() { defaults.set(enabled, forKey: "BitMatchExcludeAppleDouble") }
 
     var summaryLine: String? {
         guard enabled, let paths else { return nil }

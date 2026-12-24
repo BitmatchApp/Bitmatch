@@ -45,8 +45,8 @@ final class CameraLabelModel: ObservableObject {
     /// next to the source. Nil until detection finishes or when unknown.
     @Published private(set) var detectedCameraName: String?
 
-    /// While true, changes are neither saved nor remembered (a queued
-    /// transfer's replay applies its record's settings for that run only).
+    /// While true, changes are neither saved nor remembered: Setup shows the
+    /// settings of a queued card or an old record.
     var suspendsSaving = false
 
     private let defaults: UserDefaults
@@ -235,6 +235,10 @@ final class CameraLabelModel: ObservableObject {
 
     private func settingsDidChange() {
         guard !suspendsSaving else { return }
+        saveChoice()
+    }
+
+    func saveChoice() {
         // Remember the label for this exact camera for next time.
         if let fingerprint = currentFingerprint, !settings.label.isEmpty {
             cameraMemory.updateLabel(settings.label, for: fingerprint)

@@ -153,4 +153,82 @@ struct QueuedEditComposerTests {
         coordinator.cancelOperation()
         await fixture.cleanup()
     }
+
+    private struct SavedChoices: Equatable {
+        let mode: String?
+        let ascMHL: Bool?
+        let notes: String
+        let separator: CameraLabelSettings.Separator
+        let label: String
+        let leavesOutCompanions: Bool?
+
+        @MainActor init(_ defaults: UserDefaults) {
+            mode = defaults.string(forKey: "lastVerificationMode")
+            ascMHL = defaults.object(forKey: "BitMatchGenerateASCMHL") as? Bool
+            notes = ReportPrefsStore(defaults: defaults).load().notes
+            let naming = CameraLabelModel(defaults: defaults).settings
+            separator = naming.separator
+            label = naming.label
+            leavesOutCompanions = defaults.object(forKey: "BitMatchExcludeAppleDouble") as? Bool
+        }
+    }
+
+    /// An edit shows the waiting card's values. They are not the person's own
+    /// choices, so none of them is saved, during the edit or after it.
+    /// Plant: in `savesChoices`, drop `&& editingSetupTransferID == nil`.
+    @Test(arguments: [true, false])
+    func editingAWaitingCardChangesNoSavedChoice(saved: Bool) async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.generateASCMHL = false
+        coordinator.appleDoubleSelection.enabled = false
+        coordinator.cameraLabelSettings.separator = .dash
+        coordinator.cameraLabelSettings.label = "B Cam"
+        let before = SavedChoices(fixture.folders.defaults)
+        try #require(before.mode == VerificationMode.thorough.rawValue)
+        try #require(before.notes == "For the chosen card")
+        try #require(before.ascMHL == false && before.leavesOutCompanions == false)
+
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+        try #require(coordinator.generateASCMHL && coordinator.cameraLabelSettings.separator != .dash)
+        #expect(SavedChoices(fixture.folders.defaults) == before)
+
+        if saved {
+            _ = try await coordinator.enqueueSelectionPrepared()
+        } else {
+            coordinator.cancelSetupTransferEdit()
+        }
+        #expect(SavedChoices(fixture.folders.defaults) == before)
+        #expect(!coordinator.generateASCMHL)
+        #expect(coordinator.cameraLabelSettings.separator == .dash)
+
+        // The edit is over, so the next change is the person's own again.
+        coordinator.verificationMode = .standard
+        coordinator.cameraLabelSettings.label = "C Cam"
+        #expect(SavedChoices(fixture.folders.defaults).mode == VerificationMode.standard.rawValue)
+        #expect(SavedChoices(fixture.folders.defaults).label == "C Cam")
+    }
+
+    /// Choosing another card ends the edit and leaves its values in Setup.
+    /// The next card uses them, so they are the person's choices now.
+    /// Plant: in `endSetupTransferEdit`, do not call `saveShownChoices()`.
+    @Test func anEditEndedByAnotherCardSavesWhatItShows() async throws {
+        let (fixture, id, chosen) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.generateASCMHL = false
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+
+        coordinator.sourceURL = chosen
+
+        #expect(coordinator.editingSetupTransferID == nil)
+        #expect(coordinator.verificationMode == .paranoid)
+        #expect(coordinator.generateASCMHL)
+        #expect(coordinator.reportSettings.notes == "For the queued card")
+        let saved = SavedChoices(fixture.folders.defaults)
+        #expect(saved.mode == VerificationMode.paranoid.rawValue)
+        #expect(saved.ascMHL == true)
+        #expect(saved.notes == "For the queued card")
+    }
 }
