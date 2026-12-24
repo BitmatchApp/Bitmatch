@@ -488,11 +488,11 @@ class SharedAppCoordinator: ObservableObject {
         if shown.verificationMode == loaded.verificationMode { verificationMode = own.verificationMode }
         if shown.generateASCMHL == loaded.generateASCMHL { generateASCMHL = own.generateASCMHL }
         reportSettings = own.reportSettings.keepingChanges(from: loaded.reportSettings, to: shown.reportSettings)
-        if shown.cameraSettings.namesFoldersLike(loaded.cameraSettings) {
-            cameraLabels.clearDetectionPreservingSettings()
-            cameraLabelSettings = own.cameraSettings
-            cameraLabels.restoreAutomaticLabel(own.cameraLabelIsAutomatic)
-        }
+        // A label typed meanwhile stays, and so does the camera it was typed for.
+        let labelReturns = shown.cameraSettings.label == loaded.cameraSettings.label
+        if labelReturns { cameraLabels.clearDetectionPreservingSettings() }
+        cameraLabelSettings = own.cameraSettings.keepingChanges(from: loaded.cameraSettings, to: shown.cameraSettings)
+        if labelReturns { cameraLabels.restoreAutomaticLabel(own.cameraLabelIsAutomatic) }
     }
     @Published var photographerJobViewModel: PhotographerJobViewModel
     /// Setup's Quick/Project choice. Held here, not in a view, so every

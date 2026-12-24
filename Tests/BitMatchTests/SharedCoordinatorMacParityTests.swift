@@ -301,7 +301,7 @@ struct SharedCoordinatorMacParityTests {
 
     /// Runs the prepared card once with the choices of its own project, then
     /// puts the person's usual choices back and retries that card.
-    private func retriedProjectCard() async throws -> SharedProjectFixture {
+    private func retriedProjectCard(leavesOutCompanions: Bool = false) async throws -> SharedProjectFixture {
         let fixture = try await SharedProjectFixture.make()
         let app = fixture.coordinator
         app.verificationMode = .thorough
@@ -314,6 +314,7 @@ struct SharedCoordinatorMacParityTests {
         await fixture.waitUntilIdle()
         app.verificationMode = .standard
         app.cameraLabelSettings = CameraLabelSettings(label: "MINE", groupByCamera: true)
+        app.appleDoubleSelection.enabled = leavesOutCompanions
         app.reportSettings.clientName = ""
         app.reportSettings.includeThumbnails = false
         app.reportSettings.operatorName = "Sam"
@@ -407,6 +408,37 @@ struct SharedCoordinatorMacParityTests {
         switched.coordinator.usesProjectWorkflow = false
         try expectUsualChoices(switched)
         #expect(switched.coordinator.reportSettings.notes == "Second unit")
+    }
+
+    /// The companion-file switch and each naming choice count on their own.
+    /// Plant: in `CameraLabelSettings.keepingChanges`, drop the
+    /// `excludedAppleDoublePaths` part, or return `shown` when the label differs.
+    @Test func oneChangeDuringAProjectRetryDoesNotDecideTheOthers() async throws {
+        let switched = try await retriedProjectCard(leavesOutCompanions: true)
+        defer { switched.folders.cleanup() }
+        let companions = switched.coordinator.appleDoubleSelection
+        try #require(companions.enabled)
+        companions.enabled = false
+        switched.jobs.cancelIngest()
+        try expectUsualChoices(switched)
+        #expect(!companions.enabled)
+        #expect(!switched.folders.defaults.bool(forKey: "BitMatchExcludeAppleDouble"))
+
+        let typed = try await retriedProjectCard()
+        defer { typed.folders.cleanup() }
+        let app = typed.coordinator
+        // The project's card left companion files out; the person does not.
+        try #require(app.appleDoubleSelection.enabled)
+        try #require(!app.cameraLabelSettings.groupByCamera)
+        app.cameraLabelSettings.label = "TYPED"
+        typed.jobs.cancelIngest()
+        #expect(app.cameraLabelSettings.label == "TYPED")
+        #expect(app.cameraLabelSettings.groupByCamera)
+        #expect(!app.appleDoubleSelection.enabled)
+        let saved = try JSONDecoder().decode(
+            CameraLabelSettings.self, from: #require(typed.folders.defaults.data(forKey: CameraLabelModel.settingsKey)))
+        #expect(saved.label == "TYPED")
+        #expect(saved.groupByCamera)
     }
 
     /// A store that refuses the downgrade still leaves the card in issues.
