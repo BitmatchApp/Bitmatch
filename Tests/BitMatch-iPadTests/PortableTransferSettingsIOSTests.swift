@@ -108,7 +108,7 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             reports: .init(makeReport: true, includeThumbnails: false),
             naming: .init(position: .prefix, separator: .underscore, autoNumber: true, groupByCamera: false))
         let review = TransferSettingsReview(current: current, proposed: mobileSettingsProposal())
-        XCTAssertEqual(review.changes.count, 9)
+        XCTAssertEqual(review.changes.count, 7)
         for (name, size) in [("smallphone-transfer-settings-preview", CGSize(width: 320, height: 568)),
                              ("phone-transfer-settings-preview", CGSize(width: 390, height: 844)),
                              ("narrowpad-transfer-settings-preview", CGSize(width: 500, height: 700))] {

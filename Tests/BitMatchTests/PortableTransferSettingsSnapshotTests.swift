@@ -24,9 +24,9 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             reports: full.reports, naming: current.naming)
         let fullReview = TransferSettingsReview(current: current, proposed: full)
         let fewReview = TransferSettingsReview(current: current, proposed: few)
-        XCTAssertEqual(fullReview.changes.count, 9)
+        XCTAssertEqual(fullReview.changes.count, 7)
         XCTAssertEqual(fewReview.changes.count, 2)
-        let fullHeight = try captureReview(fullReview, name: "mac-import-nine-changes", requiresScroll: true)
+        let fullHeight = try captureReview(fullReview, name: "mac-import-seven-changes", requiresScroll: true)
         let fewHeight = try captureReview(fewReview, name: "mac-import-two-changes", requiresScroll: false)
         XCTAssertLessThan(fewHeight, fullHeight - 80, "A short review should size to its content")
     }
@@ -82,7 +82,7 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
         }
         try record("-top")
         if requiresScroll {
-            let scroll = try XCTUnwrap(findOverflowingScrollView(in: host), "Nine changes need a scrollable review")
+            let scroll = try XCTUnwrap(findOverflowingScrollView(in: host), "Seven changes need a scrollable review")
             let document = try XCTUnwrap(scroll.documentView)
             let extent = max(0, document.bounds.height - scroll.contentView.bounds.height)
             for (suffix, fraction) in [("-middle", 0.5), ("-bottom", 1.0)] {

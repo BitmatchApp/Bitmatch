@@ -6,6 +6,10 @@ import BitMatchEngine
 enum FolderNameStyle: CaseIterable, Sendable {
     case labelFirst, labelLast, ownFolder
 
+    init(position: CameraLabelSettings.LabelPosition, groupByCamera: Bool) {
+        self = groupByCamera ? .ownFolder : (position == .prefix ? .labelFirst : .labelLast)
+    }
+
     var title: String {
         switch self {
         case .labelFirst: "Label first"
@@ -17,7 +21,7 @@ enum FolderNameStyle: CaseIterable, Sendable {
 
 extension CameraLabelSettings {
     var folderNameStyle: FolderNameStyle {
-        get { groupByCamera ? .ownFolder : (position == .prefix ? .labelFirst : .labelLast) }
+        get { FolderNameStyle(position: position, groupByCamera: groupByCamera) }
         set {
             guard newValue != folderNameStyle else { return }
             groupByCamera = newValue == .ownFolder

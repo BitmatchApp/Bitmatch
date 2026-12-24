@@ -97,6 +97,7 @@ struct PortableTransferSettings: Codable, Equatable, Sendable {
         let separator: CameraLabelSettings.Separator
         let autoNumber: Bool
         let groupByCamera: Bool
+        var folderNameStyle: FolderNameStyle { .init(position: position, groupByCamera: groupByCamera) }
         init(position: CameraLabelSettings.LabelPosition, separator: CameraLabelSettings.Separator,
              autoNumber: Bool, groupByCamera: Bool) {
             self.position = position
@@ -216,15 +217,22 @@ struct PortableTransferSettings: Codable, Equatable, Sendable {
         }
         func onOff(_ value: Bool) -> String { value ? "On" : "Off" }
         add("Verification", current.verificationMode.rawValue, verificationMode.rawValue)
-        add("ASC MHL", onOff(current.generateASCMHL), onOff(generateASCMHL))
-        add("Ignore AppleDouble metadata", onOff(current.ignoreAppleDouble), onOff(ignoreAppleDouble))
-        add("Skip Finder view files", onOff(current.skipFinderViewFiles), onOff(skipFinderViewFiles))
+        add("ASC MHL handoff record", onOff(current.generateASCMHL), onOff(generateASCMHL))
+        add("Leave out companion files", onOff(current.ignoreAppleDouble), onOff(ignoreAppleDouble))
+        add(SettingsText.finderFiles, onOff(current.skipFinderViewFiles), onOff(skipFinderViewFiles))
         add("Reports", onOff(current.reports.makeReport), onOff(reports.makeReport))
-        add("PDF clip thumbnails", onOff(current.reports.includeThumbnails), onOff(reports.includeThumbnails))
-        add("Label position", current.naming.position.rawValue, naming.position.rawValue)
-        add("Separator", current.naming.separator.displayName, naming.separator.displayName)
-        add("Auto-number folders", onOff(current.naming.autoNumber), onOff(naming.autoNumber))
-        add("Group by camera", onOff(current.naming.groupByCamera), onOff(naming.groupByCamera))
+        add("Clip pictures in PDFs", onOff(current.reports.includeThumbnails), onOff(reports.includeThumbnails))
+        let style = current.naming.folderNameStyle, newStyle = naming.folderNameStyle
+        // Only the saved order changes while each label keeps its own folder.
+        // It has no effect now, but Apply still writes it.
+        let namesOrder = style == .ownFolder && newStyle == .ownFolder && current.naming.position != naming.position
+        func folderName(_ naming: Naming) -> String {
+            let style = naming.folderNameStyle
+            guard namesOrder else { return style.title }
+            return "\(style.title) (saved order: \(naming.position == .prefix ? "label first" : "label last"))"
+        }
+        add(SettingsText.folderName, folderName(current.naming), folderName(naming))
+        add(SettingsText.joinWith, current.naming.separator.displayName, naming.separator.displayName)
         if let folderRecipes {
             let existing = current.folderRecipes ?? []
             let additions = folderRecipes.reduce(into: [Recipe]()) { result, recipe in

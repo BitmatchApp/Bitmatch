@@ -174,7 +174,7 @@ struct PortableTransferSettingsTests {
         let exported = try source.coordinator.portableTransferSettingsForExport().encoded()
         let model = TransferSettingsImportModel()
         try model.preview(exported, coordinator: target.coordinator)
-        let change = try #require(model.review?.changes.first { $0.title == "Skip Finder view files" })
+        let change = try #require(model.review?.changes.first { $0.title == "Leave out Finder view files" })
         #expect(change.before == "On")
         #expect(change.after == "Off")
         try model.apply(to: target.coordinator)
@@ -292,12 +292,27 @@ struct PortableTransferSettingsTests {
         let original = fixture.coordinator.portableTransferSettings
         let model = TransferSettingsImportModel()
         try model.preview(changed(original).encoded(), coordinator: fixture.coordinator)
-        #expect(model.review?.changes.count == 9)
+        #expect(model.review?.changes.count == 7)
         #expect(fixture.coordinator.portableTransferSettings == original)
         model.cancel()
         #expect(model.review == nil)
         #expect(fixture.coordinator.portableTransferSettings == original)
         #expect(throws: TransferSettingsImportError.invalidFile) { try model.apply(to: fixture.coordinator) }
+    }
+
+    /// Plant: drop `namesOrder`, so the row is missing and Apply stays off.
+    @Test func aChangedSavedOrderIsShownEvenWhenItHasNoEffectNow() {
+        func settings(_ position: CameraLabelSettings.LabelPosition, autoNumber: Bool = true) -> PortableTransferSettings {
+            .init(verificationMode: .standard, generateASCMHL: true, ignoreAppleDouble: true,
+                  reports: .init(makeReport: true, includeThumbnails: false),
+                  naming: .init(position: position, separator: .underscore, autoNumber: autoNumber, groupByCamera: true))
+        }
+        let changes = settings(.suffix).changes(from: settings(.prefix))
+        #expect(changes.map(\.title) == ["Card folder name"])
+        #expect(changes.first?.before == "A folder for each label (saved order: label first)")
+        #expect(changes.first?.after == "A folder for each label (saved order: label last)")
+        // Nothing reads it, so it is not worth a question.
+        #expect(settings(.prefix, autoNumber: false).changes(from: settings(.prefix)).isEmpty)
     }
 
     @Test func applyPersistsOnlyApprovedFieldsAndRetainsPrivateSettings() throws {

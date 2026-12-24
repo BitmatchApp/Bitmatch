@@ -202,8 +202,8 @@ struct TransferSettingsReviewView: View {
 
     private var preservationNote: some View {
         Text(review.proposed.folderRecipes?.isEmpty == false
-            ? "Imported folder recipes are saved with generic names and are not selected automatically. Backups, project details and saved transfers stay as they are."
-            : "Changes apply to future transfers. Backups, project details and saved transfers stay as they are.")
+            ? "Imported folder recipes are saved with generic names and are not selected automatically. Backups, job details and saved transfers stay as they are."
+            : "Changes apply to future transfers. Backups, job details and saved transfers stay as they are.")
             .font(.footnote).foregroundStyle(.secondary)
     }
 }
