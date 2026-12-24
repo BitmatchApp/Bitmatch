@@ -35,6 +35,19 @@ struct NoticeWithdrawalTests {
         }
     }
 
+    /// A queue's notice is named after its first card only.
+    /// Plant: in `withdraw`, use only what `delivered` lists.
+    @Test func aNoticeTheSystemDoesNotListYetGoesToo() async throws {
+        try await withNotifier { notifier, center in
+            let a1 = UUID(), a2 = UUID(), b1 = UUID()
+            center.listsNotices = false
+            notifier.post(.queueFinished(title: "Queue", tally: "2 safe to erase", cards: [a1, a2]))
+            notifier.post(safe("B001", b1))
+            await notifier.withdraw(cards: [a2]).value
+            #expect(center.titles == ["B001 is safe to erase"])
+        }
+    }
+
     /// Plant: name every notice with a new UUID.
     @Test func aNewerNoticeReplacesTheOlderOne() async throws {
         try await withNotifier { notifier, center in

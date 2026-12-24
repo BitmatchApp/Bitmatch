@@ -149,6 +149,9 @@ final class TransferNotifier: ObservableObject {
     var appIsInFront: @MainActor () -> Bool = { TransferNotifier.appIsActive }
     /// Sending and taking back happen in the order they were asked for.
     private var lastWork: Task<Void, Never>?
+    /// The cards of each notice sent since launch, by its name. The system can
+    /// list a notice late, and a queue's notice has only one card in its name.
+    private var sent: [String: [UUID]] = [:]
 
     /// Tests set this to see each notice instead of sending it.
     var interceptNotice: ((TransferFinishNotice) -> Void)?
@@ -166,7 +169,8 @@ final class TransferNotifier: ObservableObject {
             notifyEachQueuedCard: settings.notifyForEachCardInQueue
         ) else { return }
         let request = UNNotificationRequest(identifier: notice.name, content: Self.content(for: notice), trigger: nil)
-        inOrder { [center] in
+        inOrder { [self, center] in
+            if !notice.cards.isEmpty { sent[request.identifier] = notice.cards }
             do { try await center.add(request) } catch {
                 SharedLogger.warning("Could not post the finish notification: \(error.localizedDescription)", category: .transfer)
             }
@@ -177,9 +181,12 @@ final class TransferNotifier: ObservableObject {
     /// Center must not go on saying "safe to erase" once that has ended.
     @discardableResult
     func withdraw(cards: Set<UUID>) -> Task<Void, Never> {
-        inOrder { [center] in
-            let about = await center.delivered().filter { !cards.isDisjoint(with: $0.cards) }.map(\.name)
-            center.remove(Array(Set(about + cards.map(TransferFinishNotice.name(card:)))))
+        inOrder { [self, center] in
+            let listed = await center.delivered().filter { !cards.isDisjoint(with: $0.cards) }.map(\.name)
+            let known = sent.filter { !cards.isDisjoint(with: $0.value) }.map(\.key)
+            let names = Set(listed + known + cards.map(TransferFinishNotice.name(card:)))
+            for name in names { sent[name] = nil }
+            center.remove(Array(names))
         }
     }
 

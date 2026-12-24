@@ -23,13 +23,14 @@ struct SingleCardQueueNoticeTests {
         coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = notifyFinish
         coordinator.generalSettings.notifyForEachCardInQueue = eachCard
         var notices: [TransferFinishNotice] = []
+        var ids: [UUID] = []
         coordinator.transferNotifier.interceptNotice = { notices.append($0) }
         for index in 0..<cards {
             let card = folders.root.appendingPathComponent("queued-\(index)", isDirectory: true)
             try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
             try Data("clip \(index)".utf8).write(to: card.appendingPathComponent("C\(index).MP4"))
-            try coordinator.enqueue(source: card, destinations: [folders.primary],
-                                    verificationMode: .standard, generateASCMHL: false)
+            ids.append(try coordinator.enqueue(source: card, destinations: [folders.primary],
+                                               verificationMode: .standard, generateASCMHL: false))
         }
         coordinator.startQueue()
         try #require(await waitUntil(timeout: .seconds(30)) {
@@ -39,6 +40,8 @@ struct SingleCardQueueNoticeTests {
         // A file event can start a check, and then the notice waits for it.
         if notifyFinish || eachCard { await waitUntil(timeout: .seconds(20)) { !notices.isEmpty } }
         try await Task.sleep(for: .milliseconds(300))
+        // Every card, or a change to one of them could not take it back.
+        for notice in notices { #expect(notice.cards == ids) }
         return notices
     }
 
@@ -56,6 +59,7 @@ struct SingleCardQueueNoticeTests {
         #expect(try await run(cards: 1, eachCard: true).map(\.kind) == [.queuedCardSuccess])
     }
 
+    /// Plant: in `finishQueueSessionIfNeeded`, leave out `cards`.
     @Test func aLongerQueueKeepsItsOneSummary() async throws {
         #expect(try await run(cards: 2).map(\.kind) == [.queueFinished])
     }

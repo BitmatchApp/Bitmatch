@@ -7,6 +7,8 @@ import UserNotifications
 @MainActor
 final class ListedNotices: NoticeCenter {
     private var shown: [UNNotificationRequest] = []
+    /// False when the system does not list what it was just given.
+    var listsNotices = true
     var names: [String] { shown.map(\.identifier) }
     var titles: [String] { shown.map(\.content.title) }
 
@@ -18,6 +20,7 @@ final class ListedNotices: NoticeCenter {
     func delivered() async -> [(name: String, cards: [UUID])] {
         // The real one answers later, so an order that only holds by luck shows.
         try? await Task.sleep(for: .milliseconds(20))
+        guard listsNotices else { return [] }
         return shown.map { (name: $0.identifier, cards: TransferNotifier.cards(in: $0.content)) }
     }
 
