@@ -138,6 +138,9 @@ struct PhotographerStartPresentation: Equatable, Sendable {
 }
 
 struct RemoteBackupStatusPresentation: Equatable, Sendable {
+    /// Nothing is waiting and nothing will carry on, so no other word would be true.
+    static let unfinishedTitle = "Server upload never finished"
+
     let title: String
     let symbol: String
     let isFullyBackedUp: Bool
@@ -159,19 +162,17 @@ struct RemoteBackupStatusPresentation: Equatable, Sendable {
     ) -> Self {
         switch state {
         case .queued:
-            return Self(title: "Remote Queued", symbol: "clock", isFullyBackedUp: false, isWarning: false, state: state)
+            return Self(title: unfinishedTitle, symbol: "clock", isFullyBackedUp: false, isWarning: false, state: state)
         case .uploading:
-            return Self(title: "Remote Uploading", symbol: "arrow.up.circle", isFullyBackedUp: false, isWarning: false, state: state)
+            return Self(title: unfinishedTitle, symbol: "arrow.up.circle", isFullyBackedUp: false, isWarning: false, state: state)
         case .retrying:
-            return Self(title: "Remote Retrying", symbol: "arrow.clockwise", isFullyBackedUp: false, isWarning: true, state: state)
+            return Self(title: unfinishedTitle, symbol: "arrow.clockwise", isFullyBackedUp: false, isWarning: true, state: state)
         case .paused:
-            return Self(title: "Remote Paused", symbol: "pause.circle", isFullyBackedUp: false, isWarning: true, state: state)
+            return Self(title: unfinishedTitle, symbol: "pause.circle", isFullyBackedUp: false, isWarning: true, state: state)
         case .uploadedUnverified:
             return Self(title: "Uploaded · Unverified", symbol: "exclamationmark.shield", isFullyBackedUp: false, isWarning: true, state: state)
         case .verifying:
-            // The queue also uses this state while publishing an upload-only
-            // file. Do not imply a remote readback has begun in that mode.
-            return Self(title: "Finishing off-site backup", symbol: "arrow.up.circle", isFullyBackedUp: false, isWarning: false, state: state)
+            return Self(title: unfinishedTitle, symbol: "arrow.up.circle", isFullyBackedUp: false, isWarning: false, state: state)
         case .verified where evidence.digest != nil:
             // This value describes one remote destination, not source health
             // or a whole-card safe-to-erase verdict. Preserve older server-side
@@ -183,11 +184,11 @@ struct RemoteBackupStatusPresentation: Equatable, Sendable {
         case .verified:
             return Self(title: "Verification Evidence Missing", symbol: "exclamationmark.shield", isFullyBackedUp: false, isWarning: true, state: state)
         case .failed:
-            return Self(title: "Remote Failed", symbol: "exclamationmark.triangle.fill", isFullyBackedUp: false, isWarning: false, isError: true, state: state)
+            return Self(title: unfinishedTitle, symbol: "exclamationmark.triangle.fill", isFullyBackedUp: false, isWarning: false, isError: true, state: state)
         case .cancelled:
-            return Self(title: "Remote Cancelled", symbol: "xmark.circle.fill", isFullyBackedUp: false, isWarning: true, state: state)
+            return Self(title: unfinishedTitle, symbol: "xmark.circle.fill", isFullyBackedUp: false, isWarning: true, state: state)
         case .conflict:
-            return Self(title: "Remote Conflict", symbol: "arrow.triangle.branch", isFullyBackedUp: false, isWarning: true, state: state)
+            return Self(title: unfinishedTitle, symbol: "arrow.triangle.branch", isFullyBackedUp: false, isWarning: true, state: state)
         }
     }
 }

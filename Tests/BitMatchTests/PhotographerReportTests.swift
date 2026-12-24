@@ -425,6 +425,27 @@ struct PhotographerReportTests {
         #expect(!String(decoding: try JSONEncoder().encode(payload), as: UTF8.self).contains("private-key"))
     }
 
+    /// Plant: in `RemoteBackupStatusPresentation.make`, return "Remote Paused" for `.paused` again.
+    @Test func unfinishedServerUploadIsReportedWithoutTouchingTheLocalVerdict() throws {
+        let rows = exactTwoDestinationResults()
+        let fingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(results: Array(rows.prefix(2)).sorted { $0.path < $1.path })
+        var context = persistedSafeContext(startedAt: eventDate, safeAt: locallySafeAt, fingerprint: fingerprint)
+        var job = context.job
+        let targetID = UUID()
+        job.cardIngests[0].remoteBackupSummaries[targetID] = RemoteBackupCardSummary(
+            targetID: targetID, state: .paused, totalFileCount: 2, totalByteCount: 2,
+            errorSummary: RemoteBackupError.missingCredential.errorDescription, updatedAt: locallySafeAt)
+        context = PhotographerReportContext(job: job, cardIngestID: job.cardIngests[0].id, analysis: context.analysis,
+                                            verifiedDestinationCount: 2, warnings: [])
+
+        let payload = try PhotographerReportPayload.make(context: context, results: rows)
+        #expect(payload.isLocallySafe)
+        #expect(payload.fullyBackedUpAt == nil)
+        #expect(payload.remoteBackupEvidence.first?.status == "Server upload never finished")
+        let csv = try ReportExporter.projectCSVEvidence(context: context, results: rows)
+        #expect(csv.summaryRows.contains { Array($0.prefix(2)) == ["Off-site Backup", "Server upload never finished"] })
+    }
+
     @Test func persistedSafeContextWithMoreThanRequiredVerifiedDestinationsKeepsSafeVerdict() throws {
         let rows = threeDestinationResults()
         let expectedFingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(

@@ -112,30 +112,31 @@ struct PhotographerJobPresentationTests {
         #expect(row.statusSymbol == "checkmark.shield.fill")
     }
 
-    /// Plant: label remote evidence "Fully Backed Up", or call server evidence a readback.
-    @Test func remoteStatusNamesOnlyTheRecordedDestinationChecks() {
-        let validDigest = String(repeating: "a", count: 64)
-        let states: [(RemoteBackupState, RemoteVerificationEvidence, String)] = [
-            (.queued, .none, "Remote Queued"),
-            (.uploading, .none, "Remote Uploading"),
-            (.uploadedUnverified, .none, "Uploaded · Unverified"),
-            (.verifying, .none, "Finishing off-site backup"),
-            (.paused, .none, "Remote Paused"),
-            (.conflict, .none, "Remote Conflict"),
-            (.failed, .none, "Remote Failed"),
-            (.verified, .none, "Verification Evidence Missing"),
-            (.verified, .sha256(validDigest), "Remote checksum verified"),
-            (.verified, .readBackSHA256(validDigest), "Uploaded · Downloaded and checked")
+    /// BitMatch no longer runs these uploads, so nothing is waiting or paused.
+    /// Plant: in `RemoteBackupStatusPresentation.make`, return "Remote Paused" for `.paused` again.
+    @Test func unfinishedServerUploadsSayOnlyThatTheyNeverFinished() {
+        let digest = String(repeating: "a", count: 64)
+        let recorded: [(RemoteBackupState, RemoteVerificationEvidence, String, Bool)] = [
+            (.uploadedUnverified, .none, "Uploaded · Unverified", false),
+            (.verified, .none, "Verification Evidence Missing", false),
+            (.verified, .sha256(digest), "Remote checksum verified", true),
+            (.verified, .readBackSHA256(digest), "Uploaded · Downloaded and checked", true)
         ]
-
-        for (state, evidence, expectedTitle) in states {
-            let presentation = RemoteBackupStatusPresentation.make(
-                state: state,
-                evidence: evidence
-            )
-            #expect(presentation.title == expectedTitle)
-            if state == .verifying { #expect(!presentation.isFullyBackedUp) }
+        for (state, evidence, title, isFullyBackedUp) in recorded {
+            let shown = RemoteBackupStatusPresentation.make(state: state, evidence: evidence)
+            #expect(shown.title == title)
+            #expect(shown.isFullyBackedUp == isFullyBackedUp)
         }
+        let unfinished: [RemoteBackupState] = [
+            .queued, .uploading, .retrying, .paused, .verifying, .failed, .cancelled, .conflict
+        ]
+        for state in unfinished {
+            let shown = RemoteBackupStatusPresentation.make(state: state, evidence: .none)
+            #expect(shown.title == "Server upload never finished")
+            #expect(!shown.isFullyBackedUp)
+        }
+        // A new state has to be put into one of the two lists.
+        #expect(Set(unfinished + recorded.map { $0.0 }) == Set(RemoteBackupState.allCases))
     }
 
     @Test func malformedVerifiedEvidenceIsNotPresentedAsFullyBackedUp() {
