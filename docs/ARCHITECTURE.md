@@ -69,7 +69,7 @@ Every flow is one shared screen in `App/Shared/Views/`. Each screen draws a pure
   - `.compact`: `App/BitMatch-iPad/Views/PhoneContentView.swift`
   - `.toolbar` or `.sidebar`: `App/BitMatch-iPad/Views/ModularContentView.swift`. The mode switcher is `AdaptiveModeNavigation` (`App/BitMatch-iPad/Views/HeaderTabsView.swift`).
 - **Modes.** Both layouts switch on `coordinator.currentMode` (`AppMode`: Copy & Verify, Check, Master Report). Copy & Verify always shows `CopyAndVerifyView`; its shared `TransferQueueSection` sits directly below the setup locations while transfers wait, run and finish. Compare shows its own progress and outcome inside `CompareScreen`.
-- **Settings.** `SettingsSheetView` in `ModularContentView.swift`: report and camera settings, the project's remote destination (kept for the Mac to upload), and screen dimming.
+- **Settings.** `SettingsSheetView` in `ModularContentView.swift`: report and camera settings, and screen dimming.
 
 ### macOS
 
@@ -77,11 +77,10 @@ Every flow is one shared screen in `App/Shared/Views/`. Each screen draws a pure
 - **Coordinator.** As on iPhone and iPad, the Mac views bind to `SharedAppCoordinator` directly; it is the only state owner. `ContentView` holds a `MacAppEnvironment` (`App/BitMatch/App/MacAppEnvironment.swift`) as its one `@StateObject` and renders `MacMainView`. `MacAppEnvironment.make()` builds the Core Data–backed `PhotographerJobViewModel`, a `SharedAppCoordinator` on `MacOSPlatformManager.shared` that uses it, and the Mac companions below. Start and ⌘R call `startCurrentMode()`, the same entry point on every platform.
 - **Routing.** `MacMainView.mainContentSwitch` always shows the selected mode. In Copy & Verify, `MacSetupView` keeps Setup visible and places `MacQueueSection` below it; running and finished transfers stay in expandable rows.
 - **Mac-only companions.** Each reads from and writes to the shared coordinator and keeps no copy of its state:
-  - `MacRemoteBackupController` (`App/BitMatch/Core/Services/`): the SFTP remote-backup queue, scheduler and host-key prompt (the thesis's named Mac exception).
   - `MacVolumeAccessModel` (`App/BitMatch/Core/ViewModels/`): volume monitoring, backup-drive discovery, `/Volumes` bookmarks, and last-used backups. At launch it restores last-used backups only when every one of them can be restored (`LastBackupsRestorePolicy`, `App/Shared/Core/Models/SetupPresentation.swift`).
   - `MacCameraAutoSourceController` (`App/BitMatch/Core/Services/`): choosing a detected camera card as the source when Preferences allow it.
 
-  `MacRemoteBackupController` and `MacVolumeAccessModel` reach views as environment objects (`macCompanions(_:)`); the Preferences window (`App/BitMatch/Views/PreferencesWindow.swift`) receives its companions explicitly.
+  `MacVolumeAccessModel` reaches views as an environment object (`macCompanions(_:)`); the Preferences window (`App/BitMatch/Views/PreferencesWindow.swift`) receives its companions explicitly.
 - **Debug builds.** A Developer menu (DEBUG only, `BitMatchApp.swift`) opens the Interface Lab (`App/BitMatch/Views/InterfaceLab/`, a separate app instance started with `--interface-lab`), toggles Dev Mode, and, with Dev Mode on, fills test data, runs small/medium/large stress tests, toggles verbose logs, and resets the last operation (Clear All Data). `DevModeManager` (`App/BitMatch/Core/Services/DevModeManager.swift`) implements them.
 
 ## Operation state
@@ -312,12 +311,9 @@ The public mode is **Check**; many source types retain their Compare names. It o
   - On iOS it runs only while the app is in the foreground; otherwise it pauses with a message.
 - **UI.** Both apps show `App/Shared/Views/TransferLibraryView.swift` for queue, history, retry, reconnect, and export. Both shells show an interrupted-transfer banner.
 
-### Remote backup queue (Mac only)
+### Old server uploads (unused)
 
-- **Components.** `RemoteBackupQueue`, `RemoteBackupCoordinator`, and `RemoteBackupProvider` are in `App/Shared/Core/Services/` but compile only on macOS. The SFTP implementation is `App/BitMatch/Core/Services/SFTPRemoteBackupProvider.swift`, which runs the system `ssh`, `sftp`, `ssh-keyscan`, and `ssh-keygen`. Credentials are stored in the Keychain (`App/BitMatch/Utilities/KeychainHelper.swift`).
-- **Queue behavior.** Queue items and manifests persist through the photographer job store. The queue retries network errors with backoff, and never replaces an existing remote file.
-- **Wiring.** `MacRemoteBackupController.makeDefault` builds and schedules the queue; `MacAppEnvironment.make()` calls it.
-- **On iOS.** `SharedAppCoordinator` always uses `UnavailableRemoteProjectCoordinator` (`App/Shared/Core/Services/ProjectRemoteCoordinator.swift`), which records the destination choice and throws `remoteUploadsRequireMac`.
+`RemoteBackupQueue`, `RemoteBackupCoordinator` and `RemoteBackupProvider` in `App/Shared/Core/Services/`, and `MacRemoteBackupController` and `SFTPRemoteBackupProvider` in `App/BitMatch/Core/Services/`, are still in the code with their tests, but the app no longer builds the controller or its queue. Nothing uploads and nothing runs `ssh`. Servers, uploads and results that people saved stay in the photographer job store and are read and saved with their project as before. An unfinished upload reads "Server upload never finished" and never changes a card's verdict. Whoever has such data is told once (`ServerUploadRetirement`). BitMatch Remote still sends an empty `uploadStatus`, because older iPads cannot read a project message without it.
 
 ### Photographer job stores
 

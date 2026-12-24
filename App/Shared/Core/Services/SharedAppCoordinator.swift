@@ -1406,7 +1406,7 @@ class SharedAppCoordinator: ObservableObject {
         self.queueSessionSourceVolumeIDs = Set(selectedJournal.records.filter {
             recoveredSessionIDs.contains($0.id)
         }.compactMap { $0.source.volumeID })
-        // The Mac passes its Core Data-backed, SFTP-capable view model so the
+        // The Mac passes its Core Data-backed view model so the
         // whole app has one; iPad and iPhone build a portable one here.
         if let photographerJobViewModel {
             self.photographerJobViewModel = photographerJobViewModel

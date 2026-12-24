@@ -9,10 +9,8 @@ import BitMatchEngine
 /// action to prepare a card. Presets are creatable, chosen and applied the
 /// same way on every platform.
 ///
-/// SFTP off-site backup is the documented Mac-only exception
-/// (`AGENTS.md`), so it stays a platform slot: the Mac passes
-/// `RemoteBackupDestinationView`, iOS passes a read-only summary of any
-/// destination already saved on the Mac.
+/// One platform slot: iPad and iPhone pass the Open Remote button, the Mac
+/// passes nothing.
 struct ProjectSetupCard<RemoteBackup: View>: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @ViewBuilder private var remoteBackup: () -> RemoteBackup

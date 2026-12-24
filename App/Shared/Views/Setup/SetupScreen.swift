@@ -38,7 +38,7 @@ struct SetupOptionsBindings {
 ///   (`CoordinatorSetupLocations`) with the platform's pickers (Mac: the
 ///   open panel and drag and drop; iOS: the Files picker).
 /// - `problems`: real problems only (the Mac's unreadable-card banner).
-/// - `projectSetup`: the project card form (the Mac adds presets and SFTP).
+/// - `projectSetup`: the project card form (iPad and iPhone add Open Remote).
 /// - `labelContent`: the camera label editor inside Advanced.
 /// - `projectEvidence`: this job's cards so far.
 ///

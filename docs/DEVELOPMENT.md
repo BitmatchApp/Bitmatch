@@ -26,7 +26,7 @@ Run project commands from the repository root. App code and configuration live u
 
 - **The engine and its rules** live in `Packages/BitMatchEngine`: copy, verify, safety, readiness (`TransferReadiness`), what may be chosen (`DestinationSelectionPolicy`, `BackupTargetPolicy`), the verdict (`ResultOutcome`, `TransferCompletion`), evidence and the journal. The one state owner, `SharedAppCoordinator`, and the presentation models live in `App/Shared/Core/`.
 - **Screens** live in `App/Shared/Views/`. Each draws a pure presentation value (`*Presentation` in `App/Shared/Core/Models/`) and decides nothing itself. Put a new rule in the presentation or model, with a test, not in a view.
-- **Platform code** stays in `App/BitMatch/` (Mac) or `App/BitMatch-iPad/` and `App/Platforms/iOS/` (iPhone and iPad), and should be limited to what only that platform can do: pickers, drag and drop, panels and share sheets, Disk Arbitration and volume monitoring, SFTP (Mac only). Shared screens take these as slots or closures (`SetupLocationsPlatform`, `MasterReportPlatform`, the `CoordinatorSetupScreen` slots).
+- **Platform code** stays in `App/BitMatch/` (Mac) or `App/BitMatch-iPad/` and `App/Platforms/iOS/` (iPhone and iPad), and should be limited to what only that platform can do: pickers, drag and drop, panels and share sheets, Disk Arbitration and volume monitoring. Shared screens take these as slots or closures (`SetupLocationsPlatform`, `MasterReportPlatform`, the `CoordinatorSetupScreen` slots).
 - Files in `App/Shared/` must compile on both platforms. Wrap AppKit or UIKit use in `#if os(...)`.
 
 ### Transfer safety boundary

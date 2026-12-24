@@ -88,7 +88,7 @@ Standard checks new copies against the bytes read during copying. A bad source r
 - **Check** two folders against each other or [verify a backup against saved checksums](docs/GUIDE.md#check-existing-backups), including supported ASC MHL and classic MHL inventories and MD5 or SHA-256 lists.
 - **History** lets you look up a card, clip or backup, export [PDF, CSV and JSON reports](docs/GUIDE.md#reports), or create a [sound report](docs/GUIDE.md#production-sound-report) from verified WAVE recordings.
 - **Master Report** brings the day’s transfer reports together and flags possible gaps in numbered rolls. Use Check to read the media again.
-- On Mac, [Project transfers](docs/GUIDE.md#photographer-jobs) organize multi-camera jobs. You can also [send a verified backup off site over SFTP](docs/GUIDE.md#optional-sftp-backup--mac).
+- On Mac, [Project transfers](docs/GUIDE.md#photographer-jobs) organize multi-camera jobs.
 
 ## Help me test it
 

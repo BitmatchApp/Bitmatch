@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The Mac's slots for the shared Setup screen (UI plan step 4.8): the open
 /// panel and drag and drop for the shared source and backup boxes, the
-/// unreadable-card banner, project setup with presets and SFTP, the camera
+/// unreadable-card banner, project setup with presets, the camera
 /// label editor and the project dashboard.
 /// Everything else, including the boxes themselves, readiness and the Start
 /// button, is what iPad and iPhone show.

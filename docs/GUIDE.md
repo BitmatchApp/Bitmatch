@@ -209,22 +209,15 @@ For example:
 
 The dashboard keeps track of each card and its verified backups. Reports include where everything went, card fingerprints, RAW/JPEG companion counts, warnings, and failures. A card only becomes locally safe when the required number of exact local copies has been verified.
 
-## Optional SFTP Backup — Mac
+<a id="optional-sftp-backup--mac"></a>
 
-Have a server to back up to? Save an SFTP destination for the job and queue an upload once the local copy is verified. The upload reads that local backup, so it doesn't need to keep reading your camera card.
+## Server uploads
 
-A few things to know:
+Versions up to 0.3.4 offered uploads to your own server over SFTP. By our reading of the code, they never finished in any version. **Your cards are only on your drives.** This version no longer offers them.
 
-- Authentication uses your SSH agent. You'll confirm the host key when connecting to a new host.
-- The server needs SSH shell access and Python 3 with `openat`/`linkat` support; its destination filesystem must support hard links. An SFTP-only account won't do. The configured remote root is relative to the SSH login directory. BitMatch checks that the helper can run before uploading; if the destination cannot make a hard link, publication stops with an issue and leaves the temporary file for review.
-- **SHA-256 read-back** downloads the remote file to check it. That costs extra bandwidth and local temporary space.
-- **Upload only** means **Uploaded · Unverified**. Getting it onto the server isn't proof that the contents match.
-- If an upload stops partway through, the next attempt starts that file from zero under a new hidden temporary name. BitMatch leaves the earlier partial file untouched and shows its remote path for you to review and remove manually. It never appends to an old partial file.
-- After a completed SFTP upload, the hidden temporary name remains as a hard link to the final file. This uses no extra data space, and BitMatch shows the name for optional manual cleanup. It does not remove remote paths automatically because another writer could replace them between checking and deletion.
-- **Uploaded · Downloaded and checked** means BitMatch downloaded the remote file and confirmed it matches the verified local backup. Older server-checksum evidence says **Remote checksum verified**. Neither label establishes a new source-card reread or a whole-card safe-to-erase verdict; the local transfer retains its own verification mode, coverage and outcome.
-- iPad can keep the project's remote settings, but uploads run on Mac. S3 and WebDAV aren't available yet.
+If you saved a server, its name, address, port, user name and folder are still on this device. BitMatch doesn't use them. It never saved a password or key.
 
-You can ignore SFTP entirely and keep everything local. No app analytics uploads. If you set up remote backup, your selected data goes to the server you chose.
+No app analytics uploads.
 
 ## Before You Trust It With Your Footage
 
@@ -294,7 +287,7 @@ Run the relevant tests locally before submitting changes. Shared-code changes ne
 
 **Will it work with my camera?** Probably. I personally shoot Sony, so that's the path I've beaten on. Detection for the other brands is in there, but that isn't the same as testing every camera. Open an issue if yours gives you trouble.
 
-**Does it work on iPad and iPhone?** Yes. [Join the TestFlight alpha](https://testflight.apple.com/join/eYvCADyn) on iOS or iPadOS 18.5 or later. For a local copy, select the card and backups through Files and keep BitMatch open. In [Remote](#use-an-ipad-or-iphone-as-a-mac-remote), the Mac runs the transfer. SFTP uploads are available on Mac.
+**Does it work on iPad and iPhone?** Yes. [Join the TestFlight alpha](https://testflight.apple.com/join/eYvCADyn) on iOS or iPadOS 18.5 or later. For a local copy, select the card and backups through Files and keep BitMatch open. In [Remote](#use-an-ipad-or-iphone-as-a-mac-remote), the Mac runs the transfer.
 
 **Why open source?** So you can trust it. The code is here. Read it before you trust your footage to it.
 

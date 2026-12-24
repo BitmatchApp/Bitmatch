@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Server uploads (SFTP) leave the app on Mac, iPhone and iPad. By our reading of the code, they never finished in any version. Your cards are only on your drives. If you had set one up, BitMatch tells you once. An old upload that never finished now says so in one plain line, on screen and in reports, and does not change whether a card is safe to erase. What you saved about a server stays on your device, unused.
+- Mac: Opening BitMatch no longer brings back an old project because of an unfinished server upload, and no longer clears the message about an interrupted card.
+- Settings and job details you change while a card copies are saved. They were lost after a restart. Editing a waiting card no longer saves that card's values over your own.
 - Check can export a report every time, not only when it finds differences. The CSV and JSON list each file and its result, for two folders or for saved checksums, except some hidden macOS files, checksum records, reports and BitMatch status files. After a Quick check they say that file contents were not verified. A possible move shows the new and the old path. CSV cells are now quoted only when needed.
 - The Check report names the folder that has a file the other one lacks. Until now it said "source" and "destination" the wrong way round, so a clip missing from the backup looked like an extra file on it. The JSON keys `onlyInSource` and `onlyInDestination` are now `onlyInLeft` and `onlyInRight`, beside the `left` and `right` folder names.
 - In Check, choosing the same second folder again clears the old result, as it already did for the first folder.
