@@ -78,7 +78,7 @@ struct SettingsSheetView: View {
         switch pane {
         case .general: general
         case .transfers: transfers
-        case .cards: cards
+        case .cards: FolderNameSection(coordinator: coordinator)
         case .reports: reports
         case .connections: EmptyView()
         }
@@ -119,30 +119,6 @@ struct SettingsSheetView: View {
         }
         HiddenFilesSection(coordinator: coordinator)
         TransferWorkersSection(settings: generalSettings)
-    }
-
-    // MARK: - Cards
-
-    @ViewBuilder private var cards: some View {
-        Section {
-            Picker("Label position", selection: $coordinator.cameraLabelSettings.position.onlyChanges) {
-                ForEach(CameraLabelSettings.LabelPosition.allCases, id: \.self) { position in
-                    Text(position.rawValue).tag(position)
-                }
-            }
-            Picker("Separator", selection: $coordinator.cameraLabelSettings.separator.onlyChanges) {
-                ForEach(CameraLabelSettings.Separator.allCases, id: \.self) { separator in
-                    Text(separator.displayName).tag(separator)
-                }
-            }
-            Toggle("Auto-number if folder exists", isOn: $coordinator.cameraLabelSettings.autoNumber)
-            Toggle("Group files by camera type in subfolders", isOn: $coordinator.cameraLabelSettings.groupByCamera)
-        } header: {
-            Text("Camera folder naming")
-        } footer: {
-            if let reason = coordinator.settingsLock(.folderName) { Text(reason) }
-        }
-        .disabled(coordinator.settingsLock(.folderName) != nil)
     }
 
     // MARK: - Reports

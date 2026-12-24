@@ -626,7 +626,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             ("list", [], ["General", "Transfers", "Cards", "Reports", "BitMatch guide"]),
             ("general", [.general], ["Notify me when", "Keep screen awake"]),
             ("transfers", [.transfers], ["companion files", "Camera files", "Leave out Finder", "window layout"]),
-            ("cards", [.cards], ["Cards"]),
+            ("cards", [.cards], ["Label first", "Label last", "A folder for each label", "Join with"]),
             ("reports", [.reports], ["Create PDF", "clip pictures"])
         ]
         for page in pages {

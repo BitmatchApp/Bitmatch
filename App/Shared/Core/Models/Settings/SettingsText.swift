@@ -51,6 +51,12 @@ enum SettingsText {
     static let ejectHelp = "BitMatch checks the card once more, then ejects it. Nothing is erased."
     static let paraShootHelp = "The card stays connected. Check its name before you erase it in ParaShoot."
 
+    // MARK: Cards
+
+    static let folderName = "Card folder name"
+    static let joinWith = "Join with"
+    static let folderNameHelp = "Example names. Projects use their own folder names. If a folder already exists, BitMatch adds a number."
+
     // MARK: Checking
 
     static let ascMHLHelp = "A checksum list others can use to check the copies. If a card has its own list and BitMatch can’t add to it, the card won’t be called safe to erase."

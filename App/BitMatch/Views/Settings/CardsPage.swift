@@ -18,26 +18,6 @@ struct CardsPage: View {
 
     var body: some View {
         Form {
-            Section {
-                Picker("Label position", selection: $coordinator.cameraLabelSettings.position.onlyChanges) {
-                    ForEach(CameraLabelSettings.LabelPosition.allCases, id: \.self) { position in
-                        Text(position.rawValue).tag(position)
-                    }
-                }
-                Picker("Separator", selection: $coordinator.cameraLabelSettings.separator.onlyChanges) {
-                    ForEach(CameraLabelSettings.Separator.allCases, id: \.self) { separator in
-                        Text(separator.displayName).tag(separator)
-                    }
-                }
-                Toggle("Auto-number if folder exists", isOn: $coordinator.cameraLabelSettings.autoNumber)
-                Toggle("Group files by camera type in subfolders", isOn: $coordinator.cameraLabelSettings.groupByCamera)
-            } header: {
-                Text("Folder naming")
-            } footer: {
-                Text(coordinator.settingsLock(.folderName) ?? "These settings apply to camera labels on every transfer.")
-            }
-            .disabled(coordinator.settingsLock(.folderName) != nil)
-
             Section(GeneralSettingsPresentation.queueSection) {
                 Toggle(GeneralSettingsPresentation.queueCardsAutomatically, isOn: $generalSettings.queueNewCardsAutomatically)
             }
@@ -62,6 +42,8 @@ struct CardsPage: View {
                 }
                 .disabled(coordinator.settingsLock(.pluggedInCard) != nil)
             }
+
+            FolderNameSection(coordinator: coordinator)
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
