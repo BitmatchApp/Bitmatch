@@ -66,8 +66,8 @@ struct TransferOptionsPresentation: Equatable, Sendable {
 
     static func ascMHLFootnote(for mode: VerificationMode) -> String {
         ascMHLEnabled(for: mode)
-            ? "Creates an interoperable checksum record for verified copies."
-            : "Quick mode records sizes only, so there is no checksum to hand off."
+            ? SettingsText.ascMHLHelp
+            : SettingsText.ascMHLInQuick
     }
 
     /// BitMatch adds to the card's own record. When it cannot, the copy still

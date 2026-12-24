@@ -220,17 +220,10 @@ enum NotificationPermissionPromptPresentation {
 }
 
 enum GeneralSettingsPresentation {
-    static let notificationsSection = "Notifications"
-    static let notifyAttention = "Notify when a card needs attention"
-    static let notifyFinish = "Notify when a transfer or queue finishes"
-    static let notifyEachQueuedCard = "Notify for each card in a queue"
     static let systemPermission = "System permission"
     static let openNotificationSettings = "Open Notification Settings"
     static let queueSection = "Queue"
     static let queueCardsAutomatically = "Queue new cards automatically"
-    static let autoEject = "Eject cards automatically when safe to erase"
-    static let soundsSection = "Sounds"
-    static let playSounds = "Play sounds"
     static let performanceSection = "Performance"
     static let copyWorkers = "Copy workers"
     static let verifyWhileCopying = "Verify while copying"

@@ -9,7 +9,7 @@ struct LocalCrashEvidenceSettingView: View {
     @State private var deletionFailed = false
 
     var body: some View {
-        Toggle("Save local crash and hang evidence", isOn: Binding(
+        SettingsToggle(title: SettingsText.crashDetails, helper: SettingsText.crashDetailsHelp, isOn: Binding(
             get: { settings.collectLocalCrashEvidence },
             set: { enabled in
                 if !enabled { MetricKitCrashEvidenceCollector.shared.configure(enabled: false) }
@@ -19,14 +19,9 @@ struct LocalCrashEvidenceSettingView: View {
             }
         ))
         .onAppear { refreshStatus() }
-        Text("Adds a small Apple crash/hang summary to Export diagnostics when available. Off by default; BitMatch never uploads it. Turning this off deletes saved summaries.")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
         if deletionFailed {
-            Text("BitMatch couldn't delete the saved crash evidence. Please try again.")
-                .font(.footnote)
-                .foregroundStyle(.orange)
-            Button("Retry deletion") {
+            WarningLabel(text: SettingsText.crashDetailsNotDeleted).font(.footnote)
+            Button("Try Again") {
                 if settings.collectLocalCrashEvidence {
                     LocalCrashEvidenceStore.shared.clear()
                     MetricKitCrashEvidenceCollector.shared.configure(enabled: true)
@@ -38,11 +33,9 @@ struct LocalCrashEvidenceSettingView: View {
         }
         if settings.collectLocalCrashEvidence {
             if !collectionAvailable {
-                Text("Crash evidence could not be enabled on this device. No Apple summaries are being saved.")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
+                WarningLabel(text: SettingsText.crashDetailsUnavailable).font(.footnote)
             }
-            Button("Clear saved crash evidence") {
+            Button(SettingsText.clearCrashDetails) {
                 LocalCrashEvidenceStore.shared.clear()
                 MetricKitCrashEvidenceCollector.shared.configure(enabled: settings.collectLocalCrashEvidence)
                 refreshStatus()

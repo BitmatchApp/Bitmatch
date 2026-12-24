@@ -126,9 +126,9 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
         }
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
             updater: updater), size: CGSize(width: 680, height: 720),
-            name: "mac-transfer-settings", expected: ["notifications", "notify when a card needs attention"],
-            scrolledExpected: ["transfer settings", "import settings", "export settings", "updates", "check now"],
-            exactHeading: "notifications")
+            name: "mac-transfer-settings", expected: ["notify me when", "a card needs attention"],
+            scrolledExpected: ["move settings to another device", "import settings", "export settings", "updates", "check now"],
+            exactHeading: "notify me when")
         app.generalSettings.verifiedCardAction = .paraShoot
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
             updater: updater), size: CGSize(width: 680, height: 720),
@@ -137,15 +137,15 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
         UserDefaults.standard.set("Reports", forKey: "BitMatchSelectedSettingsPane")
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
             updater: updater), size: CGSize(width: 680, height: 720),
-            name: "mac-report-settings", expected: ["reports", "create pdf"],
-            scrolledExpected: ["include clip thumbnails in pdfs", "unavailable clips stay listed"],
-            exactHeading: "reports", allowFittingContent: true)
+            name: "mac-report-settings", expected: ["after each copy", "create pdf"],
+            scrolledExpected: ["include clip pictures in pdfs", "proof of a check"],
+            exactHeading: "after each copy", allowFittingContent: true)
         // The page last open in an older version may be gone from this one.
         UserDefaults.standard.set("Backups", forKey: "BitMatchSelectedSettingsPane")
         try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
             updater: updater), size: CGSize(width: 680, height: 720),
-            name: "mac-settings-after-removed-page", expected: ["notifications"],
-            exactHeading: "notifications")
+            name: "mac-settings-after-removed-page", expected: ["notify me when"],
+            exactHeading: "notify me when")
         let current = app.portableTransferSettings
         let proposed = PortableTransferSettings(verificationMode: .quick, generateASCMHL: !current.generateASCMHL,
             ignoreAppleDouble: !current.ignoreAppleDouble,

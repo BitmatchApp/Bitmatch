@@ -3,6 +3,43 @@ import Foundation
 /// The words of Settings on Mac, iPad and iPhone. A line about "safe to
 /// erase" is a promise about the engine; `SettingsConsequenceTests` checks it.
 enum SettingsText {
+    // MARK: Notices and sound
+
+    static let notifyMe = "Notify me when"
+    static let notifyAttention = "A card needs attention"
+    static let notifyFinish = "A copy or queue finishes"
+    static let notifyEachCard = "Each card in a queue finishes"
+    static let notifyFootnote = "Only when BitMatch isn’t the active app."
+    /// For VoiceOver, which reads a switch without its heading.
+    static func spokenNotify(_ title: String) -> String { "\(notifyMe) \(title.prefix(1).lowercased())\(title.dropFirst())" }
+    static let sound = "Sound"
+    static let playSounds = "Play sounds in BitMatch"
+    static let playSoundsHelp = "When a card is safe to erase or needs attention. Notification sounds are set in System Settings."
+
+    // MARK: Moving settings, crash details
+
+    static let moveSettings = "Move settings to another device"
+    static let exportSettings = "Export Settings…"
+    static let importSettings = "Import Settings…"
+    static let moveSettingsHelp = "Copies what you chose for checking, hidden files, reports and folder names, and your folder recipes. Backups, job details and passwords aren’t included."
+    static let crashes = "If BitMatch crashes"
+    static let crashDetails = "Save crash details on this device"
+    static let crashDetailsHelp = "Never uploaded. Added when you export diagnostics. Turning this off deletes them."
+    static let clearCrashDetails = "Clear Saved Details"
+    static let crashDetailsUnavailable = "Crash details couldn’t be turned on for this device. Nothing is being saved."
+    static let crashDetailsNotDeleted = "BitMatch couldn’t delete the saved crash details. Try again."
+
+    // MARK: Checking
+
+    static let ascMHLHelp = "A checksum list others can use to check the copies. If a card has its own list and BitMatch can’t add to it, the card won’t be called safe to erase."
+    static let ascMHLInQuick = "Quick checks sizes only, so there is nothing to record."
+
+    // MARK: Reports
+
+    static let reportsHelp = "Saved in Reports on your first backup. If a report can’t be saved, the card won’t be called safe to erase."
+    static let clipPictures = "Include clip pictures in PDFs"
+    static let clipPicturesHelp = "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."
+
     // MARK: Hidden Mac files
 
     static let hiddenFiles = "Hidden Mac files"

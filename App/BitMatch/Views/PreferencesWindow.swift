@@ -208,10 +208,13 @@ struct PreferencesWindow: View {
     @ViewBuilder
     private var generalPreferences: some View {
         Form {
-            Section(GeneralSettingsPresentation.notificationsSection) {
-                Toggle(GeneralSettingsPresentation.notifyAttention, isOn: $generalSettings.notifyWhenCardNeedsAttention)
-                Toggle(GeneralSettingsPresentation.notifyFinish, isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
-                Toggle(GeneralSettingsPresentation.notifyEachQueuedCard, isOn: $generalSettings.notifyForEachCardInQueue)
+            Section {
+                SettingsToggle(title: SettingsText.notifyAttention, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyAttention),
+                               isOn: $generalSettings.notifyWhenCardNeedsAttention)
+                SettingsToggle(title: SettingsText.notifyFinish, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyFinish),
+                               isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
+                SettingsToggle(title: SettingsText.notifyEachCard, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyEachCard),
+                               isOn: $generalSettings.notifyForEachCardInQueue)
 
                 LabeledContent(GeneralSettingsPresentation.systemPermission) {
                     HStack(spacing: 10) {
@@ -238,6 +241,10 @@ struct PreferencesWindow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text(SettingsText.notifyMe)
+            } footer: {
+                Text(SettingsText.notifyFootnote)
             }
 
             Section(GeneralSettingsPresentation.queueSection) {
@@ -253,8 +260,9 @@ struct PreferencesWindow: View {
                     .buttonStyle(.link)
             }
 
-            Section(GeneralSettingsPresentation.soundsSection) {
-                Toggle(GeneralSettingsPresentation.playSounds, isOn: $generalSettings.playSounds)
+            Section(SettingsText.sound) {
+                SettingsToggle(title: SettingsText.playSounds, helper: SettingsText.playSoundsHelp,
+                               isOn: $generalSettings.playSounds)
             }
 
             Section(SettingsText.hiddenFiles) {
@@ -268,7 +276,7 @@ struct PreferencesWindow: View {
                                            isLocked: coordinator.isOperationInProgress || coordinator.isReplayingQueuedTransfer)
             }
 
-            Section("Diagnostics") {
+            Section(SettingsText.crashes) {
                 LocalCrashEvidenceSettingView(settings: generalSettings)
             }
 
@@ -366,12 +374,9 @@ struct PreferencesWindow: View {
     @ViewBuilder
     private var reportPreferences: some View {
         Form {
-            Section {
-                Toggle(TransferOptionsPresentation.reportToggleTitle(), isOn: $coordinator.reportSettings.makeReport)
-            } header: {
-                Text("Reports")
-            } footer: {
-                Text("Transfer reports are saved in Reports on your first destination.")
+            Section("After each copy") {
+                SettingsToggle(title: TransferOptionsPresentation.reportToggleTitle(), helper: SettingsText.reportsHelp,
+                               isOn: $coordinator.reportSettings.makeReport)
             }
 
             if coordinator.reportSettings.makeReport {
@@ -415,14 +420,12 @@ struct PreferencesWindow: View {
                 }
 
                 Section {
-                    Toggle("Include clip thumbnails in PDFs", isOn: $coordinator.reportSettings.includeThumbnails)
-                } header: {
-                    Text("Contents")
+                    SettingsToggle(title: SettingsText.clipPictures, helper: SettingsText.clipPicturesHelp,
+                                   isLocked: coordinator.settingsLockReason != nil,
+                                   isOn: $coordinator.reportSettings.includeThumbnails)
                 } footer: {
-                    Text(coordinator.settingsLockReason
-                         ?? "Adds a small frame from supported verified backup clips. Previews are private report content, not verification evidence. Unavailable clips stay listed.")
+                    if let reason = coordinator.settingsLockReason { Text(reason) }
                 }
-                .disabled(coordinator.settingsLockReason != nil)
 
             }
         }

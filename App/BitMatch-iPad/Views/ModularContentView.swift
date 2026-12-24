@@ -351,10 +351,13 @@ struct SettingsSheetView: View {
 
             TransferSettingsSection(coordinator: coordinator)
 
-            Section(GeneralSettingsPresentation.notificationsSection) {
-                Toggle(GeneralSettingsPresentation.notifyAttention, isOn: $generalSettings.notifyWhenCardNeedsAttention)
-                Toggle(GeneralSettingsPresentation.notifyFinish, isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
-                Toggle(GeneralSettingsPresentation.notifyEachQueuedCard, isOn: $generalSettings.notifyForEachCardInQueue)
+            Section {
+                SettingsToggle(title: SettingsText.notifyAttention, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyAttention),
+                               isOn: $generalSettings.notifyWhenCardNeedsAttention)
+                SettingsToggle(title: SettingsText.notifyFinish, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyFinish),
+                               isOn: $generalSettings.notifyWhenTransferOrQueueFinishes)
+                SettingsToggle(title: SettingsText.notifyEachCard, spokenTitle: SettingsText.spokenNotify(SettingsText.notifyEachCard),
+                               isOn: $generalSettings.notifyForEachCardInQueue)
                 Text("\(GeneralSettingsPresentation.systemPermission): \(notifier.authorization.title)")
                     .font(.footnote)
                     .foregroundColor(.secondary)
@@ -378,6 +381,10 @@ struct SettingsSheetView: View {
                         openURL(settingsURL)
                     }
                 }
+            } header: {
+                Text(SettingsText.notifyMe)
+            } footer: {
+                Text(SettingsText.notifyFootnote)
             }
 
             Section("Display during transfers") {
@@ -417,15 +424,14 @@ struct SettingsSheetView: View {
             }
 
             Section("Reports") {
-                Toggle(TransferOptionsPresentation.reportToggleTitle(), isOn: $coordinator.reportSettings.makeReport)
-                Toggle("Include clip thumbnails in PDFs", isOn: $coordinator.reportSettings.includeThumbnails)
-                    .disabled(!coordinator.reportSettings.makeReport || coordinator.settingsLockReason != nil)
-                Text(coordinator.settingsLockReason
-                     ?? "Small frames from supported verified backup clips. Previews are private report content, not verification evidence.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Text("Transfer reports are saved in Reports on your first destination.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                SettingsToggle(title: TransferOptionsPresentation.reportToggleTitle(), helper: SettingsText.reportsHelp,
+                               isOn: $coordinator.reportSettings.makeReport)
+                SettingsToggle(title: SettingsText.clipPictures, helper: SettingsText.clipPicturesHelp,
+                               isLocked: !coordinator.reportSettings.makeReport || coordinator.settingsLockReason != nil,
+                               isOn: $coordinator.reportSettings.includeThumbnails)
+                if let reason = coordinator.settingsLockReason {
+                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+                }
                 Button(role: .destructive) {
                     clearReportInfo()
                 } label: {
@@ -457,7 +463,7 @@ struct SettingsSheetView: View {
             }
             .disabled(coordinator.settingsLockReason != nil)
 
-            Section("Diagnostics") {
+            Section(SettingsText.crashes) {
                 LocalCrashEvidenceSettingView(settings: generalSettings)
             }
 

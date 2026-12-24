@@ -58,7 +58,7 @@ struct TransferOptionsPresentationTests {
             verificationMode: .quick, generateASCMHL: true, makeReport: true, cameraLabel: nil
         )
         #expect(!quick.ascMHLEnabled)
-        #expect(quick.ascMHLFootnote.contains("no checksum"))
+        #expect(quick.ascMHLFootnote.contains("nothing to record"))
 
         for mode in VerificationMode.allCases where mode != .quick {
             #expect(TransferOptionsPresentation.ascMHLEnabled(for: mode))

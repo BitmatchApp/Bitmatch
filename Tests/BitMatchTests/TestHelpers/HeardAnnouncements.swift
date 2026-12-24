@@ -33,7 +33,7 @@ final class HeardAnnouncements {
 }
 
 extension CoordinatorFolders {
-    /// How the run of one card starts. "Notify for each card in a queue" is on
+    /// How the run of one card starts. "Each card in a queue finishes" is on
     /// only for the last.
     enum Start: CaseIterable, Sendable { case direct, queued, queuedWithEachCard }
 
