@@ -200,6 +200,30 @@ struct SingleCardQueueNoticeTests {
         #expect(await waitUntil { coordinator.ejectedQueueSourceIDs.isEmpty == !unchanged })
     }
 
+    /// Without its row a card is no longer checked, so its notice could never
+    /// be taken back.
+    /// Plant: in `removeQueueSessionRows` (true) or `clearQueueSessionState`
+    /// (false), don't withdraw the notices.
+    @Test(arguments: [true, false])
+    func aNoticeGoesWithTheRowOfItsCard(clearsRows: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        let center = ListedNotices()
+        coordinator.transferNotifier.center = center
+        coordinator.transferNotifier.appIsInFront = { false }
+
+        try await folders.runCard(in: coordinator, .queued)
+        let id = try #require(coordinator.transferJournal.records.first?.id)
+        try #require(await waitUntil(timeout: .seconds(20)) {
+            center.names == [TransferFinishNotice.name(card: id)]
+        })
+        if clearsRows { coordinator.clearFinishedQueueRows() } else { coordinator.startNewTransfer() }
+        #expect(coordinator.queueSessionRecordIDs.isEmpty)
+        #expect(await waitUntil(timeout: .seconds(10)) { center.names.isEmpty })
+    }
+
     /// The last card of a longer queue can still be in the check before its
     /// automatic eject when the queue ends.
     /// Plant: in `endQueueSession`, do not wait for `ejectCheckIDs`.

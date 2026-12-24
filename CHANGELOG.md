@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 - Settings are easier to read. The Mac has five pages instead of seven, and iPhone and iPad have a list with four pages. A picture shows what each verification mode reads, folder names are chosen by example, and a switch that can keep a card from being called safe to erase says so beside it. A control that is off says why. Your saved choices stay as they are.
 - iPhone and iPad can fill in all the names that go into a report. Clearing job details asks first and keeps your operator name. When job details are set, Setup says so.
-- A "safe to erase" notice leaves Notification Center when BitMatch finds that the card changed or can no longer check it.
+- A "safe to erase" notice leaves Notification Center when BitMatch finds that the card changed or can no longer check it, and when you clear the card from the list or start a new transfer.
 - Mac: The new-device code has a sheet of its own. Closing it ends the code.
 - Mac: Editing a waiting card while Settings is open no longer stops BitMatch from noticing new cards.
 - Opening an old result while Settings is open no longer saves that result's verification mode as your own.

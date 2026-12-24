@@ -2449,6 +2449,9 @@ class SharedAppCoordinator: ObservableObject {
             transferJournal.retireCheck(id)
             receiptNotices[id] = nil
         }
+        // Nothing checks these cards any more, so nothing could take back
+        // a "safe to erase" notice later.
+        transferNotifier.withdraw(cards: ids)
         queueSessionRecordIDs.subtract(ids)
         queueSessionRecordOrder.removeAll { ids.contains($0) }
         reviewedQueueAttentionIDs.subtract(ids)
@@ -4115,6 +4118,7 @@ class SharedAppCoordinator: ObservableObject {
 
     private func clearQueueSessionState() {
         for id in queueSessionRecordIDs { transferJournal.retireCheck(id) }
+        transferNotifier.withdraw(cards: queueSessionRecordIDs)
         queueSessionRecordIDs.removeAll()
         queueSessionRecordOrder.removeAll()
         reviewedQueueAttentionIDs.removeAll()
