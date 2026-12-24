@@ -505,8 +505,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let stopButton = alert.addButton(withTitle: checking ? "Stop and Quit" : TransferExitGuardPolicy.stopTransferTitle)
         stopButton.hasDestructiveAction = true
         exitGuardAlert = alert
+        let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak alert] event in
+            guard let alert, event.window === alert.window,
+                  let button = AlertEscapeKey.button(for: event.keyCode, in: alert.buttons) else { return event }
+            button.performClick(nil)
+            return nil
+        }
 
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            if let escape { NSEvent.removeMonitor(escape) }
             guard let self else { return }
             self.exitGuardAlert = nil
             let choice: TransferExitGuardStateMachine.Choice = response == .alertSecondButtonReturn

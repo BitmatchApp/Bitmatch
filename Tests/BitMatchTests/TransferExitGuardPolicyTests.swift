@@ -11,6 +11,17 @@ struct TransferExitGuardPolicyTests {
         #expect(TransferExitGuardPolicy.stopTransferTitle == "Stop and Quit")
     }
 
+    /// Plant: return `buttons.last` from `AlertEscapeKey.button`.
+    @MainActor
+    @Test func escapeKeepsCopyingAndReturnStillWorks() {
+        let alert = NSAlert()
+        let keep = alert.addButton(withTitle: TransferExitGuardPolicy.keepCopyingTitle)
+        _ = alert.addButton(withTitle: TransferExitGuardPolicy.stopTransferTitle)
+        #expect(AlertEscapeKey.button(for: 53, in: alert.buttons) === keep)
+        #expect(AlertEscapeKey.button(for: 36, in: alert.buttons) == nil)
+        #expect(keep.keyEquivalent == "\r")
+    }
+
     @Test func asksOnlyForARunningCopyAndVerifyTransfer() {
         #expect(TransferExitGuardPolicy.shouldAsk(
             isOperationInProgress: true,

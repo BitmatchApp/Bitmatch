@@ -1,3 +1,5 @@
+import AppKit
+
 enum TransferExitGuardPolicy {
     static let title = "Stop this transfer and quit?"
     static let message = "Files already copied stay on the backups, but this card isn’t fully verified. Do not erase the card."
@@ -16,6 +18,16 @@ enum TransferExitGuardPolicy {
             && isCopyAndVerifyMode
             && !lastOperationWasCompare
         )
+    }
+}
+
+/// An alert's button holds one key only, and Return already presses the
+/// harmless one. This gives it Escape too.
+enum AlertEscapeKey {
+    /// The button to press for this key, or nil to let the key through.
+    @MainActor
+    static func button(for keyCode: UInt16, in buttons: [NSButton]) -> NSButton? {
+        keyCode == 53 ? buttons.first : nil
     }
 }
 
