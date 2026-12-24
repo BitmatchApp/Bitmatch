@@ -22,7 +22,7 @@ struct SettingsTextTests {
         (SettingsText.crashDetailsUnavailable, "Crash details couldn’t be turned on for this device. Nothing is being saved."),
         (SettingsText.crashDetailsNotDeleted, "BitMatch couldn’t delete the saved crash details. Try again."),
         (SettingsText.checkingHelp, "Verification is the same setting as on the main screen. Check uses it too."),
-        (SettingsText.checkingDuringEdit, "These choices are for the queued card you are editing."),
+        (SettingsText.choicesDuringEdit, "These choices are for the queued card you are editing."),
         (SettingsText.ascMHL, "ASC MHL handoff record"),
         (SettingsText.ascMHLHelp,
          "A checksum list others can use to check the copies. If a card has its own list and BitMatch can’t add to it, the card won’t be called safe to erase."),
@@ -52,7 +52,6 @@ struct SettingsTextTests {
         (SettingsText.clearJobMessage,
          "Clear client, production, company, project and notes? Your operator name stays. Finished reports don’t change."),
         (SettingsText.jobDetailsHelp, "Used for every new report until you clear it."),
-        (SettingsText.jobDetailsDuringEdit, "These details are for the queued card you are editing."),
         (SettingsText.clipPictures, "Include clip pictures in PDFs"),
         (SettingsText.clipPicturesHelp,
          "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check.")

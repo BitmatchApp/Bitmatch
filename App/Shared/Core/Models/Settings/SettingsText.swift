@@ -72,7 +72,8 @@ enum SettingsText {
     static let verification = "Verification"
     static let technicalDetails = "Technical details"
     static let checkingHelp = "Verification is the same setting as on the main screen. Check uses it too."
-    static let checkingDuringEdit = "These choices are for the queued card you are editing."
+    /// On the checking and reports pages.
+    static let choicesDuringEdit = "These choices are for the queued card you are editing."
     /// A warning in Setup names this switch, so the name stays.
     static let ascMHL = "ASC MHL handoff record"
     static let ascMHLHelp = "A checksum list others can use to check the copies. If a card has its own list and BitMatch can’t add to it, the card won’t be called safe to erase."
@@ -113,7 +114,6 @@ enum SettingsText {
     static let clearJobQuestion = "Clear job details?"
     static let clearJobMessage = "Clear client, production, company, project and notes? Your operator name stays. Finished reports don’t change."
     static let jobDetailsHelp = "Used for every new report until you clear it."
-    static let jobDetailsDuringEdit = "These details are for the queued card you are editing."
     static let reportsHelp = "Saved in Reports on your first backup. If a report can’t be saved, the card won’t be called safe to erase."
     static let clipPictures = "Include clip pictures in PDFs"
     static let clipPicturesHelp = "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."

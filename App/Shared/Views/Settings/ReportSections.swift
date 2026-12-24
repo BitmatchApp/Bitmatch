@@ -8,6 +8,7 @@ struct ReportSections: View {
     @State private var asksToClear = false
 
     var body: some View {
+        if let text = coordinator.reportsEditNote { Section { note(text) } }
         Section(SettingsText.afterEachCopy) {
             SettingsToggle(title: TransferOptionsPresentation.reportToggleTitle(), helper: SettingsText.reportsHelp,
                            isOn: $coordinator.reportSettings.makeReport.onlyChanges)
@@ -40,7 +41,7 @@ struct ReportSections: View {
         } header: {
             Text(SettingsText.thisJob)
         } footer: {
-            Text(coordinator.jobDetailsNote)
+            if let text = coordinator.jobDetailsNote { Text(text) }
         }
     }
 

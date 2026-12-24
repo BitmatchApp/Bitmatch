@@ -407,9 +407,14 @@ class SharedAppCoordinator: ObservableObject {
     private var composerSkipFinderViewFiles: Bool {
         editingSkipFinderViewFiles ?? generalSettings.skipFinderViewFiles
     }
-    /// Stands below the job details in Settings.
-    var jobDetailsNote: String {
-        editingSetupTransferID == nil ? SettingsText.jobDetailsHelp : SettingsText.jobDetailsDuringEdit
+    /// Stands once above the reports page in Settings during an edit: all of
+    /// it, not only the job details, is the queued card's then.
+    var reportsEditNote: String? {
+        editingSetupTransferID == nil ? nil : SettingsText.choicesDuringEdit
+    }
+    /// Stands below the job details in Settings. It isn't true during an edit.
+    var jobDetailsNote: String? {
+        editingSetupTransferID == nil ? SettingsText.jobDetailsHelp : nil
     }
     private(set) var queueSessionRecordOrder: [UUID] = []
     private var isProcessingQueue = false {

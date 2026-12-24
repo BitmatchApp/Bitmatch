@@ -27,7 +27,7 @@ struct CheckingSection: View {
         } header: {
             Text(SettingsText.checking)
         } footer: {
-            Text(coordinator.editingSetupTransferID == nil ? SettingsText.checkingHelp : SettingsText.checkingDuringEdit)
+            Text(coordinator.editingSetupTransferID == nil ? SettingsText.checkingHelp : SettingsText.choicesDuringEdit)
         }
     }
 
