@@ -44,7 +44,7 @@ struct TransfersPage: View {
             }
             HiddenFilesSection(coordinator: coordinator)
             afterSafe
-            TransferWorkersSection(settings: generalSettings)
+            SpeedSection(settings: generalSettings)
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)

@@ -118,7 +118,7 @@ struct SettingsSheetView: View {
                 .font(.footnote).foregroundStyle(.secondary)
         }
         HiddenFilesSection(coordinator: coordinator)
-        TransferWorkersSection(settings: generalSettings)
+        SpeedSection(settings: generalSettings)
     }
 
     // MARK: - Reports

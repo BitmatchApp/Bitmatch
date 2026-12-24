@@ -69,6 +69,24 @@ enum SettingsText {
     static let ascMHLHelp = "A checksum list others can use to check the copies. If a card has its own list and BitMatch can’t add to it, the card won’t be called safe to erase."
     static let ascMHLInQuick = "Quick checks sizes only, so there is nothing to record."
 
+    // MARK: Speed
+
+    static let speed = "Speed"
+    static let copySpeed = "Copy and check speed"
+    static let automaticSpeed = "Automatic"
+    static let customSpeed = "Custom"
+    static let checkWhileCopying = "Check while copying"
+    static let checkWhileCopyingHelp = "Turn off if a hard drive slows down."
+    static let filesCopied = "Files copied at once"
+    #if os(macOS)
+    static let speedHelp = "Automatic suits most drives. Changes apply to the next copy."
+    static let filesChecked = "Files checked at once, per drive"
+    #else
+    // iPhone and iPad can't name the physical drive behind a backup.
+    static let speedHelp = "BitMatch can’t tell a hard drive from an SSD here. If a backup is a hard drive, choose Custom and set both to 1."
+    static let filesChecked = "Files checked at once, per backup"
+    #endif
+
     // MARK: Reports
 
     static let reportsHelp = "Saved in Reports on your first backup. If a report can’t be saved, the card won’t be called safe to erase."

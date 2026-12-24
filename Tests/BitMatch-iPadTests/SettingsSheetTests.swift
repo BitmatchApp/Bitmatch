@@ -25,6 +25,13 @@ struct SettingsSheetTests {
         #expect(SettingsRowSummary.make(.general, mode: .quick, makesReports: true).value == nil)
     }
 
+    /// Plant: show the Mac's sentence here too.
+    @Test func hereSpeedNamesTheHardDrive() {
+        #expect(SettingsText.speedHelp
+            == "BitMatch can’t tell a hard drive from an SSD here. If a backup is a hard drive, choose Custom and set both to 1.")
+        #expect(SettingsText.filesChecked == "Files checked at once, per backup")
+    }
+
     /// Looking at Settings saves nothing.
     /// Plant: `.onAppear { generalSettings.notifyForEachCardInQueue = true }`
     /// on one page. It also proves that the page appears here.
