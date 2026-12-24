@@ -10,9 +10,9 @@ import BitMatchEngine
 struct SettingsWithAnOpenResultTests {
     /// Opening an old result shows its verification mode in Setup. An open
     /// Settings page must not save that as the person's own choice.
-    /// Plant: in `PreferencesWindow`, call `saveVerificationMode()` when the
+    /// Plant: in `TransfersPage`, call `saveVerificationMode()` when the
     /// picker's mode changes.
-    @Test func anOpenVerificationPageDoesNotSaveTheResultsMode() async throws {
+    @Test func anOpenTransfersPageDoesNotSaveTheResultsMode() async throws {
         let fixture = try await SharedProjectFixture.make(prepareCard: false)
         defer { fixture.folders.cleanup() }
         let coordinator = fixture.coordinator
@@ -23,15 +23,16 @@ struct SettingsWithAnOpenResultTests {
             cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
         try history.fail(id: old, summary: "Reader stopped", reason: .sourceReadFailed)
 
-        let paneKey = PreferencesWindow.selectedPaneKey
+        let paneKey = SettingsPane.savedNameKey
         let paneBefore = UserDefaults.standard.string(forKey: paneKey)
         defer { UserDefaults.standard.set(paneBefore, forKey: paneKey) }
-        UserDefaults.standard.set(PreferencesWindow.PreferencesPane.verification.rawValue, forKey: paneKey)
+        UserDefaults.standard.set(SettingsPane.transfers.rawValue, forKey: paneKey)
         let environment = MacAppEnvironment.makeForTesting(coordinator: coordinator)
         let page = PreferencesWindow(coordinator: coordinator, cameraAutoSource: environment.cameraAutoSource,
-                                     updater: UpdaterController(coordinator: coordinator))
+                                     volumeAccess: environment.volumeAccess,
+                                     updater: UpdaterController(coordinator: coordinator), router: SettingsRouter())
             .environmentObject(environment.remoteStation)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 680, height: 720),
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 720),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: page)

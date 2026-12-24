@@ -2,174 +2,90 @@
 import SwiftUI
 import BitMatchEngine
 
-struct ParaShootSettingsButton: View {
-    @Environment(\.openSettings) private var openSettings
-
-    var body: some View {
-        Button("Set Up ParaShoot…") {
-            UserDefaults.standard.set(PreferencesWindow.PreferencesPane.paraShoot.rawValue,
-                                      forKey: PreferencesWindow.selectedPaneKey)
-            openSettings()
-        }
-    }
-}
-
-private struct ParaShootReceiverStatus: View {
-    let isVisible: Bool
-    @Environment(\.scenePhase) private var phase
-    @State private var refreshID = UUID()
-    @State private var status: Status = .checking
-
-    enum Status: String, Sendable {
-        case checking = "Checking ParaShoot…"
-        case stopped = "ParaShoot is not running"
-        case starting = "Waiting for ParaShoot to finish opening"
-        case channel = "ParaShoot is running and its request channel is present"
-        case unavailable = "Request channel unavailable. Reopen ParaShoot and check again."
-        case untrusted = "Couldn’t verify ParaShoot. Open one official copy on this Mac."
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(status.rawValue, systemImage: status == .channel ? "link" : "info.circle")
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("paraShootReceiverStatus")
-            HStack {
-                Button("Check Again") { refreshID = UUID() }
-                    .disabled(status == .checking)
-                    .help("Check the running app and request channel without sending a card.")
-                Link("Get ParaShoot", destination: URL(string: "https://ottomatic.io/o/parashoot/")!)
-            }
-        }
-        .onChange(of: phase) { _, newValue in
-            if newValue == .active { refreshID = UUID() }
-        }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification),
-                   perform: receiverChanged)
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification),
-                   perform: receiverChanged)
-        .task(id: isVisible ? refreshID : nil) {
-            guard isVisible else { return }
-            status = .checking
-            let running = NSRunningApplication.runningApplications(withBundleIdentifier: ParaShootPipe.bundleID)
-            guard let app = running.first, !app.isTerminated else { status = .stopped; return }
-            guard running.count == 1, app.processIdentifier > 0 else { status = .untrusted; return }
-            let pid = app.processIdentifier
-            guard app.isFinishedLaunching else { status = .starting; return }
-            let result = await Task.detached(priority: .utility) { () -> Status in
-                do { try ParaShootPipe.verifyReceiver(pid: pid) }
-                catch { return .untrusted }
-                do { try ParaShootPipe.inspectEndpoint(at: ParaShootPipe.endpoint()) }
-                catch { return .unavailable }
-                return .channel
-            }.value
-            guard !Task.isCancelled else { return }
-            status = app.isTerminated ? .stopped : result
-        }
-    }
-
-    private func receiverChanged(_ notification: Notification) {
-        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-        if app?.bundleIdentifier == ParaShootPipe.bundleID { refreshID = UUID() }
-    }
-}
-
 private struct SettingsPaneHeightKey: PreferenceKey {
-    static let defaultValue: [String: CGFloat] = [:]
+    static let defaultValue: [SettingsPane: CGFloat] = [:]
 
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+    static func reduce(value: inout [SettingsPane: CGFloat], nextValue: () -> [SettingsPane: CGFloat]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }
 
+/// The Settings window: five tabs and one sheet at a time. The pages are in
+/// `Views/Settings`. Opening it, or any page, saves nothing.
 struct PreferencesWindow: View {
-    @ObservedObject var coordinator: SharedAppCoordinator
-    @ObservedObject private var generalSettings: GeneralSettings
-    @ObservedObject private var notifier: TransferNotifier
+    let coordinator: SharedAppCoordinator
+    private let notifier: TransferNotifier
     let cameraAutoSource: MacCameraAutoSourceController
-    @ObservedObject var updater: UpdaterController
-    @Environment(\.openURL) private var openURL
+    let volumeAccess: MacVolumeAccessModel
+    let updater: UpdaterController
+    @ObservedObject var router: SettingsRouter
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    static let selectedPaneKey = "BitMatchSelectedSettingsPane"
-    @AppStorage(PreferencesWindow.selectedPaneKey) private var selectedPane = PreferencesPane.general
-    @State private var measuredPaneHeights: [String: CGFloat] = [:]
+    @AppStorage(SettingsPane.savedNameKey) private var savedPane = SettingsPane.general.rawValue
+    @State private var measuredHeights: [SettingsPane: CGFloat] = [:]
+    @State private var sheet: Sheet?
 
-    init(
-        coordinator: SharedAppCoordinator,
-        cameraAutoSource: MacCameraAutoSourceController,
-        updater: UpdaterController
-    ) {
-        self.coordinator = coordinator
-        _generalSettings = ObservedObject(wrappedValue: coordinator.generalSettings)
-        _notifier = ObservedObject(wrappedValue: coordinator.transferNotifier)
-        self.cameraAutoSource = cameraAutoSource
-        self.updater = updater
+    enum Sheet: String, Identifiable {
+        case paraShoot, experiments
+        var id: String { rawValue }
     }
 
-    enum PreferencesPane: String, CaseIterable {
-        case general = "General"
-        case verification = "Verification"
-        case reports = "Reports"
-        case remote = "Remote"
-        case paraShoot = "ParaShoot"
-        case cameras = "Cameras"
-        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        case experiments = "Experiments"
-        #endif
+    init(coordinator: SharedAppCoordinator, cameraAutoSource: MacCameraAutoSourceController,
+         volumeAccess: MacVolumeAccessModel, updater: UpdaterController, router: SettingsRouter) {
+        self.coordinator = coordinator
+        notifier = coordinator.transferNotifier
+        self.cameraAutoSource = cameraAutoSource
+        self.volumeAccess = volumeAccess
+        self.updater = updater
+        self.router = router
+    }
 
-        var icon: String {
-            switch self {
-            case .general: return "gearshape"
-            case .verification: return "checkmark.shield"
-            case .reports: return "doc.text"
-            case .remote: return "ipad.and.iphone"
-            case .paraShoot: return "sdcard"
-            case .cameras: return "camera"
-            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-            case .experiments: return "flask"
-            #endif
-            }
+    /// Where a request leads: the page, and the sheet on it.
+    static func target(for request: SettingsRouter.Request) -> (pane: SettingsPane, sheet: Sheet?) {
+        switch request {
+        case .pane(let pane): (pane, nil)
+        case .paraShootSetup: (.transfers, .paraShoot)
         }
+    }
 
-        var title: String { rawValue }
+    /// An older page name is translated when it is read and saved only when
+    /// the person changes the page.
+    private var pane: Binding<SettingsPane> {
+        Binding(get: { SettingsPane(savedName: savedPane) },
+                set: { if $0 != SettingsPane(savedName: savedPane) { savedPane = $0.rawValue } })
     }
 
     var body: some View {
-        TabView(selection: $selectedPane) {
-            settingsPane(generalPreferences, pane: .general)
-                .tabItem { Label(PreferencesPane.general.title, systemImage: PreferencesPane.general.icon) }
-                .tag(PreferencesPane.general)
-            settingsPane(verificationPreferences, pane: .verification)
-                .tabItem { Label(PreferencesPane.verification.title, systemImage: PreferencesPane.verification.icon) }
-                .tag(PreferencesPane.verification)
-            settingsPane(reportPreferences, pane: .reports)
-                .tabItem { Label(PreferencesPane.reports.title, systemImage: PreferencesPane.reports.icon) }
-                .tag(PreferencesPane.reports)
-            settingsPane(camerasPreferences, pane: .cameras)
-                .tabItem { Label(PreferencesPane.cameras.title, systemImage: PreferencesPane.cameras.icon) }
-                .tag(PreferencesPane.cameras)
-            settingsPane(MacRemoteSettings(), pane: .remote)
-                .tabItem { Label("Remote", systemImage: PreferencesPane.remote.icon) }
-                .tag(PreferencesPane.remote)
-            settingsPane(paraShootPreferences, pane: .paraShoot)
-                .tabItem { Label(PreferencesPane.paraShoot.title, systemImage: PreferencesPane.paraShoot.icon) }
-                .tag(PreferencesPane.paraShoot)
-            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-            settingsPane(ExperimentSettingsPane(), pane: .experiments)
-                .tabItem { Label(PreferencesPane.experiments.title, systemImage: PreferencesPane.experiments.icon) }
-                .tag(PreferencesPane.experiments)
-            #endif
+        TabView(selection: pane) {
+            ForEach(SettingsPane.shown) { pane in
+                measured(pane)
+                    .tabItem { Label(pane.title, systemImage: pane.icon) }
+                    .tag(pane)
+            }
         }
-        .frame(width: 680, height: preferredHeight)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selectedPane)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: preferredHeight)
-        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        .onChange(of: selectedPane, initial: true) { _, pane in
-            if pane == .experiments { ExperimentPreferences.shared.markSeen() }
+        .frame(width: SettingsWindowSize.width, height: height)
+        .tint(.blue)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: savedPane)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: height)
+        .onPreferenceChange(SettingsPaneHeightKey.self) { measuredHeights = $0 }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .paraShoot: ParaShootSetupSheet()
+            case .experiments:
+                #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                ExperimentsSettingsSheet()
+                #else
+                EmptyView()
+                #endif
+            }
         }
-        #endif
-        .onPreferenceChange(SettingsPaneHeightKey.self) { measuredPaneHeights = $0 }
+        .onChange(of: router.request, initial: true) { _, request in
+            guard let request else { return }
+            let target = Self.target(for: request)
+            pane.wrappedValue = target.pane
+            sheet = target.sheet
+            router.request = nil
+        }
         .task { await notifier.refreshAuthorizationStatus() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -177,300 +93,41 @@ struct PreferencesWindow: View {
         }
     }
 
-    private var preferredHeight: CGFloat {
-        let contentHeight = measuredPaneHeights[selectedPane.rawValue] ?? 360
-        // The tab strip sits outside the measured pane.
-        return min(max(contentHeight + 58, 260), 720)
+    private var height: CGFloat {
+        SettingsWindowSize.height(content: measuredHeights[pane.wrappedValue],
+                                  visibleHeight: NSScreen.main?.visibleFrame.height)
     }
 
-    private func settingsPane<Content: View>(_ content: Content, pane: PreferencesPane) -> some View {
-        // Measure the complete form for window sizing, but give capped panes
+    @ViewBuilder private func page(_ pane: SettingsPane) -> some View {
+        switch pane {
+        case .general:
+            GeneralPage(coordinator: coordinator, updater: updater) { sheet = $0 }
+        case .transfers:
+            TransfersPage(coordinator: coordinator, isVisible: self.pane.wrappedValue == .transfers) { sheet = $0 }
+        case .cards:
+            CardsPage(coordinator: coordinator, cameraAutoSource: cameraAutoSource, volumeAccess: volumeAccess)
+        case .reports:
+            ReportsPage(coordinator: coordinator)
+        case .connections:
+            MacRemoteSettings()
+        }
+    }
+
+    private func measured(_ pane: SettingsPane) -> some View {
+        // Measure the complete form for window sizing, but give capped pages
         // a real viewport. A fixed-height TabView otherwise centers and clips
         // an intrinsically taller form, leaving its first/last rows unreachable.
         ScrollView {
-            content
-                .frame(width: 680, alignment: .topLeading)
+            page(pane)
+                .frame(width: SettingsWindowSize.width, alignment: .topLeading)
                 .fixedSize(horizontal: false, vertical: true)
                 .background {
                     GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: SettingsPaneHeightKey.self,
-                            value: [pane.rawValue: proxy.size.height]
-                        )
+                        Color.clear.preference(key: SettingsPaneHeightKey.self, value: [pane: proxy.size.height])
                     }
                 }
         }
-        .frame(width: 680, alignment: .topLeading)
-    }
-
-    // MARK: - General
-
-    @ViewBuilder
-    private var generalPreferences: some View {
-        Form {
-            NotifySection(coordinator: coordinator)
-
-            Section(GeneralSettingsPresentation.queueSection) {
-                Toggle(GeneralSettingsPresentation.queueCardsAutomatically, isOn: $generalSettings.queueNewCardsAutomatically)
-                verifiedCardAction
-                lockNote(.afterSafe)
-                if generalSettings.verifiedCardAction == .paraShoot {
-                    Label("An erase request goes to ParaShoot only after the whole card verifies. Check the card name before confirming in ParaShoot.",
-                          systemImage: "sdcard")
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Button("Set up ParaShoot…", systemImage: "arrow.up.right.circle") { selectedPane = .paraShoot }
-                    .buttonStyle(.link)
-            }
-
-            Section(SettingsText.sound) {
-                SettingsToggle(title: SettingsText.playSounds, helper: SettingsText.playSoundsHelp,
-                               isOn: $generalSettings.playSounds)
-            }
-
-            HiddenFilesSection(coordinator: coordinator)
-
-            Section(SettingsText.crashes) {
-                LocalCrashEvidenceSettingView(settings: generalSettings)
-            }
-
-            TransferSettingsSection(coordinator: coordinator)
-
-            Section("Updates") {
-                Toggle(
-                    "Check for updates automatically",
-                    isOn: Binding(
-                        get: { updater.automaticallyChecksForUpdates },
-                        set: updater.setAutomaticallyChecksForUpdates
-                    )
-                )
-                Button("Check Now") {
-                    updater.checkForUpdates()
-                }
-                .disabled(!updater.canCheckForUpdates)
-            }
-        }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
-    }
-
-    @ViewBuilder private func lockNote(_ control: SettingsControl) -> some View {
-        if let reason = coordinator.settingsLock(control) {
-            Text(reason).font(.footnote).foregroundStyle(.secondary)
-        }
-    }
-
-    private var verifiedCardAction: some View {
-        Picker("After card verification", selection: $generalSettings.verifiedCardAction) {
-            Text("Do nothing").tag(GeneralSettings.VerifiedCardAction.none)
-            Text("Eject automatically").tag(GeneralSettings.VerifiedCardAction.eject)
-            Text("Send to ParaShoot").tag(GeneralSettings.VerifiedCardAction.paraShoot)
-        }
-        .disabled(coordinator.settingsLock(.afterSafe) != nil)
-    }
-
-    private var paraShootPreferences: some View {
-        Form {
-            Section("ParaShoot on this Mac") {
-                ParaShootReceiverStatus(isVisible: selectedPane == .paraShoot)
-                verifiedCardAction
-                    .pickerStyle(.radioGroup)
-                lockNote(.afterSafe)
-                if generalSettings.verifiedCardAction == .paraShoot {
-                    Text("BitMatch leaves the card mounted and sends one request to ParaShoot after the whole card verifies. Check the card name before you confirm erasure on the Mac.")
-                } else {
-                    Text("Choose Send to ParaShoot to review verified cards in ParaShoot instead of ejecting them automatically.")
-                }
-            }
-            Section("Before you copy") {
-                Label("Open ParaShoot, set your backup destinations and turn off Prep Mode.", systemImage: "1.circle")
-                Label("Select the entire camera card in BitMatch. Use Standard, Thorough or Paranoid.", systemImage: "2.circle")
-                Label("Check the copy result. Quick copies, folders and cards still in use won’t trigger a request.", systemImage: "3.circle")
-                Text("Remote shows the result of the request. Only the Mac can enable this option. If a request fails, review the card manually.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    // MARK: - Verification
-
-    @ViewBuilder
-    private var verificationPreferences: some View {
-        Form {
-            Section {
-                LabeledContent("Mode") {
-                    Picker("Mode", selection: $coordinator.verificationMode) {
-                        ForEach(VerificationMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                }
-                Text(verificationExplanation)
-                    .foregroundStyle(.secondary)
-                if coordinator.verificationMode == .quick {
-                    Label("Quick mode does not check file contents.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(ResultStatusTone.warning.color)
-                }
-            } header: {
-                Text("Verification")
-            }
-
-            TransferWorkersSection(settings: generalSettings)
-
-            Section("Handoff") {
-                ASCMHLPreferenceToggle(shared: coordinator)
-            }
-        }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
-    }
-
-    // MARK: - Reports
-
-    @ViewBuilder
-    private var reportPreferences: some View {
-        Form {
-            Section("After each copy") {
-                SettingsToggle(title: TransferOptionsPresentation.reportToggleTitle(), helper: SettingsText.reportsHelp,
-                               isOn: $coordinator.reportSettings.makeReport)
-            }
-
-            if coordinator.reportSettings.makeReport {
-                Section {
-                    reportField("Operator", text: $coordinator.reportSettings.operatorName, prompt: "Operator name")
-                    reportField("Client", text: $coordinator.reportSettings.clientName, prompt: "Client name")
-                    reportField("Project", text: $coordinator.reportSettings.projectName, prompt: "Project name")
-                    reportField("Production", text: $coordinator.reportSettings.production, prompt: "Production title")
-                    reportField("Company", text: $coordinator.reportSettings.company, prompt: "Production company")
-                    LabeledContent("Notes") {
-                            ZStack(alignment: .topLeading) {
-                                if coordinator.reportSettings.notes.isEmpty {
-                                Text("Contacts or handoff details")
-                                        .font(.body)
-                                        .foregroundStyle(.tertiary)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 8)
-                                        .allowsHitTesting(false)
-                                }
-                                TextEditor(text: $coordinator.reportSettings.notes)
-                                    .font(.body)
-                                    .scrollContentBackground(.hidden)
-                                    .padding(4)
-                            }
-                            .frame(minHeight: 80)
-                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-                            )
-                    }
-                    Divider()
-                    Button("Clear Project Details", role: .destructive) {
-                        clearReportMetadata()
-                    }
-                    .disabled(coordinator.settingsLock(.clearJobDetails) != nil)
-                } header: {
-                    Text("Project details")
-                } footer: {
-                    Text(coordinator.projectDetailsNote)
-                }
-
-                Section {
-                    SettingsToggle(title: SettingsText.clipPictures, helper: SettingsText.clipPicturesHelp,
-                                   isLocked: coordinator.settingsLock(.clipPictures) != nil,
-                                   isOn: $coordinator.reportSettings.includeThumbnails)
-                } footer: {
-                    if let reason = coordinator.settingsLock(.clipPictures) { Text(reason) }
-                }
-
-            }
-        }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: coordinator.reportSettings.makeReport)
-    }
-
-    // MARK: - Cameras
-
-    @ViewBuilder
-    private var camerasPreferences: some View {
-        Form {
-            Section {
-                Picker("Label position", selection: $coordinator.cameraLabelSettings.position) {
-                    ForEach(CameraLabelSettings.LabelPosition.allCases, id: \.self) { position in
-                        Text(position.rawValue).tag(position)
-                    }
-                }
-                Picker("Separator", selection: $coordinator.cameraLabelSettings.separator) {
-                    ForEach(CameraLabelSettings.Separator.allCases, id: \.self) { separator in
-                        Text(separator.displayName).tag(separator)
-                    }
-                }
-                Toggle("Auto-number if folder exists", isOn: $coordinator.cameraLabelSettings.autoNumber)
-                Toggle("Group files by camera type in subfolders", isOn: $coordinator.cameraLabelSettings.groupByCamera)
-            } header: {
-                Text("Folder naming")
-            } footer: {
-                Text(coordinator.settingsLock(.folderName) ?? "These settings apply to camera labels on every transfer.")
-            }
-            .disabled(coordinator.settingsLock(.folderName) != nil)
-
-            Section {
-                Toggle("Detect camera cards automatically", isOn: $coordinator.reportSettings.enableAutoCameraDetection)
-                    .onChange(of: coordinator.reportSettings.enableAutoCameraDetection) { _, newValue in
-                        cameraAutoSource.toggleCameraDetection(newValue)
-                    }
-            } header: {
-                Text("Camera cards")
-            } footer: {
-                Text(coordinator.settingsLock(.pluggedInCard)
-                     ?? "Recognizes RED, ARRI, Blackmagic, Sony, Canon, Panasonic, GoPro, DJI, and Fujifilm cards.")
-            }
-            .disabled(coordinator.settingsLock(.pluggedInCard) != nil)
-
-            if coordinator.reportSettings.enableAutoCameraDetection {
-                Section("When detected") {
-                    Toggle("Use as source", isOn: $coordinator.reportSettings.autoPopulateSource)
-                        .help("Sets a detected camera card as the source")
-                }
-                .disabled(coordinator.settingsLock(.pluggedInCard) != nil)
-            }
-        }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: coordinator.reportSettings.enableAutoCameraDetection)
-    }
-
-    private func reportField(_ label: String, text: Binding<String>, prompt: String) -> some View {
-        LabeledContent(label) {
-            TextField("", text: text, prompt: Text(prompt))
-                .textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.leading)
-                .accessibilityLabel(label)
-                .frame(width: 320)
-        }
-    }
-
-    private var verificationExplanation: String {
-        coordinator.verificationMode.description
-    }
-}
-
-private extension PreferencesWindow {
-    func clearReportMetadata() {
-        var prefs = coordinator.reportSettings
-        prefs.clientName = ""
-        prefs.projectName = ""
-        prefs.production = ""
-        prefs.company = ""
-        prefs.operatorName = ""
-        prefs.notes = ""
-        coordinator.reportSettings = prefs
+        .frame(width: SettingsWindowSize.width, alignment: .topLeading)
     }
 }
 
@@ -486,25 +143,9 @@ struct PreferencesWindow_Previews: PreviewProvider {
         ))
         return PreferencesWindow(
             coordinator: environment.coordinator,
-            cameraAutoSource: environment.cameraAutoSource,
-            updater: UpdaterController(coordinator: environment.coordinator)
+            cameraAutoSource: environment.cameraAutoSource, volumeAccess: environment.volumeAccess,
+            updater: UpdaterController(coordinator: environment.coordinator), router: environment.settingsRouter
         ).environmentObject(environment.remoteStation)
     }
 }
 #endif
-
-/// The same ASC MHL setting iOS Settings shows, bound to the shared coordinator.
-private struct ASCMHLPreferenceToggle: View {
-    @ObservedObject var shared: SharedAppCoordinator
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle("ASC MHL handoff record", isOn: $shared.generateASCMHL)
-                .toggleStyle(.switch)
-                .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: shared.verificationMode))
-            Text(TransferOptionsPresentation.ascMHLFootnote(for: shared.verificationMode))
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-        }
-    }
-}

@@ -114,7 +114,7 @@ struct BitMatchApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(after: .appSettings) {
-                ParaShootSettingsButton()
+                ParaShootSettingsButton(router: environment.settingsRouter)
             }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
@@ -227,7 +227,9 @@ struct BitMatchApp: App {
             PreferencesWindow(
                 coordinator: environment.coordinator,
                 cameraAutoSource: environment.cameraAutoSource,
-                updater: updater
+                volumeAccess: environment.volumeAccess,
+                updater: updater,
+                router: environment.settingsRouter
             )
             .environmentObject(environment.remoteStation)
             .macCompanions(environment)

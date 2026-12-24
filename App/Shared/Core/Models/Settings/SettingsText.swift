@@ -31,6 +31,21 @@ enum SettingsText {
     static let crashDetailsUnavailable = "Crash details couldn’t be turned on for this device. Nothing is being saved."
     static let crashDetailsNotDeleted = "BitMatch couldn’t delete the saved crash details. Try again."
 
+    static func version(_ info: [String: Any]?) -> String {
+        "Version \(info?["CFBundleShortVersionString"] as? String ?? "–")"
+    }
+    static func experiments(count: Int) -> String { count == 0 ? "Off" : "\(count) on" }
+
+    // MARK: After a card is safe
+
+    static let afterSafe = "When a card is safe to erase"
+    static let then = "Then"
+    static let leaveConnected = "Leave it connected"
+    static let ejectIt = "Eject it"
+    static let sendToParaShoot = "Send it to ParaShoot"
+    static let ejectHelp = "BitMatch checks the card once more, then ejects it. Nothing is erased."
+    static let paraShootHelp = "The card stays connected. Check its name before you erase it in ParaShoot."
+
     // MARK: Checking
 
     static let ascMHLHelp = "A checksum list others can use to check the copies. If a card has its own list and BitMatch can’t add to it, the card won’t be called safe to erase."

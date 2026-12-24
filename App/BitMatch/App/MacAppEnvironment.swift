@@ -45,6 +45,7 @@ final class MacAppEnvironment: ObservableObject {
     let remoteStation: MacRemoteStation
     let volumeAccess: MacVolumeAccessModel
     let cameraAutoSource: MacCameraAutoSourceController
+    let settingsRouter = SettingsRouter()
     /// Progress and the verdict on the Dock icon; the real app only.
     private(set) var dockTile: DockTileController?
     private(set) var transferSignals: MacTransferSignalController?

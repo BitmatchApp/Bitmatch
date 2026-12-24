@@ -39,7 +39,7 @@ struct WelcomeView: View {
             .background(WorkflowPanel())
 
             VStack(alignment: .leading, spacing: 10) {
-                Text("Pair an iPhone or iPad in Settings → Remote. To review cards in ParaShoot, choose BitMatch → Set Up ParaShoot.")
+                Text("Pair an iPhone or iPad in Settings → Connections. To review cards in ParaShoot, choose BitMatch → Set Up ParaShoot.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 

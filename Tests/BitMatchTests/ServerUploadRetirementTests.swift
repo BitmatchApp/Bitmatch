@@ -124,17 +124,11 @@ struct ServerUploadRetirementTests {
 
     // MARK: - Settings
 
-    /// Someone whose Settings were last open on that page gets General.
-    /// Plant: put `case backups = "Backups"` back into `PreferencesPane`.
-    @Test func settingsHaveNoServerPage() throws {
-        typealias Pane = PreferencesWindow.PreferencesPane
-        #expect(Pane(rawValue: "Backups") == nil)
-        #expect(!Pane.allCases.contains { $0.title == "Off-site" })
-        let folders = try CoordinatorFolders()
-        defer { folders.cleanup() }
-        folders.defaults.set("Backups", forKey: PreferencesWindow.selectedPaneKey)
-        let selected = AppStorage(wrappedValue: Pane.general, PreferencesWindow.selectedPaneKey, store: folders.defaults)
-        #expect(selected.wrappedValue == .general)
+    /// Someone whose Settings were last open on that page gets Connections.
+    /// Plant: add a page `backups = "Backups"` to `SettingsPane`.
+    @Test func settingsHaveNoServerPage() {
+        #expect(!SettingsPane.allCases.contains { ["Off-site", "Backups"].contains($0.title) })
+        #expect(SettingsPane(savedName: "Backups") == .connections)
     }
 
     // MARK: - Launch

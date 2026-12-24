@@ -815,7 +815,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let unpaired = MobileRemoteSession(loadPairs: { [] })
         try await capture(MobileRemoteView(session: unpaired),
             size: CGSize(width: 390, height: 844), name: "remote-pairing",
-            expectedText: ["Allow paired devices", "Pair a device", "Approve this device", "Device name"])
+            expectedText: ["Settings → Connections", "Let paired devices", "Approve this device", "Device name"])
         // A live operator should be able to identify and pause the current
         // card without scrolling through setup for the next one. No sender.
         let remote = RemoteCoordinatorView()

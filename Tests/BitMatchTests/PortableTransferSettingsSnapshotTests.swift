@@ -118,34 +118,34 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
         let companions = MacAppEnvironment.makeForTesting(coordinator: app)
         let updater = UpdaterController(coordinator: app)
-        let previousPane = UserDefaults.standard.object(forKey: "BitMatchSelectedSettingsPane")
-        UserDefaults.standard.set("General", forKey: "BitMatchSelectedSettingsPane")
-        defer {
-            if let previousPane { UserDefaults.standard.set(previousPane, forKey: "BitMatchSelectedSettingsPane") }
-            else { UserDefaults.standard.removeObject(forKey: "BitMatchSelectedSettingsPane") }
+        let key = SettingsPane.savedNameKey
+        let previousPane = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previousPane, forKey: key) }
+        func page(_ savedName: String, _ name: String, expected: [String], scrolled: [String]? = nil,
+                  heading: String? = nil, fits: Bool = false, dark: Bool = true) throws {
+            UserDefaults.standard.set(savedName, forKey: key)
+            try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
+                                          volumeAccess: companions.volumeAccess, updater: updater, router: SettingsRouter())
+                            .environmentObject(companions.remoteStation),
+                        size: CGSize(width: SettingsWindowSize.width, height: 720), name: name, expected: expected,
+                        scrolledExpected: scrolled, exactHeading: heading, allowFittingContent: fits, dark: dark)
         }
-        try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
-            updater: updater), size: CGSize(width: 680, height: 720),
-            name: "mac-transfer-settings", expected: ["notify me when", "a card needs attention"],
-            scrolledExpected: ["move settings to another device", "import settings", "export settings", "updates", "check now"],
-            exactHeading: "notify me when")
-        app.generalSettings.verifiedCardAction = .paraShoot
-        try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
-            updater: updater), size: CGSize(width: 680, height: 720),
-            name: "mac-parashoot-settings", expected: ["after card verification", "parashoot", "erase request"],
-            scrolledExpected: ["import settings", "export settings", "check now"])
-        UserDefaults.standard.set("Reports", forKey: "BitMatchSelectedSettingsPane")
-        try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
-            updater: updater), size: CGSize(width: 680, height: 720),
-            name: "mac-report-settings", expected: ["after each copy", "create pdf"],
-            scrolledExpected: ["include clip pictures in pdfs", "proof of a check"],
-            exactHeading: "after each copy", allowFittingContent: true)
-        // The page last open in an older version may be gone from this one.
-        UserDefaults.standard.set("Backups", forKey: "BitMatchSelectedSettingsPane")
-        try capture(PreferencesWindow(coordinator: app, cameraAutoSource: companions.cameraAutoSource,
-            updater: updater), size: CGSize(width: 680, height: 720),
-            name: "mac-settings-after-removed-page", expected: ["notify me when"],
-            exactHeading: "notify me when")
+        for dark in [true, false] {
+            let suffix = dark ? "" : "-light"
+            try page("General", "mac-settings-general" + suffix, expected: ["notify me when", "a card needs attention"],
+                     scrolled: ["move settings to another device", "import settings", "export settings", "updates", "check now"],
+                     heading: "notify me when", dark: dark)
+            app.generalSettings.verifiedCardAction = .paraShoot
+            // An older page name still finds the settings that were on it.
+            try page("ParaShoot", "mac-settings-transfers" + suffix, expected: ["leave out", "companion files"],
+                     scrolled: ["when a card is safe to erase", "parashoot"], fits: true, dark: dark)
+            app.generalSettings.verifiedCardAction = .none
+            try page("Cameras", "mac-settings-cards" + suffix, expected: ["folder"], dark: dark)
+            try page("Reports", "mac-settings-reports" + suffix, expected: ["after each copy", "create pdf"],
+                     scrolled: ["include clip pictures in pdfs", "proof of a check"], heading: "after each copy",
+                     fits: true, dark: dark)
+            try page("Backups", "mac-settings-connections" + suffix, expected: ["let paired devices control this mac"], dark: dark)
+        }
         let current = app.portableTransferSettings
         let proposed = PortableTransferSettings(verificationMode: .quick, generateASCMHL: !current.generateASCMHL,
             ignoreAppleDouble: !current.ignoreAppleDouble,
@@ -156,12 +156,12 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
     }
 
     private func capture<V: View>(_ view: V, size: CGSize, name: String, expected: [String],
-        scrolledExpected: [String]? = nil, exactHeading: String? = nil, allowFittingContent: Bool = false) throws {
+        scrolledExpected: [String]? = nil, exactHeading: String? = nil, allowFittingContent: Bool = false, dark: Bool = true) throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
-            .preferredColorScheme(.dark).transaction { $0.disablesAnimations = true })
+            .preferredColorScheme(dark ? .dark : .light).transaction { $0.disablesAnimations = true })
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         window.orderFront(nil)
         defer { window.orderOut(nil); window.close() }

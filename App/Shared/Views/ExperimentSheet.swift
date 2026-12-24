@@ -117,7 +117,7 @@ struct ExperimentSheet: View {
                         Text("Experimental features")
                             .font(.title.bold()).accessibilityAddTraits(.isHeader)
                         Text("Happy with your setup? Leave these off. Try them on footage you’ve already backed up. — Mike")
-                        Text("Turn features on or off anytime in **Settings → Experiments** on this device.")
+                        Text("Turn features on or off anytime in **Settings → General → Experiments** on this device.")
                             .font(.callout)
                     }
                     if draft == initial, let suspended = preferences.suspendedChoices {

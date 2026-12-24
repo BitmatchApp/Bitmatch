@@ -8,8 +8,8 @@ struct MacRemoteSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("Station name", text: $alias).disabled(station.enabled)
-            Toggle("Allow paired devices to control this Mac", isOn: Binding(
+            TextField("Station name", text: $alias.onlyChanges).disabled(station.enabled)
+            Toggle("Let paired devices control this Mac", isOn: Binding(
                 get: { station.enabled }, set: { if $0 { station.enable(alias: alias) } else { station.disable() } }))
             if station.enabled {
                 ForEach(station.pairs, id: \.client) { pair in
@@ -34,7 +34,7 @@ struct MacRemoteSettings: View {
                     Text(key.code).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     Text("Scan in BitMatch Remote or enter this invitation within two minutes.").font(.caption)
                     Button("Cancel invitation") { station.endInvitation() }
-                } else { Button("Pair a device") { station.invite() } }
+                } else { Button("Pair a Device…") { station.invite() } }
             }
             if let message = station.networkMessage {
                 Label(message, systemImage: "network.slash").foregroundStyle(.secondary)

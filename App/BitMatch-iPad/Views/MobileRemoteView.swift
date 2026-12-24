@@ -26,9 +26,9 @@ struct MobileRemoteView: View {
                             HStack(alignment: .top, spacing: Spacing.row) {
                                 MediaGlyph(symbol: "desktopcomputer", size: 40)
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("On the Mac, open BitMatch Settings → Remote.")
+                                    Text("On the Mac, open BitMatch Settings → Connections.")
                                         .font(.headline)
-                                    Text("Turn on “Allow paired devices to control this Mac” and choose “Pair a device”.")
+                                    Text("Turn on “Let paired devices control this Mac”, then choose “Pair a Device…”. In older versions of BitMatch, the tab is called Remote.")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
