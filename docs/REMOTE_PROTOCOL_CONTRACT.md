@@ -4,7 +4,7 @@ The development build runs the host in the Mac app and the client on iPad and iP
 
 ## Discovery and pairing
 
-Hosting requires an opt-in in Mac Settings → Remote. Each invitation and each approved device receives its own Bonjour service under `_bitmatch._tcp`. Its advertised name is a fingerprint of a random key. The authenticated snapshot supplies the operator’s station alias.
+Hosting requires an opt-in in Mac Settings → Connections. Each invitation and each approved device receives its own Bonjour service under `_bitmatch._tcp`. Its advertised name is a fingerprint of a random key. The authenticated snapshot supplies the operator’s station alias.
 
 The Mac displays a QR code and its 32-character manual equivalent. The invitation carries 128 bits of randomness, expires after two minutes and permits up to five connections. Network.framework negotiates TLS 1.2 with a pre-shared key and AES-128-GCM. The operator approves the requesting device name on the Mac. Approval consumes the invitation and issues a new random key for that device. Both apps keep the persistent pair in Keychain. This changes the six-digit exchange in the original design. Independent review and signed-device testing remain open.
 
@@ -40,7 +40,7 @@ The mobile session keeps the request across sleep and reopening Remote in the sa
 
 Install a build that includes Remote on the iPad and run the matching Mac app. Use a data-capable USB-C cable and leave all camera cards disconnected. This test needs no project, source media or backup drive.
 
-1. On the Mac, enable Remote and choose **Pair a device**. Open Remote on the iPad, scan the invitation and approve the device name on the Mac. If you cancel or the approval times out, start with a new invitation.
+1. On the Mac, open Settings → Connections, turn on **Let paired devices control this Mac** and choose **Pair a Device…**. Open Remote on the iPad, scan the invitation and approve the device name on the Mac. If you cancel or the approval times out, start with a new invitation.
 2. With Wi-Fi on and the cable unplugged, open **Connection test** from the waveform button on the iPad. Tap **Check connection**. Record the reply time and the interfaces shown. The button reads and discards the first page of Mac history. It does not start or modify a transfer.
 3. Keep the test sheet open. Connect the cable and approve any system trust prompts. Turn off Wi-Fi on both ends and isolate the cable from any other network route. If the session drops, wait for a fresh connection. Tap **Check connection** again. Record whether the Mac answered and the interfaces shown. If the app stays disconnected, record that result and restore wireless. Do not forget the pairing.
 4. For a reverse test, unplug the cable with wireless still off. Restore Wi-Fi and wait for the station to reappear without a new invitation. Check again. The recovery time starts when the controller detects the disconnect, so it excludes the time spent detecting a silent connection.

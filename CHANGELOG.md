@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Settings are easier to read. The Mac has five pages instead of seven, and iPhone and iPad have a list with four pages. A picture shows what each verification mode reads, folder names are chosen by example, and a switch that can keep a card from being called safe to erase says so beside it. A control that is off says why. Your saved choices stay as they are.
+- iPhone and iPad can fill in all the names that go into a report. Clearing job details asks first and keeps your operator name. When job details are set, Setup says so.
+- A "safe to erase" notice leaves Notification Center when BitMatch finds that the card changed or can no longer check it.
+- Mac: The new-device code has a sheet of its own. Closing it ends the code.
+- Mac: Editing a waiting card while Settings is open no longer stops BitMatch from noticing new cards.
+- Opening an old result while Settings is open no longer saves that result's verification mode as your own.
+- A paired iPad or iPhone can't start, queue or change settings while a waiting card is being edited on the Mac. It could save the half-finished edit.
+- A card that changed after its copy loses its good word everywhere: in Setup, in the project's list and in the Master Report.
+- After a project retry, the next card uses your usual choices again. The backups you choose while a card copies are remembered.
+- A copying row keeps BitMatch's blue, whatever accent colour the Mac uses. On a MacBook, the note about staying awake also says to keep the lid open.
+- Mac: Escape in the question about stopping a copy means Keep Copying.
 - Server uploads (SFTP) leave the app on Mac, iPhone and iPad. By our reading of the code, they never finished in any version. Your cards are only on your drives. If you had set one up, BitMatch tells you once. An old upload that never finished now says so in one plain line, on screen and in reports, and does not change whether a card is safe to erase. What you saved about a server stays on your device, unused.
 - Mac: Opening BitMatch no longer brings back an old project because of an unfinished server upload, and no longer clears the message about an interrupted card.
 - Settings and job details you change while a card copies are saved. They were lost after a restart. Editing a waiting card no longer saves that card's values over your own.

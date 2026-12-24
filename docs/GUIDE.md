@@ -30,7 +30,7 @@ If a file conflicts or a failed copy could still have its original name, keep bo
 
 If History cannot read saved file results, it may offer **Review recovery…**. Check the affected count. **Archive and recover** saves the original history locally and marks the affected attempts interrupted. Reopen BitMatch and check the backups again. Keep the card even if an earlier report said the transfer was verified. If recovery is unavailable, preserve the original history for review.
 
-Notifications say when a card is safe to erase, when something needs you, and when the queue is done. Change them in Settings.
+Notifications say when a card is safe to erase, when something needs you, and when the queue is done. Change them in **Settings → General**. If BitMatch later finds that a card changed, its notice leaves Notification Center.
 
 **Selected files verified** covers only the files you chose. If you picked a folder such as DCIM, other folders on the card may still contain footage, audio or sidecars. Keep the card and select its root to verify the entire card. A Files provider may hide the location of the volume root, so confirm your selection before you copy.
 
@@ -66,16 +66,16 @@ A receipt travels with the files. Its digest can catch accidental damage, but an
 
 Connect the card and backup drives to the Mac. Keep the Mac awake with BitMatch running. Start with both devices on the same local network and allow Local Network access when prompted.
 
-1. On the Mac, open **BitMatch → Settings → Remote**. Give the station a name you’ll recognize on the cart, turn on **Allow paired devices to control this Mac** and choose **Pair a device**.
-2. On iPhone, tap the current task title (usually **Copy & Verify**) at the top and choose **Remote**. On iPad, tap **Remote** in the top bar, or use the same title menu in a narrow window or with large text. Name the device. Choose **Scan invitation** or enter the code and tap **Pair**. The invitation lasts two minutes.
-3. Check the device name on the Mac before choosing **Allow device**. Approve access to the card and backup folders on the Mac. Confirm the station name, source and backups in Remote before starting.
+1. On the Mac, open **BitMatch → Settings → Connections**. Give this Mac a name you’ll recognize on the cart, turn on **Let paired devices control this Mac** and choose **Pair a Device…**.
+2. On iPhone, tap the current task title (usually **Copy & Verify**) at the top and choose **Remote**. On iPad, tap **Remote** in the top bar, or use the same title menu in a narrow window or with large text. Name the device. Choose **Scan invitation** or enter the code and tap **Pair**. The code lasts two minutes, and closing the sheet on the Mac ends it.
+3. Check the device name on the Mac before choosing **Allow**. Approve access to the card and backup folders on the Mac. Confirm the Mac’s name, source and backups in Remote before starting.
 4. Close the Mac window to work in another app. The copy runs on the Mac even if you put the controller to sleep. Use **Open BitMatch** in the Mac menu bar to bring the window back.
 
 Before you tap **Start copy on Mac**, review the waiting cards too. They will run with their own saved verification settings. **Quick** checks file sizes only. Keep the source. A selection marked **folder only** covers part of the card. If two backup folders share a name, Remote uses the drive name or the Mac’s backup order to distinguish them.
 
 If the Mac declines Start because the setup changed, check the current backups, verification mode and queue. Tap Start again only when those choices match the job.
 
-If you leave BitMatch in Remote with a paired Mac, it reopens there and reconnects unless local work needs attention. **Close** returns to your local setup and leaves the Mac running. Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Revoke** in Mac settings to remove a controller when the cart changes hands.
+If you leave BitMatch in Remote with a paired Mac, it reopens there and reconnects unless local work needs attention. **Close** returns to your local setup and leaves the Mac running. Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Remove…** in **Settings → Connections** on the Mac when the cart changes hands.
 
 **Cart display.** Open **Cart display** in Remote after connecting. Put the device in its holder to watch progress, copy time and individual backups. Use Back to return to controls. If the Mac stops reporting, wait for a fresh update or check the Mac directly. A progress bar never authorizes removing a card.
 
@@ -85,7 +85,7 @@ If you leave BitMatch in Remote with a paired Mac, it reopens there and reconnec
 
 To use the [optional ParaShoot workflow](https://github.com/BitmatchApp/Bitmatch/discussions/101), install and open [ParaShoot](https://ottomatic.io/o/parashoot/) on the Mac. Set its [backup destinations](https://help.ottomatic.io/en/articles/15156312-backup-destinations) and leave Prep Mode off. Try the workflow with a spare card and disposable files first.
 
-On the Mac, choose **BitMatch → Set Up ParaShoot…** or **Settings → ParaShoot**. Click **Check Again** to check the running app and its request channel without sending anything. Once both are present, select **Send to ParaShoot**. This replaces automatic ejection. Choose **Do nothing** to turn it off and keep cards mounted. Existing automatic eject preferences carry over. The ParaShoot choice stays on this Mac and is excluded from portable settings.
+On the Mac, choose **BitMatch → Set Up ParaShoot…**, or the same button in **Settings → Transfers**. Click **Check Again** to check the running app and its request channel without sending anything. Once both are present, close the sheet and set **When a card is safe to erase** to **Send it to ParaShoot**. This replaces automatic ejection. Choose **Leave it connected** to turn it off and keep cards mounted. Existing automatic eject preferences carry over. The ParaShoot choice stays on this Mac and is excluded from portable settings.
 
 BitMatch sends a request when a whole, detected camera card finishes with a safe-to-erase verdict and the same card is still mounted. Quick copies, subfolders, failed transfers and cards still in use by the queue do not qualify. A card without a reliable volume ID may need manual review. Start from the Mac or a paired controller. Check the queue row, menu bar or Remote’s last transfer for the request status.
 
@@ -101,6 +101,8 @@ Copying a new file and checking it are separate jobs. In the verified modes, Bit
 - **Standard** hashes new files while copying and reads every backup back with SHA-256. It also reads three small pieces of each new file of 8 MB or more from the card again. If they differ, the file fails as a card problem: keep the card. Existing files are checked against a fresh source read before reuse.
 - **Thorough** also reads the source again, using SHA-256 and MD5 to check for changes during the transfer.
 - **Paranoid** adds a byte-by-byte comparison with the source as well as SHA-256.
+
+Choose the mode on the main screen or in **Settings → Transfers**. It is one setting, and Check uses it too. A small picture in Settings shows what the chosen mode reads on the card and on each backup.
 
 For new copies, Standard verifies the backup against the bytes obtained during the copy read. If that read returns wrong bytes consistently to the copy and hash, its destination readback can still match. The three small pieces are a sample, so a bad read elsewhere in the file goes unseen. Thorough's separate source read and Paranoid's byte comparison can reveal differing reads; neither can prove what the camera originally wrote or rule out a fault that returns the same wrong bytes every time. A verified backup and a healthy source card are separate questions.
 
@@ -118,9 +120,21 @@ Older History entries may not include the original selected-file plan. Their sav
 
 PDF, CSV, JSON and ASC MHL describe the recorded work. They don't perform another verification just because you export them. Master Report summarizes saved records; **Check** looks at the media again (Quick compares only names and sizes), and **Export report** there saves a CSV or JSON list of each file and its result. Some hidden macOS files, checksum records, reports and BitMatch status files are left out. Clip previews are optional report decoration and never proof of integrity.
 
+## Speed
+
+**Automatic** suits most drives. On a Mac it handles one file at a time when macOS reports the card or a backup as a spinning hard drive, so the drive reads and writes in order instead of jumping between files. Otherwise it copies up to 4 files at once and shares half your processor cores between the drives for checking. BitMatch never checks more than 16 files at once across all drives.
+
+**Files checked at once** counts per drive: backups on different drives are read back side by side, and two backups on one drive share its number. Thorough and Paranoid read the card again, so they check one file at a time on a spinning card. They do the same on a card whose type macOS doesn’t report if you set **Files checked at once** yourself.
+
+Some USB enclosures don’t report the drive type. If a hard drive still slows down, choose **Custom** and set both numbers to 1.
+
+iPhone and iPad can’t tell a hard drive from an SSD. There, Automatic copies up to 4 files at once. If a backup is a hard drive, choose **Custom** and set both numbers to 1.
+
+With **Check while copying** off, BitMatch checks each backup in one pass after all its files are copied, and **Files checked at once** doesn’t apply. On a hard drive this avoids reading back while it is still writing. Changes apply to the next copy.
+
 ## AppleDouble Companions
 
-BitMatch ignores recognized AppleDouble `._` metadata companions by default. These can contain resource forks and Finder metadata, so turn off **Settings → File handling → Ignore AppleDouble metadata files** if you need to preserve them. An explicit saved choice is kept across launches.
+BitMatch leaves out recognized AppleDouble `._` companion files by default. These can contain resource forks and Finder metadata, so turn off **Settings → Transfers → Leave out “._” companion files** if you need to preserve them. Older versions and older History entries call this switch **Ignore AppleDouble metadata files**. An explicit saved choice is kept across launches.
 
 Verified transfers count only selected files; recognized metadata exclusions stay in details and reports instead of adding a main-screen warning. A `._` filename alone isn't enough: unrecognized files and camera sidecars stay in the copy. If that list changes before Start, the transfer refuses to run until the source is reviewed again.
 
@@ -130,13 +144,13 @@ The option follows the transfer into the queue and history. When every selected 
 
 ## Move Transfer Settings Between Devices
 
-Use **Settings → Transfer settings → Export settings…** to save your verification, ASC MHL, AppleDouble, Finder view file, report and basic folder-naming choices, along with your saved folder recipes. On another Mac, iPad or iPhone, choose **Import settings…**, review the changes, then Apply. Cancel leaves your settings alone.
+Use **Settings → General → Export Settings…** to save your choices for verification, ASC MHL, hidden Mac files, reports and basic folder names, along with your saved folder recipes. On another Mac, iPad or iPhone, choose **Import Settings…**, review the changes, then Apply. Cancel leaves your settings alone.
 
-This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator and notes, project details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing the AppleDouble preference reviews the current source again before Start. Importing adds any folder recipes you don't already have and keeps yours. Recipes arrive without their names, and saved destinations aren't included.
+This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator, job details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing **Leave out “._” companion files** reviews the current source again before Start. Importing adds any folder recipes you don't already have and keeps yours. Recipes arrive without their names, and saved destinations aren't included.
 
 ## Optional transfer settings
 
-In **Settings → Experiments**, turn on just the options you want to try. They start off, stay on this device and leave running transfers alone. When you use Remote, the Mac’s settings apply.
+In **Settings → General → Experiments**, turn on just the options you want to try. They start off, stay on this device and leave running transfers alone. When you use Remote, the Mac’s settings apply.
 
 - **Recheck returning cards** compares a card you select with previous work and connected backups. This can read the entire card. Review missing or new files before deciding what to copy.
 - **Read-ahead** starts reading the next block while the drives write the current one. Try it if the reader and drives spend time waiting for each other.
@@ -186,7 +200,7 @@ ASC MHL is on by default for verified copies. It creates an inventory someone el
 
 If the card brings its own ASC MHL record, BitMatch adds one entry to the copy on each backup and keeps every earlier entry. It never writes to the card. First it checks each file against the card's earlier record. If a file differs or is missing, BitMatch adds nothing and tells you to keep the card. That stays with the card through later retries, even with ASC MHL turned off. In every transfer, BitMatch checks that the card still has the files its record lists. It compares file contents with the record only when ASC MHL is on. Copying the same card to the same backup folder again adds no second entry.
 
-BitMatch can add to one complete record at the top of the card. It leaves a record inside a folder, a damaged record or one with renamed files as it is, and Setup says so before you start. If you start anyway with ASC MHL on, the transfer ends with an issue. The same goes for a record that lists `._` files while **Ignore AppleDouble metadata files** is on. BitMatch can't compare the card with a record it can't use, so look at that record before you erase the card.
+BitMatch can add to one complete record at the top of the card. It leaves a record inside a folder, a damaged record or one with renamed files as it is, and Setup says so before you start. If you start anyway with ASC MHL on, the transfer ends with an issue. The same goes for a record that lists `._` files while **Leave out “._” companion files** is on. BitMatch can't compare the card with a record it can't use, so look at that record before you erase the card.
 
 If a record from an earlier attempt is in the way on the backup, **History → the transfer's details → Retry without ASC MHL** rechecks the copies without changing that record. For a project card, turn off **ASC MHL handoff record** under **Advanced** before you start the retry. The one workflow BitMatch supports (verify locally, hand over the record, receiver validates) is written down in [SUPPORTED_WORKFLOW.md](validation/ascmhl/SUPPORTED_WORKFLOW.md); there is no chain-of-custody claim. See the [scope and validation](validation/ascmhl/README.md) too.
 
@@ -291,11 +305,11 @@ Run the relevant tests locally before submitting changes. Shared-code changes ne
 
 **Why open source?** So you can trust it. The code is here. Read it before you trust your footage to it.
 
-**Where are the software licenses?** Open **Help → Software Licenses** on Mac or **Settings → Privacy and support → Software Licenses** on iPhone and iPad. Select a component to read its full notice offline. You can also read the [MIT license](../LICENSE) here.
+**Where are the software licenses?** Open **Help → Software Licenses** on Mac or **Settings → Help → Software licenses** on iPhone and iPad. Select a component to read its full notice offline. You can also read the [MIT license](../LICENSE) here.
 
 ## PDF clip previews and History
 
-Turn on **Settings → Reports → Include clip thumbnails in PDFs** to add small previews to new PDF reports. It starts off. Previews come from verified backup files after transfer verification; Quick copies do not supply verified previews. MOV, MP4, M4V and ProRes in MXF are supported when Apple's decoder can read them. Other MXF recordings have no preview. Proprietary or unreadable clips remain in the file list without an image.
+Turn on **Settings → Reports → Include clip pictures in PDFs** to add small previews to new PDF reports. It starts off. Previews come from verified backup files after transfer verification; Quick copies do not supply verified previews. MOV, MP4, M4V and ProRes in MXF are supported when Apple's decoder can read them. Other MXF recordings have no preview. Proprietary or unreadable clips remain in the file list without an image.
 
 In **History**, expand a transfer and choose **Export report → PDF report** or **PDF with clip previews**. The original card does not need to be connected. Previews need an accessible original backup location whose saved folder identity still matches. Missing or changed-size backup files are skipped. The report retains the saved outcome and says that no new verification was performed; an image shows backup contents at report time, not proof that the backup is still unchanged. If BitMatch has since found that the card or a backup changed, the PDF, CSV and JSON say so and tell you to keep the card.
 

@@ -47,7 +47,7 @@ Connect the card reader and backup drives to your device. In **Copy & Verify**, 
 
 ## Run the Mac from the cart
 
-Leave the reader and drives connected to the Mac. Put both devices on the same local network. On the Mac, open **Settings → Remote**, enable remote control and choose **Pair a device**. Tap **Remote** in the iPad toolbar or choose it from the title menu on iPhone, then scan the invitation.
+Leave the reader and drives connected to the Mac. Put both devices on the same local network. On the Mac, open **Settings → Connections**, turn on **Let paired devices control this Mac** and choose **Pair a Device…**. Tap **Remote** in the iPad toolbar or choose it from the title menu on iPhone, then scan the invitation.
 
 Close the Mac window and keep working in another app. BitMatch stays in the menu bar and the Mac keeps copying, even if the phone goes to sleep. Use **Cart display** on an iPad in a holder, or check a drive and pause the transfer from your phone.
 
@@ -64,7 +64,7 @@ Close the Mac window and keep working in another app. BitMatch stays in the menu
 
 Use separate physical drives for independent backups. Two folders or partitions on one drive share the same risk.
 
-BitMatch skips recognized [AppleDouble metadata files](docs/GUIDE.md#appledouble-companions) by default. If you need them, turn off **Ignore AppleDouble metadata files** in **Settings → File handling** before copying.
+BitMatch leaves out recognized [“._” companion files](docs/GUIDE.md#appledouble-companions) by default. If you need them, turn off **Leave out “._” companion files** in **Settings → Transfers** before copying.
 
 | Mode | What BitMatch checks |
 | --- | --- |
@@ -77,7 +77,7 @@ Standard checks new copies against the bytes read during copying. A bad source r
 
 **If a drive drops out**, keep the card. Reconnect the original drives, open **History** and choose **Reconnect…** on the interrupted transfer. In verified modes, **Retry transfer** rechecks existing copies and reuses matching files. If a file with the same name has different contents, BitMatch leaves it alone. Start a new transfer to an empty folder.
 
-**ParaShoot on Mac** is optional. Configure your backup destinations in ParaShoot and leave Prep Mode off. In **BitMatch → Set Up ParaShoot…**, enable **Send to ParaShoot**. After an eligible whole-card verification, BitMatch leaves the card mounted and sends a request to ParaShoot. Check the card name there before confirming. Quick copies, subfolders and incomplete transfers do not qualify.
+**ParaShoot on Mac** is optional. Configure your backup destinations in ParaShoot and leave Prep Mode off. **BitMatch → Set Up ParaShoot…** shows the steps. Then choose **Send it to ParaShoot** in **Settings → Transfers**, under **When a card is safe to erase**. After an eligible whole-card verification, BitMatch leaves the card mounted and sends a request to ParaShoot. Check the card name there before confirming. Quick copies, subfolders and incomplete transfers do not qualify.
 
 [Verification](docs/GUIDE.md#how-verification-works) · [Recovery](docs/GUIDE.md#queue-recovery-and-handoff) · [ParaShoot setup](docs/GUIDE.md#parashoot-on-mac)
 

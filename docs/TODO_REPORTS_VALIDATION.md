@@ -5,7 +5,7 @@ Implemented on `feature/todo-reports`, based on released 0.2.6 (`a78ca98d`). Thi
 ## Changes
 
 - PDF reports lead with the recorded verdict and a compact summary. Repeated performance statistics, worker counts, file-type breakdowns and empty environment fields are removed. Notes, source/backup locations, per-file results, project evidence and job ID remain. Preview and filename share a row; pagination uses the same sizing for measurement and rendering.
-- **Settings → Reports → Include clip thumbnails in PDFs** is optional and off by default on Mac, iPad and iPhone. **History → Export report** offers PDF with or without previews. History export uses saved evidence, not a new verification, and does not require the original card.
+- **Settings → Reports → Include clip pictures in PDFs** is optional and off by default on Mac, iPad and iPhone. **History → Export report** offers PDF with or without previews. History export uses saved evidence, not a new verification, and does not require the original card.
 - Expanded History shows dates, deduplicated recorded source counts/sizes, measured phase durations and measured aggregate copy speed. Missing old measurements show a dash. Intentional exclusions are not described as failed clips in History search.
 - [The guide](GUIDE.md) explains verification modes, destination readback, scope and card-safety limits.
 - Mac source-preservation snapshots now include creation dates, ownership and all extended attributes, alongside paths, contents, size, modification dates and permissions.

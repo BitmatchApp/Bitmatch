@@ -12,12 +12,12 @@ Reports and handoff records can include file names, paths, checksums, project de
 
 ## Remote and permissions
 
-Remote uses local network access to discover and communicate with a Mac you approve. The devices exchange pairing information, commands, project and transfer details, status and requested reports. The optional camera permission lets you scan a pairing invitation. You can enter the code instead. Revoke a controller in the Mac’s Remote settings. You can change camera, network and notification permissions in system Settings.
+Remote uses local network access to discover and communicate with a Mac you approve. The devices exchange pairing information, commands, project and transfer details, status and requested reports. The optional camera permission lets you scan a pairing invitation. You can enter the code instead. Remove a device under Settings → Connections on the Mac. You can change camera, network and notification permissions in system Settings.
 
 ## Diagnostics, removal and support
 
 Optional diagnostic records stay on your device unless you share them. Apple handles App Store and TestFlight diagnostics and feedback according to your Apple settings and its own policies.
 
-You can clear project details in Settings. Deleting the app removes its local app container. Copies, reports and backups saved outside the app remain where you saved them. Remove those separately if needed.
+You can clear job details in Settings → Reports. Deleting the app removes its local app container. Copies, reports and backups saved outside the app remain where you saved them. Remove those separately if needed.
 
 For privacy questions, use [BitMatch support](https://github.com/BitmatchApp/Bitmatch/issues). GitHub issues are public. Leave out private footage, file paths, personal information and pairing codes. GitHub handles information you submit there under its own privacy policy.
