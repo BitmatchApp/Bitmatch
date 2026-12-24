@@ -43,7 +43,8 @@ struct CopyAndVerifyView: View {
             if let job = coordinator.photographerJobViewModel.dashboardJob {
                 MobileProjectEvidenceView(
                     viewModel: coordinator.photographerJobViewModel,
-                    job: job
+                    job: job,
+                    changedCards: coordinator.transferJournal.changedCards(projectID: job.id)
                 )
             }
         }
@@ -55,9 +56,10 @@ struct CopyAndVerifyView: View {
 private struct MobileProjectEvidenceView: View {
     @ObservedObject var viewModel: PhotographerJobViewModel
     let job: PhotographerJob
+    let changedCards: Set<UUID>
 
     private var presentation: PhotographerSessionPresentation {
-        PhotographerSessionPresentation.make(job: job)
+        PhotographerSessionPresentation.make(job: job, changedCards: changedCards)
     }
 
     var body: some View {

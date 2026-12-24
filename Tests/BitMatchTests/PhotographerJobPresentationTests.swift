@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import BitMatch
+import BitMatchEngine
 
 struct PhotographerJobPresentationTests {
     private let eventDate = Date(timeIntervalSince1970: 100)
@@ -173,6 +174,50 @@ struct PhotographerJobPresentationTests {
         #expect(after.verifiedCopyTitle == before.verifiedCopyTitle)
         #expect(after.spokenLabel == before.spokenLabel + ", Server upload never finished")
         #expect(!before.spokenLabel.hasSuffix(", "))
+    }
+
+    /// Plant: in `PhotographerCardRowPresentation.make`, ignore `hasChanged`.
+    @Test func aChangedCardAsksToBeKept() throws {
+        var safe = card(number: 1, state: .locallySafe)
+        safe.verifiedDestinationCount = 2
+        let copying = card(number: 2, state: .copying)
+        let job = makeJob(cards: [safe, copying], requiredCopies: 2)
+
+        let rows = PhotographerSessionPresentation.make(job: job, changedCards: [safe.id, copying.id]).rows
+        let changed = try #require(rows.first { $0.id == safe.id })
+        #expect(changed.statusTitle == "Keep the card")
+        #expect(changed.status == .init(tone: .warning, symbol: "exclamationmark.triangle.fill"))
+        #expect(changed.verifiedCopyTitle == "0 of 2 verified")
+        #expect(!changed.spokenLabel.contains("Locally Safe"))
+        #expect(rows.first { $0.id == copying.id }?.statusTitle == "Copying")
+        #expect(PhotographerSessionPresentation.make(job: job).rows.first { $0.id == safe.id }?.statusTitle == "Locally Safe")
+    }
+
+    /// Plant: in `changedCards(projectID:)`, drop the `changedForGoodIDs` check.
+    @MainActor
+    @Test func onlyTheChangedCardsOfThisProjectAreNamed() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let project = UUID(), changed = UUID(), clean = UUID()
+        func finishACopy(of card: UUID) throws -> UUID {
+            let id = try journal.enqueue(sourceURL: folders.source, destinationURLs: [folders.primary],
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(),
+                projectID: project, projectCardID: card)
+            try journal.markRunning(id: id)
+            try journal.recordPlan(id: id, fileCounts: [1])
+            try journal.finish(id: id, results: [ResultRow(
+                path: folders.source.appendingPathComponent("A.ARW").path,
+                status: ResultOutcome.verified.statusText, size: 4, checksum: "verified",
+                destination: folders.primary.lastPathComponent,
+                destinationPath: folders.primary.appendingPathComponent("A.ARW").path
+            )], summary: "Verified", hadIssues: false)
+            return id
+        }
+        _ = try finishACopy(of: clean)
+        journal.changedForGoodIDs.insert(try finishACopy(of: changed))
+        #expect(journal.changedCards(projectID: project) == [changed])
+        #expect(journal.changedCards(projectID: UUID()).isEmpty)
     }
 
     @Test func sessionShowsRequiredAndVerifiedCopyCounts() {

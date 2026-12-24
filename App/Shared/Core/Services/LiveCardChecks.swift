@@ -202,6 +202,13 @@ extension LocalTransferJournal {
         retireCheck(id)
     }
 
+    /// The project's cards that were found changed after their copy.
+    func changedCards(projectID: UUID) -> Set<UUID> {
+        guard !changedForGoodIDs.isEmpty else { return [] }
+        return Set(records.filter { $0.projectID == projectID && changedForGoodIDs.contains($0.id) }
+            .compactMap(\.projectCardID))
+    }
+
     /// The saved verdict was good, but the row asks to keep the card now.
     func claimWasWithdrawn(_ id: UUID) -> Bool {
         changedIDs.contains(id) || unansweredIDs.contains(id)

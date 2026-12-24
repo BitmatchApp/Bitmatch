@@ -6,6 +6,7 @@ import BitMatchEngine
 struct PhotographerSessionDashboard: View {
     @ObservedObject var viewModel: PhotographerJobViewModel
     let job: PhotographerJob
+    let changedCards: Set<UUID>
     @AccessibilityFocusState private var accessibilityFocusedCardID: UUID?
     @FocusState private var keyboardFocusedCardID: UUID?
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -15,7 +16,7 @@ struct PhotographerSessionDashboard: View {
     #endif
 
     private var presentation: PhotographerSessionPresentation {
-        PhotographerSessionPresentation.make(job: job)
+        PhotographerSessionPresentation.make(job: job, changedCards: changedCards)
     }
 
     var body: some View {

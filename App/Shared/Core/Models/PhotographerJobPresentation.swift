@@ -199,8 +199,12 @@ struct PhotographerCardRowPresentation: Identifiable, Equatable, Sendable {
         card: CardIngest,
         verifiedDestinationCount: Int,
         requiredCopyCount: Int = 0,
-        workflow: ProjectWorkflow = .photography
+        workflow: ProjectWorkflow = .photography,
+        hasChanged: Bool = false
     ) -> Self {
+        // Only a claim can be taken away. A copy that runs again shows its own state.
+        let keepTheCard = hasChanged && card.localState == .locallySafe
+        let verifiedDestinationCount = keepTheCard ? 0 : verifiedDestinationCount
         let copyTitle = requiredCopyCount > 0
             ? "\(verifiedDestinationCount) of \(requiredCopyCount) verified"
             : "\(verifiedDestinationCount) verified destinations"
@@ -212,8 +216,10 @@ struct PhotographerCardRowPresentation: Identifiable, Equatable, Sendable {
             fileCountTitle: formattedFileCount(card.fileCount),
             byteCountTitle: ByteCountPresentation.fileSize(card.totalBytes),
             renderedPath: card.renderedRelativePath,
-            statusTitle: card.localState == .locallySafe && card.historySettled == false ? "Unconfirmed" : statusTitle(for: card.localState),
-            status: card.localState == .locallySafe && card.historySettled == false
+            statusTitle: keepTheCard ? "Keep the card"
+                : card.localState == .locallySafe && card.historySettled == false ? "Unconfirmed" : statusTitle(for: card.localState),
+            status: keepTheCard ? .init(tone: .warning, symbol: "exclamationmark.triangle.fill")
+                : card.localState == .locallySafe && card.historySettled == false
                 ? .init(tone: .neutral, symbol: "questionmark.circle") : .make(localState: card.localState),
             verifiedDestinationCount: verifiedDestinationCount,
             verifiedCopyTitle: copyTitle,
@@ -245,7 +251,8 @@ struct PhotographerSessionPresentation: Equatable, Sendable {
     let requiredCopyTitle: String
     let rows: [PhotographerCardRowPresentation]
 
-    static func make(job: PhotographerJob) -> Self {
+    /// `changedCards` are those a later check found changed.
+    static func make(job: PhotographerJob, changedCards: Set<UUID> = []) -> Self {
         let sortedCards = job.cardIngests.sorted { lhs, rhs in
             let lhsPending = lhs.localState == .notStarted
             let rhsPending = rhs.localState == .notStarted
@@ -261,7 +268,8 @@ struct PhotographerSessionPresentation: Equatable, Sendable {
                 card: card,
                 verifiedDestinationCount: card.verifiedDestinationCount,
                 requiredCopyCount: required,
-                workflow: job.workflow
+                workflow: job.workflow,
+                hasChanged: changedCards.contains(card.id)
             )
         }
         let copyNoun = required == 1 ? "copy" : "copies"

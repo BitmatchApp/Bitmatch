@@ -50,7 +50,8 @@ struct MacSetupView: View {
             if let job = coordinator.photographerJobViewModel.dashboardJob {
                 PhotographerSessionDashboard(
                     viewModel: coordinator.photographerJobViewModel,
-                    job: job
+                    job: job,
+                    changedCards: coordinator.transferJournal.changedCards(projectID: job.id)
                 )
                 #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
                 .environmentObject(coordinator)
