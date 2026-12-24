@@ -372,7 +372,6 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
         let status: String
         let remotePath: String?
         let verificationEvidence: RemoteVerificationEvidence
-        let errorSummary: String?
         let updatedAt: Date?
 
         var id: UUID { targetID }
@@ -504,7 +503,6 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
                 status: RemoteBackupStatusPresentation.make(summary: summary).title,
                 remotePath: summary.remotePath?.description,
                 verificationEvidence: summary.verificationEvidence,
-                errorSummary: summary.errorSummary,
                 updatedAt: summary.updatedAt
             )
         }.sorted { $0.targetID.uuidString < $1.targetID.uuidString }

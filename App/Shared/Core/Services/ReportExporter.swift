@@ -383,7 +383,7 @@ enum ReportExporter {
             ["Fully Backed Up", payload.fullyBackedUpAt?.ISO8601Format() ?? "—"],
         ]
         for evidence in payload.remoteBackupEvidence {
-            summaryRows.append(["Off-site Backup", evidence.status, evidence.remotePath ?? "—", evidence.errorSummary ?? ""])
+            summaryRows.append(["Off-site Backup", evidence.status, evidence.remotePath ?? "—", ""])
         }
         return ProjectCSVEvidence(
             job: payload.jobName,

@@ -806,7 +806,6 @@ struct ReportView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         photographyLabel("Off-site", evidence.status)
                         if let remotePath = evidence.remotePath { photographyPath("Remote path", remotePath) }
-                        if let errorSummary = evidence.errorSummary { photographyLabel("Off-site warning", errorSummary) }
                     }
                 }
 
