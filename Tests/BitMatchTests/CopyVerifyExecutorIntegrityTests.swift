@@ -278,7 +278,7 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
         for progress in handoff {
             let view = TransferProgressPresentation.make(state: .verifying, isRunning: true, progress: progress,
                 sourceName: "Card", destinations: destinations, speed: nil, timeRemaining: nil,
-                elapsed: nil, issueCount: failSecondDestination ? payloads.count : 0, device: .mac)
+                elapsed: nil, issueCount: failSecondDestination ? payloads.count : 0, device: .mac(isLaptop: false))
             XCTAssertEqual(view.destinations.map(\.fraction), mediaRows.map(\.fraction))
             XCTAssertEqual(view.destinations.map(\.countText), mediaRows.map(\.countText))
             XCTAssertFalse(view.destinations.contains { $0.state == .waiting })

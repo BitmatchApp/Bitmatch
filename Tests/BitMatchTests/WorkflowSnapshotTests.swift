@@ -159,7 +159,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             perDestinationTotals: [24, 24, 24], perDestinationCompleted: [12, 12, 12])
         let screen = TransferProgressPresentation.make(state: .inProgress, isRunning: true, progress: progress,
             ioProgress: io, sourceName: "Camera A004", destinations: backups, destinationNames: names,
-            speed: "96 MB/s", timeRemaining: "12 min 34 sec", elapsed: "9 min", issueCount: 0, device: .mac)
+            speed: "96 MB/s", timeRemaining: "12 min 34 sec", elapsed: "9 min", issueCount: 0, device: .mac(isLaptop: false))
         try capture(ProgressScreen(presentation: screen, actions: ProgressActions(pause: {}, resume: {}, cancel: {}),
             confirmingCancel: .constant(false)).padding(20).frame(maxHeight: .infinity, alignment: .top),
             size: CGSize(width: 560, height: 640), name: "mac-drive-progress",
@@ -629,7 +629,7 @@ final class WorkflowSnapshotTests: XCTestCase {
                 state: state, isRunning: true, progress: progress,
                 waitingForProgress: waiting, sourceName: "A014 · Camera A",
                 destinations: [fixture.backup, fixture.secondBackup], speed: "92 MB/s",
-                timeRemaining: "6 min", elapsed: "2 min", issueCount: 0, device: .mac)
+                timeRemaining: "6 min", elapsed: "2 min", issueCount: 0, device: .mac(isLaptop: false))
             XCTAssertEqual(live.sourceName, "A014 · Camera A")
             try capture(MenuBarTransferStatus(presentation: live)
                 .padding(16).frame(maxHeight: .infinity, alignment: .top),
@@ -879,7 +879,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             progress: update, sourceName: "Camera A.002",
             destinations: ["North", "South"].map { URL(fileURLWithPath: "/fixture/\($0)/Backup") },
             destinationNames: ["Shuttle", "Shuttle"], speed: "128 MB/s",
-            timeRemaining: "12 min 34 sec", elapsed: "9 min", issueCount: 0, device: .mac)
+            timeRemaining: "12 min 34 sec", elapsed: "9 min", issueCount: 0, device: .mac(isLaptop: false))
         for width in [380.0, 760.0] {
             try capture(ProgressScreen(presentation: presentation,
                 actions: ProgressActions(pause: {}, resume: {}, cancel: {}),
@@ -891,7 +891,7 @@ final class WorkflowSnapshotTests: XCTestCase {
         let waiting = TransferProgressPresentation.make(state: .inProgress, isRunning: true,
             progress: update, waitingForProgress: true, sourceName: "Camera A.002",
             destinations: [], speed: "128 MB/s", timeRemaining: "12 min 34 sec",
-            elapsed: "9 min", issueCount: 0, device: .mac)
+            elapsed: "9 min", issueCount: 0, device: .mac(isLaptop: false))
         try capture(ProgressScreen(presentation: waiting,
             actions: ProgressActions(pause: {}, resume: {}, cancel: {}),
             confirmingCancel: .constant(false)).padding().frame(maxHeight: .infinity, alignment: .top),
@@ -911,7 +911,7 @@ final class WorkflowSnapshotTests: XCTestCase {
             isRunning: true, progress: update, sourceName: "CameraCard",
             destinations: [URL(fileURLWithPath: "/fixture/Backup A"), URL(fileURLWithPath: "/fixture/Backup B")],
             destinationNames: ["Backup A", "Backup B"], speed: nil, timeRemaining: nil,
-            elapsed: "2 min", issueCount: 0, device: .mac)
+            elapsed: "2 min", issueCount: 0, device: .mac(isLaptop: false))
         for width in [580.0, 1_100.0] {
             try capture(ScrollView {
                 ProgressScreen(presentation: presentation,

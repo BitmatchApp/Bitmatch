@@ -149,8 +149,9 @@ struct ProgressDeviceNote: Equatable, Hashable, Sendable {
 /// The device facts the screen explains. Built by the adapter; the rules
 /// that turn them into text are here so they can be tested.
 enum ProgressDevice: Equatable, Sendable {
-    /// The Mac holds an idle-sleep activity while a transfer runs.
-    case mac
+    /// The Mac holds an idle-sleep activity while a transfer runs. Closing a
+    /// laptop's lid puts it to sleep all the same.
+    case mac(isLaptop: Bool)
     /// iPad and iPhone: whether the screen is kept awake, and the background
     /// time left when the app is not in front (nil when it is).
     case iOS(keepsScreenAwake: Bool, backgroundSecondsLeft: Double?)
@@ -493,9 +494,9 @@ struct TransferProgressPresentation: Equatable, Sendable {
 
     static func notes(for device: ProgressDevice) -> [ProgressDeviceNote] {
         switch device {
-        case .mac:
+        case .mac(let isLaptop):
             return [ProgressDeviceNote(
-                text: "Mac stays awake during this transfer.",
+                text: "This Mac won’t fall asleep during this transfer." + (isLaptop ? " Keep the lid open." : ""),
                 symbol: "moon.zzz",
                 isWarning: false
             )]

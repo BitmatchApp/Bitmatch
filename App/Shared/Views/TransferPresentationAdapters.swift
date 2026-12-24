@@ -32,7 +32,7 @@ extension TransferProgressPresentation {
     @MainActor
     private static func currentDevice(coordinator: SharedAppCoordinator) -> ProgressDevice {
         #if os(macOS)
-        return .mac
+        return .mac(isLaptop: MacPower.isLaptop)
         #else
         let keepsAwake = (UserDefaults.standard.object(forKey: "PreventAutoLockDuringTransfer") as? Bool) ?? true
         return .iOS(

@@ -198,7 +198,7 @@ struct QueueSessionPresentationTests {
         func detail(_ state: OperationState, _ progress: OperationProgress) throws -> RunningRowDetail {
             let live = TransferProgressPresentation.make(state: state, isRunning: true,
                 progress: progress, sourceName: "B_CAM", destinations: record.destinations.map(\.url),
-                speed: "23 MB/s", timeRemaining: "<1 min", elapsed: "4 min", issueCount: 0, device: .mac)
+                speed: "23 MB/s", timeRemaining: "<1 min", elapsed: "4 min", issueCount: 0, device: .mac(isLaptop: false))
             return try #require(row.runningDetail(progress: progress, live: live))
         }
         #expect(try detail(.copying, copy).timeAndRate == "<1 min · 23 MB/s")

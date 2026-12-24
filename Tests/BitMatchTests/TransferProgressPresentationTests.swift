@@ -20,7 +20,7 @@ struct TransferProgressPresentationTests {
         #expect(tracker.delay(at: 130) == 0)
         let view = TransferProgressPresentation.make(state: .copying, isRunning: true, progress: repeated,
             waitingForProgress: true, sourceName: "A001", destinations: [], speed: "40 MB/s",
-            timeRemaining: "2 min", elapsed: nil, issueCount: 0, device: .mac)
+            timeRemaining: "2 min", elapsed: nil, issueCount: 0, device: .mac(isLaptop: false))
         #expect(view.speed == nil && view.timeRemaining == nil)
         #expect(view.accessibilityValue.contains("30 seconds"))
         #expect(view.issueLine == nil && view.controls.canPause && view.controls.canCancel)
@@ -29,7 +29,7 @@ struct TransferProgressPresentationTests {
         #expect(remote.issue == view.detail)
         let withErrors = TransferProgressPresentation.make(state: .copying, isRunning: true, progress: repeated,
             waitingForProgress: true, sourceName: "A001", destinations: [], speed: nil,
-            timeRemaining: nil, elapsed: nil, issueCount: 2, device: .mac)
+            timeRemaining: nil, elapsed: nil, issueCount: 2, device: .mac(isLaptop: false))
         let notices = MacRemoteStation.remoteProgressDisplay(withErrors).issue
         #expect(notices?.contains("30 seconds") == true)
         #expect(notices?.contains(withErrors.issueLine ?? "missing") == true)
@@ -98,7 +98,7 @@ struct TransferProgressPresentationTests {
         let urls = ["/fixture/A/Backup", "/Volumes/Desk", "/fixture/B/Backup"].map { URL(fileURLWithPath: $0) }
         let live = TransferProgressPresentation.make(state: .inProgress, isRunning: true,
             progress: nil, sourceName: nil, destinations: urls, destinationNames: ["Shuttle", "", "shuttle "],
-            speed: nil, timeRemaining: nil, elapsed: nil, issueCount: 0, device: .mac)
+            speed: nil, timeRemaining: nil, elapsed: nil, issueCount: 0, device: .mac(isLaptop: false))
         #expect(live.destinationNames == ["Backup 1 · Shuttle", "Desk", "Backup 3 · shuttle"])
         #expect(live.destinationNames == live.destinations.map(\.name))
         #expect(live.destinations.map(\.helpPath) == urls.map(\.path))
@@ -156,8 +156,17 @@ struct TransferProgressPresentationTests {
             timeRemaining: timeRemaining,
             elapsed: nil,
             issueCount: 0,
-            device: .mac
+            device: .mac(isLaptop: false)
         )
+    }
+
+    /// A closed lid puts a laptop to sleep whatever the app holds.
+    /// Plant: in `notes(for:)`, leave out "Keep the lid open."
+    @Test func onlyALaptopIsToldToKeepTheLidOpen() {
+        #expect(TransferProgressPresentation.notes(for: .mac(isLaptop: true)).map(\.text)
+            == ["This Mac won’t fall asleep during this transfer. Keep the lid open."])
+        #expect(TransferProgressPresentation.notes(for: .mac(isLaptop: false)).map(\.text)
+            == ["This Mac won’t fall asleep during this transfer."])
     }
 
     /// The state stays `.inProgress` for the whole run; the stage comes from

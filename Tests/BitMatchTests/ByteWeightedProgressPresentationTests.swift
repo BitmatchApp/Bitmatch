@@ -25,7 +25,7 @@ struct ByteWeightedProgressPresentationTests {
                 peakSpeed: nil, bytesProcessed: nil, totalBytes: nil)
             let live = TransferProgressPresentation.make(state: .copying, isRunning: true,
                 progress: progress, sourceName: nil, destinations: [], speed: nil,
-                timeRemaining: nil, elapsed: nil, issueCount: 0, device: .mac)
+                timeRemaining: nil, elapsed: nil, issueCount: 0, device: .mac(isLaptop: false))
             #expect(live.fraction == nil)
             #expect(live.percentText == nil)
             #expect(CardSafetyState.make(state: .copying, verdict: .issues, progress: value) == .copying(progress: nil))
