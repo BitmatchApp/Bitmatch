@@ -125,13 +125,13 @@ struct QueuedEditComposerTests {
     /// The whole reports page in Settings is the queued card's during an edit:
     /// "Create reports", the name and the job details. One line above it says
     /// so. Afterwards the earlier values are back, so the text below the job
-    /// details may not say that they are used for every new report.
+    /// details may not say that they are used for new copies.
     /// Plant: let `reportsEditNote` or `jobDetailsNote` ignore the edit.
     @Test func settingsSaysWhoseReportChoicesItShows() async throws {
         let (fixture, id, _) = try await fixtureWithChosenCard()
         defer { fixture.folders.cleanup() }
         let coordinator = fixture.coordinator
-        let usual = "Used for every new report until you clear it."
+        let usual = "Used for new copies until you clear it. Cards already in the queue keep theirs."
         #expect(coordinator.jobDetailsNote == usual)
         #expect(coordinator.reportsEditNote == nil)
 

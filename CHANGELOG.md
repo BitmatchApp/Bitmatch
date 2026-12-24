@@ -9,7 +9,8 @@ All notable changes to this project will be documented in this file.
 - When a card's `._` companion files can't be copied to an exFAT or FAT backup, the result now says how to get the card called safe to erase: turn off **Leave out “._” companion files** and use APFS or Mac OS Extended backups. It used to say to turn the setting on, which never makes such a card safe to erase.
 - Settings says under **Leave out “._” companion files** how to get a card with such files called safe to erase. The warning sign shows only when the chosen card has some.
 - After an interrupted settings import, BitMatch says that it may be only partly applied. It used to say that the import was not applied, which could be wrong.
-- iPhone and iPad can fill in all the names that go into a report. Clearing job details asks first and keeps your operator name. When job details are set, Setup says so.
+- Mac: Settings and the question about a new device say that a paired iPad or iPhone can also eject cards and see this Mac's history and reports.
+- iPhone and iPad can fill in all the names that go into a report. Clearing job details asks first and keeps your operator name. Cards already in the queue keep their details, and Settings says so. When job details are set, Setup says so.
 - A "safe to erase" notice leaves Notification Center when BitMatch finds that the card changed or can no longer check it, and when you clear the card from the list or start a new transfer. A notice that says to keep a card stays when you do that.
 - Mac: The new-device code has a sheet of its own. Closing it ends the code.
 - Mac: Editing a waiting card while Settings is open no longer stops BitMatch from noticing new cards.

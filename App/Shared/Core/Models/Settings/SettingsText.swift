@@ -81,7 +81,7 @@ enum SettingsText {
     static let choicesDuringEdit = "These choices are for the queued card you are editing."
     /// A warning in Setup names this switch, so the name stays.
     static let ascMHL = "ASC MHL handoff record"
-    static let ascMHLHelp = "A checksum list others can use to check the copies. If a card has its own list and BitMatch can’t add to it, the card won’t be called safe to erase."
+    static let ascMHLHelp = "A checksum list saved with each backup, so others can check the copies. If it can’t be saved, the card won’t be called safe to erase."
     static let ascMHLInQuick = "Quick checks sizes only, so there is nothing to record."
 
     // MARK: Speed
@@ -117,8 +117,8 @@ enum SettingsText {
     static let optional = "Optional"
     static let clearJobDetails = "Clear Job Details…"
     static let clearJobQuestion = "Clear job details?"
-    static let clearJobMessage = "Clear client, production, company, project and notes? Your operator name stays. Finished reports don’t change."
-    static let jobDetailsHelp = "Used for every new report until you clear it."
+    static let clearJobMessage = "Clear client, production, company, project and notes? Your operator name stays. Finished reports and cards already in the queue don’t change."
+    static let jobDetailsHelp = "Used for new copies until you clear it. Cards already in the queue keep theirs."
     static let reportsHelp = "Saved in Reports on your first backup. If a report can’t be saved, the card won’t be called safe to erase."
     static let clipPictures = "Include clip pictures in PDFs"
     static let clipPicturesHelp = "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."
@@ -127,7 +127,7 @@ enum SettingsText {
 
     static let remote = "iPad and iPhone remote"
     static let letDevicesControl = "Let paired devices control this Mac"
-    static let letDevicesControlHelp = "They can start and stop copies and change some settings."
+    static let letDevicesControlHelp = "They can run copies, eject cards, change some settings and see this Mac’s history and reports."
     static let macName = "This Mac’s name"
     static let macNameLocked = "Turn remote control off to rename."
     static let pairDevice = "Pair a Device…"
@@ -135,7 +135,7 @@ enum SettingsText {
     static let pairDeviceTitle = "Pair a Device"
     static let pairDeviceHelp = "Scan this in BitMatch Remote, or type the code. Expires in two minutes."
     static func allowQuestion(_ name: String) -> String { "Allow \(name) to control this Mac?" }
-    static let allowMeaning = "It can start and stop copies and change some settings."
+    static let allowMeaning = "It can run copies, eject cards, change some settings and see this Mac’s history and reports."
     static let codeEnded = "This code no longer works."
 
     // MARK: Hidden Mac files

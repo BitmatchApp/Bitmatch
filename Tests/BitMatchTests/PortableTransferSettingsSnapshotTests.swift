@@ -155,7 +155,7 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
             app.generalSettings.verifiedCardAction = .none
             try page("Cameras", "mac-settings-cards" + suffix, expected: ["card folder name", "label first", "a folder for each label"], dark: dark)
             try page("Reports", "mac-settings-reports" + suffix, expected: ["after each copy", "create pdf"],
-                     scrolled: ["production", "clear job details", "used for every new report"], heading: "after each copy",
+                     scrolled: ["production", "clear job details", "used for new copies"], heading: "after each copy",
                      fits: true, dark: dark)
             try page("Backups", "mac-settings-connections" + suffix, expected: ["let paired devices control this mac"], dark: dark)
         }
