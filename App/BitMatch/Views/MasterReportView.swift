@@ -23,35 +23,40 @@ struct MasterReportView: View {
             locationHint: "Choose the backup drive, or a folder on it, that holds the day's BitMatch reports.",
             scanningHint: nil,
             deliverVerb: "Save",
-            chooseLocation: { MasterReportView.chooseFolder() },
+            chooseLocation: { await MasterReportView.chooseFolder() },
             deliver: { result, suggestedName in
-                try MasterReportView.save(result, suggestedName: suggestedName)
+                try await MasterReportView.save(result, suggestedName: suggestedName)
             },
             reveal: { url in NSWorkspace.shared.activateFileViewerSelecting([url]) }
         )
     }
 
     @MainActor
-    private static func chooseFolder() -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Scan"
-        panel.message = "Choose the backup drive or folder that holds the day's BitMatch reports"
-        panel.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
-        return panel.runModal() == .OK ? panel.url : nil
+    private static func chooseFolder() async -> URL? {
+        await ModalRunner.run {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.prompt = "Scan"
+            panel.message = "Choose the backup drive or folder that holds the day's BitMatch reports"
+            panel.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+            return panel.runModal() == .OK ? panel.url : nil
+        }
     }
 
     /// Writes the PDF and its sibling JSON. Throws on any failure, so the
     /// screen shows success only after both files are written.
     @MainActor
-    private static func save(_ result: MasterReportResult, suggestedName: String) throws -> MasterReportDelivery? {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = suggestedName
-        panel.allowedContentTypes = [.pdf]
-        panel.message = "A JSON copy of the report is saved beside the PDF."
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+    private static func save(_ result: MasterReportResult, suggestedName: String) async throws -> MasterReportDelivery? {
+        let chosen: URL? = await ModalRunner.run {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = suggestedName
+            panel.allowedContentTypes = [.pdf]
+            panel.message = "A JSON copy of the report is saved beside the PDF."
+            return panel.runModal() == .OK ? panel.url : nil
+        }
+        guard let url = chosen else { return nil }
         try result.pdfData.write(to: url, options: .atomic)
         try result.jsonData.write(to: url.deletingPathExtension().appendingPathExtension("json"), options: .atomic)
         return .saved(url)

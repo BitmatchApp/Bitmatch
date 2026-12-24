@@ -43,8 +43,8 @@ struct MacSetupLocations: View {
     private var platform: SetupLocationsPlatform {
         let volumeAccess = self.volumeAccess
         return SetupLocationsPlatform(
-            pickSource: { Self.chooseFolders(multiple: false, prompt: "Choose a card").first },
-            pickBackups: { Self.chooseFolders(multiple: true, prompt: "Add a backup") },
+            pickSource: { await Self.chooseFolders(multiple: false, prompt: "Choose a card").first },
+            pickBackups: { await Self.chooseFolders(multiple: true, prompt: "Add a backup") },
             addBackup: { volumeAccess.addDestination($0) },
             didApproveBackup: { urls, replaced in
                 urls.forEach(volumeAccess.recordPreparedDestinationAdd)
@@ -55,7 +55,7 @@ struct MacSetupLocations: View {
             connectedDestinations: connectedDestinationChoices,
             showsStagedQueue: false,
             pickFolderOnDrive: { drive in
-                Self.chooseFolders(multiple: false, prompt: "Choose Folder", startingAt: drive).first
+                await Self.chooseFolders(multiple: false, prompt: "Choose Folder", startingAt: drive).first
             },
             ensureDriveAccess: {
                 guard volumeAccess.needsDriveAccess else { return true }
@@ -140,14 +140,16 @@ struct MacSetupLocations: View {
     }
 
     /// The open panel, folders only. Empty when cancelled.
-    private static func chooseFolders(multiple: Bool, prompt: String, startingAt: URL? = nil) -> [URL] {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = multiple
-        panel.prompt = prompt
-        panel.directoryURL = startingAt
-        guard panel.runModal() == .OK else { return [] }
-        return panel.urls
+    private static func chooseFolders(multiple: Bool, prompt: String, startingAt: URL? = nil) async -> [URL] {
+        await ModalRunner.run {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = multiple
+            panel.prompt = prompt
+            panel.directoryURL = startingAt
+            guard panel.runModal() == .OK else { return [] }
+            return panel.urls
+        }
     }
 }

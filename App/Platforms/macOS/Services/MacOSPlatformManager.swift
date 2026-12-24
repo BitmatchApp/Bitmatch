@@ -51,7 +51,7 @@ final class MacOSPlatformManager: PlatformManager, Sendable {
             SharedLogger.warning("Suppressed alert during tests: \(title) - \(message)", category: .ui)
             return
         }
-        await MainActor.run {
+        await ModalRunner.run {
             let alert = NSAlert()
             alert.messageText = title
             alert.informativeText = message
