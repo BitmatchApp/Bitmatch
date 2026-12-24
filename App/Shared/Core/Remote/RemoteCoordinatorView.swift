@@ -16,11 +16,11 @@ extension RemoteCommandBody {
     }
 
     /// Reads or changes the values Setup shows. While a waiting card is edited
-    /// on the Mac those belong to that card, and a start would save the
-    /// unfinished edit.
+    /// on the Mac those belong to that card. A start would save the unfinished
+    /// edit; another card or project would end it.
     var usesSetupValues: Bool {
         switch self {
-        case .start, .enqueue, .setSettings, .setVerificationMode: true
+        case .start, .enqueue, .setSettings, .setVerificationMode, .selectSource, .setDestinations, .project: true
         default: false
         }
     }

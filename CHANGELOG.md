@@ -10,7 +10,7 @@ All notable changes to this project will be documented in this file.
 - Mac: The new-device code has a sheet of its own. Closing it ends the code.
 - Mac: Editing a waiting card while Settings is open no longer stops BitMatch from noticing new cards.
 - Opening an old result while Settings is open no longer saves that result's verification mode as your own.
-- A paired iPad or iPhone can't start, queue or change settings while a waiting card is being edited on the Mac. It could save the half-finished edit.
+- A paired iPad or iPhone can't choose a card, backups or a project, start, queue or change settings while a waiting card is being edited on the Mac. It could save or end the half-finished edit.
 - A card that changed after its copy loses its good word everywhere: in Setup, in the project's list and in the Master Report.
 - After a project retry, the next card uses your usual choices again. The backups you choose while a card copies are remembered.
 - A copying row keeps BitMatch's blue, whatever accent colour the Mac uses. On a MacBook, the note about staying awake also says to keep the lid open.

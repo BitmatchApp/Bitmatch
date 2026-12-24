@@ -104,12 +104,17 @@ struct RemoteCommandExecutorTests {
     }
 
     /// Setup shows a waiting card's values while it is edited on the Mac. A
-    /// paired iPad must neither save the unfinished edit nor change its values.
-    /// Plant: in `RemoteCommandExecutor.run`, drop the `usesSetupValues` check.
+    /// paired iPad must neither save nor end the unfinished edit, nor change its
+    /// values.
+    /// Plant: in `RemoteCommandExecutor.run`, drop the `usesSetupValues` check,
+    /// or in `usesSetupValues`, drop `.selectSource`.
     @Test(arguments: [
         RemoteCommandBody.start(selectionRevision: 3), .enqueue(selectionRevision: 3),
         .setVerificationMode(.quick, settingsRevision: 1),
-        .setSettings(turningTheHandoffRecordOff)
+        .setSettings(turningTheHandoffRecordOff),
+        .selectSource(cardID: "card-1", selectionRevision: 3),
+        .setDestinations(backupIDs: ["backup-1"], selectionRevision: 3),
+        .project(.enable(true), selectionRevision: 3)
     ])
     func anEditOnTheMacIsNotTouched(body: RemoteCommandBody) async throws {
         let h = try makeHarness()
@@ -123,6 +128,11 @@ struct RemoteCommandExecutorTests {
         try await coordinator.editSetupTransferPrepared(id: id)
         coordinator.verificationMode = .paranoid
         try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+        let card = try registerCard(h)
+        try Data("clip".utf8).write(to: card.appendingPathComponent("A.MP4"))
+        h.host.registerBackup(RemoteBackupSummary(id: "backup-1", name: "Other", freeBytes: nil, policyVerdict: "ok"),
+                              url: try makeFolder("Other", in: h))
+        let (source, backups) = (coordinator.sourceURL, coordinator.destinationURLs)
         let waiting = coordinator.stagedSetupTransfers.map(\.revision)
         let executor = RemoteCommandExecutor(surface: coordinator, host: h.host, admission: h.admission, safeToErase: { _, _ in true })
 
@@ -133,7 +143,11 @@ struct RemoteCommandExecutorTests {
         #expect(coordinator.stagedSetupTransfers.map(\.id) == [id])
         #expect(coordinator.stagedSetupTransfers.map(\.revision) == waiting)
         #expect(coordinator.verificationMode == .paranoid)
+        #expect(fixture.folders.defaults.string(forKey: "lastVerificationMode") != VerificationMode.paranoid.rawValue)
         #expect(coordinator.generateASCMHL)
+        #expect(coordinator.sourceURL == source)
+        #expect(coordinator.destinationURLs == backups)
+        #expect(!coordinator.usesProjectWorkflow)
         #expect(!coordinator.queueIsRunning)
     }
 
