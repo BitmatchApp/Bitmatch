@@ -622,23 +622,28 @@ final class WorkflowSnapshotTests: XCTestCase {
         let phone = UIDevice.current.userInterfaceIdiom == .phone
         let size = phone ? CGSize(width: 390, height: 844) : CGSize(width: 1158, height: 756)
         let device = phone ? "iphone" : "ipad-mini"
-        for appearance in [UIUserInterfaceStyle.light, .dark] {
-            let style = appearance == .light ? "light" : "dark"
-            let sheet = Color(uiColor: .systemBackground).sheet(isPresented: .constant(true)) {
-                SettingsSheetView(coordinator: fixture.coordinator)
+        let pages: [(name: String, path: [SettingsPane], expected: [String])] = [
+            ("list", [], ["General", "Transfers", "Cards", "Reports", "BitMatch guide"]),
+            ("general", [.general], ["Notify me when", "Keep screen awake"]),
+            ("transfers", [.transfers], ["companion files", "Camera files", "Leave out Finder", "window layout"]),
+            ("cards", [.cards], ["Cards"]),
+            ("reports", [.reports], ["Create PDF", "clip pictures"])
+        ]
+        for page in pages {
+            for appearance in [UIUserInterfaceStyle.light, .dark] {
+                let style = appearance == .light ? "light" : "dark"
+                let sheet = Color(uiColor: .systemBackground).sheet(isPresented: .constant(true)) {
+                    SettingsSheetView(coordinator: fixture.coordinator, path: page.path)
+                }
+                try await capture(sheet, size: size, name: "\(device)-settings-\(page.name)-\(style)",
+                                  expectedText: page.expected, appearance: appearance)
             }
-            try await capture(
-                sheet, size: size, name: "\(device)-settings-\(style)",
-                expectedText: ["companion files", "Camera files", "Leave out Finder", "window layout",
-                               "Export settings", "Import settings"],
-                appearance: appearance
-            )
+            let largeType = Color(uiColor: .systemBackground).sheet(isPresented: .constant(true)) {
+                SettingsSheetView(coordinator: fixture.coordinator, path: page.path).dynamicTypeSize(.accessibility2)
+            }
+            try await capture(largeType, size: size, name: "\(device)-settings-\(page.name)-large-type",
+                              expectedText: [page.path.first?.title ?? "General"], appearance: .light)
         }
-        let largeTypeSheet = Color(uiColor: .systemBackground).sheet(isPresented: .constant(true)) {
-            SettingsSheetView(coordinator: fixture.coordinator).dynamicTypeSize(.accessibility2)
-        }
-        try await capture(largeTypeSheet, size: size, name: "\(device)-settings-large-type",
-                          expectedText: ["Hidden Mac files", "companion files"], appearance: .light)
     }
 
     func testCaptureReconnectRetry() async throws {
