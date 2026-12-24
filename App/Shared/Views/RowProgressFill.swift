@@ -33,8 +33,12 @@ struct RowProgressFill: View, Equatable {
         #endif
     }
 
+    /// BitMatch's own blue. The Mac's accent colour can be green, and green
+    /// means safe to erase.
+    nonisolated static func ink(_ scheme: ColorScheme) -> Color { WorkflowColor.accent(scheme) }
+
     private var fillColor: Color {
-        return Color.accentColor.opacity(isVerifying ? fillOpacity * 0.55 : fillOpacity)
+        return Self.ink(colorScheme).opacity(isVerifying ? fillOpacity * 0.55 : fillOpacity)
     }
 
     var body: some View {
@@ -46,7 +50,7 @@ struct RowProgressFill: View, Equatable {
                 #if !os(macOS)
                 if colorScheme == .light {
                     Rectangle()
-                        .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+                        .strokeBorder(Self.ink(colorScheme).opacity(0.35), lineWidth: 1)
                 }
                 #endif
             }
@@ -54,7 +58,7 @@ struct RowProgressFill: View, Equatable {
             .overlay(alignment: .bottom) {
                 GeometryReader { track in
                     Rectangle()
-                        .fill(Color.accentColor.opacity(isVerifying ? 0.45 : 0.8))
+                        .fill(Self.ink(colorScheme).opacity(isVerifying ? 0.45 : 0.8))
                         .frame(width: track.size.width * clamped, height: 2)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                 }
