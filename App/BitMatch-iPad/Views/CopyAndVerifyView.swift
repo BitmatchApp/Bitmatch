@@ -30,9 +30,6 @@ struct CopyAndVerifyView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(coordinator.isModeSwitchLocked)
-                if coordinator.photographerJobViewModel.dashboardJob != nil {
-                    IOSRemoteBackupSummary(coordinator: coordinator)
-                }
             }
         } labelContent: {
             CameraLabelEditor(
@@ -89,16 +86,8 @@ private struct MobileProjectEvidenceView: View {
                     Text(row.renderedPath)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    ForEach(row.remoteBackupPresentations.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
-                        if let remote = row.remoteBackupPresentations[id] {
-                            Label(remote.title, systemImage: remote.symbol)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(remote.isWarning ? .orange : (remote.isFullyBackedUp ? .green : .secondary))
-                        }
-                    }
-                    if row.statusTitle == "Locally Safe", job.remoteBackupConfiguration?.isEnabled == true {
-                        Label("Remote backup continues on Mac", systemImage: "laptopcomputer")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    ForEach(row.serverUploadLines, id: \.self) { line in
+                        Text(line).font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
                 .padding(11)
@@ -109,39 +98,6 @@ private struct MobileProjectEvidenceView: View {
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(0.035)).overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08))))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Project media. \(presentation.requiredCopyTitle)")
-    }
-}
-
-/// Off-site backup on iPad and iPhone: this device can see and pick a
-/// destination already saved in BitMatch on the Mac, but cannot add, edit,
-/// or authenticate one. The upload itself also continues on the Mac.
-private struct IOSRemoteBackupSummary: View {
-    @ObservedObject var coordinator: SharedAppCoordinator
-    @State private var isExpanded = false
-
-    private var viewModel: PhotographerJobViewModel { coordinator.photographerJobViewModel }
-
-    var body: some View {
-        DisclosureGroup("Off-site backup", isExpanded: $isExpanded) {
-            if viewModel.remoteProfiles.isEmpty {
-                Text("Save a destination in BitMatch on Mac, then choose it here. This device preserves the project route; SSH uploads continue on Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 6)
-            } else {
-                Picker("Destination", selection: Binding(
-                    get: { viewModel.activeJob?.remoteBackupConfiguration?.destinationProfileID },
-                    set: { viewModel.selectRemoteProfile($0) }
-                )) {
-                    Text("Not selected").tag(UUID?.none)
-                    ForEach(viewModel.remoteProfiles) { profile in Text(profile.name).tag(Optional(profile.id)) }
-                }
-                .pickerStyle(.menu)
-                .padding(.top, 6)
-                .accessibilityLabel("Off-site backup destination")
-            }
-        }
-        .font(.subheadline.weight(.medium))
     }
 }
 
