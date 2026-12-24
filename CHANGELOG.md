@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
 - While you edit a waiting card, the settings for clip thumbnails, `._` files, folder naming and camera detection are off, because a change there would be undone when the edit ends. **Clear Project Details** is off too.
 - A camera model name that BitMatch filled in is replaced when the next card comes from another camera, also when an older version saved it. The card you have chosen still gets its camera name after you edit another waiting card.
 - A card added while a queued card is copying follows "Skip Finder view files". With the setting off, its `.DS_Store` files were still left out.
+- After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 
 ## [0.3.3] - 2026-12-20
