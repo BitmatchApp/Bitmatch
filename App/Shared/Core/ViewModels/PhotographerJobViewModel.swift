@@ -709,6 +709,11 @@ final class PhotographerJobViewModel: ObservableObject {
         } catch { lastError = error.localizedDescription }
     }
 
+    /// Worked out each time: the Mac's database can open after the window.
+    var hasServerUploadHistory: Bool {
+        ServerUploadRetirement.hasSavedSetup(profiles: remoteProfiles, jobs: jobs)
+    }
+
     func setRemoteFeedback(_ message: String) { lastError = message }
 
     @discardableResult

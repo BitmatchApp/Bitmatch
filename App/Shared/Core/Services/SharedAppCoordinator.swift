@@ -1624,6 +1624,15 @@ class SharedAppCoordinator: ObservableObject {
         showsNotificationPermissionPrompt = false
     }
 
+    /// Said once to whoever set up a server upload, until OK.
+    var showsServerUploadNotice: Bool {
+        !generalSettings.serverNoticeWasAnswered && photographerJobViewModel.hasServerUploadHistory
+    }
+
+    func dismissServerUploadNotice() {
+        generalSettings.markServerNoticeAnswered()
+    }
+
     private func showNotificationPermissionPromptIfNeeded() {
         guard !showsNotificationPermissionPrompt else { return }
         showsNotificationPermissionPrompt = NotificationPermissionPromptPolicy.shouldShow(

@@ -14,6 +14,7 @@ final class GeneralSettings: ObservableObject {
     static let autoEjectKey = "BitMatchAutoEjectWhenSafe"
     static let playSoundsKey = "BitMatchPlaySounds"
     static let notificationPromptAskedKey = "BitMatchNotificationPromptAsked"
+    static let serverNoticeAnsweredKey = "BitMatchServerNoticeAnswered"
     static let legacyNotifyFinishKey = "BitMatchNotifyWhenTransferEnds"
     static let localCrashEvidenceKey = LocalCrashEvidenceStore.consentKey
     nonisolated static let copyWorkersKey = "BitMatchCopyConcurrency"
@@ -82,6 +83,9 @@ final class GeneralSettings: ObservableObject {
     @Published private(set) var notificationPromptWasAnswered: Bool {
         didSet { defaults.set(notificationPromptWasAnswered, forKey: Self.notificationPromptAskedKey) }
     }
+    @Published private(set) var serverNoticeWasAnswered: Bool {
+        didSet { defaults.set(serverNoticeWasAnswered, forKey: Self.serverNoticeAnsweredKey) }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -115,10 +119,15 @@ final class GeneralSettings: ObservableObject {
         verifyWhileCopying = !defaults.bool(forKey: Self.verifyAfterCopyKey)
         skipFinderViewFiles = Self.bool(defaults, key: Self.skipFinderViewFilesKey, default: true)
         notificationPromptWasAnswered = Self.bool(defaults, key: Self.notificationPromptAskedKey, default: false)
+        serverNoticeWasAnswered = Self.bool(defaults, key: Self.serverNoticeAnsweredKey, default: false)
     }
 
     func markNotificationPromptAnswered() {
         notificationPromptWasAnswered = true
+    }
+
+    func markServerNoticeAnswered() {
+        serverNoticeWasAnswered = true
     }
 
     /// The picker choices, keeping a value written by hand selectable.

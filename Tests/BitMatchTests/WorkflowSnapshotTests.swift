@@ -369,7 +369,8 @@ final class WorkflowSnapshotTests: XCTestCase {
         fixture.sharedCoordinator.usesProjectWorkflow = true
         await settle()
         try capture(ContentView(environment: fixture.environment), size: CGSize(width: 980, height: 1400),
-                    name: "mac-project-old-server-upload", expectedText: ["Server upload never finished"],
+                    name: "mac-project-old-server-upload",
+                    expectedText: ["Server upload never finished", "only on your drives"],
                     textOccurrences: ["queue off-site": 0, "retry off-site": 0, "cancel off-site": 0,
                                       "off-site backup": 0])
     }

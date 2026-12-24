@@ -216,4 +216,40 @@ struct ServerUploadRetirementTests {
         #expect(sent.contains("\"uploadStatus\""))   // an older iPad still needs the field
         await fixture.cleanup()
     }
+
+    // MARK: - The sentence
+
+    /// Plant: in `hasSavedSetup`, look only at `profiles`.
+    @Test func onlyPeopleWhoSetUpAServerAreTold() throws {
+        let old = try savedServer(updatedAt: date(1_000))
+        let plain = job(name: "Plain", cards: [card()], updatedAt: date(1_000))
+        let switchedOff = job(name: "Off", configuration: .init(isEnabled: false), updatedAt: date(1_000))
+        let switchedOn = job(name: "On", configuration: .init(isEnabled: true), updatedAt: date(1_000))
+        let onlyResult = job(name: "Result", cards: old.job.cardIngests, updatedAt: date(1_000))
+        #expect(!ServerUploadRetirement.hasSavedSetup(profiles: [], jobs: []))
+        #expect(!ServerUploadRetirement.hasSavedSetup(profiles: [], jobs: [plain, switchedOff]))
+        #expect(ServerUploadRetirement.hasSavedSetup(profiles: [old.profile], jobs: []))
+        #expect(ServerUploadRetirement.hasSavedSetup(profiles: [], jobs: [switchedOn]))
+        #expect(ServerUploadRetirement.hasSavedSetup(profiles: [], jobs: [onlyResult]))
+    }
+
+    /// Plant: in `GeneralSettings`, don't save `serverNoticeWasAnswered`.
+    @Test func theSentenceStaysUntilOKAndDoesNotComeBack() throws {
+        let persistence = BitMatchPersistenceController(inMemory: true)
+        let store = CoreDataPhotographerJobStore(context: persistence.container.viewContext)
+        let old = try savedServer(updatedAt: date(1_000))
+        try store.save(old.profile)
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+
+        let first = launch(store: store, folders: folders)
+        #expect(first.coordinator.showsServerUploadNotice)
+        let withoutOK = launch(store: store, folders: folders, history: "history-2.json")
+        #expect(withoutOK.coordinator.showsServerUploadNotice)
+        withoutOK.coordinator.dismissServerUploadNotice()
+        #expect(!withoutOK.coordinator.showsServerUploadNotice)
+        let afterOK = launch(store: store, folders: folders, history: "history-3.json")
+        #expect(!afterOK.coordinator.showsServerUploadNotice)
+        #expect(try store.profiles() == [old.profile])   // OK deletes nothing
+    }
 }

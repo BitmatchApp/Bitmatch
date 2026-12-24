@@ -83,6 +83,22 @@ struct PhotographerJobViewModelTests {
         #expect(viewModel.jobs == [job])
     }
 
+    /// The Mac's database can open after the window.
+    /// Plant: work `hasServerUploadHistory` out once, in `init`.
+    @Test func serverSetupIsFoundWhenTheStoreOpensLate() {
+        let when = Date(timeIntervalSince1970: 1_000)
+        let job = PhotographerJob(
+            id: UUID(), eventDate: when, clientName: "Smith", jobName: "Old project", eventType: .wedding,
+            photographers: [], recipe: .wedding, requiredLocalCopyCount: 2, cardIngests: [],
+            remoteBackupConfiguration: RemoteBackupConfiguration(isEnabled: true), createdAt: when, updatedAt: when)
+        let store = DeferredPhotographerJobStore(storedJobs: [job])
+        let viewModel = PhotographerJobViewModel(store: store, workflowDefaults: .isolatedWorkflowDefaults(remembering: .photography))
+
+        #expect(!viewModel.hasServerUploadHistory)
+        store.becomeAvailable()
+        #expect(viewModel.hasServerUploadHistory)
+    }
+
     @Test func draftLayerControlsToggleAndReorderTheWeddingRecipe() throws {
         let viewModel = makeViewModel(store: InMemoryPhotographerJobStore())
         let photographerID = try #require(viewModel.draftRecipe.layers.first { $0.kind == .photographer }?.id)

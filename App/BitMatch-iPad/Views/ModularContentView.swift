@@ -119,6 +119,8 @@ extension ModularContentView {
                 && !coordinator.showsOutcomeSummary {
                 NotificationPermissionBanner(coordinator: coordinator)
                     .padding(.top, 8)
+                ServerUploadNoticeBanner(coordinator: coordinator)
+                    .padding(.vertical, 8)
             }
             
             IdleStateView(coordinator: coordinator, showingTransfers: $showingTransfers, openRemote: openRemote)

@@ -33,6 +33,7 @@ struct PhoneContentView: View {
                                 } else if !coordinator.isOperationInProgress && !coordinator.queueIsRunning
                                     && !coordinator.showsOutcomeSummary {
                                     NotificationPermissionBanner(coordinator: coordinator)
+                                    ServerUploadNoticeBanner(coordinator: coordinator)
                                 }
 
                                 switch coordinator.currentMode {

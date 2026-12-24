@@ -562,6 +562,22 @@ struct MacMainView: View {
             .frame(height: 36)
             .background(.regularMaterial)
             .overlay(alignment: .bottom) { Divider() }
+        } else if !coordinator.isOperationInProgress && !coordinator.queueIsRunning
+            && !coordinator.showsOutcomeSummary && coordinator.showsServerUploadNotice {
+            HStack(spacing: 8) {
+                Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(ServerUploadRetirement.sentence)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button(ServerUploadRetirement.dismissTitle) { coordinator.dismissServerUploadNotice() }
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 6)
+            .frame(minHeight: 36)
+            .background(.regularMaterial)
+            .overlay(alignment: .bottom) { Divider() }
         }
     }
     

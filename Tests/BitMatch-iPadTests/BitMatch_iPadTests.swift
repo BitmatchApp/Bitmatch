@@ -103,6 +103,35 @@ struct BitMatch_iPadTests {
         #expect(try store.profiles() == [profile])
     }
 
+    /// Plant: in `GeneralSettings`, don't save `serverNoticeWasAnswered`.
+    @Test @MainActor func serverSentenceIsSaidOnceOnThisDevice() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "BitMatch-iPadTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = UserDefaultsPhotographerJobStore(defaults: defaults)
+        let profile = RemoteDestinationProfile(
+            id: UUID(), name: "Studio archive", host: "archive.example", port: 22,
+            username: "anna", root: try RemoteRelativePath(components: ["Backups"]), verificationMode: .sha256
+        )
+        func launch(_ history: String) -> SharedAppCoordinator {
+            SharedAppCoordinator(platformManager: IOSPlatformManager.shared,
+                transferJournal: LocalTransferJournal(fileURL: root.appendingPathComponent(history)),
+                projectStore: store, defaults: defaults)
+        }
+        #expect(!launch("none.json").showsServerUploadNotice)
+
+        try store.save(profile)
+        let first = launch("first.json")
+        #expect(first.showsServerUploadNotice)
+        first.dismissServerUploadNotice()
+        #expect(!first.showsServerUploadNotice)
+        #expect(!launch("second.json").showsServerUploadNotice)
+        #expect(try store.profiles() == [profile])
+    }
+
     @Test @MainActor func unavailableRemoteCoordinatorPersistsTheChosenDestination() throws {
         let suiteName = "BitMatch-iPadTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
