@@ -268,7 +268,7 @@ final class RemoteCommandExecutor {
             } else { surface.markQueueTransferReviewed(id) }
             return done(request)
         case .answerAppleDoubleReview:
-            return refused("BitMatch reviews recognized AppleDouble files automatically. Change the preference under Mac transfer settings.")
+            return refused(SettingsText.Remote.companionFilesAreAutomatic)
         case .requestExport, .pageHistory:
             return .rejected(.unsupported(wording: "This action is unavailable."))
         }

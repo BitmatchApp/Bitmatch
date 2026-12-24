@@ -31,4 +31,24 @@ struct SettingsTextTests {
     func settingsSays(_ shown: String, _ expected: String) {
         #expect(shown == expected)
     }
+
+    /// On the iPad these stand without their page.
+    @Test(arguments: [
+        (SettingsText.companionFiles, "Leave out “._” companion files"),
+        (SettingsText.finderFiles, "Leave out Finder view files"),
+        (SettingsText.Remote.companionFilesFullList, "Open BitMatch Settings on the Mac to see the full list."),
+        (SettingsText.Remote.ascMHL, "ASC MHL handoff record"),
+        (SettingsText.Remote.queueNewCards, "Add new cards to the queue while copying"),
+        (SettingsText.Remote.whenSafe, "When a card is safe to erase"),
+        (SettingsText.Remote.whenSafeParaShoot, "Sent to ParaShoot on the Mac"),
+        (SettingsText.Remote.ejectWhenSafe, "Eject a card when it’s safe to erase"),
+        (SettingsText.Remote.checkWhileCopying, "Check while copying"),
+        (SettingsText.Remote.copyWorkers, "Files copied at once"),
+        (SettingsText.Remote.checkWorkers, "Files checked at once, per drive"),
+        (SettingsText.Remote.companionFilesAreAutomatic,
+         "BitMatch looks for “._” companion files by itself. Change that under Mac transfer settings.")
+    ])
+    func remoteSays(_ shown: String, _ expected: String) {
+        #expect(shown == expected)
+    }
 }

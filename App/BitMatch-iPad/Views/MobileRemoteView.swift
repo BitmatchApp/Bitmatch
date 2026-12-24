@@ -278,7 +278,7 @@ struct RemoteTransferControls: View {
                             labelSnapshot = snapshot
                             editingLabel = true
                         }
-                        toggle("Ignore AppleDouble metadata files", snapshot.controls?.appleDoubleEnabled ?? false, from: snapshot) { enabled in
+                        toggle(SettingsText.companionFiles, snapshot.controls?.appleDoubleEnabled ?? false, from: snapshot) { enabled in
                             var patch = RemoteSettingsPatch()
                             patch.appleDoubleEnabled = enabled
                             return patch
@@ -287,29 +287,29 @@ struct RemoteTransferControls: View {
                             DisclosureGroup(summary) {
                                 ForEach(snapshot.controls?.appleDoublePaths ?? [], id: \.self) { Text($0).font(.caption) }
                                 if snapshot.controls?.appleDoublePaths?.count == 25 {
-                                    Text("Open Mac Settings for the full inventory.").font(.caption)
+                                    Text(SettingsText.Remote.companionFilesFullList).font(.caption)
                                 }
                             }
                         }
-                        toggle("Generate ASC MHL", settings.generateASCMHL, from: snapshot) { RemoteSettingsPatch(generateASCMHL: $0) }
+                        toggle(SettingsText.Remote.ascMHL, settings.generateASCMHL, from: snapshot) { RemoteSettingsPatch(generateASCMHL: $0) }
                             .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: snapshot.verificationMode))
-                        toggle("Queue new cards automatically", settings.queueNewCardsAutomatically, from: snapshot) { RemoteSettingsPatch(queueNewCardsAutomatically: $0) }
+                        toggle(SettingsText.Remote.queueNewCards, settings.queueNewCardsAutomatically, from: snapshot) { RemoteSettingsPatch(queueNewCardsAutomatically: $0) }
                         if settings.paraShootEnabled == true {
-                            LabeledContent("Verified cards", value: "ParaShoot on Mac")
+                            LabeledContent(SettingsText.Remote.whenSafe, value: SettingsText.Remote.whenSafeParaShoot)
                         } else {
-                            toggle("Auto-eject verified cards", settings.autoEjectWhenSafe, from: snapshot) { RemoteSettingsPatch(autoEjectWhenSafe: $0) }
+                            toggle(SettingsText.Remote.ejectWhenSafe, settings.autoEjectWhenSafe, from: snapshot) { RemoteSettingsPatch(autoEjectWhenSafe: $0) }
                         }
-                        toggle("Skip proven Finder view files", settings.skipFinderViewFiles ?? false, from: snapshot) { RemoteSettingsPatch(skipFinderViewFiles: $0) }
-                        toggle("Verify while copying", settings.verifyWhileCopying, from: snapshot) { RemoteSettingsPatch(verifyWhileCopying: $0) }
-                        workers("Copy workers", settings.copyWorkers, from: snapshot) { RemoteSettingsPatch(copyWorkers: $0) }
-                        workers("Verify workers", settings.verifyWorkers, from: snapshot) { RemoteSettingsPatch(verifyWorkers: $0) }
+                        toggle(SettingsText.finderFiles, settings.skipFinderViewFiles ?? false, from: snapshot) { RemoteSettingsPatch(skipFinderViewFiles: $0) }
+                        toggle(SettingsText.Remote.checkWhileCopying, settings.verifyWhileCopying, from: snapshot) { RemoteSettingsPatch(verifyWhileCopying: $0) }
+                        workers(SettingsText.Remote.copyWorkers, settings.copyWorkers, from: snapshot) { RemoteSettingsPatch(copyWorkers: $0) }
+                        workers(SettingsText.Remote.checkWorkers, settings.verifyWorkers, from: snapshot) { RemoteSettingsPatch(verifyWorkers: $0) }
                         if let prefs = remote.reportSettings {
-                            toggle("Generate report", prefs.makeReport, from: snapshot) { value in
+                            toggle(TransferOptionsPresentation.reportToggleTitle(), prefs.makeReport, from: snapshot) { value in
                                 var new = prefs
                                 new.makeReport = value
                                 return RemoteSettingsPatch(reportSettingsJSON: try? JSONEncoder().encode(new))
                             }
-                            toggle("Include thumbnails", prefs.includeThumbnails, from: snapshot) { value in
+                            toggle(SettingsText.clipPictures, prefs.includeThumbnails, from: snapshot) { value in
                                 var new = prefs
                                 new.includeThumbnails = value
                                 return RemoteSettingsPatch(reportSettingsJSON: try? JSONEncoder().encode(new))

@@ -61,4 +61,19 @@ enum SettingsText {
     static func couldNotLookForCompanionFiles(_ reason: String) -> String {
         "Couldn’t look for “._” companion files: \(reason)"
     }
+
+    /// The Mac's settings on a paired iPad or iPhone. They stand alone there,
+    /// without their page, so they keep longer names.
+    enum Remote {
+        static let companionFilesFullList = "Open BitMatch Settings on the Mac to see the full list."
+        static let ascMHL = "ASC MHL handoff record"
+        static let queueNewCards = "Add new cards to the queue while copying"
+        static let whenSafe = "When a card is safe to erase"
+        static let whenSafeParaShoot = "Sent to ParaShoot on the Mac"
+        static let ejectWhenSafe = "Eject a card when it’s safe to erase"
+        static let checkWhileCopying = "Check while copying"
+        static let copyWorkers = "Files copied at once"
+        static let checkWorkers = "Files checked at once, per drive"
+        static let companionFilesAreAutomatic = "BitMatch looks for “._” companion files by itself. Change that under Mac transfer settings."
+    }
 }
