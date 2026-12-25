@@ -36,6 +36,7 @@ All notable changes to this project will be documented in this file.
 - The same applies to an empty file on an exFAT backup. BitMatch reads it again before it accepts the copy, now also for new files, in Thorough and Paranoid, and on iPhone and iPad.
 - Other accounts on a Mac can open copied clips on APFS and Mac OS Extended drives. Until now only the account that made the copy could. Clips already copied keep their permissions.
 - BitMatch asks the drive to save the finished reports before it says they are saved. Unplugging right away could lose them.
+- A folder with a custom Finder icon no longer stops the ASC MHL record, which kept the card from ever being safe to erase. The icon file is listed like every other file.
 
 ## [0.3.3] - 2026-12-20
 
