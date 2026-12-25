@@ -3457,17 +3457,21 @@ class SharedAppCoordinator: ObservableObject {
         } catch {
             let validationError = error
             var message = validationError.localizedDescription
+            let belongsToQueueSession = currentTransferBelongsToQueueSession
+            var isSaved = true
             do {
                 try transferJournal.stopBeforeCopy(id: recordID, summary: message, cancelled: false,
                                                    reason: Self.taggedFailureReason(of: validationError))
             } catch {
+                isSaved = false
                 message += " Could not save transfer results: \(error.localizedDescription)"
                 queueMessage = message
             }
-            if currentTransferBelongsToQueueSession {
+            if belongsToQueueSession, !isSaved {
                 pauseQueueAttempt(recordID: recordID, message: message)
             } else {
-                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: false)
+                // This pauses the queue too, and sends the notice.
+                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             }
             operationState = .failed
             updateProjectLifecycle(for: .failed, context: context)

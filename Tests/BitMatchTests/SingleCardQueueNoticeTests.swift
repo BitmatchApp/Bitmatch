@@ -134,6 +134,43 @@ struct SingleCardQueueNoticeTests {
         #expect(!heard.notices.contains { $0.title.contains("safe to erase") })
     }
 
+    /// Something else takes the place of the card's new folder on the backup
+    /// just before the copy starts. The queue pauses, and that card is what
+    /// "A card needs attention" is about.
+    /// Plant: in `executeOperation`, only call `pauseQueueAttempt` when the
+    /// backup folder check refuses a queued card.
+    @Test func aQueuedCardRefusedByTheBackupFolderCheckIsAnnounced() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.reportSettings.makeReport = false
+        let heard = HeardAnnouncements(coordinator)
+        var replaced = false
+        let event = coordinator.transferJournal.$records.sink { records in
+            guard !replaced, let record = records.first(where: { $0.state == .running }) else { return }
+            replaced = true
+            let folder = SafetyValidator.resolvedDestinationRoot(
+                source: record.source.url, destination: folders.primary, settings: record.runCameraSettings)
+            try? FileManager.default.removeItem(at: folder)
+            try? Data("not a folder".utf8).write(to: folder)
+        }
+        defer { event.cancel() }
+        let id = try coordinator.enqueue(source: try folders.physicalCardRoot(), destinations: [folders.primary],
+                                         verificationMode: .standard, generateASCMHL: false)
+
+        coordinator.startQueue()
+        try #require(await waitUntil(timeout: .seconds(30)) {
+            coordinator.queuePausedRecordID == id && !coordinator.isOperationInProgress
+        })
+        try #require(replaced)
+        try #require(coordinator.transferJournal.records.map(\.state) == [.interrupted])
+        try #require(coordinator.queueMessage?.contains("already exists and is not a folder") == true)
+        try await heard.settle()
+        heard.expectOne(safe: false)
+        #expect(heard.notices.first?.kind == .attention)
+        #expect(!coordinator.queueIsRunning)
+    }
+
     private func app(_ folders: CoordinatorFolders) -> SharedAppCoordinator {
         SharedAppCoordinator(
             platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(

@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 - iPhone and iPad can fill in all the names that go into a report. Clearing job details asks first and keeps your operator name. Cards already in the queue keep their details, and Settings says so. When job details are set, Setup says so.
 - A "safe to erase" notice leaves Notification Center when BitMatch finds that the card changed or can no longer check it, and when you clear the card from the list or start a new transfer. A notice that says to keep a card stays when you do that.
 - With **Each card in a queue finishes** on, a queued card copied with Quick gets its notice too. It says not to erase the card.
+- A queued card that BitMatch refuses because of a problem with its backup folder now sends the notice that a card needs attention. The queue only paused.
 - Mac: The new-device code has a sheet of its own. Closing it ends the code.
 - Mac: Editing a waiting card while Settings is open no longer stops BitMatch from noticing new cards.
 - Opening an old result while Settings is open no longer saves that result's verification mode as your own.
