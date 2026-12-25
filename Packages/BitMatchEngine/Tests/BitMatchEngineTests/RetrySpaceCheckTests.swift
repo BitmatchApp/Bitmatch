@@ -126,6 +126,50 @@ struct RetrySpaceCheckTests {
         #expect(await run(fixture, settings: settings) == .refused("BACKUP_A"))
     }
 
+    /// Plant: drop the shared-space loop from `validateAvailableSpace`.
+    @Test func backupsThatShareFreeSpaceMustFitTogether() async throws {
+        let folders = ["A", "B"].map { URL(fileURLWithPath: "/Volumes/RAID/\($0)", isDirectory: true) }
+        let headroom = SafetyValidator.requiredHeadroomBytes
+        func check(free: Int64, present: Int64 = 0, shared: Bool = true) async throws {
+            try await SafetyValidator.validateAvailableSpace(
+                sourceSizeBytes: 1_000, destinations: folders,
+                bytesAlreadyOnBackup: { $0 == 0 ? present : 0 }, freeSpace: { _ in free },
+                sharedSpace: { shared ? "RAID" : $0.path })
+        }
+        await #expect(throws: FileOperationError.self) { try await check(free: 2_000 + headroom) }
+        try await check(free: 2_000 + headroom + 1)
+        // Two drives are each checked on their own.
+        try await check(free: 1_000 + headroom + 1, shared: false)
+        // Files already on one backup take no more room.
+        try await check(free: 1_400 + headroom + 1, present: 600)
+        await #expect(throws: FileOperationError.self) { try await check(free: 1_400 + headroom, present: 600) }
+    }
+
+    @Test func setupSaysSoBeforeTheCopyStarts() {
+        let folders = ["A", "B"].map { URL(fileURLWithPath: "/Volumes/RAID/\($0)", isDirectory: true) }
+        func blockers(free: Int64) -> [String] {
+            TransferReadiness.assess(
+                source: URL(fileURLWithPath: "/Volumes/CARD", isDirectory: true), sourceFileCount: 1, sourceBytes: 1_000,
+                isAnalysingSource: false, destinations: folders, settings: CameraLabelSettings(), verificationMode: .standard,
+                availableBytes: { _ in free }, sharedSpace: { _ in "RAID" }, isWritable: { _ in true }
+            ).blockers.filter { $0.contains("space") }
+        }
+        let headroom = SafetyValidator.requiredHeadroomBytes
+        #expect(blockers(free: 2_000 + headroom) == ["Not enough space for RAID/A and RAID/B together. They are on the same drive."])
+        #expect(blockers(free: 2_000 + headroom + 1).isEmpty)
+    }
+
+    /// Plant: use the disk name for every format, or the volume for APFS.
+    @Test func onlyAPFSVolumesShareSpaceAcrossVolumes() {
+        func key(_ type: String, _ device: String, _ root: String) -> String {
+            SafetyValidator.sharedSpaceKey(fileSystem: type, device: device, mountRoot: root)
+        }
+        #expect(key("apfs", "/dev/disk5s1", "/Volumes/A") == key("apfs", "/dev/disk5s2", "/Volumes/B"))
+        #expect(key("apfs", "/dev/disk5s1", "/Volumes/A") != key("apfs", "/dev/disk6s1", "/Volumes/B"))
+        #expect(key("hfs", "/dev/disk5s1", "/Volumes/A") != key("hfs", "/dev/disk5s2", "/Volumes/B"))
+        #expect(key("exfat", "/dev/disk5s1", "/Volumes/A") == key("exfat", "/dev/disk5s1", "/Volumes/A"))
+    }
+
     @Test func onlyTheMissingBytesAndTheHeadroomAreRequired() async throws {
         let backup = URL(fileURLWithPath: "/Volumes/BACKUP_A", isDirectory: true)
         let limit = 100 + SafetyValidator.requiredHeadroomBytes
