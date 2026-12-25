@@ -18,6 +18,8 @@ struct MasterReportPlatform {
     var deliver: MasterReportModel.Deliver
     /// Shows a saved report in the file browser, where the platform has one.
     var reveal: ((URL) -> Void)?
+    /// Asks this device's History whether a transfer was found changed.
+    var hasChanged: @MainActor (UUID) -> Bool = { _ in false }
 }
 
 /// What a Master Report screen hands up to a bottom bar that owns its
@@ -253,6 +255,7 @@ private struct MasterReportContent: View {
     private func chooseLocation() {
         Task { @MainActor in
             if let url = await platform.chooseLocation() {
+                model.hasChanged = platform.hasChanged
                 model.choose(url)
             }
         }

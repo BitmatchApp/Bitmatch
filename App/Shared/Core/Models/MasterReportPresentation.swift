@@ -152,6 +152,7 @@ struct MasterReportPresentation: Equatable {
     /// "3 issues" or "Not verified".
     static func statusText(for card: TransferCard) -> String {
         if case .completed(let info) = card.state, !info.message.isEmpty {
+            if info.message == TransferCard.changedMessage { return info.message }
             return card.verified ? info.message : "\(info.message) — do not erase the card"
         }
         return card.verified ? "Verified" : "Not verified — do not erase the card"

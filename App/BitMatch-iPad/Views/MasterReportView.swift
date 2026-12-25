@@ -10,10 +10,10 @@ struct MasterReportView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
 
     var body: some View {
-        MasterReportScreen(reportSettings: $coordinator.reportSettings, platform: Self.platform)
+        MasterReportScreen(reportSettings: $coordinator.reportSettings, platform: Self.platform(journal: coordinator.transferJournal))
     }
 
-    static var platform: MasterReportPlatform {
+    static func platform(journal: LocalTransferJournal) -> MasterReportPlatform {
         MasterReportPlatform(
             chooseLocationTitle: MasterReportPresentation.locationTitle,
             locationHint: "Pick the backup drive, card reader, or folder in Files. BitMatch can read only the location you pick.",
@@ -23,7 +23,8 @@ struct MasterReportView: View {
             deliver: { result, suggestedName in
                 try await MasterReportView.share(result, suggestedName: suggestedName)
             },
-            reveal: nil
+            reveal: nil,
+            hasChanged: { journal.changedForGoodIDs.contains($0) }
         )
     }
 
