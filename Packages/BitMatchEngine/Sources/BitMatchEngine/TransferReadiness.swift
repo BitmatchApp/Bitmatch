@@ -21,7 +21,8 @@ import Foundation
 ///   `requiredHeadroomBytes` free, exactly what the copy itself requires
 ///   (`SafetyValidator.validateAvailableSpace`), so "Ready" cannot fail at
 ///   start. A backup whose capacity cannot be read is left to the runtime.
-///   Backups that share free space must fit there together.
+///   Backups that share free space must fit there together. A retry is left
+///   to the copy's own check, which knows what is already on the backups.
 /// - A source still being analysed waits (`analysing`), after any blocker.
 /// - An analysed source with no files is blocked. A zero-byte file still
 ///   counts as a file and may be transferred.
@@ -60,6 +61,7 @@ public struct TransferReadiness: Equatable, Sendable {
         verificationMode: VerificationMode,
         sourceIssue: String? = nil,
         destinationWarnings: [String] = [],
+        isRetry: Bool = false,
         availableBytes: (URL) -> Int64?,
         sharedSpace: (URL) -> String? = { SafetyValidator.sharedSpaceKey(for: $0) },
         isWritable: (URL) -> Bool
@@ -128,7 +130,7 @@ public struct TransferReadiness: Equatable, Sendable {
                         warnings.append("Limited space on \(destination.lastPathComponent)")
                     }
                 }
-                for group in SafetyValidator.sharedSpaceGroups(destinations, key: sharedSpace) {
+                for group in isRetry ? [] : SafetyValidator.sharedSpaceGroups(destinations, key: sharedSpace) {
                     let available = group.map { availableBytes(destinations[$0]) }
                     // One that is too full on its own is already named above.
                     guard let free = available.compactMap({ $0 }).max(),

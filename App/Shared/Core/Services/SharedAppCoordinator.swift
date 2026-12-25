@@ -775,6 +775,7 @@ class SharedAppCoordinator: ObservableObject {
             let mode = self.verificationMode
             let issue = self.selectionPreparationError ?? self.folderInfoService.sourceScanError ?? self.appleDoubleSelection.error
             let warnings = self.destinationIndependence.warnings
+            let isRetry = self.photographerJobViewModel.pendingProjectRetry != nil
             do {
                 let result = try await worker.perform(
                     mountKeys: Set(([source].compactMap { $0 } + destinations).map { DriveAccessWorker.mountKey(for: $0) }),
@@ -785,7 +786,7 @@ class SharedAppCoordinator: ObservableObject {
                         source: source, sourceFileCount: count, sourceBytes: bytes,
                         isAnalysingSource: analysing, destinations: destinations,
                         settings: settings, verificationMode: mode, sourceIssue: issue,
-                        destinationWarnings: warnings,
+                        destinationWarnings: warnings, isRetry: isRetry,
                         availableBytes: Self.driveCapacity, isWritable: TransferReadiness.isWritableFolder
                     )
                     var preview: String?

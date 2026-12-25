@@ -147,16 +147,18 @@ struct RetrySpaceCheckTests {
 
     @Test func setupSaysSoBeforeTheCopyStarts() {
         let folders = ["A", "B"].map { URL(fileURLWithPath: "/Volumes/RAID/\($0)", isDirectory: true) }
-        func blockers(free: Int64) -> [String] {
+        func blockers(free: Int64, isRetry: Bool = false) -> [String] {
             TransferReadiness.assess(
                 source: URL(fileURLWithPath: "/Volumes/CARD", isDirectory: true), sourceFileCount: 1, sourceBytes: 1_000,
                 isAnalysingSource: false, destinations: folders, settings: CameraLabelSettings(), verificationMode: .standard,
-                availableBytes: { _ in free }, sharedSpace: { _ in "RAID" }, isWritable: { _ in true }
+                isRetry: isRetry, availableBytes: { _ in free }, sharedSpace: { _ in "RAID" }, isWritable: { _ in true }
             ).blockers.filter { $0.contains("space") }
         }
         let headroom = SafetyValidator.requiredHeadroomBytes
         #expect(blockers(free: 2_000 + headroom) == ["Not enough space for RAID/A and RAID/B together. They are on the same drive."])
         #expect(blockers(free: 2_000 + headroom + 1).isEmpty)
+        // Part of a retried card may already be there; the copy counts that.
+        #expect(blockers(free: 1_000 + headroom + 1, isRetry: true).isEmpty)
     }
 
     /// Plant: use the disk name for every format, or the volume for APFS.
