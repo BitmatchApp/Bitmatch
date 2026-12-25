@@ -1307,7 +1307,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
 
     /// The backup is unplugged after every file was verified, before the last
     /// look. The card was fine, so a later full retry may say it is safe.
-    /// Plant: in `LiveTransferEvidence.compare`, rethrow the backup's error as it is.
+    /// Plant: in `LiveTransferEvidence.backupsAreUnchanged`, rethrow the backup's error as it is.
     func testRetryAfterABackupLeftAtTheEndCanBeSafe() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -1347,6 +1347,55 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(finished, coordinator.queueMessage ?? "")
         let retry = try XCTUnwrap(journal.records.first { $0.retryOf == first })
         XCTAssertEqual(TransferLibraryPresentation.safetyState(for: retry, in: journal.records), .safeToErase)
+    }
+
+    /// Something deletes a copy just before the last look of the first attempt.
+    /// The card was fine. A file added to the card at the end of the retry is
+    /// a card problem, also for a new retry of the first attempt.
+    /// Plant: in `startOperation`, save the last check's finding without its
+    /// reason.
+    func testTheLastLookNamesTheSideThatChanged() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let output = SafetyValidator.resolvedDestinationRoot(source: f.source, destination: f.destination, settings: .init())
+        let late = f.source.appendingPathComponent("late.mov")
+        var looks = 0
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let first = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(),
+            reportSettings: ReportPrefs(makeReport: false), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                looks += 1
+                if looks == 1 { try FileManager.default.removeItem(at: output.appendingPathComponent("clip.mov")) }
+                if looks == 2 { try Data("late".utf8).write(to: late) }
+            })
+        coordinator.startQueue()
+        let stopped = await waitUntil(timeout: .seconds(20)) {
+            journal.records.first(where: { $0.id == first })?.state == .interrupted
+                && !coordinator.isOperationInProgress && !coordinator.queueIsRunning
+        }
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(journal.records.first { $0.id == first }?.failureReason,
+                       ResultFailureReason.destinationChangedAfterCheck.rawValue)
+
+        coordinator.retryTransfer(first)
+        let stoppedAgain = await waitUntil(timeout: .seconds(25)) {
+            journal.records.contains { $0.retryOf == first && $0.state == .interrupted }
+                && !coordinator.isOperationInProgress && !coordinator.queueIsRunning
+        }
+        XCTAssertTrue(stoppedAgain, coordinator.queueMessage ?? "")
+        let retry = try XCTUnwrap(journal.records.first { $0.retryOf == first })
+        // The first attempt alone did not hold this one.
+        XCTAssertEqual(SourceFaultLineage.assess(for: retry, in: journal.records), .noFaultObserved)
+        XCTAssertEqual(retry.failureReason, ResultFailureReason.sourceUnstable.rawValue)
+
+        try FileManager.default.removeItem(at: late)
+        let again = try journal.requeue(id: first)
+        let sibling = try XCTUnwrap(journal.records.first { $0.id == again })
+        XCTAssertEqual(SourceFaultLineage.assess(for: sibling, in: journal.records),
+                       .priorFaultFound([.init(attemptID: retry.id, reasons: [ResultFailureReason.sourceUnstable.rawValue])]))
     }
 
     func testReportsLeftOnAnUnpluggedBackupNameTheBackup() {

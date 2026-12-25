@@ -140,6 +140,17 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         ])
     }
 
+    /// Tag an error raised while the card was read after every file was
+    /// checked. Stopping, or the wrong view of an ARRI card, is no fault of it.
+    static func explainingCardFault(_ error: any Error) -> any Error {
+        let original = error as NSError
+        guard !(error is CancellationError), !(error is HDEVolumeError), original.userInfo[userInfoKey] == nil else { return error }
+        var info = original.userInfo
+        info[NSLocalizedDescriptionKey] = error.localizedDescription
+        info[userInfoKey] = Self.sourceReadFailed.rawValue
+        return NSError(domain: original.domain, code: original.code, userInfo: info)
+    }
+
     /// Whether an error was tagged as a fault of the card where it was read.
     static func isCardFault(_ error: any Error) -> Bool {
         ((error as NSError).userInfo[userInfoKey] as? String).flatMap(Self.init(rawValue:))?.isSourceFault == true

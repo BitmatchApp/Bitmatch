@@ -97,9 +97,9 @@ struct EmptyFileNumberTests {
     /// Plant: accept any new number, or forget that an HDE clip is not empty.
     @Test func theLaterCheckStillFindsEveryOtherDifference() throws {
         #expect(try laterCheck(card: { moved($0, modifiedBy: 1) }) == .changed)
-        #expect(try laterCheck(backup: { moved($0, modifiedBy: 1) }) == .changed)
+        #expect(try laterCheck(backup: { moved($0, modifiedBy: 1) }) == .backupChanged)
         #expect(try laterCheck(card: { moved($0) }, of: "clip.mov") == .changed)
-        #expect(try laterCheck(backup: { moved($0) }, of: "clip.mov") == .changed)
+        #expect(try laterCheck(backup: { moved($0) }, of: "clip.mov") == .backupChanged)
         #expect(try laterCheck(streamed: 9, card: { moved($0) }) == .changed)
     }
 

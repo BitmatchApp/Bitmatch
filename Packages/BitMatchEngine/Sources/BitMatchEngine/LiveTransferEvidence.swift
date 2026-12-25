@@ -69,18 +69,40 @@ public struct LiveTransferEvidence: Sendable {
         /// Files are gone from the card. All that is left on it, and every
         /// backup, is still what was verified.
         case cardFilesRemoved
+        /// A backup is not what was verified. The card was not looked at.
+        case backupChanged
+        /// The card is not what was verified.
         case changed
+
+        /// What a run that ends with this finding saves as its reason. Later
+        /// retries need to know whether the card or a backup was at fault.
+        public var failureReason: ResultFailureReason? {
+            switch self {
+            case .unchanged: nil
+            case .cardFilesRemoved, .changed: .sourceUnstable
+            case .backupChanged: .destinationChangedAfterCheck
+            }
+        }
     }
 
     /// Blocking. Run on the bounded drive worker. Reopen the original
     /// selections and walk relative to pinned roots without creating anything.
     public func check(source: LocalTransferResource, destinations: [LocalTransferResource],
                       checkCancellation: @Sendable () throws -> Void) throws -> Finding {
-        var cardFilesRemoved = false
-        let unchanged = try compare(source: source, destinations: destinations,
-                                    cardFilesRemoved: &cardFilesRemoved, checkCancellation: checkCancellation)
-        if unchanged { return .unchanged }
-        return cardFilesRemoved ? .cardFilesRemoved : .changed
+        guard try backupsAreUnchanged(destinations, checkCancellation: checkCancellation) else { return .backupChanged }
+        try checkCancellation()
+        let access = try source.beginReadAccess()
+        defer { access.release() }
+        let finding: Finding
+        do {
+            finding = try checkCard(at: access.url, checkCancellation: checkCancellation)
+        } catch {
+            // A card that was unplugged did not fail to read.
+            try source.validateIdentity(at: access.url)
+            throw ResultFailureReason.explainingCardFault(error)
+        }
+        try source.validateIdentity(at: access.url)
+        return finding
     }
 
     public func unchanged(source: LocalTransferResource, destinations: [LocalTransferResource],
@@ -88,9 +110,8 @@ public struct LiveTransferEvidence: Sendable {
         try check(source: source, destinations: destinations, checkCancellation: checkCancellation) == .unchanged
     }
 
-    private func compare(source resource: LocalTransferResource, destinations: [LocalTransferResource],
-                         cardFilesRemoved: inout Bool,
-                         checkCancellation: @Sendable () throws -> Void) throws -> Bool {
+    private func backupsAreUnchanged(_ destinations: [LocalTransferResource],
+                                     checkCancellation: @Sendable () throws -> Void) throws -> Bool {
         guard destinations.count == roots.count else { return false }
         for (index, destination) in destinations.enumerated() {
             do {
@@ -121,12 +142,12 @@ public struct LiveTransferEvidence: Sendable {
                 throw ResultFailureReason.explainingBackupFault(error, refusal: .destinationCheckFailed)
             }
         }
+        return true
+    }
 
-        try checkCancellation()
-        let access = try resource.beginReadAccess()
-        defer { access.release() }
-        let scan = try CardSource.enumerateSource(base: access.url, checkCancellation: checkCancellation)
-        guard scan.unsupported.isEmpty else { return false }
+    private func checkCard(at card: URL, checkCancellation: @Sendable () throws -> Void) throws -> Finding {
+        let scan = try CardSource.enumerateSource(base: card, checkCancellation: checkCancellation)
+        guard scan.unsupported.isEmpty else { return .changed }
         var seen = Set<String>()
         for file in scan.files {
             try checkCancellation()
@@ -136,16 +157,14 @@ public struct LiveTransferEvidence: Sendable {
                     && file.identity.map(expected.isSameEmptyFile(as:)) == true
                 guard source[stored].key.utf8.elementsEqual(file.relativePath.utf8),
                       expected == file.identity || sameEmptyFile,
-                      seen.insert(file.relativePath).inserted else { return false }
+                      seen.insert(file.relativePath).inserted else { return .changed }
             } else if !excluded.contains(file.relativePath) {
                 guard skipFinderFiles, file.url.lastPathComponent == ".DS_Store",
                       try TransferPipeline.isStillFinderViewFile(file, checkCancellation: checkCancellation)
-                else { return false }
+                else { return .changed }
             }
         }
-        try resource.validateIdentity(at: access.url)
         // Only a missing card file gets here with a difference.
-        cardFilesRemoved = seen.count < source.count
-        return !cardFilesRemoved
+        return seen.count < source.count ? .cardFilesRemoved : .unchanged
     }
 }

@@ -35,7 +35,7 @@ All notable changes to this project will be documented in this file.
 - A card added while a queued card is copying follows "Skip Finder view files". With the setting off, its `.DS_Store` files were still left out.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
-- If one retry finds a problem reading the card, retrying the first attempt again also says to keep the card. It could say "Safe to erase".
+- If one retry finds that the card changed or can't be read, even in its last check, retrying the first attempt again also says to keep the card. It could say "Safe to erase".
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
 - Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.
@@ -50,7 +50,7 @@ All notable changes to this project will be documented in this file.
 - Stop always stops the transfer. Pressed in the first moment, it could be missed and the whole card was copied.
 - A waiting card that the saved queue lost, for example in a crash, is back in the queue when you reopen BitMatch. It was hidden, and could block **Retry** and **Eject** for other cards.
 - When a transfer could not start because of a backup, a later retry that verifies every file can say "Safe to erase". It always said to keep the card.
-- When a backup disconnected at the very end of a transfer, after every file was verified, a later retry that verifies every file can say "Safe to erase".
+- When a backup disconnected, or a file on it changed, at the very end of a transfer, after every file was verified, a later retry that verifies every file can say "Safe to erase".
 - If BitMatch cannot save its list of planned files at the start of a transfer, for example because the Mac is full, it tries again during the copy. One failed save no longer ends a verified transfer with "Keep the card".
 - When a folder can't be made on one backup, only the files in it fail there. If the folder is empty, that backup is not called complete. Until now the whole transfer was discarded, including the backups that were fine.
 - On APFS and HFS+ backups, BitMatch asks the drive to save the last file name before it says a card is safe to erase. Unplugging at that moment could lose the name.

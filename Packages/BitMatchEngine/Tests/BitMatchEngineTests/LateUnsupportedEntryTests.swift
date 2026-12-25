@@ -105,4 +105,74 @@ struct LateUnsupportedEntryTests {
             #expect(!FileManager.default.fileExists(atPath: backups[0].path))
         }
     }
+
+    /// Plant: return `.changed` for a backup too.
+    @Test func theLiveCheckSaysWhichSideChanged() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let (root, card, backups) = try folders()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let operation = try await copy(card, to: backups)
+            let evidence = try #require(operation.liveEvidence)
+            let source = try LocalTransferResource(url: card)
+            let destinations = try backups.map { try LocalTransferResource(url: $0) }
+            let extra = card.appendingPathComponent("late.mov")
+            try Data("late".utf8).write(to: extra)
+            let onCard = try evidence.check(source: source, destinations: destinations, checkCancellation: {})
+            #expect(onCard == .changed)
+            #expect(onCard.failureReason == .sourceUnstable)
+
+            try FileManager.default.removeItem(at: extra)
+            try #require(try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {}))
+            let copied = try #require(operation.results.first?.destinationURL)
+            try FileManager.default.removeItem(at: copied)
+            let onBackup = try evidence.check(source: source, destinations: destinations, checkCancellation: {})
+            #expect(onBackup == .backupChanged)
+            #expect(onBackup.failureReason == .destinationChangedAfterCheck)
+        }
+    }
+
+    enum CardTrouble: CaseIterable, Sendable { case unreadable, unplugged, stopped }
+
+    /// Only a card that is still there and can't be read is at fault.
+    /// Plant: in `LiveTransferEvidence.check`, rethrow the card's error as it
+    /// is, or tag it without looking for the card again.
+    @Test(arguments: CardTrouble.allCases)
+    func aCardErrorInTheLiveCheckIsAFaultOnlyIfTheCardIsThere(_ trouble: CardTrouble) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let (root, card, backups) = try folders()
+            let folder = card.appendingPathComponent("DCIM", isDirectory: true)
+            defer {
+                chmod(folder.path, 0o700)
+                try? FileManager.default.removeItem(at: root)
+            }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("photo".utf8).write(to: folder.appendingPathComponent("a.jpg"))
+            let operation = try await copy(card, to: backups)
+            let evidence = try #require(operation.liveEvidence)
+            let source = try LocalTransferResource(url: card)
+            let destinations = try backups.map { try LocalTransferResource(url: $0) }
+            // The last look of a good check comes while the card is read.
+            let looks = Mutex(0)
+            try #require(try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {
+                looks.withLock { $0 += 1 }
+            }))
+            let last = looks.withLock { $0 }
+            looks.withLock { $0 = 0 }
+            if trouble == .unreadable { try #require(chmod(folder.path, 0) == 0) }
+            #expect {
+                try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {
+                    guard looks.withLock({ $0 += 1; return $0 }) == last else { return }
+                    if trouble == .unplugged {
+                        try FileManager.default.moveItem(at: card, to: root.appendingPathComponent("away"))
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENXIO))
+                    }
+                    if trouble == .stopped { throw CancellationError() }
+                })
+            } throws: { error in
+                (error is CancellationError) == (trouble == .stopped)
+                    && (error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String
+                        == (trouble == .unreadable ? ResultFailureReason.sourceReadFailed.rawValue : nil)
+            }
+        }
+    }
 }

@@ -84,7 +84,7 @@ final class ExpectedExclusionQueuePolicyTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The last check knows the `._` files that were left out, and no others.
-    /// Plant: in `LiveTransferEvidence.compare`, drop the `excluded` test.
+    /// Plant: in `LiveTransferEvidence.checkCard`, drop the `excluded` test.
     func testLastCheckAllowsOnlyTheReviewedExclusions() async throws {
         try await FileOperationsTestLock.shared.run {
             let f = try Fixture(); defer { f.cleanup() }

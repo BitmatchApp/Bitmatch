@@ -204,7 +204,7 @@ extension LocalTransferJournal {
                 self.canRecheck(id) && self.pendingChecks[id] == ticket
             }
             guard finding == .unchanged else {
-                markChanged(id, forGood: finding == .changed)
+                markChanged(id, forGood: finding != .cardFilesRemoved)
                 return false
             }
             return !Task.isCancelled && liveChecks[id] != nil

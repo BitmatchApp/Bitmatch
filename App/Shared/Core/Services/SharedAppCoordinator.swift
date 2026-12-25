@@ -3824,11 +3824,18 @@ class SharedAppCoordinator: ObservableObject {
                 if publicationFailure == nil, info.success || info.expectedExclusionQueueQualification != nil, let liveCheck {
                     let stored = transferJournal.storedRecord(id: recordID)
                     if info.success, let stored { transferJournal.watchFiles(of: stored, using: driveAccessWorker) }
-                    guard let running = stored, try await liveCheck.validate(running, using: driveAccessWorker,
-                              jobKey: driveJobNamespace + ".settle.\(recordID)",
-                              stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested }) == .unchanged else {
-                        throw FileOperationError.unsafeOperation(
-                            "The source or a backup changed after verification. Keep the card and verify again.")
+                    var finding: LiveCardCheck.Finding?
+                    if let stored {
+                        finding = try await liveCheck.validate(stored, using: driveAccessWorker,
+                            jobKey: driveJobNamespace + ".settle.\(recordID)",
+                            stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested })
+                    }
+                    guard finding == .unchanged else {
+                        // Say which side changed, or a later retry cannot tell.
+                        var details: [String: Any] = [NSLocalizedDescriptionKey:
+                            "The source or a backup changed after verification. Keep the card and verify again."]
+                        details[ResultFailureReason.userInfoKey] = finding?.failureReason?.rawValue
+                        throw NSError(domain: "SharedAppCoordinator.lastCheck", code: 1, userInfo: details)
                     }
                     if startCancellationRequested { throw CancellationError() }
                 }
