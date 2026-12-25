@@ -916,6 +916,9 @@ public final class DestinationWriter {
         /// all source/destination digests are untouched. This permits a real
         /// mounted-filesystem retry to exercise otherwise nondeterministic drift.
         var recordedIdentityBeforeFinalCoverage: (@Sendable (Int, String, VerifiedFileIdentity) -> VerifiedFileIdentity)? = nil
+        /// Test hook: the card file's identity as the copy recorded it, as if
+        /// the drive gave out another file number since.
+        var recordedCardIdentityBeforeVerify: (@Sendable (String, VerifiedFileIdentity) -> VerifiedFileIdentity)? = nil
         /// Runs just before a link-publishing backup's last full flush.
         var beforeFinalNameFlush: (@Sendable (Int) throws -> Void)? = nil
 
@@ -2694,10 +2697,16 @@ public final class DestinationWriter {
             }
         }
         if let sourceReadEvidence {
+            let copied = hooks?.recordedCardIdentityBeforeVerify?(relativePath, sourceReadEvidence.identity)
+                ?? sourceReadEvidence.identity
+            // An empty file may get another number on exFAT. An HDE clip only
+            // looks empty.
+            func isWhatWasCopied(_ current: VerifiedFileIdentity) -> Bool {
+                current == copied || (sourceReadEvidence.streamedSize == nil && copied.isSameEmptyFile(as: current))
+            }
             let beforeIdentity = try sourceIdentity(at: source, stage: .checksumIdentityBefore)
-            guard beforeIdentity == sourceReadEvidence.identity else {
-                recordSourceStabilityFailure(.checksumIdentityBefore,
-                                             initial: sourceReadEvidence.identity, current: beforeIdentity)
+            guard isWhatWasCopied(beforeIdentity) else {
+                recordSourceStabilityFailure(.checksumIdentityBefore, initial: copied, current: beforeIdentity)
                 throw sourceChangedError()
             }
             for type in requiredTypes {
@@ -2708,9 +2717,8 @@ public final class DestinationWriter {
                 }
             }
             let afterIdentity = try sourceIdentity(at: source, stage: .checksumIdentityAfter)
-            guard afterIdentity == sourceReadEvidence.identity else {
-                recordSourceStabilityFailure(.checksumIdentityAfter,
-                                             initial: sourceReadEvidence.identity, current: afterIdentity)
+            guard isWhatWasCopied(afterIdentity) else {
+                recordSourceStabilityFailure(.checksumIdentityAfter, initial: copied, current: afterIdentity)
                 throw sourceChangedError()
             }
         } else {

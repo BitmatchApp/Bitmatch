@@ -103,6 +103,50 @@ struct EmptyFileNumberTests {
         #expect(try laterCheck(streamed: 9, card: { moved($0) }) == .changed)
     }
 
+    /// A real run over one clip and one empty file. Only an identity recorded
+    /// during the run is altered, through `hooks`.
+    private func run(_ mode: VerificationMode, hooks: DestinationWriter.FanOutHooks) async throws -> [String: FileOperationResult] {
+        try await FileOperationsTestLock.shared.run {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("bitmatch-empty-run-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let card = root.appendingPathComponent("CARD", isDirectory: true)
+            let backup = root.appendingPathComponent("BACKUP", isDirectory: true)
+            for folder in [card, backup] {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
+            try Data().write(to: card.appendingPathComponent("EMPTY.BIN"))
+            try Data("camera data".utf8).write(to: card.appendingPathComponent("clip.mov"))
+            let operation = try await TransferPipeline(
+                fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, fanOutHooks: hooks)
+                .performFileOperation(
+                    sourceURL: card, destinationURLs: [backup], verificationMode: mode,
+                    settings: CameraLabelSettings(), estimatedTotalBytes: nil, progressCallback: { _ in }, onFileResult: nil)
+            try #require(operation.results.count == 2)
+            return Dictionary(uniqueKeysWithValues: operation.results.map { ($0.sourceURL.lastPathComponent, $0) })
+        }
+    }
+
+    /// The card file gets its new number after the copy, before the backup is
+    /// verified. Plant: compare either identity in `multiDigestVerification`
+    /// with `==` alone, or accept any new number.
+    @Test(arguments: [VerificationMode.standard, .thorough, .paranoid])
+    func verifyingAcceptsANewNumberOnlyOnAnEmptyCardFile(mode: VerificationMode) async throws {
+        let cases: [(String, Int64)] = [("EMPTY.BIN", 0), ("EMPTY.BIN", 1), ("clip.mov", 0)]
+        for (name, seconds) in cases {
+            var hooks = DestinationWriter.FanOutHooks()
+            hooks.recordedCardIdentityBeforeVerify = { path, copied in
+                path == name ? self.moved(copied, modifiedBy: seconds) : copied
+            }
+            let rows = try await run(mode, hooks: hooks)
+            let row = try #require(rows[name])
+            let accepted = name == "EMPTY.BIN" && seconds == 0
+            #expect(row.success == accepted, "\(name) \(seconds)")
+            #expect(row.failureReason == (accepted ? nil : ResultFailureReason.sourceUnstable.rawValue), "\(name) \(seconds)")
+            #expect(rows.values.filter { $0.success }.count == (accepted ? 2 : 1))
+        }
+    }
+
     /// Real folders, but the drive gives one file a new number at every look.
     private struct Renumbering: FileAccess {
         let name: String
