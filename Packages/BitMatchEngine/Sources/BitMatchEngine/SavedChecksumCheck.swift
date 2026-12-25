@@ -100,6 +100,9 @@ public struct SavedChecksumCheck: Sendable {
         /// Records BitMatch found but could not use. They may list files that
         /// this check does not cover, so the result is never intact.
         var unreadRecords: [URL] = []
+        /// `ascmhl` folders BitMatch did not finish writing. All of them are
+        /// in `unreadRecords` too.
+        var interruptedHistories: [URL] = []
         /// Every record beside a report that adds nothing to this check, so it
         /// does not have to stay the same.
         var recordsSetAside: Set<URL> = []
@@ -248,11 +251,13 @@ public struct SavedChecksumCheck: Sendable {
 
         let files = try await fileAccess.getFileList(from: root)
         try Task.checkCancellation()
-        let statuses = try Self.validPublicationStatuses(in: files, under: canonicalRoot)
+        let publications = try Self.publications(in: files, under: canonicalRoot)
+        let statuses = publications.statuses
         let reports = files.filter { Self.isBitMatchReport($0, under: canonicalRoot) }
         var reportEntries: [ExpectedFile] = []
         var reportEvidence = ReportEvidence()
         var coverage = ReportCoverage()
+        coverage.interruptedHistories = publications.interrupted
         for reportURL in reports {
             try Task.checkCancellation()
             reportEntries.append(contentsOf: try Self.readReport(
@@ -260,23 +265,23 @@ public struct SavedChecksumCheck: Sendable {
             ))
         }
         if !reportEntries.isEmpty {
-            var discovery = try Self.discover(reported: reportEntries, files: files, under: canonicalRoot,
+            var discovery = try Self.discover(reported: reportEntries, files: publications.evidence, under: canonicalRoot,
                                               publicationStatuses: statuses)
             discovery.reportEvidence = reportEvidence
             try coverage.includeWarnings(in: &discovery)
             return discovery
         }
 
-        let history = try Self.readHistories(in: files, under: canonicalRoot)
+        let history = try Self.readHistories(in: publications.evidence, under: canonicalRoot)
         if history.entries.isEmpty {
             // Empty/unsupported ASC evidence must not be silently bypassed in
             // favour of a standalone inventory with a narrower selection.
             // Records that could not be read are not the same as no records.
-            let nothingUsable = coverage.damaged.isEmpty ? CheckError.notFound : .unreadableEvidence
+            let nothingUsable = coverage.unusable.isEmpty ? CheckError.notFound : .unreadableEvidence
             guard !history.wasFound else { throw nothingUsable }
             var discovery: Discovery
             do {
-                discovery = try Self.discoverClassic(in: files, under: canonicalRoot, publicationStatuses: statuses)
+                discovery = try Self.discoverClassic(in: publications.evidence, under: canonicalRoot, publicationStatuses: statuses)
             } catch CheckError.notFound {
                 throw nothingUsable
             }
@@ -535,14 +540,7 @@ public struct SavedChecksumCheck: Sendable {
 
         let files = try await fileAccess.getFileList(from: root)
         try Task.checkCancellation()
-        let statuses = try Self.validPublicationStatuses(in: files, under: root)
-        guard statuses == discovery.publicationStatuses else {
-            throw CheckError.unreadableEvidence
-        }
-        try Self.requireUnchangedReports(discovery, files: files)
-        try Self.requireUnchangedChains(discovery, files: files)
-        try Self.requireUnchangedASCInventories(discovery, files: files)
-        try Self.requireUnchangedClassic(discovery, files: files)
+        try Self.requireUnchangedRecords(discovery, files: files)
         let classicManifestURLs = Set(discovery.classicEvidence.map { $0.url.standardizedFileURL })
         let resolver = RelativePathResolver(base: root)
         var actual: [String: URL] = [:]
@@ -643,13 +641,7 @@ public struct SavedChecksumCheck: Sendable {
         let finalFiles = try await fileAccess.getFileList(from: root)
         try Self.validateList(discovery)
         try Task.checkCancellation()
-        guard try Self.validPublicationStatuses(in: finalFiles, under: root) == discovery.publicationStatuses else {
-            throw CheckError.unreadableEvidence
-        }
-        try Self.requireUnchangedReports(discovery, files: finalFiles)
-        try Self.requireUnchangedChains(discovery, files: finalFiles)
-        try Self.requireUnchangedASCInventories(discovery, files: finalFiles)
-        try Self.requireUnchangedClassic(discovery, files: finalFiles)
+        try Self.requireUnchangedRecords(discovery, files: finalFiles)
         for (url, checked) in checkedMedia {
             try Task.checkCancellation()
             let current: ClassicMHLFile.Identity
@@ -822,9 +814,12 @@ public struct SavedChecksumCheck: Sendable {
         var otherVerifications: [Data: Date] = [:]
         /// Reports cut short, for example by a drive pulled during the write.
         var damaged: [URL] = []
+        var interruptedHistories: [URL] = []
+        var unusable: [URL] { damaged + interruptedHistories }
 
         func includeWarnings(in discovery: inout Discovery) throws {
-            discovery.unreadRecords = (discovery.unreadRecords + damaged).sorted { $0.path < $1.path }
+            discovery.unreadRecords = (discovery.unreadRecords + unusable).sorted { $0.path < $1.path }
+            discovery.interruptedHistories = interruptedHistories
             guard !incomplete.isEmpty else { return }
             let contributing = Set(discovery.records.map(\.url))
             for report in incomplete where !contributing.contains(report.record.url) {
@@ -953,6 +948,18 @@ public struct SavedChecksumCheck: Sendable {
         } catch {
             throw CheckError.unreadableEvidence
         }
+    }
+
+    private static func requireUnchangedRecords(_ discovery: Discovery, files: [URL]) throws {
+        let publications = try Self.publications(in: files, under: discovery.root)
+        guard publications.statuses == discovery.publicationStatuses,
+              publications.interrupted == discovery.interruptedHistories else {
+            throw CheckError.unreadableEvidence
+        }
+        try requireUnchangedReports(discovery, files: files)
+        try requireUnchangedChains(discovery, files: publications.evidence)
+        try requireUnchangedASCInventories(discovery, files: publications.evidence)
+        try requireUnchangedClassic(discovery, files: publications.evidence)
     }
 
     /// Recheck the bytes used at discovery, without decoding potentially
@@ -1234,20 +1241,46 @@ public struct SavedChecksumCheck: Sendable {
         return parts.count >= 2 && parts[parts.count - 2].caseInsensitiveCompare("ascmhl") == .orderedSame
     }
 
-    private static func validPublicationStatuses(in files: [URL], under root: URL) throws -> [URL] {
+    private struct Publications {
+        /// Statuses that vouch for a complete history.
+        let statuses: [URL]
+        /// `ascmhl` folders whose status is missing or does not vouch for them.
+        let interrupted: [URL]
+        /// All files outside those folders.
+        let evidence: [URL]
+    }
+
+    /// An `ascmhl` folder that BitMatch did not finish writing is no evidence.
+    /// It is set aside and named, so the other cards can still be checked.
+    private static func publications(in files: [URL], under root: URL) throws -> Publications {
         let statuses = files.filter { isPublicationStatus($0, under: root) }.sorted { $0.path < $1.path }
         let statusDirectories = Set(statuses.map { $0.deletingLastPathComponent().path })
-        let fatDirectories = Set(files.filter { url in
+        var interrupted: [String: URL] = [:]
+        for url in files.filter({ url in
             let name = url.lastPathComponent.lowercased()
             return (name.hasPrefix(ASCMHLGenerator.fatManifestPrefix.lowercased())
                     || name.hasPrefix(ASCMHLGenerator.directClaimManifestPrefix.lowercased()))
                 && isMHLHistory(url, under: root)
-        }.map { $0.deletingLastPathComponent().path })
-        guard fatDirectories.isSubset(of: statusDirectories) else { throw CheckError.unreadableEvidence }
-        for status in statuses {
-            guard try ASCMHLGenerator.publicationIsComplete(at: status) else { throw CheckError.unreadableEvidence }
+        }) {
+            let directory = url.deletingLastPathComponent()
+            if !statusDirectories.contains(directory.path) { interrupted[directory.path] = directory }
         }
-        return statuses
+        var complete: [URL] = []
+        for status in statuses {
+            if try ASCMHLGenerator.publicationIsComplete(at: status) { complete.append(status) }
+            else {
+                let directory = status.deletingLastPathComponent()
+                interrupted[directory.path] = directory
+            }
+        }
+        let prefixes = interrupted.keys.map { $0 + "/" }
+        return Publications(
+            statuses: complete,
+            interrupted: interrupted.values.sorted { $0.path < $1.path },
+            evidence: prefixes.isEmpty ? files : files.filter { file in
+                !prefixes.contains { file.path.utf8.starts(with: $0.utf8) }
+            }
+        )
     }
 
     private static func chainCandidates(in files: [URL], under root: URL) -> [URL] {
@@ -1795,7 +1828,7 @@ extension SavedChecksumCheck {
         let canonical = root.standardizedFileURL.resolvingSymlinksKeepingCase()
         let (data, snapshot) = try Self.readList(list)
         let files = try await fileAccess.getFileList(from: root)
-        let statuses = try Self.validPublicationStatuses(in: files, under: canonical)
+        let publications = try Self.publications(in: files, under: canonical)
         let record = Record(url: list, date: .distantPast, kind: .checksumList)
         let algorithm: Algorithm
         switch list.pathExtension.lowercased() {
@@ -1840,8 +1873,11 @@ extension SavedChecksumCheck {
         guard !entries.isEmpty else { throw CheckError.invalidList }
         do { try SafetyValidator.validatePortableRelativePaths(Array(entries.keys)) }
         catch { throw CheckError.invalidList }
-        var discovery = Discovery(root: canonical, expectedFiles: entries, records: [record], publicationStatuses: statuses)
+        var discovery = Discovery(root: canonical, expectedFiles: entries, records: [record],
+                                  publicationStatuses: publications.statuses)
         discovery.listEvidence = snapshot
+        discovery.unreadRecords = publications.interrupted
+        discovery.interruptedHistories = publications.interrupted
         return discovery
     }
 

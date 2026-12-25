@@ -745,7 +745,50 @@ struct SavedChecksumCheckTests {
             """.utf8).write(to: card.appendingPathComponent("card.mhl"))
     }
 
-    @Test func markedIncompleteHistoryBlocksEvenAnAdjacentReport() async throws {
+    /// Plant: in `publications`, throw for an interrupted folder, or in
+    /// `includeWarnings` leave out `interruptedHistories`.
+    @Test(arguments: ["ascmhl", "classic", "list", "alone"], [false, true])
+    func anInterruptedHistoryBlocksOnlyItsOwnFolder(other: String, withStatus: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeFile("A001/clip.mov", text: "first", under: root)
+        let clip = try writeFile("B001/clip.mov", text: "second", under: root)
+        try writeFile("A001/ascmhl/0001_BitMatch_FAT_2026-10-17_120000Z.mhl", text: "partial", under: root)
+        if withStatus {
+            try writeFile("A001/ascmhl/" + ASCMHLGenerator.publicationStatusName, text: "interrupted", under: root)
+        }
+        if other == "alone" {
+            await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+                _ = try await makeChecker().discover(under: root)
+            }
+            return
+        }
+        let list = root.appendingPathComponent("crew.sha256")
+        if other == "list" { try Data("\(sha256("second"))  B001/clip.mov\n".utf8).write(to: list) }
+        else { try writeRecord(other, card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second") }
+
+        for text in ["second", "sec0nd"] {
+            try Data(text.utf8).write(to: clip)
+            let checker = makeChecker()
+            let discovery = try await (other == "list" ? checker.discoverList(list, under: root)
+                : checker.discover(under: root))
+            let result = try await checker.check(discovery) { _ in }
+            #expect(result.matchingPaths == (text == "second" ? ["B001/clip.mov"] : []))
+            #expect(result.changedPaths == (text == "second" ? [] : ["B001/clip.mov"]))
+            #expect(result.unreadRecordPaths == ["A001/ascmhl"])
+            #expect(!result.isIntact)
+        }
+    }
+
+    private func expectOnlyTheReportCounts(_ root: URL) async throws {
+        let result = try await run(root)
+        #expect(result.matchingPaths == ["clip.mov"])
+        #expect(result.records.allSatisfy { $0.kind == .bitMatchReport })
+        #expect(result.unreadRecordPaths == ["ascmhl"])
+        #expect(!result.isIntact)
+    }
+
+    @Test func markedIncompleteHistoryIsNamedBesideAReport() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = try writeFile("clip.mov", text: "original", under: root)
@@ -753,12 +796,10 @@ struct SavedChecksumCheckTests {
         let history = root.appendingPathComponent("ascmhl", isDirectory: true)
         try FileManager.default.createDirectory(at: history, withIntermediateDirectories: false)
         try Data("interrupted".utf8).write(to: history.appendingPathComponent(ASCMHLGenerator.publicationStatusName))
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
-            _ = try await makeChecker().discover(under: root)
-        }
+        try await expectOnlyTheReportCounts(root)
     }
 
-    @Test func malformedFATCompletionNameCannotEscapeHistoryOrUseAdjacentReport() async throws {
+    @Test func malformedFATCompletionNameCannotEscapeHistory() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = try writeFile("clip.mov", text: "original", under: root)
@@ -780,9 +821,7 @@ struct SavedChecksumCheckTests {
                 + ASCMHLGenerator.publicationCompletion(name: invalidName, manifest: manifest, chain: chain)
             try bytes.write(to: status)
             #expect(try !ASCMHLGenerator.publicationIsComplete(at: status))
-            await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
-                _ = try await makeChecker().discover(under: root)
-            }
+            try await expectOnlyTheReportCounts(root)
         }
     }
 
@@ -801,7 +840,7 @@ struct SavedChecksumCheckTests {
         }
     }
 
-    @Test func caseChangedFATManifestWithoutStatusBlocksAdjacentReport() async throws {
+    @Test func caseChangedFATManifestWithoutStatusIsNamedBesideAReport() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = try writeFile("clip.mov", text: "original", under: root)
@@ -809,9 +848,7 @@ struct SavedChecksumCheckTests {
         let history = root.appendingPathComponent("ascmhl", isDirectory: true)
         try FileManager.default.createDirectory(at: history, withIntermediateDirectories: false)
         try Data("partial history".utf8).write(to: history.appendingPathComponent("0001_BITMATCH_FAT_2026-10-17.MHL"))
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
-            _ = try await makeChecker().discover(under: root)
-        }
+        try await expectOnlyTheReportCounts(root)
     }
 
     @Test func statusAppearingAfterCheckBeginsStopsIntactVerdict() async throws {
