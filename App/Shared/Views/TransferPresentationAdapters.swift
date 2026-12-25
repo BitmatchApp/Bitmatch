@@ -101,9 +101,9 @@ extension TransferOutcomePresentation {
             completionReason: journalWriteFailed
                 ? "Could not save transfer results. Keep the source and review History."
                 : priorSourceFault && thisBackupVerified
-                    ? "An earlier attempt could not read this card reliably. This backup verified, but do not erase the card."
+                    ? "Another attempt could not read this card reliably. This backup verified, but do not erase the card."
                     : lineageIncomplete && thisBackupVerified
-                        ? concern ?? "The record of earlier attempts is incomplete. This backup verified, but do not erase the card."
+                        ? concern ?? "The record of other attempts is incomplete. This backup verified, but do not erase the card."
                         : record.map { recordedCompletionReason(for: $0) }
                             ?? (coordinator.operationState == .failed ? coordinator.queueMessage : nil),
             independentDestinationCount: record?.independentDestinationCount,

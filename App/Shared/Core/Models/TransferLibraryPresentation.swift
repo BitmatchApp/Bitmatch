@@ -452,7 +452,7 @@ enum TransferLibraryPresentation {
     static func recordingReviewMessage(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> String? {
         guard let concern = SourceFaultLineage.mediaConcern(for: record, in: records) else { return nil }
         if record.state == .completed, !SourceFaultLineage.assess(for: record, in: records).faults.isEmpty {
-            return "An earlier attempt could not read this card reliably. " + concern
+            return "Another attempt could not read this card reliably. " + concern
         }
         return concern
     }

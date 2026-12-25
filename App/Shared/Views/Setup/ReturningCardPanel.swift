@@ -25,7 +25,7 @@ final class ReturningCardCheck: ObservableObject {
             if let concern = TransferLibraryPresentation.recordingReviewMessage(for: record, in: history) { return concern }
             guard record.state == .completed,
                   SourceFaultLineage.assess(for: record, in: history).preventsSafeToEraseClaim else { return nil }
-            return "An earlier attempt needs review in History. Keep the card."
+            return "Another attempt needs review in History. Keep the card."
         }
 
         // A recording warning and the transfer outcome are independent.

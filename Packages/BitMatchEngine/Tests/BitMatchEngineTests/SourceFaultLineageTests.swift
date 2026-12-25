@@ -147,8 +147,7 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: again, in: [again, differs, first]) == .lineageIncomplete([]))
     }
 
-    /// Plant: judge other branches with `predecessorIsUnclassified`, or count
-    /// queued and running ones.
+    /// Plant: judge other branches with `predecessorIsUnclassified`.
     @Test func otherBranchesThatFoundNothingAboutTheCardDoNotHoldARetry() throws {
         let first = try record(rows: [faultRow(.outOfSpace)], state: .issues)
         let again = try record(retryOf: first.id, rows: [successRow()])

@@ -46,7 +46,7 @@ struct QueueSessionPresentationTests {
         unreadable.failureReason = ResultFailureReason.sourceReadFailed.rawValue
         let both = [retry, unreadable]
         let mixed = TransferLibraryPresentation.historyMessage(for: retry, in: both, safety: .needsAttention)
-        #expect(mixed.hasPrefix("An earlier attempt could not read") && mixed.contains(warning))
+        #expect(mixed.hasPrefix("Another attempt could not read") && mixed.contains(warning))
         #expect(QueueSessionPresentation.completedRow(for: retry, in: both)?.cause == mixed)
         var partial = first
         partial.summary = "Review A001.wav"

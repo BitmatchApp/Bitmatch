@@ -781,14 +781,14 @@ struct QueueSessionPresentation: Equatable, Sendable {
                let concern = TransferLibraryPresentation.recordingReviewMessage(for: record, in: history) {
                 return concern
             }
-            // Downgraded by an earlier attempt, not by this one's rows.
+            // Downgraded by another attempt, not by this one's rows.
             if TransferLibraryPresentation.safetyStateIgnoringLineage(for: record) == .safeToErase {
                 let assessment = SourceFaultLineage.assess(for: record, in: history)
                 if !assessment.faults.isEmpty {
-                    return "An earlier attempt could not read this card reliably · Keep the card"
+                    return "Another attempt could not read this card reliably · Keep the card"
                 }
                 if assessment.preventsSafeToEraseClaim {
-                    return "The record of earlier attempts is incomplete · Keep the card"
+                    return "The record of other attempts is incomplete · Keep the card"
                 }
             }
             if record.results.contains(where: { !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceUnstable.rawValue }) {
