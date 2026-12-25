@@ -383,7 +383,37 @@ struct PhotographerJobViewModelTests {
 
         let message = try #require(viewModel.duplicateWarning?.message)
         #expect(!message.contains("ingested"))
-        #expect(message.contains(started ? "was not confirmed safe" : "did not start"))
+        #expect(message.contains("was not confirmed safe"))
+    }
+
+    /// Retrying clears the start time, although the first copy ran.
+    /// Plant: in `duplicateWarning(for:)`, say "that copy did not start" when
+    /// `startedAt` is nil.
+    @Test func aCancelledRetryIsNotSaidToHaveNeverStarted() throws {
+        let model = preparedViewModel(store: InMemoryPhotographerJobStore())
+        let job = try #require(model.activeJob)
+        let card = try #require(model.activeCard)
+        model.beginIngest(destinationCount: 2)
+        model.cancelIngest()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var row = LocalTransferRecord(id: UUID(), createdAt: now, source: try LocalTransferResource(url: root),
+            destinations: [], verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        row.state = .cancelled
+        let retry = try #require(row.projectRetry(in: [row]))
+        try model.prepareProjectCardForRetry(jobID: job.id, cardID: card.id, retry: retry)
+        model.cancelIngest()
+        #expect(model.activeCard?.startedAt == nil)
+        model.resetForNextCard()
+
+        try model.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("preliminary"))
+
+        let warning = try #require(model.duplicateWarning)
+        #expect(warning.cardIngestID == card.id)
+        #expect(!warning.message.contains("did not start"))
+        #expect(warning.message.contains("was not confirmed safe"))
     }
 
     /// Plant: in `duplicateWarning(for:)`, use only `earlier.first`.

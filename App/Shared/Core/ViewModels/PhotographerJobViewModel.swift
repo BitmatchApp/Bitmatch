@@ -1500,7 +1500,8 @@ final class PhotographerJobViewModel: ObservableObject {
         if isSafe(match.card) {
             message = "This card appears to have already been ingested for \(match.job.jobName)."
         } else if match.card.startedAt == nil {
-            message = "This card appears to have been set up already for \(match.job.jobName), but that copy did not start."
+            // A retry clears the start time, so a copy may still have run.
+            message = "This card appears to have been set up already for \(match.job.jobName), but was not confirmed safe."
         } else {
             message = "An earlier copy of this card for \(match.job.jobName) was not confirmed safe."
         }
