@@ -30,7 +30,7 @@ If a file conflicts or a failed copy could still have its original name, keep bo
 
 If History cannot read saved file results, it may offer **Review recovery…**. Check the affected count. **Archive and recover** saves the original history locally and marks the affected attempts interrupted. Reopen BitMatch and check the backups again. Keep the card even if an earlier report said the transfer was verified. If recovery is unavailable, preserve the original history for review.
 
-Notifications say when a card is safe to erase, when something needs you, and when the queue is done. With **Each card in a queue finishes** on, every card that finishes gets its own notice. For a card copied with Quick it says not to erase the card. A card with a problem gets one when **A card needs attention** is on. Change them in **Settings → General**. If BitMatch later finds that a card changed, its notice leaves Notification Center.
+Notifications say when a card is safe to erase, when something needs you, and when the queue is done. With **Each card in a queue finishes** on, every card that finishes gets its own notice. For a card copied with Quick it says not to erase the card. A card with a problem gets one when **A card needs attention** is on. On iPhone and iPad this switch is called **A card or the queue needs attention**, because it also covers a paused queue and background time that is running out. Change them in **Settings → General**. If BitMatch later finds that a card changed, its notice leaves Notification Center.
 
 **Selected files verified** covers only the files you chose. If you picked a folder such as DCIM, other folders on the card may still contain footage, audio or sidecars. Keep the card and select its root to verify the entire card. A Files provider may hide the location of the volume root, so confirm your selection before you copy.
 
@@ -227,7 +227,7 @@ The dashboard keeps track of each card and its verified backups. Reports include
 
 ## Server uploads
 
-Versions up to 0.3.4 offered uploads to your own server over SFTP. By our reading of the code, they never finished in any version. **Your cards are only on your drives.** This version no longer offers them.
+Versions before this one offered off-site uploads to your own server over SFTP. They have been removed. Earlier uploads may never have finished, so **don't count on them as a backup**.
 
 If you saved a server, its name, address, port, user name and folder are still on this device. BitMatch doesn't use them. It never saved a password or key.
 

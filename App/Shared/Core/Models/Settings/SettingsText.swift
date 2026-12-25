@@ -6,7 +6,12 @@ enum SettingsText {
     // MARK: Notices and sound
 
     static let notifyMe = "Notify me when"
+    #if os(macOS)
     static let notifyAttention = "A card needs attention"
+    #else
+    // Also a paused queue and background time that is running out.
+    static let notifyAttention = "A card or the queue needs attention"
+    #endif
     static let notifyFinish = "A copy or queue finishes"
     static let notifyEachCard = "Each card in a queue finishes"
     static let notifyFootnote = "Only when BitMatch isn’t the active app."
@@ -42,12 +47,12 @@ enum SettingsText {
     static let quickImportHelp = "Quick never calls a card safe to erase. Keep the card."
     /// An import saves step by step, so nobody can say that none of it applied.
     static let importInterrupted = "A settings import was interrupted and may be only partly applied. Check your settings, or import the file again."
-    static let crashes = "If BitMatch crashes"
-    static let crashDetails = "Save crash details on this device"
-    static let crashDetailsHelp = "Never uploaded. Added when you export diagnostics. Turning this off deletes them."
+    static let crashes = "If BitMatch crashes or freezes"
+    static let crashDetails = "Save crash and freeze details on this device"
+    static let crashDetailsHelp = "Never uploaded. Included when you choose Export diagnostics in History. Turning this off deletes them."
     static let clearCrashDetails = "Clear Saved Details"
-    static let crashDetailsUnavailable = "Crash details couldn’t be turned on for this device. Nothing is being saved."
-    static let crashDetailsNotDeleted = "BitMatch couldn’t delete the saved crash details. Try again."
+    static let crashDetailsUnavailable = "Crash and freeze details couldn’t be turned on for this device. Nothing is being saved."
+    static let crashDetailsNotDeleted = "BitMatch couldn’t delete the saved crash and freeze details. Try again."
 
     static func version(_ info: [String: Any]?) -> String {
         "Version \(info?["CFBundleShortVersionString"] as? String ?? "–")"
@@ -63,6 +68,7 @@ enum SettingsText {
     static let ejectIt = "Eject it"
     static let sendToParaShoot = "Send it to ParaShoot"
     static let ejectHelp = "BitMatch checks the card once more, then ejects it. Nothing is erased."
+    static let paraShootChoiceStep = "On the \(SettingsPane.transfers.title) page, under \(afterSafe), choose \(sendToParaShoot)."
     static let paraShootHelp = "The card stays connected. Check its name before you erase it in ParaShoot."
 
     // MARK: Cards

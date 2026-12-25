@@ -122,6 +122,12 @@ struct ServerUploadRetirementTests {
         #expect(item.manifestID == manifest.id)
     }
 
+    /// Nobody can say from here what a server really holds.
+    @Test func theNoticeWarnsWithoutClaimingToKnow() {
+        #expect(ServerUploadRetirement.sentence
+            == "Off-site server uploads have been removed from BitMatch. Earlier uploads may never have finished, so don’t count on them as a backup.")
+    }
+
     // MARK: - Settings
 
     /// Someone whose Settings were last open on that page gets Connections.

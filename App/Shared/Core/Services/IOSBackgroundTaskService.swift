@@ -288,7 +288,7 @@ final class IOSBackgroundTaskService: ObservableObject {
         clearBackgroundEstimate()
     }
 
-    /// Follows "When a card needs attention". Unset counts as on, like the setting.
+    /// Follows "A card or the queue needs attention". Unset counts as on, like the setting.
     var warnsAboutLowBackgroundTime: Bool { attentionNoticesEnabled?() ?? true }
 
     private func notifyLowBackgroundTime(monitorID: UUID) {

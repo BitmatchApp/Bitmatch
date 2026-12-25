@@ -22,11 +22,12 @@ struct ParaShootSetupSheet: View {
             ParaShootReceiverStatus(isVisible: true)
             VStack(alignment: .leading, spacing: 8) {
                 Label("Open ParaShoot, set your backup destinations and turn off Prep Mode.", systemImage: "1.circle")
-                Label("Select the entire camera card in BitMatch. Use Standard, Thorough or Paranoid.", systemImage: "2.circle")
+                Label(SettingsText.paraShootChoiceStep, systemImage: "2.circle")
+                Label("Select the entire camera card in BitMatch. Use Standard, Thorough or Paranoid.", systemImage: "3.circle")
                 Label("Check the copy result. Quick copies, folders and cards still in use won’t trigger a request.",
-                      systemImage: "3.circle")
+                      systemImage: "4.circle")
             }
-            Text("Only the Mac can turn this on. If a request fails, review the card manually.")
+            Text("A paired iPad or iPhone can’t turn this on. If a request fails, review the card manually.")
                 .font(.footnote).foregroundStyle(.secondary)
             HStack {
                 Link("Get ParaShoot", destination: URL(string: "https://ottomatic.io/o/parashoot/")!)

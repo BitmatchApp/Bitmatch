@@ -445,10 +445,10 @@ final class WorkflowSnapshotTests: XCTestCase {
         await settle()
         // An iPhone shows the sentence above a longer page.
         try await capture(ContentView(coordinator: fixture.coordinator), size: CGSize(width: 375, height: 1400),
-            name: "server-sentence-375", expectedText: ["only on your drives", "OK"])
+            name: "server-sentence-375", expectedText: ["count on them as a backup", "OK"])
         // Text recognition misreads the row's small grey line, so count its "never" with the sentence's.
         try await capture(ContentView(coordinator: fixture.coordinator), size: CGSize(width: 820, height: 1400),
-            name: "project-old-server-upload", expectedText: ["Locally Safe", "only on your drives"],
+            name: "project-old-server-upload", expectedText: ["Locally Safe", "count on them as a backup"],
             textOccurrences: ["never": 2, "remote backup continues": 0, "off-site backup": 0])
     }
 

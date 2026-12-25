@@ -22,7 +22,7 @@ struct QueueAccessoryPresentationTests {
     }
 
     /// The switch changes while a copy runs, in both directions.
-    /// Plant: leave out `refresh()` below, or in `refresh` ignore `isAllowed`.
+    /// Plant: in `refresh`, ignore `isAllowed`.
     @MainActor @Test(arguments: [true, false])
     func theAwakeSwitchWorksDuringACopy(original: Bool) {
         let copy = UUID()
