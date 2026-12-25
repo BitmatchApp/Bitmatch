@@ -74,7 +74,8 @@ struct SettingsTextTests {
         (SettingsText.Remote.ejectWhenSafe, "Eject a card when it’s safe to erase"),
         (SettingsText.Remote.checkWhileCopying, "Check while copying"),
         (SettingsText.Remote.copyWorkers, "Files copied at once"),
-        (SettingsText.Remote.checkWorkers, "Files checked at once, per drive"),
+        (SettingsText.Remote.checkWorkers, "Files checked at once"),
+        (SettingsText.Remote.macIsBusy, "Available when the Mac finishes its current work."),
         (SettingsText.Remote.companionFilesAreAutomatic,
          "BitMatch looks for “._” companion files by itself. Change that under Mac transfer settings.")
     ])

@@ -171,7 +171,8 @@ enum SettingsText {
         static let ejectWhenSafe = "Eject a card when it’s safe to erase"
         static let checkWhileCopying = "Check while copying"
         static let copyWorkers = "Files copied at once"
-        static let checkWorkers = "Files checked at once, per drive"
+        static let checkWorkers = "Files checked at once"
+        static let macIsBusy = "Available when the Mac finishes its current work."
         static let companionFilesAreAutomatic = "BitMatch looks for “._” companion files by itself. Change that under Mac transfer settings."
     }
 }

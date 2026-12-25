@@ -270,6 +270,7 @@ struct RemoteTransferControls: View {
                         }
                     }
                 }
+                let macSettings = RemoteSettingsPresentation(snapshot, makesReport: remote.reportSettings?.makeReport ?? true)
                 Section {
                     DisclosureGroup("Mac transfer settings") {
                         let settings = snapshot.settings
@@ -278,11 +279,13 @@ struct RemoteTransferControls: View {
                             labelSnapshot = snapshot
                             editingLabel = true
                         }
-                        toggle(SettingsText.companionFiles, snapshot.controls?.appleDoubleEnabled ?? false, from: snapshot) { enabled in
+                        SettingsToggle(title: SettingsText.companionFiles, consequence: macSettings.companionFiles,
+                                       warns: macSettings.companionFilesWarn,
+                                       isOn: setting(snapshot.controls?.appleDoubleEnabled ?? false, from: snapshot) { enabled in
                             var patch = RemoteSettingsPatch()
                             patch.appleDoubleEnabled = enabled
                             return patch
-                        }
+                        })
                         if let summary = snapshot.controls?.appleDoubleSummary {
                             DisclosureGroup(summary) {
                                 ForEach(snapshot.controls?.appleDoublePaths ?? [], id: \.self) { Text($0).font(.caption) }
@@ -291,8 +294,9 @@ struct RemoteTransferControls: View {
                                 }
                             }
                         }
-                        toggle(SettingsText.Remote.ascMHL, settings.generateASCMHL, from: snapshot) { RemoteSettingsPatch(generateASCMHL: $0) }
-                            .disabled(!TransferOptionsPresentation.ascMHLEnabled(for: snapshot.verificationMode))
+                        SettingsToggle(title: SettingsText.Remote.ascMHL, consequence: macSettings.ascMHLLock,
+                                       isLocked: macSettings.ascMHLLock != nil,
+                                       isOn: setting(settings.generateASCMHL, from: snapshot) { RemoteSettingsPatch(generateASCMHL: $0) })
                         toggle(SettingsText.Remote.queueNewCards, settings.queueNewCardsAutomatically, from: snapshot) { RemoteSettingsPatch(queueNewCardsAutomatically: $0) }
                         if settings.paraShootEnabled == true {
                             LabeledContent(SettingsText.Remote.whenSafe, value: SettingsText.Remote.whenSafeParaShoot)
@@ -302,7 +306,9 @@ struct RemoteTransferControls: View {
                         toggle(SettingsText.finderFiles, settings.skipFinderViewFiles ?? false, from: snapshot) { RemoteSettingsPatch(skipFinderViewFiles: $0) }
                         toggle(SettingsText.Remote.checkWhileCopying, settings.verifyWhileCopying, from: snapshot) { RemoteSettingsPatch(verifyWhileCopying: $0) }
                         workers(SettingsText.Remote.copyWorkers, settings.copyWorkers, from: snapshot) { RemoteSettingsPatch(copyWorkers: $0) }
-                        workers(SettingsText.Remote.checkWorkers, settings.verifyWorkers, from: snapshot) { RemoteSettingsPatch(verifyWorkers: $0) }
+                        if macSettings.showsFilesChecked {
+                            workers(SettingsText.Remote.checkWorkers, settings.verifyWorkers, from: snapshot) { RemoteSettingsPatch(verifyWorkers: $0) }
+                        }
                         if let prefs = remote.reportSettings {
                             toggle(TransferOptionsPresentation.reportToggleTitle(), prefs.makeReport, from: snapshot) { value in
                                 var new = prefs
@@ -314,8 +320,11 @@ struct RemoteTransferControls: View {
                                 new.includeThumbnails = value
                                 return RemoteSettingsPatch(reportSettingsJSON: try? JSONEncoder().encode(new))
                             }
+                            .disabled(macSettings.clipPicturesAreLocked)
                         }
-                    }.disabled(snapshot.operationID != nil || snapshot.controls?.runningQueue == true)
+                    }.disabled(macSettings.lock != nil)
+                } footer: {
+                    if let lock = macSettings.lock { Text(lock) }
                 }
                 if !snapshot.queue.isEmpty {
                     Section("Transfer queue") {
@@ -492,7 +501,11 @@ struct RemoteTransferControls: View {
     }
 
     private func toggle(_ title: String, _ value: Bool, from snapshot: RemoteSnapshot, patch: @escaping (Bool) -> RemoteSettingsPatch) -> some View {
-        Toggle(title, isOn: Binding(get: { value }, set: { new in run { await remote.changeSettings(patch(new), from: snapshot) } }))
+        Toggle(title, isOn: setting(value, from: snapshot, patch: patch))
+    }
+
+    private func setting(_ value: Bool, from snapshot: RemoteSnapshot, patch: @escaping (Bool) -> RemoteSettingsPatch) -> Binding<Bool> {
+        Binding(get: { value }, set: { new in run { await remote.changeSettings(patch(new), from: snapshot) } })
     }
 
     private func workers(_ title: String, _ value: Int, from snapshot: RemoteSnapshot, patch: @escaping (Int) -> RemoteSettingsPatch) -> some View {
