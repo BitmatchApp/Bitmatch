@@ -55,4 +55,64 @@ struct StartStopOverlapTests {
         await fixture.operations.release()
         await run.value
     }
+
+    /// Plant: in `compareFolders`, drop the guard on `queueIsRunning`.
+    @Test func aCheckDoesNotStartWhileAQueuedCardIsPrepared() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let operations = RecordingFileOperations(blocked: true)
+        let worker = DriveAccessWorker(useBlockingThreads: true)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: operations),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks(), driveAccessWorker: worker)
+        try coordinator.enqueue(source: folders.source, destinations: [folders.primary],
+                                verificationMode: .standard, generateASCMHL: false)
+        let left = folders.root.appendingPathComponent("left", isDirectory: true)
+        try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
+        coordinator.currentMode = .compareFolders
+        coordinator.leftURL = left
+        coordinator.rightURL = folders.secondary
+        let gate = DriveWorkerGate()
+        defer { gate.release() }
+        let held = try await hold(folders.source, on: worker, with: gate)
+
+        coordinator.startQueue()
+        let check = Task { await coordinator.compareFolders() }
+        await waitUntil(timeout: .milliseconds(500)) { coordinator.activeCheckID != nil }
+        #expect(coordinator.activeCheckID == nil)
+        #expect(!coordinator.isOperationInProgress)
+
+        gate.release()
+        try await held.value
+        await check.value
+        #expect(coordinator.lastCompareEnd == nil)
+        #expect(await waitUntil(timeout: .seconds(20)) { await operations.starts.count == 1 })
+        coordinator.cancelOperation()
+        #expect(await waitUntil(timeout: .seconds(20)) { !coordinator.isOperationInProgress })
+    }
+
+    /// Plant: in `cancelOperation`, choose the check by `currentMode`.
+    @Test func stopReachesARunningCheckWhateverTabIsShown() async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.currentMode = .compareFolders
+        coordinator.leftURL = fixture.folders.source
+        coordinator.rightURL = fixture.folders.secondary
+        coordinator.checkAgainst = .anotherFolder
+        let gate = DriveWorkerGate()
+        defer { gate.release() }
+        let held = try await hold(fixture.folders.secondary, on: coordinator.selectionWorker, with: gate)
+
+        let check = Task { await coordinator.compareFolders() }
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.activeCheckID != nil })
+        coordinator.currentMode = .copyAndVerify
+        coordinator.cancelOperation()
+        gate.release()
+        try await held.value
+        await check.value
+        #expect(coordinator.lastCompareEnd == .cancelled)
+    }
 }

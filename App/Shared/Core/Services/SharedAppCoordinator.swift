@@ -4805,7 +4805,7 @@ class SharedAppCoordinator: ObservableObject {
         // the completed project card or overwrite its finished state.
         if settledStartID != nil { return }
         copyVerifyExecutor.cancel()
-        if currentMode == .compareFolders {
+        if comparisonID != nil {
             comparisonCoordinator.requestCancellation()
         }
 
@@ -4916,7 +4916,7 @@ class SharedAppCoordinator: ObservableObject {
         guard canPause, let operationID = stateService.currentOperationId else { return }
         
         // Pause the active engine operation.
-        if currentMode == .compareFolders {
+        if comparisonID != nil {
             comparisonCoordinator.pause()
         } else {
             await platformManager.fileOperations.pauseOperation()
@@ -4941,7 +4941,7 @@ class SharedAppCoordinator: ObservableObject {
         guard stateService.currentState.canResume else { return }
         
         // Resume the active engine operation.
-        if currentMode == .compareFolders {
+        if comparisonID != nil {
             comparisonCoordinator.resume()
         } else {
             await platformManager.fileOperations.resumeOperation()
@@ -5019,6 +5019,15 @@ class SharedAppCoordinator: ObservableObject {
 
     func compareFolders() async {
         guard !inspectingBackup, currentMode == .compareFolders else { return }
+        // A queued card is still being prepared, before the copy counts as an
+        // operation. A check started now would block it and could not be stopped.
+        guard !queueIsRunning, !isProcessingQueue, pendingStart == nil, activeStartID == nil else {
+            await platformManager.presentAlert(
+                title: "A transfer is starting",
+                message: "Check these folders when it has finished."
+            )
+            return
+        }
         if checkAgainst == .savedChecksums {
             await checkSavedChecksums()
             return
