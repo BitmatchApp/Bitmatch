@@ -256,6 +256,15 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 tone: .notVerified
             )
         case .differ:
+            if let stats, let records = recordsOnlyNote(stats, leftName: leftName, rightName: rightName) {
+                return Self(
+                    title: plan.verifiesContents ? "All other files match" : "Sizes match, not verified",
+                    detail: [records, hidden, plan.verifiesContents ? nil : "Quick mode does not read file contents."]
+                        .compactMap { $0 }.joined(separator: " "),
+                    symbol: "exclamationmark.shield.fill",
+                    tone: .notVerified
+                )
+            }
             var parts: [String] = []
             if let stats {
                 if stats.mismatchedCount > 0 {
@@ -303,6 +312,26 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 tone: .failed
             )
         }
+    }
+
+    /// Another tool's checksum record at the top of one folder is usually what
+    /// that tool added to its backup. It could also be the card's own, so it is
+    /// named and never green. Nil when anything else differs.
+    private static func recordsOnlyNote(_ stats: CompareStats, leftName: String, rightName: String) -> String? {
+        let paths = stats.onlyInLeftPaths + stats.onlyInRightPaths
+        guard stats.commonCount > 0, stats.mismatchedCount == 0, stats.notComparedPaths.isEmpty, !paths.isEmpty,
+              paths.count == stats.onlyInLeftCount + stats.onlyInRightCount,
+              stats.onlyInLeftCount == 0 || stats.onlyInRightCount == 0,
+              paths.allSatisfy(isRootChecksumRecord) else { return nil }
+        let name = stats.onlyInLeftCount > 0 ? leftName : rightName
+        return "Only in \(name): \(paths.count) checksum \(paths.count == 1 ? "record" : "records")."
+    }
+
+    private static func isRootChecksumRecord(_ path: String) -> Bool {
+        let parts = path.lowercased().split(separator: "/")
+        guard let name = parts.last, !name.hasPrefix("._") else { return false }
+        if parts.count == 2, parts[0] == "ascmhl" { return name.hasSuffix(".mhl") || name == "ascmhl_chain.xml" }
+        return parts.count == 1 && (name.hasSuffix(".mhl") || name.hasSuffix(".mhl.md5"))
     }
 
     /// Names the folder that has hidden files the other lacks, and counts those

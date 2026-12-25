@@ -741,6 +741,35 @@ struct ComparePresentationTests {
         #expect(plain.title == "Folders match")
     }
 
+    /// Plant: in `CompareVerdictPresentation.make`, skip `recordsOnlyNote`, or
+    /// in `recordsOnlyNote` drop any one of its conditions.
+    @Test
+    func onlyAnotherToolsRecordIsNamedAndNeitherRedNorGreen() {
+        func verdict(left: [String] = [], right: [String] = [], changed: Int = 0, links: [String] = [],
+                     common: Int = 2, mode: VerificationMode = .standard) -> CompareVerdictPresentation {
+            let stats = CompareStats(onlyInLeftCount: left.count, onlyInRightCount: right.count, commonCount: common,
+                                     mismatchedCount: changed, onlyInLeftPaths: left, onlyInRightPaths: right, notComparedPaths: links)
+            let outcome = CompareOutcome.completed(stats: stats, mode: mode)
+            #expect(outcome == .differ)
+            return .make(outcome, leftName: "card", rightName: "backup", mode: mode, stats: stats)
+        }
+        let one = verdict(right: ["A001.mhl"])
+        #expect(one.tone == .notVerified)
+        #expect(one.title == "All other files match")
+        #expect(one.detail == "Only in backup: 1 checksum record.")
+        let two = verdict(left: ["ascmhl/0001_card.mhl", "ascmhl/ascmhl_chain.xml"])
+        #expect(two.tone == .notVerified)
+        #expect(two.detail == "Only in card: 2 checksum records.")
+        #expect(verdict(right: ["A001.mhl"], mode: .quick).title == "Sizes match, not verified")
+        for red in [verdict(right: ["A001.mhl", "clip.mov"]), verdict(right: ["Clip/A001.mhl"]), verdict(right: ["ascmhl/clip.mov"]),
+                    verdict(right: ["._A001.mhl"]), verdict(left: ["A001.mhl"], right: ["B001.mhl"]),
+                    verdict(right: ["A001.mhl"], changed: 1), verdict(right: ["A001.mhl"], links: ["link"]),
+                    verdict(right: ["A001.mhl"], common: 0)] {
+            #expect(red.tone == .differ)
+            #expect(red.title == "Folders differ")
+        }
+    }
+
     /// With no finished compare for this selection, the screen is in setup.
     /// Plant: in `ComparePresentation.make`, replace `phase = .setup` with
     /// `phase = .finished(.match)`.
