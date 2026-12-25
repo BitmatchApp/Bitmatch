@@ -231,6 +231,7 @@ final class LocalTransferJournal: ObservableObject {
     private var withdrawalViewLastAttempt: [UUID: Date] = [:]
     private var mountObserver: AnyCancellable?
     private var foregroundObserver: AnyCancellable?
+    private var activeObserver: AnyCancellable?
     /// Counts expensive derivations, so performance tests need no timing limit.
     private(set) var completedQueueRowBuildCount = 0
     var completedQueueRowCacheCount: Int { completedQueueRows.count }
@@ -276,6 +277,11 @@ final class LocalTransferJournal: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in self?.retryAllPendingReportWithdrawals() }
+            }
+        activeObserver = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.observations.values.forEach { $0.appBecameActive() } }
             }
         #elseif os(iOS)
         foregroundObserver = NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)

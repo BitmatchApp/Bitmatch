@@ -42,7 +42,7 @@ struct LiveCardCheck: Sendable {
     }
 }
 
-/// Asks the system's mount table, which never touches the drive.
+/// Asks the system's mount table, which does not touch a local drive.
 enum VolumePresence {
     static func isUnmounted(_ url: URL, resource: LocalTransferResource? = nil, mountPoints: Set<String>? = nil) -> Bool {
         let path = url.standardizedFileURL.path
@@ -53,7 +53,9 @@ enum VolumePresence {
         guard parts.count > 1, parts[0] == "Volumes" else { return false }
         let key = "/Volumes/\(parts[1])"
         guard let mounted = mountPoints ?? currentMountPoints() else { return false }
-        return !mounted.contains(key)
+        guard mounted.contains(key) else { return true }
+        // A share stays in the table after its server has gone.
+        return isOnShare(url) && shareStoppedAnswering(at: key)
         #else
         // iPhone and iPad hide the mount table. A missing whole card or drive
         // was unplugged; a missing folder could have been deleted, so it is
@@ -70,17 +72,50 @@ enum VolumePresence {
         #endif
     }
 
+    /// Asks the mount table only. Unknown counts as a local drive.
+    static func isOnShare(_ url: URL, mounts: [String: Bool]? = nil) -> Bool {
+        #if os(macOS)
+        guard let localMounts = mounts ?? mountTable() else { return false }
+        let path = url.standardizedFileURL.path
+        let mount = localMounts.keys
+            .filter { $0 == "/" || path == $0 || path.hasPrefix($0 + "/") }
+            .max { $0.utf8.count < $1.utf8.count }
+        return mount.flatMap { localMounts[$0] } == false
+        #else
+        return false
+        #endif
+    }
+
     #if os(macOS)
+    /// Reads the share. Only asked after a check there has failed.
+    private static func shareStoppedAnswering(at mount: String) -> Bool {
+        guard let folder = opendir(mount) else { return isConnectionLoss(errno) }
+        defer { closedir(folder) }
+        errno = 0
+        return readdir(folder) == nil && isConnectionLoss(errno)
+    }
+
+    static func isConnectionLoss(_ code: Int32) -> Bool {
+        [ENOTCONN, ETIMEDOUT, EHOSTDOWN, EHOSTUNREACH, ENETDOWN, ENETUNREACH,
+         ECONNRESET, ECONNABORTED, EPIPE, ESTALE, ENXIO, EIO].contains(code)
+    }
+
     private static func currentMountPoints() -> Set<String>? {
+        mountTable().map { Set($0.keys) }
+    }
+
+    /// Every mount point, and whether its volume is local.
+    private static func mountTable() -> [String: Bool]? {
         let count = getfsstat(nil, 0, MNT_NOWAIT)
         guard count > 0 else { return nil }
         // Room for a drive that mounts between the two calls.
         var stats = Array(repeating: Darwin.statfs(), count: Int(count) + 8)
         let filled = getfsstat(&stats, Int32(stats.count * MemoryLayout<Darwin.statfs>.stride), MNT_NOWAIT)
         guard filled > 0 else { return nil }
-        return Set(stats.prefix(Int(filled)).map { stat in
-            withUnsafeBytes(of: stat.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        })
+        return Dictionary(stats.prefix(Int(filled)).map { stat in
+            (withUnsafeBytes(of: stat.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) },
+             stat.f_flags & UInt32(MNT_LOCAL) != 0)
+        }, uniquingKeysWith: { _, last in last })
     }
     #endif
 }

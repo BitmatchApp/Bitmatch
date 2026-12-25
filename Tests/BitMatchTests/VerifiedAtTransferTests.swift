@@ -224,6 +224,64 @@ struct VerifiedAtTransferTests {
         #expect(run.journal.loadChangedCards().contains(run.id) == cause.isKept)
     }
 
+    @MainActor private final class Looks { var count = 0 }
+
+    /// Another computer can change a file on a share, and this Mac gets no
+    /// file event for it.
+    /// Plant: in `LiveCardObservation.init`, drop the `isOnShare` block.
+    @Test(arguments: [true, false])
+    func onlyABackupOnAShareIsLookedAtNowAndThen(onShare: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let looks = Looks()
+        let observation = LiveCardObservation(
+            record: record, sharePause: .milliseconds(20),
+            isOnShare: { onShare && $0.path.contains(run.folders.primary.lastPathComponent) }
+        ) { event in if !event { looks.count += 1 } }
+        if onShare {
+            #expect(await waitUntil(timeout: .seconds(10)) { looks.count >= 2 })
+        } else {
+            try await Task.sleep(for: .milliseconds(300))
+            observation.appBecameActive(after: .zero)
+            #expect(looks.count == 0)
+        }
+        withExtendedLifetime(observation) {}
+    }
+
+    /// Plant: in `lookAgain`, look every time.
+    @Test func openingBitMatchLooksAtAShareAgainButNotEveryTime() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let looks = Looks()
+        let observation = LiveCardObservation(record: record, isOnShare: { _ in true }) { event in
+            if !event { looks.count += 1 }
+        }
+        observation.appBecameActive()
+        #expect(looks.count == 0)
+        observation.appBecameActive(after: .zero)
+        #expect(looks.count == 1)
+    }
+
+    /// Plant: in `isOnShare`, take the first mount that matches.
+    @Test func theMountTableTellsAShareFromADrive() {
+        let mounts = ["/": true, "/Volumes/NAS": false, "/Volumes/NAS 2": true, "/Volumes/NAS/disk": true]
+        func share(_ path: String) -> Bool {
+            VolumePresence.isOnShare(URL(fileURLWithPath: path), mounts: mounts)
+        }
+        #expect(share("/Volumes/NAS"))
+        #expect(share("/Volumes/NAS/Day 1/A001"))
+        #expect(!share("/Volumes/NAS 2/Day 1"))
+        #expect(!share("/Volumes/NAS/disk/A001"))
+        #expect(!share("/Users/someone/card"))
+        #expect(!VolumePresence.isOnShare(FileManager.default.temporaryDirectory))
+        // A lost server is not a changed file, but a deleted folder is.
+        #expect(VolumePresence.isConnectionLoss(ENOTCONN))
+        #expect(!VolumePresence.isConnectionLoss(ENOENT))
+        #expect(!VolumePresence.isConnectionLoss(EACCES))
+    }
+
     @Test func onlyAMissingMountCountsAsUnplugged() {
         let mounts: Set<String> = ["/", "/Volumes/Shuttle"]
         func gone(_ path: String) -> Bool {
