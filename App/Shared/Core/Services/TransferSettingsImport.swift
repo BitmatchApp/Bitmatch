@@ -51,7 +51,10 @@ final class TransferSettingsImportModel: ObservableObject {
         let current: PortableTransferSettings
         if decoded.folderRecipes == nil { current = coordinator.portableTransferSettings }
         else { current = try coordinator.portableTransferSettingsForExport() }
-        review = TransferSettingsReview(current: current, proposed: decoded)
+        let next = TransferSettingsReview(current: current, proposed: decoded)
+        review = next
+        // Apply is off when nothing differs, so it can't clear the warning.
+        if next.changes.isEmpty { coordinator.settleTransferSettingsImportWarning() }
     }
 
     func cancel() { review = nil }
@@ -152,6 +155,14 @@ extension SharedAppCoordinator {
             throw error
         }
         defaults.removeObject(forKey: Self.pendingTransferSettingsImportKey)
+        pendingTransferSettingsImportWarning = nil
+    }
+
+    /// The settings already match an imported file, so a warning about an
+    /// interrupted import has been followed. It stays while a saved record
+    /// will still be tried again.
+    func settleTransferSettingsImportWarning() {
+        guard defaults.data(forKey: Self.pendingTransferSettingsImportKey) == nil else { return }
         pendingTransferSettingsImportWarning = nil
     }
 

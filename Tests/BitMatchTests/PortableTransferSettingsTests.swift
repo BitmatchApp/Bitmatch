@@ -538,6 +538,32 @@ struct PortableTransferSettingsTests {
         #expect(fixture.defaults.data(forKey: SharedAppCoordinator.pendingTransferSettingsImportKey) == nil)
     }
 
+    /// The warning says to import the file again. When the settings already
+    /// match it, Apply is off, so reading the file has to clear the warning.
+    /// Plant: in `preview`, leave out `settleTransferSettingsImportWarning`,
+    /// or call it when something differs or while a record is still saved.
+    @Test func importingAMatchingFileAgainClearsTheInterruptedWarning() throws {
+        let fixture = try Fixture()
+        let app = fixture.coordinator
+        let current = app.portableTransferSettings
+        let model = TransferSettingsImportModel()
+        app.pendingTransferSettingsImportWarning = SettingsText.importInterrupted
+
+        try model.preview(changed(current).encoded(), coordinator: app)
+        #expect(app.pendingTransferSettingsImportWarning == SettingsText.importInterrupted)
+
+        let key = SharedAppCoordinator.pendingTransferSettingsImportKey
+        fixture.defaults.set(try SharedAppCoordinator.pendingTransferSettingsImportRecord(
+            current: current, proposed: changed(current)), forKey: key)
+        try model.preview(current.encoded(), coordinator: app)
+        #expect(app.pendingTransferSettingsImportWarning == SettingsText.importInterrupted)
+
+        fixture.defaults.removeObject(forKey: key)
+        try model.preview(current.encoded(), coordinator: app)
+        #expect(model.review?.changes.isEmpty == true)
+        #expect(app.pendingTransferSettingsImportWarning == nil)
+    }
+
     @Test func unreadablePendingRecordWarnsAndIsDiscarded() throws {
         let fixture = try Fixture()
         fixture.defaults.set(Data("not settings".utf8),
