@@ -820,22 +820,28 @@ struct SavedChecksumCheckTests {
         #expect(!result.isIntact)
     }
 
-    /// Plant: in `isSystemEntry`, leave out every `._` name.
+    /// Plant: in `isSystemEntry`, leave out every `._` name, or allow every
+    /// resource fork.
     @Test(arguments: ["ascmhl", "classic"])
     func onlyMacOSsOwnCompanionsAreLeftOutOfAnotherRecord(kind: String) async throws {
-        for proven in [false, true] {
+        let companions: [(data: Data, isMacOSsOwn: Bool)] = [
+            (Data("changed".utf8), false),
+            (FinderMetadataFixtures.appleDouble(), true),
+            (FinderMetadataFixtures.appleDouble(forkData: []), true),
+            (FinderMetadataFixtures.appleDouble(forkData: [0, 0, 0, 2, 7, 7]), false),
+        ]
+        for (data, isMacOSsOwn) in companions {
             let root = try makeRoot()
             defer { try? FileManager.default.removeItem(at: root) }
             let clip = try writeFile("A001/clip.mov", text: "first", under: root)
             try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
-            let companion = try writeFile("B001/._clip.mov", text: "changed", under: root)
             try writeFile("B001/clip.mov", text: "second", under: root)
-            if proven { try FinderMetadataFixtures.appleDouble().write(to: companion) }
+            try data.write(to: root.appendingPathComponent("B001/._clip.mov"))
             try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "._clip.mov", text: "as recorded")
 
             let result = try await run(root)
 
-            #expect(result.changedPaths == (proven ? [] : ["B001/._clip.mov"]))
+            #expect(result.changedPaths == (isMacOSsOwn ? [] : ["B001/._clip.mov"]))
         }
     }
 

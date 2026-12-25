@@ -476,7 +476,8 @@ public struct SavedChecksumCheck: Sendable {
 
     /// Files a computer makes for itself say nothing about the footage when a
     /// card's record lists them. A `._` file that is still here has to be
-    /// proven one of macOS's own. Any other is ordinary data.
+    /// proven one of macOS's own. Any other is ordinary data, and so is one
+    /// whose resource fork holds something.
     private static func isSystemEntry(_ entry: ExpectedFile, root: URL) throws -> Bool {
         var folder = entry.record.url.deletingLastPathComponent()
         if entry.record.kind == .ascMHL { folder = folder.deletingLastPathComponent() }
@@ -492,7 +493,7 @@ public struct SavedChecksumCheck: Sendable {
         if ASCMHLGenerator.isVolumeMetadata(path) { return true }
         var info = stat()
         if file.lastPathComponent.hasPrefix("._"), lstat(file.path, &info) == 0 {
-            do { return try isMHLMetadataCompanion(file) }
+            do { return try isMHLMetadataCompanion(file, allowsResourceFork: false) }
             catch is CancellationError { throw CancellationError() }
             catch { return false }
         }
@@ -1411,13 +1412,13 @@ public struct SavedChecksumCheck: Sendable {
         return try ASCMHLExtension.isIntact(at: file, relativePath: path, size: size, sha256: entry.checksum)
     }
 
-    private static func isMHLMetadataCompanion(_ url: URL) throws -> Bool {
+    private static func isMHLMetadataCompanion(_ url: URL, allowsResourceFork: Bool = true) throws -> Bool {
         guard url.lastPathComponent.hasPrefix("._") else { return false }
         guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
             throw CheckError.unreadableEvidence
         }
         let entry = FileEntry(url: url, relativePath: url.lastPathComponent, size: Int64(size))
-        return try !AppleDoubleSelection.companions(in: [entry]).isEmpty
+        return try !AppleDoubleSelection.companions(in: [entry], allowsResourceFork: allowsResourceFork).isEmpty
     }
 
     private static func readMHL(_ url: URL, root: URL, generation: Int? = nil, expectedDigest: String? = nil) throws -> (entries: [ExpectedFile], evidence: ASCInventoryEvidence) {
