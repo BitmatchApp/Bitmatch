@@ -284,6 +284,15 @@ final class DestinationIdentityDiagnosticTests: XCTestCase, @unchecked Sendable 
     }
 
 #if os(macOS)
+    /// The last look at the card also finds the change. The file keeps the
+    /// error it failed with, and that must hold the card in later attempts.
+    private func assertKeepsOwnReasonAndBlamesCard(_ returned: NSError, _ first: CapturedFailure, line: UInt = #line) {
+        XCTAssertEqual(returned.domain, first.domain, line: line)
+        XCTAssertEqual(returned.code, first.code, line: line)
+        XCTAssertEqual(returned.userInfo[ResultFailureReason.userInfoKey] as? String,
+                       ResultFailureReason.sourceUnstable.rawValue, line: line)
+    }
+
     // Plant: relax the copy guard, publish a partial copy, or lose the failure stage.
     func testSourceMutationAtCopyGuardKeepsFailureAndReportsChangedFields() async throws {
         let (directory, store) = try fixture()
@@ -344,8 +353,7 @@ final class DestinationIdentityDiagnosticTests: XCTestCase, @unchecked Sendable 
         let row = try XCTUnwrap(operation.results.first)
         XCTAssertFalse(row.success)
         let returnedError = try XCTUnwrap(row.error as NSError?)
-        XCTAssertEqual(returnedError.domain, "TransferPipeline")
-        XCTAssertEqual(returnedError.code, 256, "The pipeline must retain its fail-closed card-changed result")
+        assertKeepsOwnReasonAndBlamesCard(returnedError, guardError)
         let output = SafetyValidator.resolvedDestinationRoot(source: source, destination: backup,
                                                              settings: CameraLabelSettings())
             .appendingPathComponent("clip.bin")
@@ -459,9 +467,7 @@ final class DestinationIdentityDiagnosticTests: XCTestCase, @unchecked Sendable 
         let row = try XCTUnwrap(operation.results.first)
         XCTAssertFalse(row.success)
         XCTAssertNil(row.verificationResult)
-        XCTAssertEqual((row.error as NSError?)?.domain, "TransferPipeline")
-        XCTAssertEqual((row.error as NSError?)?.code, 256,
-                       "The pipeline must retain its fail-closed card-changed result")
+        assertKeepsOwnReasonAndBlamesCard(try XCTUnwrap(row.error as NSError?), guardError)
 
         let sourceEvents = try events(store).filter { $0["event"] as? String == "sourceStabilityRejected" }
         XCTAssertEqual(sourceEvents.count, 1)
@@ -524,8 +530,7 @@ final class DestinationIdentityDiagnosticTests: XCTestCase, @unchecked Sendable 
         let row = try XCTUnwrap(operation.results.first)
         XCTAssertFalse(row.success)
         let returnedError = try XCTUnwrap(row.error as NSError?)
-        XCTAssertEqual(returnedError.domain, "TransferPipeline")
-        XCTAssertEqual(returnedError.code, 256, "The pipeline must retain its fail-closed card-changed result")
+        assertKeepsOwnReasonAndBlamesCard(returnedError, guardError)
         var expectedLookupError: NSError?
         do {
             _ = try FileManager.default.attributesOfItem(atPath: clip.path)
