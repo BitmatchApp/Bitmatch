@@ -1391,7 +1391,7 @@ class SharedAppCoordinator: ObservableObject {
     private final class StartPreparation {
         var cancelled = false
     }
-    private var pendingStart: StartPreparation?
+    @Published private var pendingStart: StartPreparation?
     var isPreparingTransferStart: Bool { pendingStart != nil }
 
     private func beginStartPreparation() -> StartPreparation? {
@@ -3442,6 +3442,8 @@ class SharedAppCoordinator: ObservableObject {
                   cancelledQueueInvocationID != queuedInvocationID else { return }
         }
         lastOperationWasCompare = false
+        // Quit, notices, pause and the menu bar go by the mode.
+        if currentMode != .copyAndVerify { currentMode = .copyAndVerify }
         guard !initialContext.sourceIsKnownEmpty else {
             operationState = .failed
             updateProjectLifecycle(for: .failed, context: initialContext)
@@ -5198,7 +5200,7 @@ class SharedAppCoordinator: ObservableObject {
 
     /// Decision C-2: no mode switch while anything runs, on any platform.
     var isModeSwitchLocked: Bool {
-        inspectingBackup || ModeSwitchPolicy.isLocked(isOperationInProgress: isOperationInProgress, queueIsRunning: queueIsRunning)
+        inspectingBackup || pendingStart != nil || ModeSwitchPolicy.isLocked(isOperationInProgress: isOperationInProgress, queueIsRunning: queueIsRunning)
     }
 
     func switchMode(to mode: AppMode) {
