@@ -87,7 +87,7 @@ final class BitMatch_iPadUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         openRemote(app)
-        XCTAssertTrue(app.secureTextFields["Invitation from the Mac"].exists)
+        XCTAssertTrue(app.secureTextFields["Code from the Mac"].exists)
         app.buttons["Close"].tap()
         XCTAssertTrue(app.navigationBars["BitMatch Remote"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["taskMenu"].exists || app.buttons["Remote"].exists)
@@ -126,7 +126,7 @@ final class BitMatch_iPadUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         openRemote(app)
-        let code = app.secureTextFields["Invitation from the Mac"]
+        let code = app.secureTextFields["Code from the Mac"]
         XCTAssertTrue(code.waitForExistence(timeout: 5))
         code.tap()
         #if targetEnvironment(simulator)

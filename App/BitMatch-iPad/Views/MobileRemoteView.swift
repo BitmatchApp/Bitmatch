@@ -41,16 +41,16 @@ struct MobileRemoteView: View {
                                 TextField("Device name", text: $name).multilineTextAlignment(.trailing)
                             }
                             if DataScannerViewController.isSupported {
-                                Button("Scan invitation", systemImage: "qrcode.viewfinder") {
+                                Button("Scan code", systemImage: "qrcode.viewfinder") {
                                     Task {
                                         if await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable {
                                             scanning = true
-                                        } else { cameraMessage = "Camera unavailable. Enter the invitation below or allow camera access in Settings." }
+                                        } else { cameraMessage = "Camera unavailable. Enter the code below or allow camera access in Settings." }
                                     }
                                 }
                             }
                             if let cameraMessage { Text(cameraMessage) }
-                            SecureField("Invitation from the Mac", text: $code)
+                            SecureField("Code from the Mac", text: $code)
                                 .textContentType(.oneTimeCode).textInputAutocapitalization(.characters).autocorrectionDisabled()
                             Button {
                                 session.pair(code: code, name: name)
@@ -61,7 +61,7 @@ struct MobileRemoteView: View {
                             .controlSize(.large)
                             .disabled(code.isEmpty)
                         } header: {
-                            Text(DataScannerViewController.isSupported ? "Scan or enter the invitation" : "Enter the invitation")
+                            Text(DataScannerViewController.isSupported ? "Scan or enter the code" : "Enter the code")
                         } footer: {
                             Text("Approve this device on the Mac to finish pairing.")
                         }
@@ -95,9 +95,9 @@ struct MobileRemoteView: View {
                     InvitationScanner { value in
                         scanning = false
                         if let value { code = value; session.pair(code: value, name: name) }
-                        else { cameraMessage = "Camera unavailable. Enter the invitation from the Mac." }
+                        else { cameraMessage = "Camera unavailable. Enter the code from the Mac." }
                     }
-                    .navigationTitle("Scan invitation")
+                    .navigationTitle("Scan code")
                     .toolbar { Button("Cancel") { scanning = false } }
                 }
             }
@@ -359,7 +359,7 @@ struct RemoteTransferControls: View {
                     .confirmationDialog("Forget this Mac?", isPresented: $confirmForget, titleVisibility: .visible) {
                         Button("Forget", role: .destructive, action: forget)
                     } message: {
-                        Text("You’ll need a new invitation from the Mac to pair again. Transfers on the Mac continue.")
+                        Text("You’ll need a new code from the Mac to pair again. Transfers on the Mac continue.")
                     }
             }
         }

@@ -67,7 +67,7 @@ A receipt travels with the files. Its digest can catch accidental damage, but an
 Connect the card and backup drives to the Mac. Keep the Mac awake with BitMatch running. Start with both devices on the same local network and allow Local Network access when prompted.
 
 1. On the Mac, open **BitMatch → Settings → Connections**. Give this Mac a name you’ll recognize on the cart, turn on **Let paired devices control this Mac** and choose **Pair a Device…**.
-2. On iPhone, tap the current task title (usually **Copy & Verify**) at the top and choose **Remote**. On iPad, tap **Remote** in the top bar, or use the same title menu in a narrow window or with large text. Name the device. Choose **Scan invitation** or enter the code and tap **Pair**. The code lasts two minutes, and closing the sheet on the Mac ends it.
+2. On iPhone, tap the current task title (usually **Copy & Verify**) at the top and choose **Remote**. On iPad, tap **Remote** in the top bar, or use the same title menu in a narrow window or with large text. Name the device. Choose **Scan code** or enter the code and tap **Pair**. The code lasts two minutes, and closing the sheet on the Mac ends it. If the network keeps devices from using the code, the sheet says why.
 3. Check the device name on the Mac before choosing **Allow**. An allowed device can run copies, eject cards, change some settings and see this Mac’s history and reports. Approve access to the card and backup folders on the Mac. Confirm the Mac’s name, source and backups in Remote before starting.
 4. Close the Mac window to work in another app. The copy runs on the Mac even if you put the controller to sleep. Use **Open BitMatch** in the Mac menu bar to bring the window back.
 
@@ -75,7 +75,7 @@ Before you tap **Start copy on Mac**, review the waiting cards too. They will ru
 
 If the Mac declines Start because the setup changed, check the current backups, verification mode and queue. Tap Start again only when those choices match the job.
 
-If you leave BitMatch in Remote with a paired Mac, it reopens there and reconnects unless local work needs attention. **Close** returns to your local setup and leaves the Mac running. Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Remove…** in **Settings → Connections** on the Mac when the cart changes hands.
+If you leave BitMatch in Remote with a paired Mac, it reopens there and reconnects unless local work needs attention. **Close** returns to your local setup and leaves the Mac running. Reopen **Remote** to reconnect. If a connection drops just as you tap **Start**, check progress and **Mac transfer history** before trying again. The Mac may already be copying. Use **Remove…** in **Settings → Connections** on the Mac when the cart changes hands. To pair that device again, first choose **Forget this Mac** on it.
 
 **Cart display.** Open **Cart display** in Remote after connecting. Put the device in its holder to watch progress, copy time and individual backups. Use Back to return to controls. If the Mac stops reporting, wait for a fresh update or check the Mac directly. A progress bar never authorizes removing a card.
 

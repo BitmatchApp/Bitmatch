@@ -15,7 +15,8 @@ All notable changes to this project will be documented in this file.
 - With **Each card in a queue finishes** on, a queued card copied with Quick gets its notice too. It says not to erase the card.
 - A queued card that BitMatch refuses because of a problem with its backup folder now sends the notice that a card needs attention. The queue only paused.
 - On a paired iPad or iPhone, **Mac transfer settings** says how to get a card with `._` companion files called safe to erase, why Quick has no ASC MHL record, and why the settings are off while the Mac works. A choice that does nothing at the moment is off or hidden. The Mac keeps what you chose.
-- Mac: The new-device code has a sheet of its own. Closing it ends the code.
+- Mac: The new-device code has a sheet of its own. Closing it ends the code. When the network keeps devices from using the code, the sheet says why.
+- Pairing calls the code a code on every device, and the Mac says how to pair a removed device again.
 - Mac: Editing a waiting card while Settings is open no longer stops BitMatch from noticing new cards.
 - Opening an old result while Settings is open no longer saves that result's verification mode as your own.
 - A paired iPad or iPhone can't choose a card, backups or a project, start, queue or change settings while a waiting card is being edited on the Mac. It could save or end the half-finished edit.

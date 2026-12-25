@@ -135,7 +135,7 @@ struct MobileRemoteSessionTests {
         deadline.fire()
         #expect(!session.pairing)
         #expect(session.saved == nil)
-        #expect(session.message.contains("timed out"))
+        #expect(session.message == "Pairing timed out. Get a new code on the Mac and try again.")
         f.endings[0]("Old socket ended")
         #expect(session.message.contains("timed out"))
         session.pair(code: RemoteNetworkKey().code, name: "Cart")

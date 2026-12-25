@@ -131,9 +131,9 @@ enum SettingsText {
     static let macName = "This Mac’s name"
     static let macNameLocked = "Turn remote control off to rename."
     static let pairDevice = "Pair a Device…"
-    static let removeDeviceMessage = "It can’t control this Mac until you pair it again. Transfers on this Mac continue."
+    static let removeDeviceMessage = "It can’t control this Mac any more. To pair it again, first choose Forget this Mac on the device. Transfers on this Mac continue."
     static let pairDeviceTitle = "Pair a Device"
-    static let pairDeviceHelp = "Scan this in BitMatch Remote, or type the code. Expires in two minutes."
+    static let pairDeviceHelp = "In BitMatch on your iPad or iPhone, open Remote, then scan this or type the code. Expires in two minutes."
     static func allowQuestion(_ name: String) -> String { "Allow \(name) to control this Mac?" }
     static let allowMeaning = "It can run copies, eject cards, change some settings and see this Mac’s history and reports."
     static let codeEnded = "This code no longer works."

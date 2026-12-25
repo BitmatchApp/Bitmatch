@@ -125,7 +125,7 @@ final class MobileRemoteSession: ObservableObject {
 
     func suspend() {
         active = false
-        if pairing { message = "Pairing stopped. Request a new invitation on the Mac." }
+        if pairing { message = "Pairing stopped. Get a new code on the Mac." }
         resetConnection()
         view.noteBackgrounded()
     }
@@ -149,7 +149,7 @@ final class MobileRemoteSession: ObservableObject {
     func cancelPairing() {
         guard pairing else { return }
         resetConnection()
-        message = "Pairing cancelled. Request a new invitation on the Mac."
+        message = "Pairing cancelled. Get a new code on the Mac."
     }
 
     func pair(code: String, name: String) {
@@ -170,7 +170,7 @@ final class MobileRemoteSession: ObservableObject {
         pairingDeadline = scheduler.schedule(after: 120) { [weak self, weak socket] in
             guard let self, let socket, self.connection === socket, self.pairing else { return }
             self.resetConnection()
-            self.message = "Pairing timed out. Request a new invitation on the Mac and try again."
+            self.message = "Pairing timed out. Get a new code on the Mac and try again."
         }
         startSocket(socket, { [weak self] socket in
             Task { @MainActor in

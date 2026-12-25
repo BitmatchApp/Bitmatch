@@ -47,7 +47,7 @@ Connect the card reader and backup drives to your device. In **Copy & Verify**, 
 
 ## Run the Mac from the cart
 
-Leave the reader and drives connected to the Mac. Put both devices on the same local network. On the Mac, open **Settings → Connections**, turn on **Let paired devices control this Mac** and choose **Pair a Device…**. Tap **Remote** in the iPad toolbar or choose it from the title menu on iPhone, then scan the invitation.
+Leave the reader and drives connected to the Mac. Put both devices on the same local network. On the Mac, open **Settings → Connections**, turn on **Let paired devices control this Mac** and choose **Pair a Device…**. Tap **Remote** in the iPad toolbar or choose it from the title menu on iPhone, then scan the code.
 
 Close the Mac window and keep working in another app. BitMatch stays in the menu bar and the Mac keeps copying, even if the phone goes to sleep. Use **Cart display** on an iPad in a holder, or check a drive and pause the transfer from your phone.
 

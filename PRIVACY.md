@@ -12,7 +12,7 @@ Reports and handoff records can include file names, paths, checksums, project de
 
 ## Remote and permissions
 
-Remote uses local network access to discover and communicate with a Mac you approve. The devices exchange pairing information, commands, project and transfer details, status and requested reports. The optional camera permission lets you scan a pairing invitation. You can enter the code instead. Remove a device under Settings → Connections on the Mac. You can change camera, network and notification permissions in system Settings.
+Remote uses local network access to discover and communicate with a Mac you approve. The devices exchange pairing information, commands, project and transfer details, status and requested reports. The optional camera permission lets you scan a pairing code. You can enter the code instead. Remove a device under Settings → Connections on the Mac. You can change camera, network and notification permissions in system Settings.
 
 ## Diagnostics, removal and support
 
