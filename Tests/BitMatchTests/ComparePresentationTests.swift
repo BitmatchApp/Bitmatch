@@ -56,7 +56,7 @@ struct ComparePresentationTests {
             return
         }
         #expect(!links.success)
-        #expect(links.message.contains("1 link or special file"))
+        #expect(links.message.contains("1 item that could not be compared"))
         #expect(coordinator.lastCompareStats?.notComparedPaths == ["alias"])
         #expect(ComparePresentation.make(coordinator: coordinator).verdict?.title == "Some entries couldn’t be compared")
     }
@@ -167,6 +167,19 @@ struct ComparePresentationTests {
         let verdict = CompareVerdictPresentation.make(outcome, leftName: "RAID", rightName: "CARD", mode: .standard, stats: stats)
         #expect(verdict.title == "Some entries couldn’t be compared")
         #expect(verdict.detail == "1 couldn’t be read.")
+    }
+
+    /// A resource fork is not a link or a special file.
+    /// Plant: count it as a "link or special file".
+    @Test func aResourceForkThatWasNotComparedIsNotCalledALink() {
+        let stats = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 1, mismatchedCount: 0,
+                                 notComparedPaths: ["clip.mov (resource fork)"], matchingPaths: ["clip.mov"])
+        let outcome = CompareOutcome.completed(stats: stats, mode: .standard)
+        #expect(outcome == .differ)
+        let verdict = CompareVerdictPresentation.make(outcome, leftName: "RAID", rightName: "CARD", mode: .standard, stats: stats)
+        #expect(verdict.title == "Some entries couldn’t be compared")
+        #expect(verdict.detail == "1 item that could not be compared.")
+        #expect(ComparePresentation.notComparedTitle.contains("resource forks"))
     }
 
     /// Plant: in `makeSaved` or `isIntact`, leave out `unreadablePaths`.

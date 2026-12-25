@@ -59,7 +59,7 @@ struct CompareResultsView: View {
                     paths: stats.onlyInRightPaths
                 )
                 CheckPathGroup(
-                    title: "Not compared (links or special files)",
+                    title: ComparePresentation.notComparedTitle,
                     systemImage: "questionmark.circle",
                     paths: stats.notComparedPaths
                 )

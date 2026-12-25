@@ -275,7 +275,7 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 if stats.onlyInRightCount > 0 { parts.append("\(stats.onlyInRightCount) only in \(rightName)") }
                 if !stats.notComparedPaths.isEmpty {
                     let count = stats.notComparedPaths.count
-                    parts.append("\(count) \(count == 1 ? "link or special file" : "links or special files") that could not be compared")
+                    parts.append("\(count) \(count == 1 ? "item" : "items") that could not be compared")
                 }
             }
             let onlyUncompared = stats.map {
@@ -484,6 +484,8 @@ struct ComparePresentation: Equatable, Sendable {
     static let noSavedChecksumsMessage = "No saved checksums found here. Compare with another folder or choose a checksum list."
     static let iOSBackgroundLimit = "Keep BitMatch open. iOS may pause this check in the background."
     static let keepOriginalsMessage = "Keep the originals until you’ve checked the differences."
+    /// Names every kind `CardSource` lists as unsupported.
+    static let notComparedTitle = "Not compared (links, special files or resource forks)"
     /// Under "Export report". `FolderComparer` and `SavedChecksumCheck` decide
     /// which of these files are in no list.
     static let reportNote = "Lists each file and its result, except some hidden macOS files, checksum records, reports and BitMatch status files."
