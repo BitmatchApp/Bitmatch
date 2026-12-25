@@ -1708,6 +1708,37 @@ struct FanOutTests {
         }
     }
 
+    /// The cable slipped after a clip's last read, so only the look at the
+    /// file fails. A clip that read differently stays a fault of the card.
+    /// Plant: in `sourceIdentity(at:)`, leave out `sourceLookupFailure`, or in
+    /// `explaining`, ask `isGone` for every `sourceUnstable`.
+    @Test(arguments: ["lookup, gone", "lookup, still there", "other bytes, gone"])
+    func aFailedLookAtTheCardAsksWhetherItIsStillThere(scenario: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "card-lookup")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "clip.bin")
+            let clip = fixture.source.appendingPathComponent("clip.bin")
+            let isLookup = scenario.hasPrefix("lookup"), isGone = scenario.hasSuffix("gone")
+            var hooks = DestinationWriter.FanOutHooks(transformVerificationSourceRead: { _, data in
+                isLookup ? data : Data(repeating: 0x2b, count: data.count)
+            })
+            hooks.recordedCardIdentityBeforeVerify = { _, copied in
+                if isLookup { try? FileManager.default.removeItem(at: clip) }
+                return copied
+            }
+            hooks.sourceIsGone = { isGone }
+            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]],
+                verificationMode: isLookup ? .standard : .thorough,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            let row = try #require(operation.results.first)
+            #expect(operation.results.count == 1 && !row.success)
+            let expected = isLookup && isGone ? ResultFailureReason.sourceNotConnected : .sourceUnstable
+            #expect(row.failureReason == expected.rawValue)
+        }
+    }
+
     @Test func cancellationAtSourceOpenIsNotAReadFailure() async throws {
         try await FileOperationsTestLock.shared.run {
             let fixture = try FanOutFixture(name: "source-open-cancel")

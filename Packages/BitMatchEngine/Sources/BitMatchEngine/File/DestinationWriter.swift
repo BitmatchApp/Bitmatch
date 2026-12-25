@@ -1917,7 +1917,7 @@ public final class DestinationWriter {
                                                  currentSourceIdentityPresent: false,
                                                  lookupError: error)
                     // The source vanished or changed under the copy.
-                    throw sourceInstabilityError(error)
+                    throw sourceLookupFailure(sourceInstabilityError(error))
                 }
                 var finalSourceStat = stat()
                 guard bytesRead == copiedSize else {
@@ -1946,7 +1946,7 @@ public final class DestinationWriter {
                     let failure = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                     recordSourceStabilityFailure(.copyFinalDescriptorLookup, initial: verifiedIdentity(from: initialSourceStat),
                                                  currentSourceIdentityPresent: false, lookupError: failure)
-                    throw sourceChangedError()
+                    throw sourceLookupFailure(sourceChangedError())
                 }
                 let finalDescriptorIdentity = verifiedIdentity(from: finalSourceStat)
                 guard pinnedFileRemainedStable(initialSourceStat, finalSourceStat) else {
@@ -2225,6 +2225,16 @@ public final class DestinationWriter {
         var info = original.userInfo
         info[ResultFailureReason.userInfoKey] = ResultFailureReason.sourceUnstable.rawValue
         return NSError(domain: original.domain, code: original.code, userInfo: info)
+    }
+
+    /// Set when the card gave no answer about a file, not a different one.
+    /// Then it may have been pulled.
+    static let sourceLookupFailedKey = "BitMatchSourceLookupFailed"
+
+    private static func sourceLookupFailure(_ error: NSError) -> NSError {
+        var info = error.userInfo
+        info[sourceLookupFailedKey] = true
+        return NSError(domain: error.domain, code: error.code, userInfo: info)
     }
 
     private static func recordSourceStabilityFailure(
@@ -2989,7 +2999,7 @@ public final class DestinationWriter {
             recordSourceStabilityFailure(.thoroughFinalDescriptorLookup,
                                          initial: verifiedIdentity(from: initial),
                                          currentSourceIdentityPresent: false, lookupError: failure)
-            throw sourceChangedError()
+            throw sourceLookupFailure(sourceChangedError())
         }
         guard pinnedFileRemainedStable(initial, final) else {
             recordSourceStabilityFailure(.thoroughDescriptorChanged,
@@ -3178,7 +3188,7 @@ public final class DestinationWriter {
                                          sourceIdentityPresent: true,
                                          currentSourceIdentityPresent: false,
                                          lookupError: error)
-            throw sourceInstabilityError(error)
+            throw sourceLookupFailure(sourceInstabilityError(error))
         }
         guard sourceRemainedStable(
             initialSize: sourceSize,
@@ -3222,7 +3232,7 @@ public final class DestinationWriter {
             let failure = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             recordSourceStabilityFailure(stage, sourceIdentityPresent: true,
                                          currentSourceIdentityPresent: false, lookupError: failure)
-            throw sourceChangedError()
+            throw sourceLookupFailure(sourceChangedError())
         }
         guard (info.st_mode & S_IFMT) == S_IFREG else {
             recordSourceStabilityFailure(stage, sourceIdentityPresent: true,

@@ -420,21 +420,23 @@ private final class SourcePresence: Sendable {
         }
     }
 
-    /// A read failure while the card is gone becomes "not connected". A card
-    /// that gave different answers always says so in the detail, which tells
-    /// it from the rows that 0.3.3 saved for a card that only changed.
+    /// A read or a lookup that failed while the card is gone becomes "not
+    /// connected". A card that gave different answers always says so in the
+    /// detail, which tells it from the rows that 0.3.3 saved for a card that
+    /// only changed.
     func explaining(_ error: any Error) async -> any Error {
         let original = error as NSError
-        if original.userInfo[ResultFailureReason.userInfoKey] as? String == ResultFailureReason.sourceUnstable.rawValue,
-           original.userInfo["BitMatchFailureDetail"] == nil {
-            var info = original.userInfo
-            info["BitMatchFailureDetail"] = ResultFailureReason.sourceUnstable.rowNote
-            return NSError(domain: original.domain, code: original.code, userInfo: info)
-        }
-        guard original.userInfo[ResultFailureReason.userInfoKey] as? String == ResultFailureReason.sourceReadFailed.rawValue,
-              await isGone() else { return error }
         var info = original.userInfo
-        info[ResultFailureReason.userInfoKey] = ResultFailureReason.sourceNotConnected.rawValue
+        let reason = (info[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
+        let gaveNoAnswer = reason == .sourceReadFailed
+            || (reason == .sourceUnstable && info[DestinationWriter.sourceLookupFailedKey] as? Bool == true)
+        if gaveNoAnswer, await isGone() {
+            info[ResultFailureReason.userInfoKey] = ResultFailureReason.sourceNotConnected.rawValue
+        } else if reason == .sourceUnstable, info["BitMatchFailureDetail"] == nil {
+            info["BitMatchFailureDetail"] = ResultFailureReason.sourceUnstable.rowNote
+        } else {
+            return error
+        }
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
 
