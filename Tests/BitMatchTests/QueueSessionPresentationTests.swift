@@ -177,6 +177,20 @@ struct QueueSessionPresentationTests {
         return cal
     }
 
+    /// The engine never reports a backup as fully done here: its fraction
+    /// stops at 0.99. Only one backup may be named, because it is the only one.
+    @Test func verifyingNamesABackupOnlyWhenItIsTheOnlyOne() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        func meta(_ names: [String], _ fractions: [Double]) throws -> String? {
+            let record = try fixture.record(name: "B_CAM", state: .running, destinationNames: names)
+            let progress = runningProgress(stage: .verifying, speed: nil, perDestination: fractions)
+            return try runningRow(record, progress).runningDetail(progress: progress, timeRemaining: nil)?.metaLine
+        }
+        #expect(try meta(["Shuttle A", "Shuttle B"], [0.99, 0.4]) == "Verifying 2 destinations · 218 GB")
+        #expect(try meta(["Shuttle A"], [0.4]) == "Verifying Shuttle A · 218 GB")
+    }
+
     @Test func runningDetailNamesPhaseBackupFileAndRate() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }
@@ -184,7 +198,7 @@ struct QueueSessionPresentationTests {
         let progress = runningProgress(stage: .verifying, speed: 557_000_000, perDestination: [1, 0.4, 0])
         let row = try runningRow(record, progress)
         let detail = try #require(row.runningDetail(progress: progress, timeRemaining: "12 min", rate: "557 MB/s"))
-        #expect(detail.metaLine == "Verifying Shuttle B · 2 of 3 destinations · 218 GB")
+        #expect(detail.metaLine == "Verifying 3 destinations · 218 GB")
         #expect(detail.currentFile == "B007C012.mov")
         #expect(detail.timeAndRate == "About 12 min · 557 MB/s")
     }
@@ -224,7 +238,7 @@ struct QueueSessionPresentationTests {
             try #require(try runningRow(record, p).runningDetail(progress: p, timeRemaining: time, rate: rate))
         }
         #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil), nil).metaLine == "Copying to Shuttle A, Shuttle B · 218 GB")
-        #expect(try detail(runningProgress(stage: .verifying, speed: nil, perDestination: [1, 1]), nil).metaLine == "Verifying Shuttle B · 2 of 2 destinations · 218 GB")
+        #expect(try detail(runningProgress(stage: .verifying, speed: nil, perDestination: [1, 1]), nil).metaLine == "Verifying 2 destinations · 218 GB")
         #expect(try detail(runningProgress(stage: .generating, speed: nil, perDestination: nil), nil).metaLine == "Finishing · 218 GB")
         #expect(try detail(runningProgress(stage: .preparing, speed: nil, perDestination: nil), nil).metaLine == "Preparing")
         #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil, file: ""), nil).currentFile == nil)

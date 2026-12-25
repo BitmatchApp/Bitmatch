@@ -84,6 +84,7 @@ All notable changes to this project will be documented in this file.
 - **Retry** in History copies only that card. It also started every waiting card that nobody had started, and the retried card came last. A card you add meanwhile is copied too, and **Resume queue** goes on with only these cards. A retry in a queue you started still goes on with the queue.
 - When the queue stops before the next card, because that card is being edited, a project card is prepared or the drives are busy, BitMatch sends a notice, and the Mac plays its attention sound. Until now only a line in the queue said so.
 - When a result cannot be saved to History, or a backup folder is refused at the last moment, BitMatch sends the usual notice to keep the card. It only showed this in the queue.
+- While BitMatch verifies several backups, the card's row says how many. It always named the first one, so someone could unplug another that was still in use.
 
 ## [0.3.3] - 2026-12-20
 
