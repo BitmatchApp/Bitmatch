@@ -243,7 +243,7 @@ Source scanning rejects unreadable metadata, unsafe paths, and portable filename
 
 There are automated tests for changing source files, truncated reads, destination conflicts, cancellation, large manifests, and transfer faults. That doesn't mean every drive and hub has been tested. The [validation status](HARDWARE_COMPATIBILITY.md) shows what we actually ran, including failures and things we couldn't test. If you want to help, follow the [hardware testing procedure](HARDWARE_TESTING.md) and send a [hardware test report](https://github.com/BitmatchApp/Bitmatch/issues/new?template=hardware-test.yml).
 
-Found a problem? Follow the [diagnostics guide](DIAGNOSTICS.md), include the exact error, and say whether you were using Copy & Verify or Check. Include your app and OS versions, drives and filesystems, verification mode, and what you did. Strip private filenames and client info from screenshots and transfer reports before sharing them.
+Found a problem? Follow the [diagnostics guide](DIAGNOSTICS.md), include the exact error, and say whether you were using Copy & Verify or Check. Include your app and OS versions (on iPhone and iPad, the app version and build stand at the bottom of **Settings**), drives and filesystems, verification mode, and what you did. Strip private filenames and client info from screenshots and transfer reports before sharing them.
 
 The [latest release notes](https://github.com/BitmatchApp/Bitmatch/releases/latest) have the current fixes, build checks, and download checksum.
 

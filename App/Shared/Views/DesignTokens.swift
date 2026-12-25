@@ -117,16 +117,25 @@ extension TransferPlanStatusTone {
 struct WarningLabel: View {
     let text: String
     var symbol = "exclamationmark.triangle"
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         Label {
             Text(text).foregroundStyle(Color.primary)
         } icon: {
-            Image(systemName: symbol)
-                .foregroundStyle(CardSafetyTint.amber.color(scheme: scheme, increasedContrast: contrast == .increased))
+            WarningSymbol(name: symbol)
         }
+    }
+}
+
+/// The amber sign of a warning, readable in every appearance.
+struct WarningSymbol: View {
+    let name: String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Image(systemName: name)
+            .foregroundStyle(CardSafetyTint.amber.color(scheme: scheme, increasedContrast: contrast == .increased))
     }
 }
 

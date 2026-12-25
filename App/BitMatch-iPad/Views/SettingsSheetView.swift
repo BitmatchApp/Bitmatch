@@ -9,6 +9,7 @@ struct SettingsSheetView: View {
     private let notifier: TransferNotifier
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var path: [SettingsPane]
 
     init(coordinator: SharedAppCoordinator, path: [SettingsPane] = []) {
@@ -26,7 +27,7 @@ struct SettingsSheetView: View {
                         NavigationLink(value: pane) { row(pane) }
                     }
                 }
-                Section("Help") {
+                Section {
                     Link(destination: URL(string: "https://github.com/BitmatchApp/Bitmatch/blob/main/docs/GUIDE.md")!) {
                         Label("BitMatch guide", systemImage: "book")
                     }
@@ -34,6 +35,10 @@ struct SettingsSheetView: View {
                         Label("Privacy policy", systemImage: "hand.raised")
                     }
                     NavigationLink { SoftwareLicensesView() } label: { Label("Software licenses", systemImage: "doc.text") }
+                } header: {
+                    Text("Help")
+                } footer: {
+                    Text(SettingsText.versionAndBuild(Bundle.main.infoDictionary))
                 }
             }
             .navigationTitle("Settings")
@@ -62,18 +67,35 @@ struct SettingsSheetView: View {
     private func row(_ pane: SettingsPane) -> some View {
         let summary = SettingsRowSummary.make(pane, mode: coordinator.verificationMode,
                                               makesReports: coordinator.reportSettings.makeReport)
-        return LabeledContent {
-            HStack(spacing: 6) {
-                if summary.warns {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ResultStatusTone.warning.color)
+        return Group {
+            if let value = summary.value, !typeSize.isAccessibilitySize {
+                LabeledContent {
+                    chosen(value, warns: summary.warns)
+                } label: {
+                    Label(pane.title, systemImage: pane.icon)
                 }
-                Text(summary.value ?? "")
+            } else {
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(pane.title)
+                        if let value = summary.value {
+                            chosen(value, warns: summary.warns).foregroundStyle(.secondary)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: pane.icon)
+                }
             }
-        } label: {
-            Label(pane.title, systemImage: pane.icon)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(summary.spoken)
+    }
+
+    private func chosen(_ value: String, warns: Bool) -> some View {
+        HStack(spacing: 6) {
+            if warns { WarningSymbol(name: "exclamationmark.triangle.fill") }
+            Text(value)
+        }
     }
 
     @ViewBuilder private func page(_ pane: SettingsPane) -> some View {

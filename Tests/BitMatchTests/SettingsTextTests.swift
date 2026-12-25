@@ -81,6 +81,14 @@ struct SettingsTextTests {
         #expect(shown == expected)
     }
 
+    /// Plant: let `versionAndBuild` return only `version(info)`.
+    @Test func theVersionNamesItsBuild() {
+        let info = ["CFBundleShortVersionString": "0.3.3", "CFBundleVersion": "42"]
+        #expect(SettingsText.versionAndBuild(info) == "Version 0.3.3 (42)")
+        #expect(SettingsText.versionAndBuild(["CFBundleShortVersionString": "0.3.3"]) == "Version 0.3.3")
+        #expect(SettingsText.version(info) == "Version 0.3.3")
+    }
+
     /// On the iPad these stand without their page.
     @Test(arguments: [
         (SettingsText.companionFiles, "Leave out “._” companion files"),

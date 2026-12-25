@@ -57,6 +57,11 @@ enum SettingsText {
     static func version(_ info: [String: Any]?) -> String {
         "Version \(info?["CFBundleShortVersionString"] as? String ?? "–")"
     }
+    /// The build tells two TestFlight versions with the same number apart.
+    static func versionAndBuild(_ info: [String: Any]?) -> String {
+        guard let build = info?["CFBundleVersion"] as? String else { return version(info) }
+        return "\(version(info)) (\(build))"
+    }
     static let checkNowLock = "Available when BitMatch finishes its current work."
     static func experiments(count: Int) -> String { count == 0 ? "Off" : "\(count) on" }
 
