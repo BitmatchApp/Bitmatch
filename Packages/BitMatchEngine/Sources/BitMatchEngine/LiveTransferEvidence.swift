@@ -16,6 +16,8 @@ public struct ASCMHLChainExtension: Sendable {
 public struct LiveTransferEvidence: Sendable {
     private let paths: [String]
     private let source: [String: VerifiedFileIdentity]
+    /// Card files that are really empty. An HDE clip also announces no bytes.
+    private let emptyOnCard: Set<String>
     private let roots: [[String]]
     private var readback: [[VerifiedFileIdentity]]
     private let rootPaths: [String]
@@ -40,6 +42,7 @@ public struct LiveTransferEvidence: Sendable {
         }
         self.paths = files.map(\.relativePath)
         self.source = identities
+        self.emptyOnCard = Set(files.filter { $0.size == 0 && $0.plannedStreamSize == nil }.map(\.relativePath))
         self.roots = components
         self.readback = readback
         self.rootPaths = roots.map { ResultPathMatch.comparablePath($0.path) }
@@ -93,7 +96,10 @@ public struct LiveTransferEvidence: Sendable {
                 destination: access.url, rootComponents: roots[index], createMissing: false)
             for (path, expected) in Array(zip(paths, readback[index])) + added[index].map({ ($0.key, $0.value) }) {
                 try checkCancellation()
-                guard try directory.currentRegularFileIdentity(at: path) == expected else {
+                // An empty file may get another number on exFAT. It still has
+                // no contents that could differ from what was verified.
+                let current = try directory.currentRegularFileIdentity(at: path)
+                guard current == expected || current.map(expected.isSameEmptyFile(as:)) == true else {
                     // A drive that left during this check takes its files with
                     // it. Nothing changed then, so fail instead of saying so.
                     try destination.validateIdentity(at: access.url)
@@ -115,8 +121,11 @@ public struct LiveTransferEvidence: Sendable {
         for file in scan.files {
             try checkCancellation()
             if let stored = source.index(forKey: file.relativePath) {
+                let expected = source[stored].value
+                let sameEmptyFile = emptyOnCard.contains(file.relativePath)
+                    && file.identity.map(expected.isSameEmptyFile(as:)) == true
                 guard source[stored].key.utf8.elementsEqual(file.relativePath.utf8),
-                      source[stored].value == file.identity,
+                      expected == file.identity || sameEmptyFile,
                       seen.insert(file.relativePath).inserted else { return false }
             } else {
                 guard skipFinderFiles, file.url.lastPathComponent == ".DS_Store",

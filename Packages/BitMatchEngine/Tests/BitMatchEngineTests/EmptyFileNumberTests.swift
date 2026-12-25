@@ -41,6 +41,67 @@ struct EmptyFileNumberTests {
                                    current: [entry(identity(inode: 101), streamed: 9)]) != nil)
     }
 
+    /// The check after the reports, and every later one, has its own comparison.
+    /// Real folders with one clip and one empty file; only the recorded
+    /// identities are altered, as if the drive gave out other numbers since.
+    private func laterCheck(streamed: Int64? = nil,
+                            card alterCard: (VerifiedFileIdentity) -> VerifiedFileIdentity = { $0 },
+                            backup alterBackup: (VerifiedFileIdentity) -> VerifiedFileIdentity = { $0 },
+                            of altered: String = "EMPTY.BIN") throws -> LiveTransferEvidence.Finding {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bitmatch-empty-number-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let card = root.appendingPathComponent("CARD", isDirectory: true)
+        let backup = root.appendingPathComponent("BACKUP", isDirectory: true)
+        let copy = backup.appendingPathComponent("CARD", isDirectory: true)
+        for folder in [card, copy] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data().write(to: folder.appendingPathComponent("EMPTY.BIN"))
+            try Data("camera data".utf8).write(to: folder.appendingPathComponent("clip.mov"))
+        }
+        var files = try CardSource.enumerateSource(base: card).files
+        try #require(files.count == 2)
+        let pinned = try PinnedDestinationDirectory.open(
+            destination: backup, rootComponents: ["CARD"], createMissing: false)
+        var readback = [VerifiedFileIdentity]()
+        for index in files.indices {
+            let isAltered = files[index].relativePath == altered
+            let onCard = try #require(files[index].identity)
+            let onBackup = try #require(try pinned.currentRegularFileIdentity(at: files[index].relativePath))
+            if isAltered {
+                files[index].identity = alterCard(onCard)
+                files[index].plannedStreamSize = streamed
+            }
+            readback.append(isAltered ? alterBackup(onBackup) : onBackup)
+        }
+        let evidence = try #require(LiveTransferEvidence(
+            files: files, readback: [readback], destinations: [backup], roots: [copy], skipFinderFiles: true))
+        return try evidence.check(source: LocalTransferResource(url: card),
+                                  destinations: [LocalTransferResource(url: backup)], checkCancellation: {})
+    }
+
+    private func moved(_ old: VerifiedFileIdentity, modifiedBy seconds: Int64 = 0) -> VerifiedFileIdentity {
+        identity(device: old.device, inode: old.inode &+ 1, size: old.size,
+                 modified: old.modificationSeconds + seconds, modifiedNano: old.modificationNanoseconds,
+                 changed: old.changeSeconds, changedNano: old.changeNanoseconds)
+    }
+
+    /// Plant: compare the card's or the backup's identities with `==` alone.
+    @Test func theLaterCheckAcceptsANewNumberOnAnEmptyFile() throws {
+        #expect(try laterCheck() == .unchanged)
+        #expect(try laterCheck(card: { moved($0) }) == .unchanged)
+        #expect(try laterCheck(backup: { moved($0) }) == .unchanged)
+    }
+
+    /// Plant: accept any new number, or forget that an HDE clip is not empty.
+    @Test func theLaterCheckStillFindsEveryOtherDifference() throws {
+        #expect(try laterCheck(card: { moved($0, modifiedBy: 1) }) == .changed)
+        #expect(try laterCheck(backup: { moved($0, modifiedBy: 1) }) == .changed)
+        #expect(try laterCheck(card: { moved($0) }, of: "clip.mov") == .changed)
+        #expect(try laterCheck(backup: { moved($0) }, of: "clip.mov") == .changed)
+        #expect(try laterCheck(streamed: 9, card: { moved($0) }) == .changed)
+    }
+
     private func row(reused: Bool, success: Bool = true, size: Int64 = 0) -> FileOperationResult {
         let sha = SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
         let md5 = Insecure.MD5.hash(data: Data()).map { String(format: "%02x", $0) }.joined()

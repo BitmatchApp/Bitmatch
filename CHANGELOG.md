@@ -32,8 +32,8 @@ All notable changes to this project will be documented in this file.
 - When making the ASC MHL record finds a copy that changed, that file now shows as failed on that backup. Until now it still showed as verified, though the card was never called safe to erase.
 - A file with a resource fork (extra contents some old Mac apps and custom file icons use) on an APFS or Mac OS Extended drive now keeps the source from being called safe to erase, because BitMatch doesn't copy that part. Finder tags, comments and folder icons are not copied either, and don't affect the result.
 - Reports can be saved when the first backup is a network (SMB) share. Such a share can refuse the kind of rename BitMatch uses to put a report in place, and the card then never became safe to erase. BitMatch now writes the report to a new name instead, and still never replaces a file.
-- An empty file on an exFAT card whose file number changes on its own no longer makes BitMatch say the card changed. Its size, dates and drive must still be the same.
-- The same applies to an empty file on an exFAT backup. BitMatch reads it again before it accepts the copy, now also for new files, in Thorough and Paranoid, and on iPhone and iPad.
+- An empty file on an exFAT card or backup whose file number changes on its own no longer makes BitMatch say it changed, neither at the end of the copy nor later. Its size, dates and drive must still be the same.
+- If that happens to an empty file on a backup during the copy, BitMatch reads the file again before it accepts the copy, now also for new files, in Thorough and Paranoid, and on iPhone and iPad.
 - Other accounts on a Mac can open copied clips on APFS and Mac OS Extended drives. Until now only the account that made the copy could. Clips already copied keep their permissions.
 - BitMatch asks the drive to save the finished reports before it says they are saved. Unplugging right away could lose them.
 - A folder with a custom Finder icon no longer stops the ASC MHL record, which kept the card from ever being safe to erase. The icon file is listed like every other file.
