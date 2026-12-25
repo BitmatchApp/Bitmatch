@@ -663,7 +663,10 @@ class SharedAppCoordinator: ObservableObject {
     private let queuedSourceScanWorker = DriveAccessWorker(maxConcurrent: 2, maxQueued: 2, useBlockingThreads: true)
     private let driveJobNamespace = UUID().uuidString
     private let sourceAvailability: SourceAvailabilityModel
+    /// Counts changes to the chosen folders. A new look at the same folders
+    /// has its own count, so it never cancels a start that is under way.
     private var selectionGeneration = 0
+    private var preparationGeneration = 0
     private var selectionTask: Task<Void, Never>?
     private var readinessGeneration = 0
     private var readinessTask: Task<Void, Never>?
@@ -696,9 +699,10 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
-    private func scheduleSelectionPreparation() {
-        selectionGeneration &+= 1
-        let generation = selectionGeneration
+    private func scheduleSelectionPreparation(selectionChanged: Bool = true) {
+        if selectionChanged { selectionGeneration &+= 1 }
+        preparationGeneration &+= 1
+        let generation = preparationGeneration
         selectionTask?.cancel()
         selectionPreparationError = nil
         // Capacities are measured claims. Drop them while re-probing so a
@@ -725,7 +729,7 @@ class SharedAppCoordinator: ObservableObject {
                         sourceIdentity: sourceIdentity, destinationIdentities: destinationIdentities
                     )
                 }
-                guard let self, !Task.isCancelled, self.selectionGeneration == generation,
+                guard let self, !Task.isCancelled, self.preparationGeneration == generation,
                       self.sourceURL == source, self.destinationURLs == destinations else { return }
                 self.selectedSourceIdentity = prepared.sourceIdentity
                 self.selectedDestinationIdentities = prepared.destinationIdentities
@@ -735,7 +739,7 @@ class SharedAppCoordinator: ObservableObject {
                 self.selectionTask = nil
                 self.scheduleReadinessAssessment()
             } catch {
-                guard let self, !Task.isCancelled, self.selectionGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.preparationGeneration == generation else { return }
                 self.isPreparingSelection = false
                 self.selectionPreparationError = error.localizedDescription
                 self.selectionTask = nil
@@ -858,10 +862,11 @@ class SharedAppCoordinator: ObservableObject {
         scheduleSourceAvailability()
         // A mount change can replace or remove a selected destination. Re-prepare
         // the selection on the bounded worker so identities, names, capacities and
-        // readiness are rechecked under the current generation; the worker
-        // coalesces this with any in-flight preparation instead of piling up work.
+        // readiness are rechecked; the worker coalesces this with any
+        // in-flight preparation instead of piling up work. The folders are
+        // still the chosen ones: a start checks their identities itself.
         if sourceURL != nil || !destinationURLs.isEmpty {
-            scheduleSelectionPreparation()
+            scheduleSelectionPreparation(selectionChanged: false)
         }
     }
 
@@ -883,21 +888,27 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
-    /// A folder update can supersede an in-flight check without changing
-    /// the selected folders. Only follow replacements for the original selection.
+    /// A folder update or a drive event can supersede an in-flight check
+    /// without changing the selected folders. Only follow replacements for
+    /// the original selection.
     private func waitForReadiness(ofSelection generation: Int) async {
-        while !Task.isCancelled, generation == selectionGeneration, let task = readinessTask {
+        while !Task.isCancelled, generation == selectionGeneration {
+            let preparation = preparationGeneration
             let assessment = readinessGeneration
-            await task.value
-            // A check can finish early while folder identities are still
-            // being prepared. Leave the normal readiness guard in charge.
-            if assessment == readinessGeneration { return }
+            await selectionTask?.value
+            await readinessTask?.value
+            if preparation == preparationGeneration, assessment == readinessGeneration { return }
         }
     }
 
     private func preparedComposer() async throws -> TransferSelectionPreparation.Prepared {
         let generation = selectionGeneration
-        await selectionTask?.value
+        while generation == selectionGeneration, let task = selectionTask {
+            let preparation = preparationGeneration
+            await task.value
+            try Task.checkCancellation()
+            if preparation == preparationGeneration { break }
+        }
         try Task.checkCancellation()
         guard generation == selectionGeneration, let source = selectedSourceIdentity,
               source.url == sourceURL else {
@@ -3113,10 +3124,16 @@ class SharedAppCoordinator: ObservableObject {
                 provider: physicalDiskIdentityProvider
             )
         }
-        guard !preparation.cancelled, selectionGeneration == selectedGeneration, self.sourceURL == sourceURL,
-              destinationURLs == selectedDestinations,
-              verificationMode == selectedVerificationMode else { return }
+        guard !preparation.cancelled else { return }
+        func requireSameSelection() throws {
+            guard selectionGeneration == selectedGeneration, self.sourceURL == sourceURL,
+                  destinationURLs == selectedDestinations,
+                  verificationMode == selectedVerificationMode else {
+                throw FileOperationError.unsafeOperation("The selection changed. Review the folders and try again.")
+            }
+        }
         do {
+            try requireSameSelection()
             let prepared = try await preparedComposer()
             guard !preparation.cancelled else { return }
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
@@ -3128,9 +3145,8 @@ class SharedAppCoordinator: ObservableObject {
                     settings: validationSettings, requireNonempty: true)
             }
             try Task.checkCancellation()
-            guard !preparation.cancelled, selectionGeneration == selectedGeneration,
-                  self.sourceURL == sourceURL, destinationURLs == selectedDestinations,
-                  verificationMode == selectedVerificationMode else { return }
+            guard !preparation.cancelled else { return }
+            try requireSameSelection()
         }
         catch {
             guard !preparation.cancelled else { return }
