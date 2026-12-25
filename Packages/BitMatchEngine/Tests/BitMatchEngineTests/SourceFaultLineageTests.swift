@@ -328,7 +328,8 @@ struct SourceFaultLineageTests {
 
     /// The same, where no checksum says that the files had been read.
     /// Plant: in `findDoubt`, ignore the detail or `changedAsAWhole`, or in
-    /// `changedAsAWhole`, leave out the planned count or the detail.
+    /// `changedAsAWhole`, leave out the planned count, the detail or the
+    /// number of files.
     @Test func aCardThatChangedDuringAnOlderOrQuickCopyCanBecomeSafe() throws {
         func row(_ path: String, _ reason: ResultFailureReason = .sourceUnstable, detail: String? = nil) -> ResultRow {
             ResultRow(path: path, status: ResultOutcome.failed.statusText, size: 4, checksum: nil, destination: "backup",
@@ -351,9 +352,14 @@ struct SourceFaultLineageTests {
         // Part of the plan is not the whole card.
         old.plannedFileCounts = [3]
         #expect(SourceFaultLineage.assess(for: again, in: [again, old]).preventsSafeToEraseClaim)
+        // One clip on two backups. It may have read badly.
+        var single = attempt(on: quick, rows: [row(clip), row(clip)], state: .issues)
+        single.plannedFileCounts = [1, 1]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, single]).preventsSafeToEraseClaim)
         // This version says so when the card itself gave different answers.
-        var misread = attempt(on: quick, rows: [row(clip, detail: ResultFailureReason.sourceUnstable.rowNote)], state: .issues)
-        misread.plannedFileCounts = [1]
+        let note = ResultFailureReason.sourceUnstable.rowNote
+        var misread = attempt(on: quick, rows: [row(clip, detail: note), row(other, detail: note)], state: .issues)
+        misread.plannedFileCounts = [2]
         #expect(SourceFaultLineage.assess(for: again, in: [again, misread]).preventsSafeToEraseClaim)
         // One clip could not be read, and then the card changed too.
         let both = attempt(on: quick, rows: [row(clip, .sourceReadFailed), row(other, detail: changed)], state: .issues)

@@ -364,10 +364,11 @@ public enum SourceFaultLineage {
     static let cardChangedDetail = "The card changed during the copy. Run it again."
 
     /// Through 0.3.3 such a change replaced the result of every file on every
-    /// backup, and nothing else did that. Newer rows always have a detail.
+    /// backup. Newer rows always have a detail. One file alone may just as
+    /// well have read badly.
     private static func changedAsAWhole(_ record: LocalTransferRecord) -> Bool {
         let planned = record.results.filter(\.isInSelectedPlan)
-        guard !planned.isEmpty, let counts = record.plannedFileCounts,
+        guard Set(planned.map(\.path)).count > 1, let counts = record.plannedFileCounts,
               counts.reduce(0, { $0 &+ $1 }) == planned.count else { return false }
         return planned.allSatisfy {
             !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceUnstable.rawValue
