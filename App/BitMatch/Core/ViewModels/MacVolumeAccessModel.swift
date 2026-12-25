@@ -145,6 +145,9 @@ final class MacVolumeAccessModel: ObservableObject {
     /// Their rows appear later, and that is no arrival.
     private var unreadMountPathsAtRunStart = Set<String>()
     private var runIsActive = false
+    /// A plugged-in card is being read for the queue. The copy can end
+    /// meanwhile, and the queue goes on once the card is added.
+    private var isAddingArrivedCard = false
     private var selectedSourceMountIdentity: String?
     private var sourceIdentityGeneration: UInt64 = 0
     private var sourceIdentityTask: Task<Void, Never>?
@@ -185,9 +188,10 @@ final class MacVolumeAccessModel: ObservableObject {
         shared: SharedAppCoordinator,
         enableVolumeMonitoring: Bool = true,
         defaults: UserDefaults? = nil,
-        driveAccessWorker: DriveAccessWorker? = nil
+        driveAccessWorker: DriveAccessWorker? = nil,
+        isSandboxed: Bool? = nil
     ) {
-        let isSandboxed = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+        let isSandboxed = isSandboxed ?? (ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil)
         self.isSandboxed = isSandboxed
         self.defaults = defaults ?? shared.defaults
         self.driveAccessWorker = driveAccessWorker ?? shared.selectionWorker
@@ -232,6 +236,8 @@ final class MacVolumeAccessModel: ObservableObject {
     private func noteRun(active: Bool) {
         guard active != runIsActive else { return }
         runIsActive = active
+        // The next card that was plugged in still waits for its turn.
+        guard !isAddingArrivedCard else { return }
         arrivedDuringRunVolumeIDs.removeAll()
         unreadMountPathsAtRunStart = active
             ? volumeMonitor.currentlyListedMountPaths.subtracting(mountPaths(of: latestConnectedVolumes))
@@ -367,7 +373,7 @@ final class MacVolumeAccessModel: ObservableObject {
         let currentIDs = Set(volumes.compactMap(\.volumeID))
         let goneIDs = earlierIDs.subtracting(currentIDs)
         arrivedDuringRunVolumeIDs.formIntersection(currentIDs)
-        if hasReceivedConnectedVolumesUpdate, runIsActive {
+        if hasReceivedConnectedVolumesUpdate, runIsActive || isAddingArrivedCard {
             let arrived = volumes.filter { volume in
                 guard let id = volume.volumeID, !earlierIDs.contains(id) else { return false }
                 return !unreadMountPathsAtRunStart.contains(volumeMonitor.mountPath(forPublishedRowURL: volume.url))
@@ -442,6 +448,7 @@ final class MacVolumeAccessModel: ObservableObject {
                 activeDestinationVolumeIDs: []
             ).contains { $0.url == row.url }
             guard stillCandidate else { continue }
+            isAddingArrivedCard = true
             let queued = await queueDetectedCard(
                 named: row.displayName, volumeID: volumeID,
                 isCurrent: {
@@ -450,6 +457,12 @@ final class MacVolumeAccessModel: ObservableObject {
                 },
                 enqueue: { try await shared.enqueueAutomaticallyDetectedCardPrepared(source: row.url) }
             )
+            isAddingArrivedCard = false
+            if !runIsActive {
+                // Nothing went on, so the run is over after all.
+                arrivedDuringRunVolumeIDs.removeAll()
+                unreadMountPathsAtRunStart = []
+            }
             guard queued else { continue }
             // The prepared enqueue may outlive this volume snapshot. Only
             // mark it seen while it remains part of the current discovery
