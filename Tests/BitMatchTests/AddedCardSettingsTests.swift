@@ -82,4 +82,26 @@ struct AddedCardSettingsTests {
         let list = journal.records.first { $0.id == retry }?.cameraSettings.excludedAppleDoublePaths
         #expect(list == (leavesThemOut ? ["._A.ARW"] : nil))
     }
+
+    /// Plant: in `enqueueInlineCardPrepared`, pass `cameraLabelSettings` and
+    /// `reportSettings`.
+    @Test func addCardUsesTheRunningTransfersChoicesNotSetups() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        coordinator.cameraLabelSettings.label = "Running"
+        coordinator.reportSettings.notes = "For the running card"
+        let next = try card("next-card", clip: "B.ARW", in: fixture.folders)
+        let run = try await startCopy(fixture)
+        coordinator.cameraLabelSettings.label = "Setup"
+        coordinator.reportSettings.notes = "For the card in Setup"
+
+        try await coordinator.enqueueInlineCardPrepared(
+            source: next, destinations: [fixture.folders.primary],
+            verificationMode: .standard, generateASCMHL: false)
+        let added = coordinator.transferJournal.records.first { $0.state == .queued }
+        await finish(fixture, run)
+
+        #expect(added?.cameraSettings.label == "Running")
+        #expect(added?.reportSettings.notes == "For the running card")
+    }
 }

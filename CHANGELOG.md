@@ -72,6 +72,7 @@ All notable changes to this project will be documented in this file.
 - The notification "A001 is safe to erase" is removed when a card with that name, or the same card, is copied again, or when BitMatch finds that the card or a backup changed. It stayed in Notification Center beside a card with new clips, even if the new copy failed. Warnings stay.
 - A card that is waiting or being copied can no longer be a backup for another card, and a drive the queue is still backing up to can't be chosen as the next card or retried. The only copy of one card could have been on another card that was about to be erased. BitMatch checks this when you choose and again before each copy starts.
 - A card added during a copy gets its own list of `._` files to leave out. It could take over the list of the card being copied, and then it failed with nothing copied, also after **Retry**. A retry now makes the list again.
+- iPhone and iPad: **Add card** uses the folder naming and report details of the queue. It took whatever Setup showed for another card.
 
 ## [0.3.3] - 2026-12-20
 

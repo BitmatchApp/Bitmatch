@@ -2299,8 +2299,14 @@ class SharedAppCoordinator: ObservableObject {
 
     func enqueueInlineCardPrepared(source: URL, destinations: [URL], verificationMode: VerificationMode,
                                    generateASCMHL: Bool) async throws {
+        // The backups come from the queue, so the other choices do too. Setup
+        // can already show those for another card.
+        let template = runningOneTimeTransfer ?? transferJournal.records.first {
+            queueSessionRecordIDs.contains($0.id) && $0.projectID == nil
+        }
         _ = try await enqueuePreparedSnapshot(source: source, destinations: destinations,
-            mode: verificationMode, settings: cameraLabelSettings, reports: reportSettings, mhl: generateASCMHL)
+            mode: verificationMode, settings: template?.cameraSettings ?? cameraLabelSettings,
+            reports: template?.reportSettings ?? reportSettings, mhl: generateASCMHL)
         if let running = runningOneTimeTransfer {
             addQueueSessionRecord(running.id)
             if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
