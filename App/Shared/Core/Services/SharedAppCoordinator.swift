@@ -3286,8 +3286,8 @@ class SharedAppCoordinator: ObservableObject {
                 try transferJournal.fail(id: record.id, summary: error.localizedDescription, reason: reason)
                 handleAttemptTerminal(recordID: record.id)
             } catch {
-                pauseQueueAttempt(
-                    recordID: record.id,
+                reportUnsavedResult(
+                    recordID: record.id, belongsToQueueSession: true,
                     message: "Queue stopped: \(error.localizedDescription)"
                 )
             }
@@ -3723,8 +3723,8 @@ class SharedAppCoordinator: ObservableObject {
                                              reason: Self.taggedFailureReason(of: startError))
                     handleAttemptTerminal(recordID: journalRecordID, belongsToQueueSession: queueSessionRecordIDs.contains(journalRecordID))
                 } catch {
-                    pauseQueueAttempt(
-                        recordID: journalRecordID,
+                    reportUnsavedResult(
+                        recordID: journalRecordID, belongsToQueueSession: true,
                         message: "Queue stopped: \(error.localizedDescription)"
                     )
                 }
@@ -3750,19 +3750,17 @@ class SharedAppCoordinator: ObservableObject {
             )
         } catch {
             let validationError = error
-            var message = validationError.localizedDescription
+            let message = validationError.localizedDescription
+            let belongsToQueueSession = currentTransferBelongsToQueueSession
             do {
                 try transferJournal.stopBeforeCopy(id: recordID, summary: message, cancelled: false,
                                                    reason: Self.taggedFailureReason(of: validationError)
                                                        ?? Self.refusedBackupReason(validationError))
+                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } catch {
-                message += " Could not save transfer results: \(error.localizedDescription)"
-                queueMessage = message
-            }
-            if currentTransferBelongsToQueueSession {
-                pauseQueueAttempt(recordID: recordID, message: message)
-            } else {
-                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: false)
+                reportUnsavedResult(
+                    recordID: recordID, belongsToQueueSession: belongsToQueueSession,
+                    message: message + " Could not save transfer results: \(error.localizedDescription)")
             }
             operationState = .failed
             updateProjectLifecycle(for: .failed, context: context)
@@ -3787,12 +3785,9 @@ class SharedAppCoordinator: ObservableObject {
                     belongsToQueueSession: belongsToQueueSession
                 )
             } catch {
-                let message = "Could not save transfer results: \(error.localizedDescription)"
-                if belongsToQueueSession {
-                    pauseQueueAttempt(recordID: recordID, message: message)
-                } else {
-                    queueMessage = message
-                }
+                reportUnsavedResult(
+                    recordID: recordID, belongsToQueueSession: belongsToQueueSession,
+                    message: "Could not save transfer results: \(error.localizedDescription)")
                 operationState = .failed
             }
             return
@@ -4330,11 +4325,10 @@ class SharedAppCoordinator: ObservableObject {
                                                          pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths,
                                                          removedStagingPaths: removedStagingPaths(),
                                                          pendingCancellation: userCancelled)
-                if isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID) {
-                    pauseQueueAttempt(recordID: recordID, message: message)
-                } else {
-                    queueMessage = message
-                }
+                reportUnsavedResult(
+                    recordID: recordID,
+                    belongsToQueueSession: isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID),
+                    message: message)
                 operationState = .failed
             }
             if !interrupted {
@@ -4510,6 +4504,21 @@ class SharedAppCoordinator: ObservableObject {
         default:
             break
         }
+    }
+
+    /// History could not take the result, so `handleAttemptTerminal` never
+    /// saw it. The card needs the same attention as any other that went wrong.
+    private func reportUnsavedResult(recordID: UUID, belongsToQueueSession: Bool, message: String) {
+        if belongsToQueueSession {
+            pauseQueueAttempt(recordID: recordID, message: message)
+        } else {
+            queueMessage = message
+            standaloneAttentionRecordIDsSinceLaunch.insert(recordID)
+            transferSignals.send(.attention)
+        }
+        guard noticedRecordIDs.insert(recordID).inserted else { return }
+        let card = transferJournal.records.first { $0.id == recordID }?.title ?? ""
+        transferNotifier.post(.resultNotSaved(card: card))
     }
 
     func pauseQueueAttempt(recordID: UUID, message: String) {

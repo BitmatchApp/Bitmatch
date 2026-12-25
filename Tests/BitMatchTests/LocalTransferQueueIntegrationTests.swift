@@ -848,6 +848,24 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(publications, 0)
     }
 
+    /// Plant: in `reportUnsavedResult`, only pause the queue.
+    func testAResultThatCannotBeSavedAsksToKeepTheCard() async throws {
+        let f = try QueueFixture(); defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeFinish: { _ in
+            throw NSError(domain: "Finish", code: 1)
+        }, beforeInterrupt: { _ in throw NSError(domain: "Interrupt", code: 1) })
+        _ = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init(makeReport: false), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults)
+        let heard = HeardAnnouncements(coordinator)
+        coordinator.startQueue()
+        try await heard.settle()
+        XCTAssertEqual(heard.signals, [.attention])
+        XCTAssertEqual(heard.notices, [.resultNotSaved(card: journal.records[0].title)])
+    }
+
     func testFailedTerminalWritesRetainWithdrawalForHistoryRetry() async throws {
         let f = try QueueFixture(); defer { f.cleanup() }
         let reports = f.destination.appendingPathComponent("Reports")
