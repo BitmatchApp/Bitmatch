@@ -18,10 +18,10 @@ enum SettingsText {
     static let playSounds = "Play sounds in BitMatch"
     static let playSoundsHelp = "When a card is safe to erase or needs attention. Notification sounds are set in System Settings."
 
-    static let screenWhileCopying = "Screen while copying"
-    static let keepAwake = "Keep screen awake"
-    static let dimIt = "Dim it"
-    static let dimItSpoken = "Dim the screen while awake"
+    static let screen = "Screen"
+    static let keepAwake = "Keep screen awake while BitMatch works"
+    static let screenMayLock = "If the screen locks, iOS may pause the copy."
+    static let dimIt = "Dim the screen while copying"
 
     // MARK: Moving settings, crash details
 

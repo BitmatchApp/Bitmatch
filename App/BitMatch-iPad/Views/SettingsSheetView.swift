@@ -88,7 +88,7 @@ struct SettingsSheetView: View {
 
     @ViewBuilder private var general: some View {
         NotifySection(coordinator: coordinator)
-        ScreenWhileCopyingSection()
+        ScreenSection()
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         Section { ExperimentsLink() }
         #endif
@@ -128,17 +128,16 @@ struct SettingsRowSummary: Equatable, Sendable {
     }
 }
 
-struct ScreenWhileCopyingSection: View {
+struct ScreenSection: View {
     @AppStorage("PreventAutoLockDuringTransfer") private var staysAwake = true
     @AppStorage("DimScreenWhileAwake") private var dims = false
 
     var body: some View {
-        Section(SettingsText.screenWhileCopying) {
-            Toggle(SettingsText.keepAwake, isOn: $staysAwake)
-            Toggle(SettingsText.dimIt, isOn: $dims)
-                .accessibilityLabel(SettingsText.dimItSpoken)
+        Section(SettingsText.screen) {
+            SettingsToggle(title: SettingsText.keepAwake, consequence: staysAwake ? nil : SettingsText.screenMayLock,
+                           isOn: $staysAwake)
+            SettingsToggle(title: SettingsText.dimIt, isLocked: !staysAwake, isOn: $dims)
                 .padding(.leading, 20)
-                .disabled(!staysAwake)
         }
     }
 }
