@@ -1654,7 +1654,10 @@ class SharedAppCoordinator: ObservableObject {
             lineageIncomplete: lineageAssessment.preventsSafeToEraseClaim && lineageAssessment.faults.isEmpty
         ) else { return }
         noticedRecordIDs.insert(record.id)
-        transferNotifier.post(notice)
+        // The notice can wait for a check. The card may be in use again by then.
+        if notice.callsCardSafe, let running = transferJournal.records.first(where: { $0.state == .running }),
+           transferJournal.earlierTransfers(ofCardUsedBy: running).contains(record.id) { return }
+        transferNotifier.post(notice, safeCards: notice.callsCardSafe ? [record.id] : [])
     }
 
     func enableNotificationsFromPrompt() async {
@@ -3370,6 +3373,8 @@ class SharedAppCoordinator: ObservableObject {
             }
             activeJournalRecordID = recordID
             activeRunContext = context
+            // An old "safe to erase" must not stand beside a card in use again.
+            transferNotifier.withdrawSafeNotices(for: transferJournal.earlierTransfers(ofCardUsedBy: admitted))
             onJournalStart?(recordID)
             // Every directly started transfer is a row in the always-visible
             // transfer session. Project cards also keep their dashboard entry.
@@ -4077,10 +4082,11 @@ class SharedAppCoordinator: ObservableObject {
         guard queueSessionEnded, presentation.isMultiCard, presentation.headerTitle == nil,
               !queueFinishNotificationWasPosted else { return }
         queueFinishNotificationWasPosted = true
+        let allSafe = presentation.rows.allSatisfy { $0.safetyState == .safeToErase }
         transferNotifier.post(.queueFinished(
             title: presentation.summaryTitle ?? "Queue",
             tally: presentation.tally.text
-        ))
+        ), safeCards: allSafe ? Set(presentation.rows.map(\.id)) : [])
     }
 
     private func addQueueSessionRecord(_ id: UUID) {

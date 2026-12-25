@@ -110,6 +110,37 @@ struct SingleCardQueueNoticeTests {
         )
     }
 
+    /// The card is used again. Its old notice goes as the new copy starts, so
+    /// it is gone even if that copy fails.
+    /// Plant: in `executeOperation`, drop `withdrawSafeNotices`.
+    @Test func anOldSafeNoticeGoesWhenTheCardIsCopiedAgain() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        var withdrawn: [Set<UUID>] = []
+        coordinator.transferNotifier.interceptWithdrawal = { withdrawn.append($0) }
+        try await folders.runCard(in: coordinator, .direct)
+        let first = try #require(coordinator.transferJournal.records.first?.id)
+        #expect(await waitUntil(timeout: .seconds(20)) { notices.first?.callsCardSafe == true })
+        #expect(withdrawn.isEmpty)
+
+        // Another card leaves it alone.
+        let other = folders.root.appendingPathComponent("other-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: other.appendingPathComponent("C.ARW"))
+        for (card, expected) in [(other, []), (try folders.physicalCardRoot(), [[first]])] as [(URL, [Set<UUID>])] {
+            try coordinator.enqueue(source: card, destinations: [folders.secondary],
+                                    verificationMode: .standard, generateASCMHL: false)
+            coordinator.startQueue()
+            try #require(await waitUntil(timeout: .seconds(30)) {
+                coordinator.queueSessionEnded && !coordinator.isOperationInProgress
+            })
+            #expect(withdrawn == expected)
+        }
+    }
+
     /// How a check of a card ends. Without an answer the row asks to keep the
     /// card, as it does after a change.
     enum CheckEnd: CaseIterable, Sendable { case unchanged, changed, noAnswer }

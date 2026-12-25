@@ -65,6 +65,7 @@ All notable changes to this project will be documented in this file.
 - A folder with a custom Finder icon no longer stops the ASC MHL record, which kept the card from ever being safe to erase. The icon file is listed like every other file.
 - Removing a waiting retry from the queue puts the card's failed attempt back in its place. The card vanished from the queue, which could then say that every card was safe to erase.
 - When **Check a backup** finds a file that changed or is gone, BitMatch remembers it. The queue, exported reports and Setup then no longer vouch for that transfer. It was forgotten when you closed the window. A drive that is unplugged during the check changes nothing.
+- The notification "A001 is safe to erase" is removed when a card with that name, or the same card, is copied again. It stayed in Notification Center beside a card with new clips, even if the new copy failed. Warnings stay.
 
 ## [0.3.3] - 2026-12-20
 

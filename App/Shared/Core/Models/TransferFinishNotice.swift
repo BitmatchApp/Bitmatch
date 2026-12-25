@@ -16,6 +16,9 @@ struct TransferFinishNotice: Equatable, Sendable {
         self.kind = kind
     }
 
+    /// True for the notice of one card. Every warning ends differently.
+    var callsCardSafe: Bool { kind != .attention && title.hasSuffix(" is safe to erase") }
+
     /// Use only a settled journal record. The executor may report success
     /// before the journal has persisted its plan and final verdict.
     static func make(record: LocalTransferRecord, kind: TransferNotificationKind,

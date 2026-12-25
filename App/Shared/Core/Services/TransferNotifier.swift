@@ -107,7 +107,9 @@ final class TransferNotifier: ObservableObject {
     /// Tests set this to see each notice instead of sending it.
     var interceptNotice: ((TransferFinishNotice) -> Void)?
 
-    func post(_ notice: TransferFinishNotice) {
+    /// `safeCards` are the transfers this notice calls safe to erase. Leave it
+    /// empty for anything that also warns.
+    func post(_ notice: TransferFinishNotice, safeCards: Set<UUID> = []) {
         if let interceptNotice {
             interceptNotice(notice)
             return
@@ -119,7 +121,8 @@ final class TransferNotifier: ObservableObject {
             notifyFinish: settings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: settings.notifyForEachCardInQueue
         ) else { return }
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: Self.content(for: notice), trigger: nil)
+        let content = Self.content(for: notice, safeCards: safeCards)
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if let error {
                 SharedLogger.warning("Could not post the finish notification: \(error.localizedDescription)", category: .transfer)
@@ -129,12 +132,44 @@ final class TransferNotifier: ObservableObject {
 
     /// Uses the system's notification sound. The person turns it off in the
     /// system's notification settings, not here.
-    static func content(for notice: TransferFinishNotice) -> UNMutableNotificationContent {
+    static func content(for notice: TransferFinishNotice, safeCards: Set<UUID> = []) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.body = notice.body
         content.sound = .default
+        // Saved with the notice, which outlives the app.
+        if !safeCards.isEmpty { content.userInfo = [safeCardsKey: safeCards.map(\.uuidString)] }
         return content
+    }
+
+    private nonisolated static let safeCardsKey = "safeCards"
+
+    nonisolated static func callsSafe(_ content: UNNotificationContent, anyOf cards: Set<UUID>) -> Bool {
+        let named = content.userInfo[safeCardsKey] as? [String] ?? []
+        return named.contains { UUID(uuidString: $0).map(cards.contains) == true }
+    }
+
+    /// Tests set this to see which transfers lose their notice.
+    var interceptWithdrawal: ((Set<UUID>) -> Void)?
+
+    /// Takes "safe to erase" for these transfers out of Notification Center.
+    /// Warnings stay.
+    func withdrawSafeNotices(for cards: Set<UUID>) {
+        guard !cards.isEmpty else { return }
+        if let interceptWithdrawal {
+            interceptWithdrawal(cards)
+            return
+        }
+        Self.removeDelivered(cards)
+    }
+
+    /// The system answers on its own queue.
+    private nonisolated static func removeDelivered(_ cards: Set<UUID>) {
+        UNUserNotificationCenter.current().getDeliveredNotifications { @Sendable delivered in
+            let outdated = delivered.map(\.request).filter { TransferNotifier.callsSafe($0.content, anyOf: cards) }.map(\.identifier)
+            guard !outdated.isEmpty else { return }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: outdated)
+        }
     }
 
     private static var appIsInFront: Bool {
