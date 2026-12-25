@@ -68,7 +68,57 @@ struct AutoQueueFailureTests {
         #expect(heard.signals.isEmpty)
     }
 
-    /// Plant: return `autoQueueFailure` directly from `shownAutoQueueFailure`.
+    /// Plant: remove either `wasAdded` check in `queueDetectedCard`. Without
+    /// the first the card is tried again, without the second it is announced.
+    @Test(arguments: [true, false])
+    func aCardAddedByHandDuringTheAttemptIsLeftAlone(busy: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let (model, shared) = makeModel(folders)
+        let heard = HeardAnnouncements(shared)
+        let attempts = Attempts()
+        let volumeID = try #require(
+            try folders.source.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        )
+
+        let queued = await model.queueDetectedCard(named: "card", volumeID: volumeID, isCurrent: { true }) {
+            attempts.count += 1
+            if attempts.count == 1 {
+                _ = try shared.enqueue(source: folders.source, destinations: [folders.primary])
+                if busy { throw DriveAccessWorker.WorkerError.busy }
+                throw Refused()
+            }
+        }
+
+        #expect(!queued)
+        #expect(attempts.count == 1)
+        #expect(model.shownAutoQueueFailure == nil)
+        #expect(heard.notices.isEmpty)
+        #expect(heard.signals.isEmpty)
+    }
+
+    /// Plant: keep only the newest failure, or clear them all on dismiss.
+    @Test func everyCardLeftOutIsShownInTurn() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let (model, shared) = makeModel(folders)
+        let heard = HeardAnnouncements(shared)
+
+        for (name, volumeID) in [("A002", "card-2"), ("A003", "card-3")] {
+            _ = await model.queueDetectedCard(
+                named: name, volumeID: volumeID, isCurrent: { true }, enqueue: { throw Refused() }
+            )
+        }
+
+        #expect(heard.notices == [.cardNotQueued("A002"), .cardNotQueued("A003")])
+        #expect(model.shownAutoQueueFailure?.cardName == "A002")
+        model.dismissAutoQueueFailure()
+        #expect(model.shownAutoQueueFailure?.cardName == "A003")
+        model.dismissAutoQueueFailure()
+        #expect(model.shownAutoQueueFailure == nil)
+    }
+
+    /// Plant: return `autoQueueFailures.first` from `shownAutoQueueFailure`.
     @Test func addingTheCardByHandEndsTheMessage() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
