@@ -1387,6 +1387,39 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.queuePresentation.tally.safeToErase, 0)
     }
 
+    /// A Quick copy is saved as `.issues` either way, so only its own mark
+    /// tells a clean copy from one whose report could not be finished.
+    /// Plant: in `startOperation`, pass `info.copiedNotVerified` alone.
+    func testQuickCopyWithAFailedReportNeedsAttentionAndPausesTheQueue() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let second = f.root.appendingPathComponent("second")
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        try Data("two".utf8).write(to: second.appendingPathComponent("clip.mov"))
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: QuickQueueRecordingOperations()),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                throw NSError(domain: "BitMatchTestReportReplacement", code: 80)
+            })
+        let firstID = try coordinator.enqueue(source: f.source, destinations: [f.destination], verificationMode: .quick,
+            generateASCMHL: false, reportSettings: ReportPrefs(makeReport: true))
+        let nextID = try coordinator.enqueue(source: second, destinations: [f.destination], verificationMode: .quick,
+            generateASCMHL: false, reportSettings: ReportPrefs(makeReport: false))
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(20)) { @MainActor in
+            !coordinator.isOperationInProgress
+                && (coordinator.queuePausedRecordID != nil || coordinator.queueSessionEnded)
+        }
+        XCTAssertTrue(ended)
+        let first = try XCTUnwrap(journal.records.first { $0.id == firstID })
+        XCTAssertTrue(first.summary.contains("report export failed"))
+        XCTAssertEqual(first.quickOnlyUnverified, false)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: first, in: journal.records), .needsAttention)
+        XCTAssertEqual(coordinator.queuePausedRecordID, firstID)
+        XCTAssertEqual(journal.records.first { $0.id == nextID }?.state, .queued)
+    }
+
     func testReportReplacementAndJournalFailureNeverPublishCompletedHistory() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }

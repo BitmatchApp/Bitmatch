@@ -3819,7 +3819,7 @@ class SharedAppCoordinator: ObservableObject {
                         + (reportMatchedByPath ? " Destination identity unavailable; matched by path." : "")
                         + (copyVerifyExecutor.stagingCleanupNotes.isEmpty ? "" : " " + copyVerifyExecutor.stagingCleanupNotes.values.sorted().joined(separator: "; ") + "."),
                     hadIssues: publicationFailure != nil || !info.success,
-                    quickOnlyUnverified: info.copiedNotVerified,
+                    quickOnlyUnverified: publicationFailure == nil && info.copiedNotVerified,
                     expectedExclusionQueueQualification: publicationFailure == nil ? info.expectedExclusionQueueQualification : nil,
                     copyDurationSeconds: durations.copySeconds,
                     verifyDurationSeconds: durations.verifySeconds,
