@@ -66,8 +66,10 @@ struct QueuedEditComposerTests {
         #expect(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
     }
 
-    /// The edited row is another card now, so the failed card needs its own
-    /// row again. Without it the queue could say that every card is safe.
+    /// Cards can share a path. Choosing the same path again during an edit
+    /// takes the card that is there now, so the row is another card, and the
+    /// failed card needs its own row again. Without it the queue could say
+    /// that every card is safe. (Another path ends the edit instead.)
     /// Plant: in `putBackAttemptAfterEdit`, return at once.
     @Test(arguments: [true, false])
     func editingARetryToAnotherCardPutsTheFailedCardBack(prepared: Bool) async throws {
@@ -85,12 +87,16 @@ struct QueuedEditComposerTests {
             platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
             transferJournal: journal, projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults,
             physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks())
-        let other = folders.root.appendingPathComponent("other-card", isDirectory: true)
-        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        try Data("other".utf8).write(to: other.appendingPathComponent("B.ARW"))
 
         try await coordinator.editSetupTransferPrepared(id: retry)
-        coordinator.sourceURL = other
+        let edited = try #require(coordinator.sourceURL)
+        // The first card stays on disk, so its file number is not used again.
+        try FileManager.default.moveItem(
+            at: folders.source, to: folders.root.appendingPathComponent("first-card", isDirectory: true))
+        try FileManager.default.createDirectory(at: folders.source, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: folders.source.appendingPathComponent("B.ARW"))
+        coordinator.sourceURL = edited
+        #expect(coordinator.editingSetupTransferID == retry)
         try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
         if prepared {
             _ = try await coordinator.enqueueSelectionPrepared()
@@ -98,7 +104,9 @@ struct QueuedEditComposerTests {
             _ = try coordinator.enqueueSelection()
         }
 
-        #expect(journal.records.first { $0.id == retry }?.source.url.lastPathComponent == "other-card")
+        #expect(journal.records.count == 2)
+        let changed = try #require(journal.records.first { $0.id == retry })
+        #expect(changed.retryOf == nil)
         #expect(coordinator.queueSessionRecordOrder == [failed, retry])
         #expect(coordinator.queuePresentation.rows.first?.safetyState == .failed)
         #expect(journal.loadQueueSession()?.recordIDs == [failed, retry])
