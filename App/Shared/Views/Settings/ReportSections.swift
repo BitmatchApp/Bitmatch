@@ -61,15 +61,13 @@ struct ReportSections: View {
 
     private func field(_ title: String, _ text: Binding<String>, prompt: String = SettingsText.optional) -> some View {
         LabeledContent(title) {
+            #if os(macOS)
+            SettingsTextField(title: title, text: text.onlyChanges, prompt: prompt)
+            #else
             TextField("", text: text.onlyChanges, prompt: Text(prompt))
                 .accessibilityLabel(title)
-                #if os(macOS)
-                .textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.leading)
-                .frame(width: 320)
-                #else
                 .multilineTextAlignment(.trailing)
-                #endif
+            #endif
         }
     }
 
@@ -80,17 +78,19 @@ struct ReportSections: View {
         TextEditor(text: text)
             .font(.body)
             .scrollContentBackground(.hidden)
-            .padding(4)
-            .frame(width: 320, height: 80)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Radius.control))
+            .accessibilityLabel(SettingsText.notes)
+            // The editor itself keeps 5 points free beside its text.
+            .padding(.horizontal, SettingsFieldBox.textInset - 5)
+            .frame(height: 72)
             .overlay(alignment: .topLeading) {
                 if text.wrappedValue.isEmpty {
-                    Text(SettingsText.optional).foregroundStyle(.tertiary).padding(.horizontal, 9).padding(.vertical, 4)
+                    Text(SettingsText.optional).font(.body).foregroundStyle(.secondary)
+                        .padding(.horizontal, SettingsFieldBox.textInset)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(Color.secondary.opacity(0.25)))
-            .accessibilityLabel(SettingsText.notes)
+            .modifier(SettingsFieldBox())
+            .alignmentGuide(.firstTextBaseline) { _ in SettingsFieldBox.firstBaseline }
         #else
         TextField("", text: text, prompt: Text(SettingsText.optional), axis: .vertical)
             .lineLimit(1...6)

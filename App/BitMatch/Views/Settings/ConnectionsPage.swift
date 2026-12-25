@@ -15,11 +15,7 @@ struct ConnectionsPage: View {
                                              set: { if $0 { station.enable(alias: alias) } else { station.disable() } }))
                 VStack(alignment: .leading, spacing: 4) {
                     LabeledContent(SettingsText.macName) {
-                        TextField("", text: $alias.onlyChanges)
-                            .textFieldStyle(.roundedBorder)
-                            .multilineTextAlignment(.leading)
-                            .frame(width: 320)
-                            .accessibilityLabel(SettingsText.macName)
+                        SettingsTextField(title: SettingsText.macName, text: $alias.onlyChanges)
                             .disabled(station.enabled)
                     }
                     if station.enabled { note(SettingsText.macNameLocked) }
