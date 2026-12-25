@@ -79,8 +79,15 @@ final class LocalTransferJournal: ObservableObject {
     /// Verified this session or restored, then found changed or unreadable.
     var changedIDs: Set<UUID> = []
     /// Those that a check saw changed. They stay marked after their row is gone.
-    /// History shows only these: erasing a safe card is no reason for a warning.
     var changedForGoodIDs: Set<UUID> = []
+    /// "Check a backup" could not read a file on a connected backup. That may
+    /// pass, so it is not saved.
+    var unreadableBackupIDs: Set<UUID> = []
+    /// What History, the Master Report and a paired device warn about. Not all
+    /// of `changedIDs`: erasing a safe card is no reason for a warning.
+    func laterCheckFailed(_ id: UUID) -> Bool {
+        changedForGoodIDs.contains(id) || unreadableBackupIDs.contains(id)
+    }
     var onChangedCard: (() -> Void)?
     /// Checks that ended without an answer. Nothing is known to be wrong, but
     /// the row asks to keep the card.

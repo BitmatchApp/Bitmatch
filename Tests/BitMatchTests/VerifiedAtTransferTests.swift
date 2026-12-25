@@ -222,6 +222,7 @@ struct VerifiedAtTransferTests {
         let kept = ![.driveLeft, .touchedClip, .changedMetadata].contains(end)
         #expect(run.journal.changedIDs.contains(run.id) == kept)
         #expect(run.journal.loadChangedCards().contains(run.id) == (kept && end != .unreadableClip))
+        #expect(run.journal.laterCheckFailed(run.id) == kept)
         #expect((run.app.alreadyBackedUpLine == nil) == kept)
         let csv = String(decoding: try run.journal.historyDocument(for: record, asCSV: true).data, as: UTF8.self)
         #expect(csv.contains("\"savedSafeToErase\",\"false\"") == kept)
@@ -486,16 +487,33 @@ struct VerifiedAtTransferTests {
             .contains("changed or could not be read after this transfer") == changed)
     }
 
+    /// What a paired device has to hear about. An erased card is only in
+    /// `changedIDs`, and is no reason for a warning.
+    enum LaterCheck: CaseIterable, Sendable {
+        case erasedCard, changedCard, unreadableBackup
+
+        @MainActor func happen(to id: UUID, in journal: LocalTransferJournal) async {
+            switch self {
+            case .erasedCard: journal.changedIDs = [id]
+            case .changedCard:
+                journal.changedIDs = [id]
+                journal.changedForGoodIDs = [id]
+            case .unreadableBackup:
+                await journal.noteFailedBackupCheck(id, backup: 0, error: POSIXError(.EIO))
+            }
+        }
+    }
+
     /// The row on this Mac already says to keep a card that changed. A report
     /// sent to a paired device must say it too, in every format.
     /// Plant: in `RemoteCommandExecutor.export`, leave `cardChanged` out, or
-    /// read `changedIDs`, which also holds a safe card that was erased.
-    @Test(arguments: [false, true])
-    func aReportSentToAPairedDeviceSaysWhenTheCardChanged(changed: Bool) async throws {
+    /// read `changedIDs` or `changedForGoodIDs` there.
+    @Test(arguments: LaterCheck.allCases)
+    func aReportSentToAPairedDeviceSaysWhenTheCardChanged(check: LaterCheck) async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
-        run.journal.changedIDs = [run.id]
-        if changed { run.journal.changedForGoodIDs = [run.id] }
+        await check.happen(to: run.id, in: run.journal)
+        let changed = check != .erasedCard
         let verdict = changed ? "Keep the card" : "Safe to erase"
         let safe = changed ? "false" : "true"
         let executor = RemoteCommandExecutor(
@@ -535,13 +553,13 @@ struct VerifiedAtTransferTests {
 
     /// "Mac transfer history" on a paired iPhone or iPad.
     /// Plant: in `RemoteCommandExecutor.history`, pass `changed: false`, or
-    /// read `changedIDs`.
-    @Test(arguments: [false, true])
-    func thePairedHistoryListKnowsAChangedCard(changed: Bool) async throws {
+    /// read `changedIDs` or `changedForGoodIDs` there.
+    @Test(arguments: LaterCheck.allCases)
+    func thePairedHistoryListKnowsAChangedCard(check: LaterCheck) async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
-        run.journal.changedIDs = [run.id]
-        if changed { run.journal.changedForGoodIDs = [run.id] }
+        await check.happen(to: run.id, in: run.journal)
+        let changed = check != .erasedCard
         let executor = RemoteCommandExecutor(
             surface: run.app, host: RemoteHostState(),
             admission: try RemoteAdmissionStore(fileURL: run.folders.root.appendingPathComponent("admissions.json")),

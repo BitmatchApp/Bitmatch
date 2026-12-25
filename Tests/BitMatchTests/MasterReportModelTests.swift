@@ -101,6 +101,9 @@ struct MasterReportModelTests {
         #expect(!platform.hasChanged(id))
         journal.changedForGoodIDs.insert(id)
         #expect(platform.hasChanged(id))
+        let unreadable = UUID()
+        journal.unreadableBackupIDs.insert(unreadable)
+        #expect(platform.hasChanged(unreadable))
     }
 
     /// A finished scan stays on screen. Its green "Verified" must go as soon

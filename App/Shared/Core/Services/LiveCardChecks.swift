@@ -353,7 +353,7 @@ extension LocalTransferJournal {
             }
         }
         changedIDs.insert(id)
-        if forGood { changedForGoodIDs.insert(id) }
+        if forGood { changedForGoodIDs.insert(id) } else { unreadableBackupIDs.insert(id) }
         retireCheck(id)
         objectWillChange.send()
         onChangedCard?()

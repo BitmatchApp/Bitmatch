@@ -287,9 +287,9 @@ final class RemoteCommandExecutor {
             }
             start = index + 1
         }
-        let changedIDs = surface.transferJournal.changedForGoodIDs
+        let journal = surface.transferJournal
         let rows = records.dropFirst(start).prefix(25).map {
-            RemoteSnapshotBuilder.row($0, history: records, changed: changedIDs.contains($0.id))
+            RemoteSnapshotBuilder.row($0, history: records, changed: journal.laterCheckFailed($0.id))
         }
         do { return payload(try JSONEncoder().encode(rows), request: request) }
         catch { return refused(error.localizedDescription) }
@@ -299,7 +299,7 @@ final class RemoteCommandExecutor {
         let history = surface.transferJournal.records
         guard let record = history.first(where: { $0.id == id }) else { return refused("Transfer no longer in History.") }
         guard TransferLibraryPresentation.actions(for: record).export else { return refused("The transfer is still in progress.") }
-        let changed = surface.transferJournal.changedForGoodIDs.contains(id)
+        let changed = surface.transferJournal.laterCheckFailed(id)
         do {
             let data = try await Task.detached {
                 switch format {
