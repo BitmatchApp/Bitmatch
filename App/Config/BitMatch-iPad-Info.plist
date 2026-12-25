@@ -19,5 +19,15 @@
 	<array>
 		<string>processing</string>
 	</array>
+	<!-- One window. Each window would build its own coordinator, and two of
+	     them disagree about history, the queue and which cards changed.
+	     Do not turn on Xcode's generated scene manifest: it allows several. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict/>
+	</dict>
 </dict>
 </plist>

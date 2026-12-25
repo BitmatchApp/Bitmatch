@@ -64,6 +64,7 @@ Every flow is one shared screen in `App/Shared/Views/`. Each screen draws a pure
 ### iPhone and iPad
 
 - **Entry point.** `App/BitMatch-iPad/BitMatch_iPadApp.swift` shows `ContentView`; `IOSBackgroundTaskService` asks for extended background time per transfer (iOS 26 and later).
+- **One window.** `App/Config/BitMatch-iPad-Info.plist` turns off multiple windows, because `ContentView` owns the coordinator and the history file allows one owner. Split View beside other apps still works. Allow more windows only after they share one coordinator.
 - **Coordinator.** `App/BitMatch-iPad/ContentView.swift` owns a `SharedAppCoordinator()` directly. Its iOS convenience initializer passes in `IOSPlatformManager.shared`.
 - **Layout.** The layout is chosen by window width, not device idiom:
   - `.compact`: `App/BitMatch-iPad/Views/PhoneContentView.swift`

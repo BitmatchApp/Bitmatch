@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 - A card added while a queued card is copying follows "Skip Finder view files". With the setting off, its `.DS_Store` files were still left out.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
+- iPad: BitMatch now uses one window. A second window showed no history or queue, and cancelling a check there could stop a copy in the first. Split View beside other apps works as before.
 
 ## [0.3.3] - 2026-12-20
 
