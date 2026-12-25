@@ -132,10 +132,12 @@ struct PortableTransferSettingsTests {
         try model.preview(source.coordinator.portableTransferSettingsForExport().encoded(), coordinator: target.coordinator)
         target.projectStore.errorOnSave = PortableRecipeImportError.unavailable
         var spoken: [String] = []
-        let first = try #require(model.apply(to: target.coordinator) { spoken.append($0) })
-        let second = try #require(model.apply(to: target.coordinator) { spoken.append($0) })
-        #expect(!first.isEmpty)
-        #expect(spoken == [first, second])
+        let first = model.apply(to: target.coordinator) { spoken.append($0) }
+        let second = model.apply(to: target.coordinator) { spoken.append($0) }
+        #expect(first?.isEmpty == false)
+        #expect(spoken.count == 2)
+        #expect(spoken.first == first)
+        #expect(spoken.last == second)
         #expect(model.review != nil)
 
         target.projectStore.errorOnSave = nil
