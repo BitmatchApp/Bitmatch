@@ -105,6 +105,10 @@ public enum AppleDoubleSelection {
                        checkCancellation: checkCancellation).map(\.relativePath)
     }
 
+    /// Saved as the attempt's summary, and recognised there by
+    /// `SourceFaultLineage`, so it must stay as it is.
+    static let refusal = "AppleDouble exclusions changed since review. Review the source again; nothing was copied."
+
     /// Re-prove the classification at Start. A stale review must never silently
     /// omit a new file or a file whose contents are no longer AppleDouble.
     public static func excluded(in manifest: [FileEntry], reviewedPaths: [String]?) throws -> [FileEntry] {
@@ -112,7 +116,7 @@ public enum AppleDoubleSelection {
         let entries = try companions(in: manifest)
         guard Set(reviewedPaths).count == reviewedPaths.count,
               entries.map(\.relativePath) == reviewedPaths.sorted() else {
-            throw FileOperationError.unsafeOperation("AppleDouble exclusions changed since review. Review the source again; nothing was copied.")
+            throw FileOperationError.unsafeOperation(refusal)
         }
         return entries
     }

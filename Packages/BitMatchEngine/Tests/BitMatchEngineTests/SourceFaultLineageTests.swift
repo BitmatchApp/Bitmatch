@@ -239,6 +239,25 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: again, in: [again, blocked, wrote]) == .lineageIncomplete([]))
     }
 
+    /// Refused before anything was copied, because the list of left-out `._`
+    /// files was out of date. Plant: in `predecessorIsUnclassified`, drop the
+    /// look at the summary, or accept any summary.
+    @Test(arguments: [LocalTransferState.failed, .interrupted])
+    func aRetryOfACardRefusedForItsMetadataListCanBecomeSafe(state: LocalTransferState) throws {
+        var first = try record(state: state)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let refused = #expect(throws: FileOperationError.self) {
+            _ = try AppleDoubleSelection.excluded(in: [], reviewedPaths: ["._gone.mov"])
+        }
+        // What the app saves. Something else may be added after it.
+        first.summary = try #require(refused?.localizedDescription) + " The reports could not be replaced."
+        let retry = try record(retryOf: first.id, rows: [successRow()])
+        defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+        first.summary = "Something else went wrong."
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .lineageIncomplete([]))
+    }
+
     /// Every copy matched, but a clip differs from the card's own ASC MHL
     /// record, and the next run does not compare them. An empty clip is looked
     /// for in every run, so it does not hold a card it was deleted from.

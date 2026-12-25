@@ -121,6 +121,10 @@ public enum SourceFaultLineage {
             // reason on the record, or at least one classified unsuccessful
             // row with no unexplained one beside it.
             if anyUnexplainedRow { return true }
+            // The card was read, but its list of left-out `._` files was out
+            // of date, so nothing was copied. The retry made a new list.
+            if record.results.isEmpty, record.failureReason == nil,
+               record.summary.hasPrefix(AppleDoubleSelection.refusal) { return false }
             let recordExplained = record.failureReason.flatMap(ResultFailureReason.init(rawValue:))
                 .map { !$0.leavesCardUnproven } ?? false
             let rowExplained = unsuccessful.contains { row in
