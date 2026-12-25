@@ -84,6 +84,17 @@ struct CardListing {
         return listing
     }
 
+    /// Only what a camera writes at the root of its own card: its folders,
+    /// and clips at the root or in DCIM. A clip one folder down can be a copy
+    /// on a backup drive, and a folder can be called ARRI on any drive.
+    var atCardRootOnly: CardListing {
+        var listing = CardListing()
+        let anyDriveFolders: Set<String> = ["ARRI", "BRAW", "BLACKMAGIC RAW"]
+        listing.directories = directories.subtracting(anyDriveFolders)
+        listing.files = files.filter { $0.depth == 1 || $0.path.hasPrefix("DCIM/") }
+        return listing
+    }
+
     // MARK: Queries (all arguments uppercase)
 
     func hasDirectory(_ path: String) -> Bool {
@@ -153,6 +164,12 @@ enum CardLayoutClassifier {
         let listing = CardListing.scan(root)
         guard !Task.isCancelled else { return nil }
         return classify(listing)
+    }
+
+    /// Strict form for a volume as large as a backup drive.
+    static func isCardRoot(_ root: URL) -> Bool {
+        let listing = CardListing.scan(root)
+        return !Task.isCancelled && classify(listing.atCardRootOnly) != nil
     }
 
     static func classify(_ l: CardListing) -> CardLayoutMatch? {

@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
 - Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.
 - A result in Check keeps the age it had when the folder was checked. Left open for days, it could say "4 days after copying" for a check done on the first day.
+- Mac: A camera card or camera SSD of 1 TB or more is listed as a card, not as a backup drive, when the camera's own folders or clips are at its top level. A paired iPhone or iPad offered it as a backup, and it could not be sent to ParaShoot.
 
 ## [0.3.3] - 2026-12-20
 

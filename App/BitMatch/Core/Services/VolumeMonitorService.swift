@@ -1052,7 +1052,7 @@ nonisolated enum VolumeAnalysis {
     typealias DiskFacts = VolumeMonitorService.DiskFacts
 
     // Classification thresholds (real-world defaults)
-    // 1TB+ is almost certainly a backup destination; <=512GB skews toward camera media.
+    // 1TB+ is a backup destination unless a camera set it up as its card; <=512GB skews toward camera media.
     static let destinationThreshold: Int64 = 1_024 * 1_024 * 1_024 * 1_024 // 1TB
     static let sourceThreshold: Int64 = 512 * 1_024 * 1_024 * 1_024       // 512GB
 
@@ -1097,7 +1097,9 @@ nonisolated enum VolumeAnalysis {
         return layout.brand ?? "Generic"
     }
 
-        static func analyzeVolume(at url: URL, facts: DiskFacts?, cameraInfo: String?) -> DetectedVolume? {
+        /// `capacity` replaces the volume's own size in tests.
+        static func analyzeVolume(at url: URL, facts: DiskFacts?, cameraInfo: String?,
+                                  capacity knownCapacity: Int64? = nil) -> DetectedVolume? {
             let fileManager = FileManager.default
             
             vlog("🔍 Analyzing volume: \(url.path)")
@@ -1142,7 +1144,7 @@ nonisolated enum VolumeAnalysis {
                 return nil 
             }
             
-            let capacity = Int64(resourceValues.volumeTotalCapacity ?? 0)
+            let capacity = knownCapacity ?? Int64(resourceValues.volumeTotalCapacity ?? 0)
             let available = Int64(resourceValues.volumeAvailableCapacity ?? 0)
             let isRemovable = resourceValues.volumeIsRemovable ?? false
             let isLocal = resourceValues.volumeIsLocal ?? true
@@ -1166,13 +1168,18 @@ nonisolated enum VolumeAnalysis {
             // The shared rule decides what discovery may offer.
             let backupRefusal = BackupTargetPolicy.refusal(for: url, origin: .discovered, source: nil)
 
-            if capacity >= destinationThreshold {
-                // Always treat 1TB+ as destination, even if camera-like contents are present
+            // Camera cards and SSDs come in 1 TB and more. At that size only the
+            // camera's own folders at the root count, because backup drives
+            // hold copied clips.
+            let isLargeCard = capacity >= destinationThreshold && cameraInfo != nil && isLocal
+                && CardLayoutClassifier.isCardRoot(url)
+
+            if capacity >= destinationThreshold && !isLargeCard {
                 if let backupRefusal {
                     vlog("⏭️ Not a backup drive: \(backupRefusal)")
                     return nil
                 }
-                vlog("📦 Classified as DESTINATION (≥1TB)")
+                vlog("📦 Classified as DESTINATION (≥1TB, not a camera card)")
                 return DetectedVolume(
                     url: url,
                     name: name,
@@ -1199,9 +1206,9 @@ nonisolated enum VolumeAnalysis {
                     return nil
                 }
             } else {
-                // 512GB–1TB ambiguous zone: prefer camera if detected; otherwise treat as destination
+                // 512GB–1TB, or a large card: prefer camera if detected; otherwise treat as destination
                 if let camera = cameraInfo {
-                    vlog("🎥 Classified as SOURCE (512GB–1TB with camera)")
+                    vlog("🎥 Classified as SOURCE (over 512GB with camera)")
                     return DetectedVolume(
                         url: url,
                         name: name,

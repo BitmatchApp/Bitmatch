@@ -49,6 +49,43 @@ struct CameraCardLayoutDetectionTests {
         }
     }
 
+    // MARK: - Mac drive list: cards of 1 TB and more
+
+    private func driveListEntry(files: [String], capacity: Int64) throws -> VolumeMonitorService.DetectedVolume? {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BitMatchLargeCard-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for file in files {
+            let url = root.appendingPathComponent(file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
+        return VolumeAnalysis.analyzeVolume(at: root, facts: nil,
+            cameraInfo: VolumeAnalysis.rootAnchoredCameraName(at: root), capacity: capacity)
+    }
+
+    /// Plant: in `analyzeVolume`, set `isLargeCard` to false.
+    @Test(arguments: [
+        ["XDROOT/Clip/A001C001_250925AB.MXF"], ["PRIVATE/M4ROOT/CLIP/C0001.MP4"],
+        ["DCIM/100CANON/A.CR3"], ["A001_1101AB.RDM/A001_C001.RDC/A001_C001.R3D"], ["A001_C001.braw"],
+    ])
+    func aTwoTerabyteCameraCardIsACard(files: [String]) throws {
+        let volume = try #require(try driveListEntry(files: files, capacity: 2_000_000_000_000))
+        #expect(volume.type == .cameraCard)
+        #expect(volume.cameraInfo != nil)
+    }
+
+    /// A backup drive keeps its place in the backup list although the copies
+    /// on it look like camera files.
+    /// Plant: in `isCardRoot`, classify the whole listing.
+    @Test(arguments: [
+        ["A001/MEDIAPRO.XML"], ["A001/A001C001_250925AB.MXF"], ["A001/A001_C001.R3D"],
+        ["Day 1/A001_C001.braw"], ["Movies/film.mp4"], ["ARRI/notes.txt"],
+    ])
+    func aTwoTerabyteDriveWithCopiedClipsIsNotACard(files: [String]) throws {
+        #expect(try driveListEntry(files: files, capacity: 2_000_000_000_000)?.type != .cameraCard)
+    }
+
     // MARK: - Mac auto-detect (CameraStructureDetector): guards
 
     /// Plant: in CardLayoutClassifier.classify, delete the
