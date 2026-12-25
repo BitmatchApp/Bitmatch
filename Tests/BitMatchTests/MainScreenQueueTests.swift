@@ -472,6 +472,8 @@ struct MainScreenQueueTests {
         try await coordinator.editSetupTransferPrepared(id: id)
         if project {
             coordinator.usesProjectWorkflow = true
+            // Leaving the edit empties Setup again.
+            coordinator.sourceURL = fixture.folders.source
         } else {
             let newSource = fixture.folders.root.appendingPathComponent("another-card", isDirectory: true)
             try FileManager.default.createDirectory(at: newSource, withIntermediateDirectories: true)

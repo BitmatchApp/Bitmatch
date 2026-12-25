@@ -192,4 +192,40 @@ struct QueuedEditComposerTests {
         coordinator.cancelOperation()
         await fixture.cleanup()
     }
+
+    /// Plant: in `usesProjectWorkflow`, call `endSetupTransferEdit()`.
+    @Test func switchingToProjectAndBackEndsTheEditLikeCancel() async throws {
+        let (fixture, id, chosen) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
+
+        coordinator.usesProjectWorkflow = true
+        coordinator.usesProjectWorkflow = false
+
+        expectChosenCard(coordinator, chosen, backup: fixture.folders.primary)
+        #expect(coordinator.stagedSetupTransfers.map(\.id) == [id])
+        #expect(coordinator.stagedSetupTransfers.first?.verificationMode == .standard)
+    }
+
+    /// Plant: in `enqueueSelectionPrepared` or `enqueueSelection`, drop
+    /// `refuseWaitingCard`.
+    @Test(arguments: [true, false])
+    func aWaitingCardCannotBeAddedAgain(prepared: Bool) async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        let id = try await coordinator.enqueueSelectionPrepared()
+        coordinator.sourceURL = fixture.folders.source
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+
+        await #expect(throws: FileOperationError.self) {
+            if prepared {
+                _ = try await coordinator.enqueueSelectionPrepared()
+            } else {
+                _ = try coordinator.enqueueSelection()
+            }
+        }
+        #expect(coordinator.transferJournal.records.map(\.id) == [id])
+    }
 }

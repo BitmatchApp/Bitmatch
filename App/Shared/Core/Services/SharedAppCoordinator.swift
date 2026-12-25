@@ -509,7 +509,8 @@ class SharedAppCoordinator: ObservableObject {
     /// card is prepared (thesis decision S-2).
     @Published var usesProjectWorkflow = false {
         didSet {
-            if oldValue != usesProjectWorkflow { endSetupTransferEdit() }
+            // Like Cancel. The waiting card must not stay in Setup as a new one.
+            if oldValue != usesProjectWorkflow { cancelSetupTransferEdit() }
             if !usesProjectWorkflow { restoreChoicesAfterProjectRetry() }
         }
     }
@@ -982,10 +983,12 @@ class SharedAppCoordinator: ObservableObject {
         let editingID = editingSetupTransferID
         let bytes = sourceFolderInfo?.totalSize
         let inUse = cardsInUse(except: editingID)
+        let waiting = editingID == nil ? stagedSetupTransfers.map(\.source) : []
         try await driveAccessWorker.perform(
             mountKeys: Set(([source.url] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: driveJobNamespace + ".admission"
         ) {
             try Task.checkCancellation()
+            try TransferSelectionPreparation.refuseWaitingCard(source, waiting: waiting)
             try TransferSelectionPreparation.validate(sourceIdentity: source,
                 destinationIdentities: prepared.orderedDestinationIdentities,
                 settings: settings, requireNonempty: true, inUse: inUse)
@@ -2162,6 +2165,9 @@ class SharedAppCoordinator: ObservableObject {
                 addQueueSessionRecord(running.id)
                 if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
             }
+            if let identity = selectedSourceIdentity {
+                try TransferSelectionPreparation.refuseWaitingCard(identity, waiting: stagedSetupTransfers.map(\.source))
+            }
             committedID = try enqueue(source: sourceURL, destinations: destinationURLs)
         }
         settleComposerAfterCommit()
@@ -2268,6 +2274,7 @@ class SharedAppCoordinator: ObservableObject {
         let key = driveJobNamespace + ".snapshot." + UUID().uuidString
         let originals = try TransferSelectionPreparation.indexDestinations(originalDestinations)
         let inUse = cardsInUse()
+        let waiting = stagedSetupTransfers.map(\.source)
         let (prepared, cardSettings) = try await driveAccessWorker.perform(
             mountKeys: Set(([source] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: key
         ) {
@@ -2275,6 +2282,7 @@ class SharedAppCoordinator: ObservableObject {
             let prepared = try TransferSelectionPreparation.prepare(source: source, destinations: destinations,
                 sourceIdentity: nil, destinationIdentities: originals)
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
+            try TransferSelectionPreparation.refuseWaitingCard(identity, waiting: waiting)
             try TransferSelectionPreparation.validate(sourceIdentity: identity,
                 destinationIdentities: prepared.orderedDestinationIdentities,
                 settings: newCardSettings, requireNonempty: true, inUse: inUse)

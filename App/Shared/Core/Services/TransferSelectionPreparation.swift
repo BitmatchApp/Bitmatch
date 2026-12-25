@@ -73,6 +73,18 @@ enum TransferSelectionPreparation {
         )
     }
 
+    /// The rule for choosing a card in Setup, once more when it is added.
+    /// Cards share names, so two known, different volume IDs outrank the path.
+    static func refuseWaitingCard(_ source: LocalTransferResource, waiting: [LocalTransferResource]) throws {
+        let path = BackupTargetPolicy.canonicalPath(source.url)
+        guard !waiting.contains(where: { other in
+            if let id = source.volumeID, let otherID = other.volumeID, id != otherID { return false }
+            return BackupTargetPolicy.canonicalPath(other.url) == path
+        }) else {
+            throw FileOperationError.unsafeOperation("This card is already in the queue.")
+        }
+    }
+
     /// Revalidates the prepared identities and performs admission checks while
     /// their security scopes remain active. The caller must pass these same
     /// resources to the journal commit after this succeeds.
