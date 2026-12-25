@@ -11,7 +11,8 @@ import Darwin
 /// Discovers checksum records below a chosen root and checks the files they
 /// describe. A BitMatch report decides for the files it lists, and an ASC or
 /// classic MHL for the rest. Without a report, ASC MHL takes precedence over
-/// standalone classic MHL. Classic inventories must agree on overlapping file records;
+/// standalone classic MHL, and a classic MHL that lists other files is named.
+/// Classic inventories must agree on overlapping file records;
 /// existing report and ASC history selection keeps its newest-record policy.
 public struct SavedChecksumCheck: Sendable {
     public enum Algorithm: String, Codable, Equatable, Sendable {
@@ -301,6 +302,13 @@ public struct SavedChecksumCheck: Sendable {
         }
         var discovery = Self.makeDiscovery(root: canonicalRoot, entries: history.entries, publicationStatuses: statuses)
         discovery.reportEvidence = reportEvidence
+        // A classic MHL is not read beside ASC MHL, but it can be all that is
+        // left of another card. One the history lists was copied with its card.
+        let checked = Set(discovery.expectedFiles.keys)
+        let resolver = RelativePathResolver(base: canonicalRoot)
+        let classics = try Self.standaloneRecords(in: publications.evidence, under: canonicalRoot)
+            .filter { try !checked.contains(resolver.resolve($0)) }
+        discovery.unreadRecords = try Self.recordsThatMatter(classics, files: files, covered: checked, root: canonicalRoot)
         try coverage.includeWarnings(in: &discovery)
         discovery.chainEvidence = history.chains
         discovery.ascEvidence = history.evidence
@@ -408,11 +416,7 @@ public struct SavedChecksumCheck: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            unread += files.filter { url in
-                url.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame
-                    && (try? resolver.resolve(url))
-                        .map { !isReservedEvidence(PathContainment.splitComponents($0)) } ?? true
-            }
+            unread += standaloneRecords(in: files, under: root)
         }
         var evidenceBytes: Int64 = 0
         for url in candidates {
@@ -1123,6 +1127,15 @@ public struct SavedChecksumCheck: Sendable {
     }
 
     // MARK: - Classic MHL content checks
+
+    /// Every `.mhl` outside `ascmhl` and Reports folders, not yet opened.
+    private static func standaloneRecords(in files: [URL], under root: URL) -> [URL] {
+        let resolver = RelativePathResolver(base: root)
+        return files.filter { url in
+            url.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame
+                && (try? resolver.resolve(url)).map { !isReservedEvidence(PathContainment.splitComponents($0)) } ?? true
+        }
+    }
 
     private static func classicCandidates(in files: [URL], under root: URL) throws -> [URL] {
         let resolver = RelativePathResolver(base: root)

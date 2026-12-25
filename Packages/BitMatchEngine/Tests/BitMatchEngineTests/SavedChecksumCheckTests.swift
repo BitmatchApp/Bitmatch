@@ -732,6 +732,39 @@ struct SavedChecksumCheckTests {
         #expect(!result.isIntact)
     }
 
+    /// Without a report, a classic MHL is not read beside ASC MHL. Plant: in
+    /// `discover(under:)`, leave `unreadRecords` empty there, or name every
+    /// classic MHL.
+    @Test(arguments: ["same files", "other files", "lost card", "copied"])
+    func aClassicRecordBesideASCHistoryIsNamedForItsOwnFiles(record: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let card = root.appendingPathComponent("A001")
+        var path = "clip.mov", text = "first"
+        try writeFile("A001/clip.mov", text: text, under: root)
+        if record == "copied" {
+            // The history lists the card's older record like a clip.
+            try writeRecord("classic", card: card, path: "gone.mov", text: "gone")
+            path = "card.mhl"
+            text = try String(contentsOf: card.appendingPathComponent(path), encoding: .utf8)
+        }
+        try writeMHL(root: card, path: path, sha256: sha256(text))
+        let hasOtherFiles = record == "other files" || record == "lost card"
+        if record == "same files" { try writeRecord("classic", card: card, path: "clip.mov", text: "first") }
+        if hasOtherFiles {
+            let clip = try writeFile("B001/clip.mov", text: "second", under: root)
+            try writeRecord("classic", card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second")
+            if record == "lost card" { try FileManager.default.removeItem(at: clip) }
+        }
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/" + path])
+        #expect(result.records.allSatisfy { $0.kind == .ascMHL })
+        #expect(result.unreadRecordPaths == (hasOtherFiles ? ["B001/card.mhl"] : []))
+        #expect(result.isIntact == !hasOtherFiles)
+    }
+
     /// BitMatch was stopped just before it put the record in its place.
     /// Plant: in `recordsThatMatter`, leave out `stagingPrefix`, or drop every
     /// record in such a folder.
