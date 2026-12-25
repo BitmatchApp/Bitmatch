@@ -61,6 +61,48 @@ struct MasterReportModelTests {
         return model
     }
 
+    // MARK: - Changed cards
+
+    /// The report on the drive says verified for ever. A card this device
+    /// found changed must not count, also when that happened after the scan.
+    /// Plants: in `MasterReportModel`, drop `withholdChangedCards()` after the
+    /// scan; drop it in `generate`.
+    @Test func aCardFoundChangedLaterIsNotCountedAsVerified() async throws {
+        let scanned = UUID(), later = UUID()
+        var first = card(camera: "FX6", roll: "A001"), second = card(camera: "FX6", roll: "A002")
+        first.jobID = scanned
+        second.jobID = later
+        let clean = card(camera: "FX6", roll: "A003")
+        var changed: Set<UUID> = [scanned]
+        var rendered: [TransferCard] = []
+        let cards = [first, second, clean]
+        let model = MasterReportModel(
+            scanner: { _, _ in ReportScanner.ScanResult(cards: cards, skipped: []) },
+            renderer: { [self] cards, _ in rendered = cards; return fakeResult() }
+        )
+        model.hasChanged = { changed.contains($0) }
+        await model.choose(URL(fileURLWithPath: "/Volumes/Backup"))?.value
+        #expect(model.cards.map(\.verified) == [false, true, true])
+        #expect(MasterReportPresentation.statusText(for: model.cards[0]) == "Keep the card")
+        #expect(model.selection.count == 3)
+
+        changed.insert(later)
+        await model.generate(configuration: .default()) { _, _ in .shared }
+        #expect(rendered.map(\.verified) == [false, false, true])
+    }
+
+    /// Plant: in the Mac's `MasterReportView.platform`, leave out `hasChanged`.
+    @Test func theScreenAsksHistoryWhichCardsChanged() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = LocalTransferJournal(fileURL: folder.appendingPathComponent("history.json"))
+        let platform = MasterReportView.platform(journal: journal)
+        let id = UUID()
+        #expect(!platform.hasChanged(id))
+        journal.changedForGoodIDs.insert(id)
+        #expect(platform.hasChanged(id))
+    }
+
     // MARK: - Grouping
 
     @Test func zeroByteMasterReportTotalsUseEmptyWording() {

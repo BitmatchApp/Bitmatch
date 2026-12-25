@@ -305,6 +305,9 @@ public enum EvidenceReader: Sendable {
         public let verification: Verification?
         public let safeToErase: Bool?
         public let pdfEvidence: ReportPDFEvidence?
+        /// The transfer's id in History. Text, so a report with any other id
+        /// still opens.
+        public let jobId: String?
 
         public struct Source: Decodable, Sendable {
             public let path: String
@@ -389,7 +392,7 @@ public enum EvidenceReader: Sendable {
             }
         }
 
-        public init(timestamp: Date, source: Source, destinations: [Destination], statistics: Statistics, performance: Performance, verification: Verification?, safeToErase: Bool? = nil, pdfEvidence: ReportPDFEvidence? = nil) {
+        public init(timestamp: Date, source: Source, destinations: [Destination], statistics: Statistics, performance: Performance, verification: Verification?, safeToErase: Bool? = nil, pdfEvidence: ReportPDFEvidence? = nil, jobId: String? = nil) {
             self.timestamp = timestamp
             self.source = source
             self.destinations = destinations
@@ -398,6 +401,7 @@ public enum EvidenceReader: Sendable {
             self.verification = verification
             self.safeToErase = safeToErase
             self.pdfEvidence = pdfEvidence
+            self.jobId = jobId
         }
     }
 
