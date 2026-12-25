@@ -282,4 +282,42 @@ struct SingleCardQueueNoticeTests {
         #expect(summaries.count == 1)
         #expect(summaries.first?.title.contains("1 to review") == true)
     }
+
+    /// The card is still waiting after such a failure, so the same record
+    /// runs again. The last notice must not go on asking to keep a safe card.
+    /// Plant: in `processNextQueuedTransfer`, keep the ID in `noticedRecordIDs`.
+    @Test func aCardThatRunsAgainAfterAnUnsavedResultIsAnnouncedAgain() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        let heard = HeardAnnouncements(coordinator)
+        let id = try coordinator.enqueue(source: folders.source, destinations: [folders.primary],
+                                         verificationMode: .standard, generateASCMHL: false)
+        let title = try #require(coordinator.transferJournal.records.first).title
+
+        // An empty card fails before it is copied, and a folder in the place
+        // of the History file keeps that from being saved.
+        let clip = folders.source.appendingPathComponent("A.ARW")
+        try FileManager.default.removeItem(at: clip)
+        let held = folders.root.appendingPathComponent("held-history.json")
+        try FileManager.default.moveItem(at: folders.journalURL, to: held)
+        try FileManager.default.createDirectory(at: folders.journalURL, withIntermediateDirectories: false)
+        for attempt in 1...2 {
+            coordinator.startQueue()
+            try #require(await waitUntil(timeout: .seconds(20)) {
+                heard.notices.count == attempt && !coordinator.queueIsRunning
+            })
+            #expect(heard.notices.last == .resultNotSaved(card: title))
+            #expect(coordinator.transferJournal.records.first?.state == .queued)
+        }
+
+        try FileManager.default.removeItem(at: folders.journalURL)
+        try FileManager.default.moveItem(at: held, to: folders.journalURL)
+        try Data("card".utf8).write(to: clip)
+        coordinator.startQueue()
+        #expect(await waitUntil(timeout: .seconds(30)) { heard.notices.count == 3 })
+        #expect(coordinator.transferJournal.records.first { $0.id == id }?.state == .completed)
+        #expect(heard.notices.last?.kind == .standaloneFinish)
+    }
 }

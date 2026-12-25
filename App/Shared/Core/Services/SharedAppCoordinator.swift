@@ -3152,6 +3152,9 @@ class SharedAppCoordinator: ObservableObject {
         let invocationID = UUID()
         queueInvocationID = invocationID
         reservedQueueRecordID = record.id
+        // After a result that could not be saved, the same record runs again.
+        // Its new result needs its own notice.
+        noticedRecordIDs.remove(record.id)
         isProcessingQueue = true
         defer {
             // The inner access lease is released before this outer defer.
