@@ -11,7 +11,7 @@ struct PairDeviceSheet: View {
     var body: some View {
         VStack(spacing: 16) {
             switch PairingSheetStep.make(code: station.invitation?.code, requestedName: station.requestedName,
-                                         networkMessage: station.networkMessage) {
+                                         problem: station.invitationMessage) {
             case .code(let code, let problem):
                 Text(SettingsText.pairDeviceTitle).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 if let image = Self.qr(code) {

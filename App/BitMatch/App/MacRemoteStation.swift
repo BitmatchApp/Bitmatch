@@ -20,12 +20,22 @@ final class MacRemoteStation: ObservableObject {
     private enum ListenerIssue { case permission, waiting, retrying }
     @Published private var listenerIssues: [String: ListenerIssue] = [:]
     var networkMessage: String? {
-        if listenerIssues.values.contains(.permission) {
-            return "Allow BitMatch in System Settings → Privacy & Security → Local Network on this Mac."
-        }
+        if listenerIssues.values.contains(.permission) { return Self.needsPermission }
         if listenerIssues.values.contains(.retrying) { return "Remote is restarting. Paired devices will try to reconnect." }
-        return listenerIssues.isEmpty ? nil : "Waiting for a local network. Check the network connection on this Mac."
+        return listenerIssues.isEmpty ? nil : Self.waitsForNetwork
     }
+    /// What keeps devices from using the code. The connections of devices that
+    /// are already paired say nothing about it.
+    var invitationMessage: String? {
+        switch invitation.flatMap({ listenerIssues[$0.name] }) {
+        case .permission: Self.needsPermission
+        case .waiting: Self.waitsForNetwork
+        case .retrying: SettingsText.codeNotReady
+        case nil: nil
+        }
+    }
+    private static let needsPermission = "Allow BitMatch in System Settings → Privacy & Security → Local Network on this Mac."
+    private static let waitsForNetwork = "Waiting for a local network. Check the network connection on this Mac."
     private let retryScheduler: any RemoteScheduler
     private let makeListener: (NWParameters) throws -> NWListener
     private let startListener: (NWListener) -> Void

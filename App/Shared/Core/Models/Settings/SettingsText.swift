@@ -136,6 +136,7 @@ enum SettingsText {
     static let pairDeviceHelp = "In BitMatch on your iPad or iPhone, open Remote, then scan this or type the code. Expires in two minutes."
     static func allowQuestion(_ name: String) -> String { "Allow \(name) to control this Mac?" }
     static let allowMeaning = "It can run copies, eject cards, change some settings and see this Mac’s history and reports."
+    static let codeNotReady = "This code isn’t working yet. BitMatch is trying again."
     static let codeEnded = "This code no longer works."
 
     // MARK: Hidden Mac files

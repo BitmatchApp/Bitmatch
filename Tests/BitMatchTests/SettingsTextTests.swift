@@ -49,6 +49,7 @@ struct SettingsTextTests {
         (SettingsText.pairDeviceHelp, "In BitMatch on your iPad or iPhone, open Remote, then scan this or type the code. Expires in two minutes."),
         (SettingsText.allowQuestion("Cart iPad"), "Allow Cart iPad to control this Mac?"),
         (SettingsText.allowMeaning, "It can run copies, eject cards, change some settings and see this Mac’s history and reports."),
+        (SettingsText.codeNotReady, "This code isn’t working yet. BitMatch is trying again."),
         (SettingsText.codeEnded, "This code no longer works."),
         (SettingsText.projectHelp, "Shown in History, not in the PDF."),
         (SettingsText.clearJobMessage,

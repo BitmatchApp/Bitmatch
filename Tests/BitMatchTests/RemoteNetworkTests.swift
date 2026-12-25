@@ -141,7 +141,7 @@ final class RemoteNetworkTests: XCTestCase {
         XCTAssertEqual(station.status, "")
         station.invite()
         func step() -> PairingSheetStep {
-            .make(code: station.invitation?.code, requestedName: station.requestedName, networkMessage: station.networkMessage)
+            .make(code: station.invitation?.code, requestedName: station.requestedName, problem: station.invitationMessage)
         }
         let code = try XCTUnwrap(station.invitation).code
         XCTAssertEqual(step(), .code(code))
@@ -152,7 +152,7 @@ final class RemoteNetworkTests: XCTestCase {
 
     /// The sheet is the only place that can say it: closing it ends the code,
     /// and the reason goes with it.
-    /// Plant: leave `networkMessage` out of `PairingSheetStep.make`.
+    /// Plant: leave `problem` out of `PairingSheetStep.make`.
     func testTheCodeSaysWhyNoDeviceCanUseItUntilTheSheetCloses() throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
@@ -169,20 +169,51 @@ final class RemoteNetworkTests: XCTestCase {
         station.invite()
         let code = try XCTUnwrap(station.invitation).code
         func step() -> PairingSheetStep {
-            .make(code: station.invitation?.code, requestedName: station.requestedName, networkMessage: station.networkMessage)
+            .make(code: station.invitation?.code, requestedName: station.requestedName, problem: station.invitationMessage)
         }
         XCTAssertEqual(step(), .code(code))
         listeners.last?.stateUpdateHandler?(.waiting(.dns(Int32(kDNSServiceErr_PolicyDenied))))
-        let reason = try XCTUnwrap(station.networkMessage)
+        let reason = try XCTUnwrap(station.invitationMessage)
         XCTAssertTrue(reason.contains("Local Network"))
         XCTAssertEqual(step(), .code(code, problem: reason))
         listeners.last?.stateUpdateHandler?(.ready)
         XCTAssertEqual(step(), .code(code))
         listeners.last?.stateUpdateHandler?(.waiting(.posix(.ENETDOWN)))
-        XCTAssertNotNil(station.networkMessage)
+        XCTAssertNotNil(station.invitationMessage)
         station.endInvitation()
-        XCTAssertNil(station.networkMessage)
+        XCTAssertNil(station.invitationMessage)
         XCTAssertEqual(step(), .ended)
+    }
+
+    /// Plant: return `networkMessage` from `invitationMessage`.
+    func testTheCodeSaysOnlyWhatIsWrongWithItself() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        let pair = RemotePair(client: ClientID(), key: RemoteNetworkKey(), name: "Cart iPad")
+        let scheduler = ManualRemoteScheduler(start: Date())
+        var listeners: [NWListener] = []
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes, loadPairs: { [pair] }, savePairs: { _ in },
+                                       retryScheduler: scheduler, startListener: { listeners.append($0) })
+        defer { station.disable() }
+        station.enable(alias: "Cart")
+        station.invite()
+        XCTAssertEqual(listeners.count, 2)
+        listeners[1].stateUpdateHandler?(.ready)
+        listeners[0].stateUpdateHandler?(.failed(.posix(.ENETDOWN)))
+        XCTAssertTrue(station.networkMessage?.contains("restarting") == true)
+        XCTAssertNil(station.invitationMessage)
+
+        listeners[1].stateUpdateHandler?(.failed(.posix(.ENETDOWN)))
+        XCTAssertEqual(station.invitationMessage, SettingsText.codeNotReady)
+        scheduler.advance(by: 3)
+        let name = try XCTUnwrap(station.invitation).name
+        let replacement = try XCTUnwrap(listeners.dropFirst(2).first { $0.service?.name == name })
+        replacement.stateUpdateHandler?(.ready)
+        XCTAssertNil(station.invitationMessage)
     }
 
     func testPairingReplySurvivesDelayedDiscoveryOfTheNewPair() async throws {

@@ -4,14 +4,14 @@ import Testing
 struct PairingSheetStepTests {
     /// Plant: look at the code first.
     @Test func whoAsksComesBeforeTheCode() {
-        #expect(PairingSheetStep.make(code: "ABCD", requestedName: nil, networkMessage: nil) == .code("ABCD"))
-        #expect(PairingSheetStep.make(code: "ABCD", requestedName: "Cart iPad", networkMessage: nil) == .asking("Cart iPad"))
-        #expect(PairingSheetStep.make(code: nil, requestedName: nil, networkMessage: nil) == .ended)
+        #expect(PairingSheetStep.make(code: "ABCD", requestedName: nil, problem: nil) == .code("ABCD"))
+        #expect(PairingSheetStep.make(code: "ABCD", requestedName: "Cart iPad", problem: nil) == .asking("Cart iPad"))
+        #expect(PairingSheetStep.make(code: nil, requestedName: nil, problem: nil) == .ended)
     }
 
-    /// Plant: leave `networkMessage` out of the code step.
+    /// Plant: leave `problem` out of the code step.
     @Test func aCodeThatCannotWorkSaysWhy() {
-        #expect(PairingSheetStep.make(code: "ABCD", requestedName: nil, networkMessage: "No network.")
+        #expect(PairingSheetStep.make(code: "ABCD", requestedName: nil, problem: "No network.")
             == .code("ABCD", problem: "No network."))
     }
 }
