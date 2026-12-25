@@ -1,4 +1,5 @@
 import SwiftUI
+import Accessibility
 import UniformTypeIdentifiers
 import BitMatchEngine
 
@@ -63,8 +64,9 @@ struct TransferSettingsSection: View {
             if let review = importer.review {
                 TransferSettingsReviewView(review: review, errorMessage: errorMessage,
                     apply: {
-                        do { try importer.apply(to: coordinator); errorMessage = nil }
-                        catch { errorMessage = error.localizedDescription }
+                        errorMessage = importer.apply(to: coordinator) {
+                            AccessibilityNotification.Announcement($0).post()
+                        }
                     }, cancel: { importer.cancel(); errorMessage = nil })
             }
         }

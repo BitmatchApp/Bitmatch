@@ -61,6 +61,19 @@ final class TransferSettingsImportModel: ObservableObject {
         try coordinator.applyTransferSettings(review)
         self.review = nil
     }
+
+    /// Applies the review and returns why it failed, or nil. The sheet stays
+    /// open and focus stays on Apply, so every failure is also spoken, even
+    /// the same one twice.
+    func apply(to coordinator: SharedAppCoordinator, announceFailure: (String) -> Void) -> String? {
+        do {
+            try apply(to: coordinator)
+            return nil
+        } catch {
+            announceFailure(error.localizedDescription)
+            return error.localizedDescription
+        }
+    }
 }
 
 @MainActor

@@ -121,6 +121,30 @@ struct PortableTransferSettingsTests {
         #expect(model.review != nil)
     }
 
+    /// Focus stays on Apply and the error is drawn elsewhere, so VoiceOver has
+    /// to be told each time.
+    /// Plant: leave out `announceFailure` in `TransferSettingsImportModel`.
+    @Test func aFailedApplyIsSpokenEveryTime() throws {
+        let source = try Fixture()
+        let target = try Fixture()
+        source.coordinator.photographerJobViewModel.saveDraftAsPreset(name: "Source recipe")
+        let model = TransferSettingsImportModel()
+        try model.preview(source.coordinator.portableTransferSettingsForExport().encoded(), coordinator: target.coordinator)
+        target.projectStore.errorOnSave = PortableRecipeImportError.unavailable
+        var spoken: [String] = []
+        let first = try #require(model.apply(to: target.coordinator) { spoken.append($0) })
+        let second = try #require(model.apply(to: target.coordinator) { spoken.append($0) })
+        #expect(!first.isEmpty)
+        #expect(spoken == [first, second])
+        #expect(model.review != nil)
+
+        target.projectStore.errorOnSave = nil
+        let third = model.apply(to: target.coordinator) { spoken.append($0) }
+        #expect(third == nil)
+        #expect(spoken.count == 2)
+        #expect(model.review == nil)
+    }
+
     private func changed(_ current: PortableTransferSettings) -> PortableTransferSettings {
         .init(verificationMode: .quick, generateASCMHL: !current.generateASCMHL,
             ignoreAppleDouble: !current.ignoreAppleDouble,

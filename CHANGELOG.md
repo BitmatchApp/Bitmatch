@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 - Settings are easier to read. The Mac has five pages instead of seven, and iPhone and iPad have a list with four pages. A picture shows what each verification mode reads, folder names are chosen by example, and a switch that can keep a card from being called safe to erase says so beside it. A control that is off says why. Your saved choices stay as they are.
-- When an imported settings file turns on Quick, the review says so first, above the list of changes. If the import fails, the reason shows without scrolling.
+- When an imported settings file turns on Quick, the review says so first, above the list of changes. If the import fails, the reason shows without scrolling and VoiceOver reads it.
 - When a card's `._` companion files can't be copied to an exFAT or FAT backup, the result now says how to get the card called safe to erase: copy it to APFS or Mac OS Extended backups with **Leave out “._” companion files** turned off. It used to say to turn the setting on, which never makes such a card safe to erase.
 - Settings says under **Leave out “._” companion files** how to get a card with such files called safe to erase. The warning sign shows only when the chosen card has some.
 - After an interrupted settings import, BitMatch says that it may be only partly applied. It used to say that the import was not applied, which could be wrong.
