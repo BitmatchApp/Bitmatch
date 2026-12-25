@@ -26,13 +26,17 @@ struct SettingsLockTests {
     }
 
     /// Plant: ask about the edit first in `.companionFiles`, or drop
-    /// `&& state.moreCardsWait` in `.afterSafe`.
+    /// `&& state.moreCardsWait`.
     @Test func theReasonIsTheOneThatEndsFirst() {
-        let copying = "Available when the current copy finishes."
+        let copying = "Available when the current copy or check finishes."
         #expect(SettingsLock.reason(for: .companionFiles, .init(copyIsRunning: true, isEditingQueuedCard: true)) == copying)
         #expect(SettingsLock.reason(for: .afterSafe, .init(copyIsRunning: true, queueIsRunning: true)) == copying)
-        #expect(SettingsLock.reason(for: .afterSafe, .init(copyIsRunning: true, queueIsRunning: true, moreCardsWait: true))
-            == "Available when the queue finishes.")
+        for control in [SettingsControl.companionFiles, .finderFiles, .afterSafe] {
+            #expect(SettingsLock.reason(for: control, .init(copyIsRunning: true, queueIsRunning: true, moreCardsWait: true))
+                == "Available when the queue finishes.")
+        }
+        #expect(SettingsLock.reason(for: .clearJobDetails, .init(isEditingQueuedCard: true))
+            == "Finish editing the queued card to clear these.")
     }
 
     /// An idle app locks nothing, and a running copy is seen.
@@ -47,7 +51,7 @@ struct SettingsLockTests {
         #expect(coordinator.settingsLockState.copyIsRunning)
         #expect(!coordinator.settingsLockState.moreCardsWait)
         for control in [SettingsControl.companionFiles, .finderFiles, .afterSafe] {
-            #expect(coordinator.settingsLock(control) == "Available when the current copy finishes.")
+            #expect(coordinator.settingsLock(control) == "Available when the current copy or check finishes.")
         }
         #expect(coordinator.settingsLock(.moveSettings) != nil)
         coordinator.cancelOperation()

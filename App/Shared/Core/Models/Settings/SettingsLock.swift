@@ -24,19 +24,22 @@ enum SettingsControl: CaseIterable, Sendable {
 enum SettingsLock {
     /// Why a control is off. Nil: it works.
     static func reason(for control: SettingsControl, _ state: SettingsLockState) -> String? {
-        let copying = "Available when the current copy finishes."
+        // Check runs as an operation too, so the reason names both.
+        let working = state.queueIsRunning && state.moreCardsWait
+            ? "Available when the queue finishes." : "Available when the current copy or check finishes."
         let editing = "Finish editing the queued card to change this."
         switch control {
         case .companionFiles:
-            if state.copyIsRunning || state.queuedCardIsRunning { return copying }
+            if state.copyIsRunning || state.queuedCardIsRunning { return working }
             return state.isEditingQueuedCard ? editing : nil
         case .finderFiles:
-            return state.copyIsRunning || state.queuedCardIsRunning ? copying : nil
+            return state.copyIsRunning || state.queuedCardIsRunning ? working : nil
         case .afterSafe:
-            guard state.copyIsRunning || state.queueIsRunning || state.isPreparing else { return nil }
-            return state.queueIsRunning && state.moreCardsWait ? "Available when the queue finishes." : copying
-        case .folderName, .clipPictures, .clearJobDetails, .pluggedInCard:
+            return state.copyIsRunning || state.queueIsRunning || state.isPreparing ? working : nil
+        case .folderName, .clipPictures, .pluggedInCard:
             return state.isEditingQueuedCard ? editing : nil
+        case .clearJobDetails:
+            return state.isEditingQueuedCard ? "Finish editing the queued card to clear these." : nil
         case .moveSettings:
             return state.canMoveSettings ? nil : SettingsText.moveSettingsLock
         }

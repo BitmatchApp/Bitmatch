@@ -37,7 +37,8 @@ struct ReportSections: View {
                 } message: {
                     Text(SettingsText.clearJobMessage)
                 }
-            if let reason = coordinator.settingsLock(.clearJobDetails) { note(reason) }
+            // With nothing to clear, the edit is not why the button is off.
+            if coordinator.reportSettings.hasJobDetails, let reason = coordinator.settingsLock(.clearJobDetails) { note(reason) }
         } header: {
             Text(SettingsText.thisJob)
         } footer: {

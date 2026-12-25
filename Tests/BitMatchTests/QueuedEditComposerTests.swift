@@ -108,9 +108,10 @@ struct QueuedEditComposerTests {
         #expect(coordinator.settingsLock(.folderName) == nil)
 
         try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
-        for control in [SettingsControl.companionFiles, .folderName, .clipPictures, .clearJobDetails, .pluggedInCard] {
+        for control in [SettingsControl.companionFiles, .folderName, .clipPictures, .pluggedInCard] {
             #expect(coordinator.settingsLock(control) == "Finish editing the queued card to change this.")
         }
+        #expect(coordinator.settingsLock(.clearJobDetails) == "Finish editing the queued card to clear these.")
         #expect(coordinator.settingsLock(.finderFiles) == nil)
 
         if saved {
