@@ -120,6 +120,35 @@ struct AddedCardSettingsTests {
         #expect(added?.cameraSettings.excludedAppleDoublePaths == ["._B.ARW"])
     }
 
+    /// The Transfers sheet can close while the card is read. Whoever asked can
+    /// go away; the card is still added, and a refusal waits to be shown.
+    /// Plant: in `addInlineCard`, keep the task in the caller and cancel it, or
+    /// drop `addCardFailure`.
+    @Test(arguments: [true, false])
+    func aCardIsStillAddedWhenTheSheetCloses(usable: Bool) async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        let next = try card("next-card", clip: "B.ARW", in: fixture.folders)
+        if !usable { try FileManager.default.removeItem(at: next.appendingPathComponent("B.ARW")) }
+        let run = try await startCopy(fixture)
+
+        let sheet = Task {
+            coordinator.addInlineCard(source: next, destinations: [fixture.folders.primary],
+                                      verificationMode: .standard, generateASCMHL: false)
+            #expect(coordinator.isAddingInlineCard)
+        }
+        sheet.cancel()
+        await sheet.value
+        let settled = await waitUntil(timeout: .seconds(20)) { !coordinator.isAddingInlineCard }
+        let waiting = coordinator.transferJournal.records.filter { $0.state == .queued }
+        let failure = coordinator.addCardFailure
+        await finish(fixture, run)
+
+        #expect(settled)
+        #expect(waiting.count == (usable ? 1 : 0))
+        #expect((failure == nil) == usable)
+    }
+
     /// A card that failed with another card's list can be retried.
     /// Plant: in `TransferJournal.requeue`, pass `original.cameraSettings`.
     @Test(arguments: [true, false])

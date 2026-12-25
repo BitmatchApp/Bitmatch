@@ -382,6 +382,11 @@ class SharedAppCoordinator: ObservableObject {
     @Published private(set) var ejectingQueueSourceIDs: Set<UUID> = []
     /// Why the last automatic eject did not happen, until the queue shows it.
     @Published private(set) var autoEjectFailure: String?
+    /// The card from Add card is being read. This outlives the Transfers
+    /// sheet, which can close meanwhile.
+    @Published private(set) var isAddingInlineCard = false
+    /// Why that card was not added, until the queue shows it.
+    @Published private(set) var addCardFailure: String?
     @Published private(set) var removedQueueSourceIDs: Set<UUID> = []
     @Published private(set) var standaloneAttentionRecordIDsSinceLaunch: Set<UUID> = []
     @Published private(set) var queuePausedRecordID: UUID?
@@ -2333,6 +2338,25 @@ class SharedAppCoordinator: ObservableObject {
         persistQueueSession()
         startQueue()
     }
+
+    func addInlineCard(source: URL, destinations: [URL], verificationMode: VerificationMode, generateASCMHL: Bool) {
+        guard !isAddingInlineCard else { return }
+        isAddingInlineCard = true
+        addCardFailure = nil
+        Task {
+            defer { isAddingInlineCard = false }
+            do {
+                try await enqueueInlineCardPrepared(source: source, destinations: destinations,
+                    verificationMode: verificationMode, generateASCMHL: generateASCMHL)
+            } catch is CancellationError {
+                return
+            } catch {
+                addCardFailure = error.localizedDescription
+            }
+        }
+    }
+
+    func clearAddCardFailure() { addCardFailure = nil }
 
     func enqueueInlineCardPrepared(source: URL, destinations: [URL], verificationMode: VerificationMode,
                                    generateASCMHL: Bool) async throws {

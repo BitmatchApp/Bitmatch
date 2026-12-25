@@ -77,6 +77,7 @@ All notable changes to this project will be documented in this file.
 - Mac: With **Queue new cards automatically** on, only a card you plug in during the copy is added. Cards that were already connected, such as finished ones, and the card you have chosen in Setup are left alone.
 - Switching between One-time and Project while you edit a waiting card ends the edit like **Cancel** and puts back the card you had chosen. The waiting card stayed in Setup as a new card and could be copied twice. A card that is already waiting can't be added again.
 - Switching to Check just after you choose Start on a project card no longer hides the copy. Quit did not ask first, no notice came when the card was done, and **Pause** did nothing. The tabs are now locked as soon as you choose Start, as they were during a copy.
+- iPhone and iPad: Closing Transfers right after **Add card** no longer drops the card. If the card can't be added, the list says why the next time you open it.
 
 ## [0.3.3] - 2026-12-20
 
