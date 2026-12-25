@@ -471,4 +471,39 @@ struct MacCameraAutoSourceTests {
         #expect(await controller.waitForReadabilityProbesForTesting())
         #expect(shared.sourceURL == folders.source)
     }
+
+    /// Plant: drop the `stagedSetupTransfers` check in `finishAutoSelection`.
+    @Test func aCardAlreadyWaitingIsNotChosenAgain() async throws {
+        let (controller, shared, folders, _) = try makeController()
+        defer { folders.cleanup() }
+        allowAutomaticSelection(shared)
+        _ = try shared.enqueue(source: folders.source, destinations: [folders.primary])
+        #expect(shared.sourceURL == nil)
+
+        controller.cardDetected(at: folders.source)
+        #expect(await controller.waitForReadabilityProbesForTesting())
+        #expect(shared.sourceURL == nil)
+
+        // Another card is still chosen while that one waits.
+        controller.cardDetected(at: folders.secondary)
+        #expect(await controller.waitForReadabilityProbesForTesting())
+        #expect(shared.sourceURL == folders.secondary)
+    }
+
+    /// Plant: compare only paths, or only volume IDs, in `covers`.
+    @Test func aWaitingCardIsRecognizedByItsVolumeAndFolder() {
+        func covers(_ waiting: String, _ waitingID: String?, _ card: String, _ cardID: String?) -> Bool {
+            MacCameraAutoSourceController.covers(
+                URL(fileURLWithPath: waiting), volumeID: waitingID,
+                card: URL(fileURLWithPath: card), cardVolumeID: cardID
+            )
+        }
+        #expect(covers("/Volumes/CARD", "A", "/Volumes/CARD", "A"))
+        #expect(covers("/Volumes/CARD", "A", "/Volumes/CARD 1", "A"))
+        #expect(covers("/Volumes/CARD", "A", "/Volumes/CARD 1/DCIM", "A"))
+        #expect(!covers("/Volumes/CARD", "A", "/Volumes/CARD", "B"))
+        #expect(!covers("/Volumes/CARD/DCIM/100", "A", "/Volumes/CARD", "A"))
+        #expect(covers("/Volumes/CARD", nil, "/Volumes/CARD", nil))
+        #expect(!covers("/Volumes/CARD", nil, "/Volumes/OTHER", nil))
+    }
 }
