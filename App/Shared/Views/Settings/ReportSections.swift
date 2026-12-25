@@ -28,7 +28,10 @@ struct ReportSections: View {
                 field(SettingsText.project, $coordinator.reportSettings.projectName)
                 note(SettingsText.projectHelp)
             }
-            LabeledContent(SettingsText.notes) { notes }
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent(SettingsText.notes) { notes }
+                note(SettingsText.notesHelp)
+            }
             Button(SettingsText.clearJobDetails, role: .destructive) { asksToClear = true }
                 .disabled(!coordinator.reportSettings.hasJobDetails || coordinator.settingsLock(.clearJobDetails) != nil)
                 .alert(SettingsText.clearJobQuestion, isPresented: $asksToClear) {

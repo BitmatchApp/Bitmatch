@@ -60,12 +60,13 @@ struct SettingsTextTests {
         (SettingsText.codeNotReady, "This code isn’t working yet. BitMatch is trying again."),
         (SettingsText.codeEnded, "This code no longer works."),
         (SettingsText.projectHelp, "Shown in History, not in the PDF."),
+        (SettingsText.notesHelp, "Also saved in the ASC MHL record, with your name."),
         (SettingsText.clearJobMessage,
          "Clear client, production, company, project and notes? Your operator name stays. Finished reports and cards already in the queue don’t change."),
         (SettingsText.jobDetailsHelp, "Used for new copies and Master Reports until you clear it. Cards already in the queue keep theirs."),
         (SettingsText.clipPictures, "Include clip pictures in PDFs"),
         (SettingsText.clipPicturesHelp,
-         "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."),
+         "Small pictures from some of the verified clips. Anyone with the PDF can see them. They aren’t proof of a check."),
         (SettingsText.clipPicturesInQuick, "Quick doesn’t check clips, so there are no pictures.")
     ])
     func settingsSays(_ shown: String, _ expected: String) {

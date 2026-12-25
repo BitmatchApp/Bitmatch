@@ -123,6 +123,7 @@ enum SettingsText {
     static let project = "Project"
     static let projectHelp = "Shown in History, not in the PDF."
     static let notes = "Notes"
+    static let notesHelp = "Also saved in the ASC MHL record, with your name."
     static let optional = "Optional"
     static let clearJobDetails = "Clear Job Details…"
     static let clearJobQuestion = "Clear job details?"
@@ -130,7 +131,7 @@ enum SettingsText {
     static let jobDetailsHelp = "Used for new copies and Master Reports until you clear it. Cards already in the queue keep theirs."
     static let reportsHelp = "Saved in Reports on your first backup. If a report can’t be saved, the card won’t be called safe to erase."
     static let clipPictures = "Include clip pictures in PDFs"
-    static let clipPicturesHelp = "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."
+    static let clipPicturesHelp = "Small pictures from some of the verified clips. Anyone with the PDF can see them. They aren’t proof of a check."
     static let clipPicturesInQuick = "Quick doesn’t check clips, so there are no pictures."
 
     // MARK: Connections

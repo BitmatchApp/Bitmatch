@@ -186,7 +186,7 @@ Automatic PDF, JSON and CSV transfer reports go in **Reports** on the first dest
 
 Master Report flags short gaps in numbered rolls in the selected reports, for example A001 followed by A003. It groups by camera, date, prefix and number width. Check the report selection and ask the crew about intentional skips. This reminder does not change verification totals or establish that footage was lost.
 
-**Transfer details** has optional operator and notes fields. They're remembered for the next card; use **Clear details** when the job changes. On Mac it's under **Advanced**; on iPhone and iPad it has its own row in Setup. Each queued card keeps the details it had when you added it, also after you use **Settings → Reports → Clear Job Details…**. PDF, CSV, JSON and ASC MHL carry those saved details, including exports from History. They stay out of diagnostic logs.
+**Transfer details** has optional operator and notes fields. They're remembered for the next card; use **Clear details** when the job changes. On Mac it's under **Advanced**; on iPhone and iPad it has its own row in Setup. Each queued card keeps the details it had when you added it, also after you use **Settings → Reports → Clear Job Details…**. PDF, CSV and JSON carry those saved details, including exports from History. The ASC MHL record carries your name and notes too, also when reports are off. They stay out of diagnostic logs.
 
 ### Production sound report
 
@@ -309,7 +309,7 @@ Run the relevant tests locally before submitting changes. Shared-code changes ne
 
 ## PDF clip previews and History
 
-Turn on **Settings → Reports → Include clip pictures in PDFs** to add small previews to new PDF reports. It starts off. Previews come from verified backup files after transfer verification; Quick copies do not supply verified previews. MOV, MP4, M4V and ProRes in MXF are supported when Apple's decoder can read them. Other MXF recordings have no preview. Proprietary or unreadable clips remain in the file list without an image.
+Turn on **Settings → Reports → Include clip pictures in PDFs** to add small previews to new PDF reports. It starts off. Previews come from verified backup files after transfer verification. Quick doesn't check clips, so the switch is off there and your choice stays saved. A report shows up to 200 previews and stops looking for more after 30 seconds. MOV, MP4, M4V and ProRes in MXF are supported when Apple's decoder can read them. Other MXF recordings have no preview. Proprietary or unreadable clips remain in the file list without an image.
 
 In **History**, expand a transfer and choose **Export report → PDF report** or **PDF with clip previews**. The original card does not need to be connected. Previews need an accessible original backup location whose saved folder identity still matches. Missing or changed-size backup files are skipped. The report retains the saved outcome and says that no new verification was performed; an image shows backup contents at report time, not proof that the backup is still unchanged. If BitMatch has since found that the card or a backup changed, the PDF, CSV and JSON say so and tell you to keep the card.
 
