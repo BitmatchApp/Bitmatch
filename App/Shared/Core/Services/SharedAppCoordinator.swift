@@ -2384,8 +2384,17 @@ class SharedAppCoordinator: ObservableObject {
     func removeQueuedTransfer(_ id: UUID) throws {
         try requireUnreservedCard(id)
         if editingSetupTransferID == id { cancelSetupTransferEdit() }
+        let repeated = transferJournal.records.first { $0.id == id }?.retryOf
         try transferJournal.removeQueued(id: id)
         queueSessionRecordIDs.remove(id)
+        // A retry took the place of the attempt it repeats. Without it, that
+        // attempt is the last word on the card and must be in the queue again.
+        if let repeated, !queueSessionRecordIDs.contains(repeated),
+           transferJournal.records.contains(where: { $0.id == repeated }),
+           let index = queueSessionRecordOrder.firstIndex(of: id) {
+            queueSessionRecordOrder[index] = repeated
+            queueSessionRecordIDs.insert(repeated)
+        }
         queueSessionRecordOrder.removeAll { $0 == id }
         persistQueueSession()
     }

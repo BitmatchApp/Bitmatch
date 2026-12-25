@@ -3272,6 +3272,37 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(coordinator.queueRunCommandEnabled)
     }
 
+    /// Without the failed card the queue could say that every card is safe.
+    /// Plant: in `removeQueuedTransfer`, do not put `repeated` back.
+    func testRemovingAWaitingRetryPutsTheFailedCardBack() throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let next = f.root.appendingPathComponent("A002")
+        try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let failed = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+                                         cameraSettings: .init(), reportSettings: .init())
+        try journal.fail(id: failed, summary: "Card failed")
+        let retry = try journal.requeue(id: failed)
+        let last = try journal.enqueue(sourceURL: next, destinationURLs: [f.destination], verificationMode: .standard,
+                                       cameraSettings: .init(), reportSettings: .init())
+        try journal.saveQueueSession(PersistedQueueSession(
+            recordIDs: [retry, last], skippedRecordIDs: [], pausedRecordID: nil, ended: false, started: true))
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
+            transferJournal: journal, defaults: f.defaults)
+        XCTAssertEqual(coordinator.queueSessionRecordOrder, [retry, last])
+
+        try coordinator.removeQueuedTransfer(retry)
+
+        XCTAssertEqual(coordinator.queueSessionRecordOrder, [failed, last])
+        XCTAssertEqual(coordinator.queuePresentation.rows.map(\.id), [failed, last])
+        XCTAssertEqual(coordinator.queuePresentation.rows.first?.safetyState, .failed)
+        XCTAssertEqual(journal.loadQueueSession()?.recordIDs, [failed, last])
+        // The person already chose what to do about it, so it does not stop the others.
+        XCTAssertFalse(coordinator.hasUnresolvedQueueRecords)
+    }
+
     func testOldInterruptedCardNeedsNoRemovalAndKeepsHistoryEvidence() throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
