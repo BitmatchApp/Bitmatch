@@ -37,7 +37,7 @@ All notable changes to this project will be documented in this file.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 - If one retry finds a problem reading the card, retrying the first attempt again also says to keep the card. It could say "Safe to erase".
-- Adding a card again after BitMatch could not read it also says to keep the card, as Retry does. It could say "Safe to erase" and hide the failed attempt. A card that was formatted and used again is not held back.
+- Adding a card again after BitMatch could not read it, or after a copy did not match, also says to keep the card. It could say "Safe to erase" and hide the failed attempt. A card that was formatted and used again is not held back, and neither is one that only got a new file during the copy.
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
 - Check shows when it was done. Its result goes away when a checked card or drive is removed or swapped, or when a transfer copies to it. "Folders match" could stay on screen for another card with the same name. An iPhone or iPad looks for this when you come back to BitMatch.

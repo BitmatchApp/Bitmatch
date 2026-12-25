@@ -1776,7 +1776,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                         settings: operation.settings
                     )
                 for entry in sourceManifest {
-                    let failure = FileOperationResult(
+                    var failure = FileOperationResult(
                         sourceURL: entry.url,
                         destinationURL: root.appendingPathComponent(entry.relativePath),
                         success: false,
@@ -1785,6 +1785,10 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                         verificationResult: nil,
                         processingTime: 0
                     )
+                    // Tells a card that changed afterwards from one that read badly.
+                    failure.recordedChecksumBeforeFailure = await ledger.result(
+                        relativePath: entry.relativePath, destination: destIndex
+                    )?.verifiedChecksum
                     await ledger.record(
                         failure,
                         relativePath: entry.relativePath,

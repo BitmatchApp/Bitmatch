@@ -192,8 +192,8 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: early, in: [late, early]) == .noFaultObserved)
     }
 
-    /// Plant: in `unlinkedFaults`, leave out `stillHolds` or `isSameCard`, or
-    /// let `stillHolds` accept any one file.
+    /// Plant: leave out `stillHolds` or `isSameCard`, or let `stillHolds`
+    /// accept any one file.
     @Test func aReusedCardIsNotHeldByAnOldReadFault() throws {
         func row(_ path: String, _ size: Int64, _ reason: ResultFailureReason? = nil) -> ResultRow {
             ResultRow(path: path, status: (reason == nil ? ResultOutcome.verified : .failed).statusText,
@@ -216,6 +216,86 @@ struct SourceFaultLineageTests {
         // A backup problem in an attempt without a link says nothing about the card.
         let full = attempt(on: old, rows: [row("DCIM/C0001.MP4", 9_000, .outOfSpace)], state: .issues)
         #expect(SourceFaultLineage.assess(for: added, in: [added, full]) == .noFaultObserved)
+    }
+
+    /// A copy that did not match may mean the card returned other bytes.
+    /// Plant: in `findDoubt`, leave out `rowLeavesCardUnproven`, or let
+    /// `wroteAny` always answer false or true.
+    @Test func addingACardAgainDoesNotHideACopyThatDidNotMatch() throws {
+        func row(_ outcome: ResultOutcome, _ reason: ResultFailureReason? = nil) -> ResultRow {
+            ResultRow(path: "CLIPS/clip.MOV", status: outcome.statusText, size: 4,
+                      checksum: outcome == .verified ? "abc" : nil, destination: "backup",
+                      destinationPath: "/Volumes/BACKUP/CLIPS/clip.MOV", failureReason: reason?.rawValue)
+        }
+        let first = try record(rows: [row(.checksumMismatch)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: first, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .lineageIncomplete([]))
+        // A different file was in the way. It can be another card's, unless
+        // an earlier attempt at this card wrote it.
+        let blocked = attempt(on: first, rows: [row(.failed, .existingDestinationContentDiffers)], state: .issues)
+        let wrote = attempt(on: first, rows: [row(.verified)])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, blocked]) == .noFaultObserved)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, blocked, wrote]) == .lineageIncomplete([]))
+    }
+
+    /// Something was added to the card during the copy, and it was copied
+    /// again. Plant: in `findDoubt`, ignore `recordedChecksumBeforeFailure`,
+    /// or always count the reason on the record.
+    @Test func aCardThatOnlyChangedDuringTheCopyCanBecomeSafe() throws {
+        func changed(_ path: String, verified: Bool) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.failed.statusText, size: 4, checksum: nil, destination: "backup",
+                      failureReason: ResultFailureReason.sourceUnstable.rawValue,
+                      recordedChecksumBeforeFailure: verified ? "abc" : nil)
+        }
+        let first = try record(rows: [changed("CLIPS/clip.MOV", verified: true)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: first, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .noFaultObserved)
+        // Every file had verified, and the last look at the card found a change.
+        var late = attempt(on: first, rows: [successRow()], state: .failed)
+        late.failureReason = ResultFailureReason.sourceUnstable.rawValue
+        #expect(SourceFaultLineage.assess(for: again, in: [again, late]) == .noFaultObserved)
+        late.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+        #expect(SourceFaultLineage.assess(for: again, in: [again, late]).preventsSafeToEraseClaim)
+        // A file that never verified still counts beside one that did.
+        let mixed = attempt(on: first, rows: [changed("CLIPS/other.MOV", verified: true),
+                                              changed("CLIPS/clip.MOV", verified: false)], state: .issues)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, mixed]).preventsSafeToEraseClaim)
+    }
+
+    /// Two clips could not be read, and the larger one was then deleted.
+    /// Plant: in `stillHolds`, ask for at least half of the bytes again.
+    @Test func deletingOneBadClipDoesNotHideAnother() throws {
+        func row(_ path: String, _ size: Int64, _ reason: ResultFailureReason? = nil) -> ResultRow {
+            ResultRow(path: path, status: (reason == nil ? ResultOutcome.verified : .failed).statusText, size: size,
+                      checksum: reason == nil ? "abc" : nil, destination: "backup", failureReason: reason?.rawValue)
+        }
+        let first = try record(rows: [row("DCIM/C0001.MP4", 6_000_000, .sourceReadFailed),
+                                      row("DCIM/C0002.MP4", 1_000_000, .sourceReadFailed),
+                                      row("STATUS.BIN", 28, .sourceReadFailed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: first, rows: [row("DCIM/C0002.MP4", 1_000_000), row("STATUS.BIN", 28)])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]).preventsSafeToEraseClaim)
+        // A small camera file alone does not make it the same footage.
+        let reused = attempt(on: first, rows: [row("DCIM/D0001.MP4", 1_000_000), row("STATUS.BIN", 28)])
+        #expect(SourceFaultLineage.assess(for: reused, in: [reused, first]) == .noFaultObserved)
+    }
+
+    /// History asks on every redraw. The rows change here without a new
+    /// revision, which the journal never does, to show they are not read again.
+    /// Plant: in `doubt`, always call `findDoubt`, or leave out the revision.
+    @Test func finishedAttemptsAreComparedOncePerRevision() throws {
+        var first = try record(rows: [faultRow(.sourceReadFailed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        var again = attempt(on: first, rows: [successRow()])
+        first.revision = 1
+        again.revision = 1
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]).preventsSafeToEraseClaim)
+        first.results = [faultRow(.outOfSpace)]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]).preventsSafeToEraseClaim)
+        first.revision = 2
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .noFaultObserved)
     }
 
     /// A new attempt at the same card, without a retry link.

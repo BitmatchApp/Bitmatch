@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Source-health evidence across transfer attempts.
 ///
@@ -7,8 +8,8 @@ import Foundation
 /// warning survives the retry's success. An older attempt can be retried again
 /// after a newer one found a fault, so finished attempts on the other branches
 /// of the same retry tree count too. So does an earlier attempt without a
-/// link that could not read files this card still holds: adding a card again
-/// must not say less than Retry. Only explicit `retryOf` links are
+/// link that left files this card still holds in doubt: adding a card again
+/// must not hide that. Only explicit `retryOf` links are
 /// traversed: a missing predecessor, a cycle, or a chain longer than the
 /// bound stops the walk, and what was found up to that point is all that is
 /// claimed — a broken chain is unknown territory, never proof that no
@@ -250,7 +251,9 @@ public enum SourceFaultLineage {
                 }
             }
         }
-        ordered += unlinkedFaults(before: record, in: records, linked: visited.union(ordered.map(\.attemptID)))
+        let unlinked = unlinkedFaults(before: record, in: records, linked: visited.union(ordered.map(\.attemptID)))
+        ordered += unlinked.faults
+        if unlinked.leavesCardUnproven { return .lineageIncomplete(ordered) }
         return ordered.isEmpty ? .noFaultObserved : .priorFaultFound(ordered)
     }
 
@@ -259,23 +262,109 @@ public enum SourceFaultLineage {
     /// Without rows there is nothing to compare, so a new run is judged when
     /// it has its results.
     private static func unlinkedFaults(before record: LocalTransferRecord, in records: [LocalTransferRecord],
-                                       linked: Set<UUID>) -> [PriorFault] {
-        guard !record.results.isEmpty else { return [] }
+                                       linked: Set<UUID>) -> (faults: [PriorFault], leavesCardUnproven: Bool) {
+        guard !record.results.isEmpty else { return ([], false) }
         let start = records.firstIndex { $0.id == record.id }
             .map { records.index(after: $0) } ?? records.startIndex
         var faults: [PriorFault] = []
+        var leavesCardUnproven = false
         for index in records.indices.reversed() {
             let other = records[index]
             guard !other.state.showsInQueue, other.state != .completed, !linked.contains(other.id),
                   isSameCard(other.source, record.source) else { continue }
             // Waiting cards can run in another order than they were added in.
             let ranBefore = other.endedAt.flatMap { end in record.startedAt.map { end <= $0 } } ?? false
-            guard index >= start || ranBefore else { continue }
-            let reasons = sourceFaultReasons(in: other)
-            guard !reasons.isEmpty, stillHolds(filesOf: other, in: record) else { continue }
-            faults.append(PriorFault(attemptID: other.id, reasons: reasons))
+            guard index >= start || ranBefore, let found = doubt(from: other, about: record) else { continue }
+            if !found.reasons.isEmpty {
+                faults.append(PriorFault(attemptID: other.id, reasons: found.reasons))
+            } else if found.contentsDiffered
+                || wroteAny(of: found.occupiedPaths, card: other.source, in: records[records.index(after: index)...]) {
+                leavesCardUnproven = true
+            }
         }
-        return faults
+        return (faults, leavesCardUnproven)
+    }
+
+    /// Whether an attempt at this card put one of these files on a backup. If
+    /// not, a different file there can be another card's, and proves nothing.
+    private static func wroteAny(of paths: Set<String>, card: LocalTransferResource,
+                                 in earlier: ArraySlice<LocalTransferRecord>) -> Bool {
+        !paths.isEmpty && earlier.contains { record in
+            isSameCard(record.source, card) && record.results.contains { row in
+                row.isSuccessStatus && row.destinationPath.map(paths.contains) == true
+            }
+        }
+    }
+
+    /// What an unlinked attempt found about files this card still holds.
+    private struct Doubt: Sendable {
+        /// Source faults, sorted.
+        var reasons: [String]
+        /// A copy did not match what was read from the card.
+        var contentsDiffered: Bool
+        /// Files already on a backup whose contents differ from the card's.
+        var occupiedPaths: Set<String>
+    }
+
+    private struct AttemptVersion: Hashable, Sendable {
+        let id: UUID
+        let revision: UInt64
+        let state: String
+        let rows: Int
+        let reason: String?
+
+        init?(_ record: LocalTransferRecord) {
+            guard let revision = record.revision, !record.state.showsInQueue else { return nil }
+            id = record.id
+            self.revision = revision
+            state = record.state.rawValue
+            rows = record.results.count
+            reason = record.failureReason
+        }
+    }
+
+    /// Views ask on every redraw, and a card can hold thousands of files.
+    /// Finished attempts are compared once per saved revision.
+    private static let knownDoubts = Mutex<[[AttemptVersion]: Doubt?]>([:])
+
+    private static func doubt(from earlier: LocalTransferRecord, about record: LocalTransferRecord) -> Doubt? {
+        guard let first = AttemptVersion(earlier), let second = AttemptVersion(record) else {
+            return findDoubt(from: earlier, about: record)
+        }
+        let key = [first, second]
+        if let known = knownDoubts.withLock({ $0[key] }) { return known }
+        let found = findDoubt(from: earlier, about: record)
+        knownDoubts.withLock {
+            if $0.count >= 500 { $0.removeAll() }
+            _ = $0.updateValue(found, forKey: key)
+        }
+        return found
+    }
+
+    private static func findDoubt(from earlier: LocalTransferRecord, about record: LocalTransferRecord) -> Doubt? {
+        // A card that only changed after its files were verified, say because
+        // a clip was added, has to be copied again. It read fine.
+        func isSourceFault(_ row: ResultRow) -> Bool {
+            row.recordedChecksumBeforeFailure == nil
+                && row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault == true
+        }
+        let rows = earlier.results.filter { !$0.isSuccessStatus && (isSourceFault($0) || rowLeavesCardUnproven($0)) }
+        var reasons = Set(rows.filter(isSourceFault).compactMap(\.failureReason))
+        if let reason = earlier.failureReason.flatMap(ResultFailureReason.init(rawValue:)), reason.isSourceFault {
+            let readFine = reason == .sourceUnstable && !earlier.results.isEmpty && earlier.results.allSatisfy {
+                $0.isSuccessStatus || $0.isOmittedBySelection || $0.recordedChecksumBeforeFailure != nil
+            }
+            if !readFine { reasons.insert(reason.rawValue) }
+        }
+        guard !rows.isEmpty || !reasons.isEmpty,
+              stillHolds(rows.isEmpty ? earlier.results : rows, of: earlier, in: record) else { return nil }
+        let unproven = rows.filter(rowLeavesCardUnproven)
+        let occupied = unproven.filter {
+            $0.failureReason == ResultFailureReason.existingDestinationContentDiffers.rawValue
+                && $0.recopyOutcome == nil && ResultOutcome(statusText: $0.status) != .checksumMismatch
+        }
+        return Doubt(reasons: reasons.sorted(), contentsDiffered: occupied.count < unproven.count,
+                     occupiedPaths: Set(occupied.compactMap(\.destinationPath)))
     }
 
     /// A formatted card normally gets a new volume ID.
@@ -292,24 +381,28 @@ public enum SourceFaultLineage {
     }
 
     /// Some cameras may keep the volume ID when they format a card, and they
-    /// reuse file names. So most of the bytes in question must still be there
-    /// under the same names and sizes. An attempt that never got to a file
-    /// leaves only the card's identity to go by.
-    private static func stillHolds(filesOf earlier: LocalTransferRecord, in record: LocalTransferRecord) -> Bool {
-        guard !earlier.results.isEmpty else { return true }
-        let unread = earlier.results.filter { row in
-            !row.isSuccessStatus
-                && row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault == true
-        }
+    /// reuse file names. So more of the bytes in question must still be there
+    /// than now have another size under the same name. Files that are simply
+    /// gone say nothing: somebody may have deleted a bad clip. An attempt that
+    /// never got to a file leaves only the card's identity to go by.
+    private static func stillHolds(_ rows: [ResultRow], of earlier: LocalTransferRecord,
+                                   in record: LocalTransferRecord) -> Bool {
+        guard !rows.isEmpty else { return true }
         // Finder rewrites .DS_Store, always with the same few sizes.
-        let files = Set((unread.isEmpty ? earlier.results : unread).lazy
+        var files = Set(rows.lazy
             .filter { !$0.isOmittedBySelection && ($0.path as NSString).lastPathComponent != ".DS_Store" }
             .map { cardFile($0, of: earlier) })
-        let sizes = Set(files.map(\.size))
-        let present = Set(record.results.lazy.filter { sizes.contains($0.size) }.map { cardFile($0, of: record) })
-        let found = files.intersection(present)
+        // Cameras write small index files with the same name and size on every
+        // card. Beside a real clip they say nothing.
+        let real = files.filter { $0.size >= 65_536 }
+        if !real.isEmpty { files = real }
+        let paths = Set(files.map(\.path))
+        let present = Set(record.results.lazy.map { cardFile($0, of: record) }.filter { paths.contains($0.path) })
         func bytes(_ files: Set<CardFile>) -> Double { files.reduce(0) { $0 + Double(max(0, $1.size)) } }
-        return !found.isEmpty && bytes(found) * 2 >= bytes(files)
+        let found = files.intersection(present)
+        let presentPaths = Set(present.map(\.path))
+        let replaced = files.subtracting(found).filter { presentPaths.contains($0.path) }
+        return !found.isEmpty && bytes(found) >= bytes(replaced)
     }
 
     private static func cardFile(_ row: ResultRow, of record: LocalTransferRecord) -> CardFile {
