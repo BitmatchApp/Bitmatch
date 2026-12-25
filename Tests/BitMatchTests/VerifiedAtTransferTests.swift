@@ -165,6 +165,42 @@ struct VerifiedAtTransferTests {
         #expect(csv.contains("\"savedSafeToErase\",\"false\""))
     }
 
+    enum BackupCheckEnd: CaseIterable, Sendable { case changedClip, missingClip, driveLeft }
+
+    /// "Check a backup" in History. Its row was cleared, so no live check of
+    /// the card can notice the damage first.
+    /// Plant: in `noteFailedBackupCheck`, return at once.
+    @Test(arguments: BackupCheckEnd.allCases)
+    func aFailedBackupCheckIsRemembered(end: BackupCheckEnd) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        run.app.clearFinishedQueueRows()
+        run.app.sourceURL = nil
+        run.app.sourceURL = run.card
+        try #require(await waitUntil(timeout: .seconds(15)) { run.app.alreadyBackedUpLine != nil })
+        let record = try #require(run.journal.records.first { $0.id == run.id })
+        let plan = try BackupRecoveryPlan(record: record, index: 0)
+        let clip = URL(fileURLWithPath: try #require(record.results.first?.destinationPath))
+        if end == .missingClip {
+            try FileManager.default.removeItem(at: clip)
+        } else {
+            try Data("diff".utf8).write(to: clip)
+        }
+        var failure: (any Error)?
+        do { try plan.check() } catch { failure = error }
+        let found = try #require(failure)
+        if end == .driveLeft { try FileManager.default.removeItem(at: run.folders.primary) }
+
+        await run.journal.noteFailedBackupCheck(run.id, backup: 0, error: found)
+
+        let kept = end != .driveLeft
+        #expect(run.journal.changedIDs.contains(run.id) == kept)
+        #expect(run.journal.loadChangedCards().contains(run.id) == kept)
+        #expect((run.app.alreadyBackedUpLine == nil) == kept)
+        let csv = String(decoding: try run.journal.historyDocument(for: record, asCSV: true).data, as: UTF8.self)
+        #expect(csv.contains("\"savedSafeToErase\",\"false\"") == kept)
+    }
+
     /// Why a verified card stops being safe to erase.
     enum Cause: CaseIterable, Sendable {
         case newClip, reusedCard, changedBackup, missingBackupClip

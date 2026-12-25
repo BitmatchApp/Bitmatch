@@ -283,6 +283,24 @@ extension LocalTransferJournal {
         onChangedCard?()
     }
 
+    /// "Check a backup" failed. If it found a recorded file that differs or is
+    /// gone, every screen and later report must know it.
+    func noteFailedBackupCheck(_ id: UUID, backup index: Int, error: any Error) async {
+        guard case BackupRecoveryError.changed(let path) = error,
+              // Finder rewrites this one when somebody opens the folder.
+              (path as NSString).lastPathComponent != ".DS_Store",
+              let record = records.first(where: { $0.id == id }),
+              record.destinations.indices.contains(index) else { return }
+        // A drive that left during the check says nothing about its files.
+        let backup = record.destinations[index]
+        guard await Task.detached(operation: { (try? backup.beginReadAccess()) != nil }).value else { return }
+        changedIDs.insert(id)
+        changedForGoodIDs.insert(id)
+        retireCheck(id)
+        objectWillChange.send()
+        onChangedCard?()
+    }
+
     private func withdrawWithoutAnswer(_ id: UUID) {
         guard liveChecks[id] != nil else { return }
         unansweredIDs.insert(id)

@@ -5155,6 +5155,7 @@ class SharedAppCoordinator: ObservableObject {
               let record = transferJournal.matchingVerifiedRecord(sourceFingerprint: fingerprint),
               let endedAt = record.endedAt,
               // Say nothing reassuring about a card History says to keep.
+              !transferJournal.changedIDs.contains(record.id),
               !SourceFaultLineage.assess(for: record, in: transferJournal.records).preventsSafeToEraseClaim
         else { return nil }
         let names = record.destinations.map { DestinationIdentityPresentation.title(for: $0.url) }

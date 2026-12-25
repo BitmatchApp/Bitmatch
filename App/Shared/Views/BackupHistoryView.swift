@@ -315,7 +315,12 @@ struct BackupHistoryView: View {
                     else if current { message = detail }
                 }
             } catch is CancellationError { issue = "Cancelled. Keep all copies." }
-            catch { issue = error.localizedDescription }
+            catch {
+                issue = error.localizedDescription
+                if case .check(let index) = request {
+                    await coordinator.transferJournal.noteFailedBackupCheck(record.id, backup: index, error: error)
+                }
+            }
             if !tool.sound { await refresh() }
         }
         coordinator.trackBackupInspection(job)

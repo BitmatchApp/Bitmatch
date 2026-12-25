@@ -185,7 +185,12 @@ public struct BackupRecoveryPlan: Sendable {
                     progress: @Sendable (Int, Int) -> Void) throws -> [VerifiedFileIdentity] {
         var identities: [VerifiedFileIdentity] = []
         for file in files {
-            identities.append(try file.read(from: root, at: file.backupPath))
+            do {
+                identities.append(try file.read(from: root, at: file.backupPath))
+            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+                // A recorded file that is gone is a difference too.
+                throw BackupRecoveryError.changed(file.path)
+            }
             progress(identities.count, files.count)
         }
         try confirm(root, identities, donor: true)

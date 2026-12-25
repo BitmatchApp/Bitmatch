@@ -130,6 +130,17 @@ struct BackupRecoveryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: f.target.url.path).isEmpty)
     }
 
+    /// Plant: in `revalidate`, drop the `ENOENT` catch.
+    @Test func aCheckNamesARecordedFileThatIsGone() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let plan = try BackupRecoveryPlan(record: f.record, index: 0)
+        try FileManager.default.removeItem(at: f.donorFile)
+        var changed: String?
+        do { try plan.check() } catch BackupRecoveryError.changed(let path) { changed = path } catch {}
+        #expect(changed == "Sound/clip.wav")
+    }
+
     @Test func raceKeepsOtherWritersFileAndOriginalReceipt() async throws {
         let f = try RecordedFixture()
         defer { f.clean() }
