@@ -107,6 +107,24 @@ struct SavedChecksumCheckTests {
         #expect(try Data(contentsOf: report) == saved)
     }
 
+    /// Plant: in `readReportedFile`, let the first `currentIdentity` error through.
+    @Test func aPulledDriveIsNotBlamedOnTheSavedChecksums() async throws {
+        let root = try makeRoot()
+        let gone = root.appendingPathExtension("gone")
+        defer { for url in [root, gone] { try? FileManager.default.removeItem(at: url) } }
+        let file = try writeFile("clip.mov", text: "original", under: root)
+        try writeReport(root: root, target: file, checksum: sha256("original"), date: date(2026, 2, 1))
+        let checker = makeChecker()
+        let discovery = try await checker.discover(under: root)
+        await #expect(throws: SavedChecksumCheck.CheckError.unreadableMedia("clip.mov")) {
+            _ = try await checker.check(discovery) { progress in
+                guard progress.filesProcessed == 0 else { return }
+                do { try FileManager.default.moveItem(at: root, to: gone) }
+                catch { Issue.record("Could not move the folder: \(error)") }
+            }
+        }
+    }
+
     @Test func freshReportDiscoveryAllowsTheOperatorToRetryAfterAChange() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

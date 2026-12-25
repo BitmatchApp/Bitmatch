@@ -592,8 +592,7 @@ public struct SavedChecksumCheck: Sendable {
                 if try checked.matches || Self.isExtendedRecord(file, path: path, entry: entry) { matching.append(path) }
                 else { changed.append(path) }
             } else {
-                let identity = try ClassicMHLFile.currentIdentity(at: file)
-                let actualChecksum = try await checksumForFile(file, algorithm: entry.algorithm)
+                let (actualChecksum, identity) = try await readReportedFile(file, entry: entry)
                 checkedMedia[file] = (identity, .changedDuringCheck)
                 if try (actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame
                         && (!entry.isExtendedChain || Self.historyIsIntact(chain: file)))
@@ -652,6 +651,29 @@ public struct SavedChecksumCheck: Sendable {
                 .sorted { $0.rawValue < $1.rawValue },
             unreadRecords: discovery.unreadRecords
         )
+    }
+
+    /// A clip that cannot be read says nothing about the saved checksums, so
+    /// the error names the clip.
+    private func readReportedFile(_ file: URL, entry: ExpectedFile) async throws
+        -> (checksum: String, identity: ClassicMHLFile.Identity) {
+        let identity: ClassicMHLFile.Identity
+        do { identity = try ClassicMHLFile.currentIdentity(at: file) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw CheckError.unreadableMedia(entry.relativePath) }
+        do {
+            return (try await checksumForFile(file, algorithm: entry.algorithm), identity)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as CheckError {
+            throw error
+        } catch {
+            try Task.checkCancellation()
+            if let current = try? ClassicMHLFile.currentIdentity(at: file), current != identity {
+                throw CheckError.changedDuringCheck
+            }
+            throw CheckError.unreadableMedia(entry.relativePath)
+        }
     }
 
     /// Calendar-day wording for the intact verdict.
