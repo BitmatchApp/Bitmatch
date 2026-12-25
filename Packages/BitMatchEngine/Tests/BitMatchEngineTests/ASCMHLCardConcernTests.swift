@@ -259,6 +259,28 @@ import Testing
         return concern
     }
 
+    /// An empty clip, and later a clip that differs from the card's record.
+    /// Plant: in `recordCardConcern`, keep only the first, or always add.
+    @Test func aSecondConcernIsSavedBesideTheFirst() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("two-concerns-\(UUID())")
+        let card = root.appendingPathComponent("card"), backup = root.appendingPathComponent("backup")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for location in [card, backup] { try FileManager.default.createDirectory(at: location, withIntermediateDirectories: true) }
+        let file = root.appendingPathComponent("history.json")
+        let journal = TransferJournal(fileURL: file)
+        let id = try journal.enqueue(sourceURL: card, destinationURLs: [backup], verificationMode: .standard,
+                                     cameraSettings: .init(), reportSettings: ReportPrefs(), generateASCMHL: false)
+        let operation = UUID()
+        try journal.markRunning(id: id, operationID: operation)
+        let first = "1 empty recording on the source.", second = "A001.mov does not match."
+        for concern in [first, second, first, second] {
+            try journal.recordCardConcern(concern, id: id, operationID: operation)
+        }
+        #expect(journal.records.first?.sourceMediaConcern == first + " " + second)
+        #expect(journal.records.first?.summary == first + " " + second)
+    }
+
     /// The switch decides whether BitMatch writes a record, not whether it
     /// looks at the card's. Plant: read the record only in the ASC MHL step.
     @Test(arguments: ["lost clip", "lost clip, and no entry can be added", "lost clip, and a folder has its name", "two different entries"])

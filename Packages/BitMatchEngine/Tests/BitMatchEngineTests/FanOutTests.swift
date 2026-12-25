@@ -1669,7 +1669,7 @@ struct FanOutTests {
     /// The reader's cable slipped. Every read fails, a moment before the system
     /// lists the card as gone. Plant: look only once, or drop `explaining` at
     /// one of these stages.
-    @Test(arguments: ["copy", "verify", "final scan"])
+    @Test(arguments: ["copy", "verify", "verify after copy", "final scan"])
     func aCardThatWentAwayIsNotCalledUnreadable(stage: String) async throws {
         try await FileOperationsTestLock.shared.run {
             let fixture = try FanOutFixture(name: "card-went-away")
@@ -1683,14 +1683,17 @@ struct FanOutTests {
             var hooks = DestinationWriter.FanOutHooks(
                 beforeSourceOpen: { _ in if stage == "copy" { throw POSIXError(.ENXIO) } },
                 transformVerificationSourceRead: { _, data in
-                    guard stage == "verify" else { return data }
+                    guard stage.hasPrefix("verify") else { return data }
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENXIO), userInfo: [
                         ResultFailureReason.userInfoKey: ResultFailureReason.sourceReadFailed.rawValue])
                 })
             hooks.sourceIsGone = { looks.withLock { $0 += 1; return $0 } > 1 }
             var thrown: NSError?
             do {
-                let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                let pipeline = TransferPipeline(
+                    fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                    pipelinedVerification: stage != "verify after copy", fanOutHooks: hooks)
+                let operation = try await pipeline.performFileOperation(
                     sourceURL: source, destinationURLs: [fixture.destinations[0]], verificationMode: .thorough,
                     settings: CameraLabelSettings(), progressCallback: { _ in },
                     onFileResult: { row in
