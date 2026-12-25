@@ -123,7 +123,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         switch live.phase {
         case .paused:
             detail = RunningRowDetail(metaLine: live.detail ?? live.title, currentFile: nil, timeAndRate: nil)
-        case .preparing, .resuming, .finishing, .writingReports:
+        case .preparing, .resuming, .finishing, .writingReports, .stopping:
             detail = RunningRowDetail(metaLine: live.destinationNames.joined(separator: ", "), currentFile: nil,
                                       timeAndRate: live.timeRemaining == nil ? nil : "Estimating…")
         case .copying, .verifying:

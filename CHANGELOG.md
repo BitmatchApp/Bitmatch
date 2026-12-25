@@ -86,6 +86,7 @@ All notable changes to this project will be documented in this file.
 - When a result cannot be saved to History, or a backup folder is refused at the last moment, BitMatch sends the usual notice to keep the card. It only showed this in the queue.
 - While BitMatch verifies several backups, the card's row says how many. It always named the first one, so someone could unplug another that was still in use.
 - If no file could be copied to one of the backups, its line says "Problem" while the others go on. It said "Verifying" with a full file count.
+- After you cancel a transfer, BitMatch says "Stopping" until it has ended, also on a paired iPhone or iPad. It still showed "Copying" with the old speed and time left, and the paired device said "Preparing".
 
 ## [0.3.3] - 2026-12-20
 

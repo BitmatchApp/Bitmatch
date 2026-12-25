@@ -138,6 +138,34 @@ struct BusyDriveAdmissionTests {
         #expect(s.journal.records.count == 1)
     }
 
+    /// Plant: in the coordinator's `TransferProgressPresentation.make`, drop
+    /// `isStopping`.
+    @Test func aCancelledCopySaysStoppingUntilItEnds() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let operations = RecordingFileOperations(blocked: true, reportsStage: .copying)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: operations),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks())
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.sourceURL = folders.source
+        try #require(await waitUntil(timeout: .seconds(30)) { coordinator.transferReadiness.isReady })
+        let run = Task { await coordinator.startOperation() }
+        try #require(await waitUntil(timeout: .seconds(20)) {
+            TransferProgressPresentation.make(coordinator: coordinator).phase == .copying
+        })
+        coordinator.cancelOperation()
+        let stopping = TransferProgressPresentation.make(coordinator: coordinator)
+        #expect(stopping.title == "Stopping")
+        #expect(stopping.speed == nil && stopping.timeRemaining == nil)
+        #expect(!stopping.controls.canCancel && stopping.controls.primary == nil)
+        await run.value
+        #expect(!coordinator.isStopping)
+        #expect(coordinator.transferJournal.records.first?.state == .cancelled)
+    }
+
     @Test func aDirectStartThatNeverGetsASlotIsNotAFailedCopy() async throws {
         let door = Door()
         let s = try setup { _ in try door.knock() }

@@ -188,6 +188,8 @@ public struct RemoteTransferControlsState: Codable, Hashable, Sendable {
     public var appleDoublePaths: [String]?
     public var cameraLabel: String?
     public var selectedSourceName: String?
+    /// The transfer was cancelled and has not ended yet. Absent from an older Mac.
+    public var stopping: Bool?
     public init(paused: Bool, runningQueue: Bool, pausedCard: UUID?, message: String?, selectedSourceName: String?) {
         self.paused = paused
         self.runningQueue = runningQueue

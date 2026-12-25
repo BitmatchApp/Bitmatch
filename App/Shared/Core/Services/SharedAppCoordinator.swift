@@ -4850,6 +4850,9 @@ class SharedAppCoordinator: ObservableObject {
         return true
     }
 
+    /// Cancel was asked for and the transfer has not ended yet.
+    var isStopping: Bool { startCancellationRequested && activeStartID != nil && settledStartID == nil }
+
     /// Identity captured when presenting a delayed cancellation confirmation.
     /// Preparation owns a start ID before the state service admits the run.
     var cancellationTargetID: UUID? {

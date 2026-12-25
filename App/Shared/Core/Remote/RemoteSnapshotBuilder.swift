@@ -68,7 +68,8 @@ struct RemoteSnapshotBuilder {
                 current.controls?.appleDoubleEnabled != previous.controls?.appleDoubleEnabled ||
                 current.controls?.appleDoubleSummary != previous.controls?.appleDoubleSummary ||
                 current.controls?.appleDoublePaths != previous.controls?.appleDoublePaths { selection = true; settings = true }
-            if current.controls?.paused != previous.controls?.paused { operation = true }
+            if current.controls?.paused != previous.controls?.paused ||
+                current.controls?.stopping != previous.controls?.stopping { operation = true }
             if current.controls?.selectedSourceName != previous.controls?.selectedSourceName { selection = true }
             if current.controls?.pausedCard != previous.controls?.pausedCard ||
                 current.controls?.runningQueue != previous.controls?.runningQueue ||
@@ -183,6 +184,7 @@ struct RemoteSnapshotBuilder {
                 snapshot.controls?.appleDoublePaths = Array(paths.prefix(25))
             }
             snapshot.controls?.cameraLabel = coordinator.cameraLabels.settings.label
+            snapshot.controls?.stopping = coordinator.isStopping ? true : nil
         }
         return snapshot
     }

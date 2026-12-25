@@ -49,7 +49,7 @@ struct RemoteCartDisplay {
             issue = snapshot.controls?.message
             if snapshot.cancellationTargetID != nil || running != nil {
                 source = running?.title ?? selected ?? "Transfer"
-                title = "Preparing"
+                title = snapshot.controls?.stopping == true ? "Stopping" : "Preparing"
                 detail = nil
             } else if let outcome = snapshot.outcome {
                 source = outcome.title

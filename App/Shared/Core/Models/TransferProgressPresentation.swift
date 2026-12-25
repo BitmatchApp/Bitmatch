@@ -21,6 +21,8 @@ enum ProgressPhase: Equatable, Sendable {
     case finishing
     case paused
     case resuming
+    /// Cancel was confirmed; the run is still letting go of the drives.
+    case stopping
 }
 
 /// Which button the screen draws as the primary control.
@@ -244,6 +246,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
     static func make(
         state: OperationState,
         isRunning: Bool,
+        isStopping: Bool = false,
         progress: OperationProgress?,
         ioProgress: TransferIOProgress? = nil,
         minimumRateUptime: TimeInterval = 0,
@@ -258,7 +261,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
         issueCount: Int,
         device: ProgressDevice
     ) -> Self {
-        let phase = Self.phase(state: state, stage: progress?.currentStage)
+        let phase = isRunning && isStopping ? .stopping : Self.phase(state: state, stage: progress?.currentStage)
         let isPaused = phase == .paused
         let isASCMHL = isRunning && progress?.isASCMHL == true
         let isCreatingASCMHL = isASCMHL && phase == .writingReports
@@ -269,9 +272,9 @@ struct TransferProgressPresentation: Equatable, Sendable {
             return min(isRunning ? 0.99 : 1, max(0, value.overallProgress))
         }
         let controls = ProgressControls(
-            canPause: Self.canPause(state: state, stage: progress?.currentStage),
-            canResume: state.canResume,
-            canCancel: isRunning || state.canCancel
+            canPause: phase != .stopping && Self.canPause(state: state, stage: progress?.currentStage),
+            canResume: phase != .stopping && state.canResume,
+            canCancel: phase != .stopping && (isRunning || state.canCancel)
         )
         let waiting = waitingForProgress && isRunning && !isASCMHL && (phase == .copying || phase == .verifying)
         let tone: ProgressTone = isPaused ? .paused : (issueCount > 0 || waiting ? .attention : .active)
@@ -324,7 +327,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
         switch phase {
         case .preparing: return estimatingTimeLeft
         case .copying, .verifying: return measured
-        case .paused, .resuming, .writingReports, .finishing: return nil
+        case .paused, .resuming, .writingReports, .finishing, .stopping: return nil
         }
     }
 
@@ -370,6 +373,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
         case .finishing: "Finishing"
         case .paused: "Paused"
         case .resuming: "Resuming"
+        case .stopping: "Stopping"
         }
     }
 
@@ -383,6 +387,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
         case .finishing: "hourglass"
         case .paused: "pause.circle"
         case .resuming: "arrow.clockwise.circle"
+        case .stopping: "stop.circle"
         }
     }
 
@@ -460,7 +465,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
             let repeated = (occurrences[keys[index]]?.count ?? 0) > 1
             let name = repeated ? "Backup \(index + 1) · \(names[index])" : names[index]
             if phase == .paused, state != .copied { state = .paused }
-            if phase == .writingReports || phase == .finishing, state != .copied {
+            if phase == .writingReports || phase == .finishing || phase == .stopping, state != .copied {
                 state = .resultPending
             }
             let measured = ioProgress.flatMap { update in

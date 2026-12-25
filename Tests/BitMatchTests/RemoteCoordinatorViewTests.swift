@@ -77,6 +77,18 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         #expect(expired.paused && expired.fraction == nil && expired.title == "Paused")
     }
 
+    /// The operation is already gone, but the Mac still has the transfer.
+    @Test func aCancelledTransferIsStoppingUntilItEnds() {
+        var current = snapshot()
+        current.operationID = nil
+        current.cancellationTargetID = UUID()
+        current.controls = RemoteTransferControlsState(paused: false, runningQueue: false,
+            pausedCard: nil, message: nil, selectedSourceName: nil)
+        #expect(RemoteCartDisplay(snapshot: current, sample: nil).title == "Preparing")
+        current.controls?.stopping = true
+        #expect(RemoteCartDisplay(snapshot: current, sample: nil).title == "Stopping")
+    }
+
     /// Plant: use a live heartbeat as proof that the last speed sample is fresh.
     @Test func cartHidesOldOperationsStaleProgressAndDisconnectedState() {
         let view = RemoteCoordinatorView(leaseLength: 10)
