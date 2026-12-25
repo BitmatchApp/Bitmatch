@@ -10,7 +10,8 @@ final class UpdaterController: NSObject, ObservableObject, SPUUpdaterDelegate, @
     @Published private(set) var automaticallyChecksForUpdates = false
 
     private var sparkleCanCheckForUpdates = false
-    private var transferIsRunning = false
+    /// BitMatch itself is the reason why no update can be looked for.
+    @Published private(set) var transferIsRunning = false
     private var pendingScheduledReminder = false
     private var postponedRelaunch: (() -> Void)?
     private var cancellables: Set<AnyCancellable> = []

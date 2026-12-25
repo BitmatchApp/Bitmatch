@@ -25,6 +25,23 @@ struct SettingsWindowTests {
         #expect(SettingsWindowSize.height(content: nil, visibleHeight: nil) == 418)
     }
 
+    /// Plant: leave `transferIsRunning = isRunning` out of
+    /// `transferStateDidChange`.
+    @Test func checkNowKnowsWhenBitMatchItselfIsBusy() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let app = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+                                       transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+                                       projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        let updater = UpdaterController(coordinator: app)
+        #expect(!updater.transferIsRunning)
+        app.isOperationInProgress = true
+        #expect(updater.transferIsRunning)
+        #expect(!updater.canCheckForUpdates)
+        app.isOperationInProgress = false
+        #expect(!updater.transferIsRunning)
+    }
+
     private func show<V: View>(_ view: V, height: CGFloat = 720) async throws -> NSWindow {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: SettingsWindowSize.width, height: height),
                               styleMask: [.titled], backing: .buffered, defer: false)

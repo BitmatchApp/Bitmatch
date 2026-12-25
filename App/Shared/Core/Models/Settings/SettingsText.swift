@@ -52,6 +52,7 @@ enum SettingsText {
     static func version(_ info: [String: Any]?) -> String {
         "Version \(info?["CFBundleShortVersionString"] as? String ?? "–")"
     }
+    static let checkNowLock = "Available when BitMatch finishes its current work."
     static func experiments(count: Int) -> String { count == 0 ? "Off" : "\(count) on" }
 
     // MARK: After a card is safe

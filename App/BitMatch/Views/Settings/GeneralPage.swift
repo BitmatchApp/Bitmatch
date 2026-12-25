@@ -33,6 +33,9 @@ struct GeneralPage: View {
                     Button("Check Now") { updater.checkForUpdates() }
                         .disabled(!updater.canCheckForUpdates)
                 }
+                if updater.transferIsRunning {
+                    Text(SettingsText.checkNowLock).font(.footnote).foregroundStyle(.secondary)
+                }
             }
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             Section { ExperimentsRow { openSheet(.experiments) } }

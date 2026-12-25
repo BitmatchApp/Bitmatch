@@ -26,6 +26,7 @@ struct SettingsTextTests {
          "New folder presets are named “Imported preset 1” and so on. None is chosen for you."),
         (SettingsText.quickImport, "Quick checks file sizes"),
         (SettingsText.quickImportHelp, "Quick never calls a card safe to erase. Keep the card."),
+        (SettingsText.checkNowLock, "Available when BitMatch finishes its current work."),
         (SettingsText.crashDetails, "Save crash details on this device"),
         (SettingsText.crashDetailsHelp, "Never uploaded. Added when you export diagnostics. Turning this off deletes them."),
         (SettingsText.crashDetailsUnavailable, "Crash details couldn’t be turned on for this device. Nothing is being saved."),
