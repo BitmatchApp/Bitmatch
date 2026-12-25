@@ -11,6 +11,8 @@ import BitMatchEngine
 final class CameraLabelModel: ObservableObject {
     static let settingsKey = "destLabelSettings"
     static let automaticLabelKey = "destLabelIsAutomatic"
+    static let typedLabelKey = "destLabelTypedFor"
+    static let guessedCamerasKey = "destLabelGuessedCameras"
     /// Every name that versions up to 0.3.3 could take from a card's camera
     /// model. They saved it without `automaticLabelKey`. This list is history:
     /// a new camera name does not belong here.
@@ -39,6 +41,13 @@ final class CameraLabelModel: ObservableObject {
     /// Cancelling a queued card's edit puts it back, still automatic. The
     /// next card's detection forgets it.
     private var setAsideAutomaticLabel: String?
+    /// The label last typed with an identified camera's card chosen. It stays
+    /// for the next card, but not for another camera that BitMatch named.
+    private struct TypedLabel: Codable, Equatable {
+        let label: String
+        let camera: String
+    }
+    private var typedLabel: TypedLabel?
     @Published private(set) var detectedCamera: CameraType = .generic
     @Published private(set) var currentFingerprint: CameraMemoryService.CameraFingerprint?
     /// The detected camera's clean display name ("Sony FX6"), for showing
@@ -67,6 +76,8 @@ final class CameraLabelModel: ObservableObject {
     init(defaults: UserDefaults = .standard, cameraMemory: CameraMemoryService = .shared) {
         self.defaults = defaults
         self.cameraMemory = cameraMemory
+        typedLabel = defaults.data(forKey: Self.typedLabelKey)
+            .flatMap { try? JSONDecoder().decode(TypedLabel.self, from: $0) }
         if let data = defaults.data(forKey: Self.settingsKey),
            var saved = try? JSONDecoder().decode(CameraLabelSettings.self, from: data) {
             // Retrying a project card could save that project's folders here,
@@ -161,16 +172,19 @@ final class CameraLabelModel: ObservableObject {
                     return
                 }
                 // Earlier versions also remembered names BitMatch guessed, so a
-                // remembered name equal to a guess never replaces a typed one.
+                // remembered name equal to a guess never replaces a typed one,
+                // unless that was typed for another camera.
                 let guesses = [suggestion?.suggestedName, cleanName, Self.cameraModelLabel(for: cameraType)]
-                if let fingerprint = fingerprint,
-                   let rememberedLabel = cameraMemory.getRememberedLabel(for: fingerprint),
-                   self.settings.label.isEmpty || !guesses.contains(rememberedLabel) {
+                let rememberedLabel = fingerprint.flatMap { cameraMemory.getRememberedLabel(for: $0) }
+                let remembersGuess = rememberedLabel != nil && guesses.contains(rememberedLabel)
+                let needsLabel = self.settings.label.isEmpty
+                    || self.labelBelongsToAnotherCamera(than: fingerprint, remembersGuess: remembersGuess)
+                if let fingerprint, let rememberedLabel, needsLabel || !remembersGuess {
                     // We've seen this exact camera before! Use its remembered label
                     self.applyAutomaticLabel(rememberedLabel)
                     SharedLogger.info("Recognized camera: \(fingerprint.displayName) → Auto-applied label: \"\(rememberedLabel)\"", category: .transfer)
 
-                } else if self.settings.label.isEmpty {
+                } else if needsLabel {
                     // Try intelligent camera naming from video files first
                     if let cameraSuggestion = suggestion {
                         self.applyAutomaticLabel(cameraSuggestion.suggestedName)
@@ -185,10 +199,29 @@ final class CameraLabelModel: ObservableObject {
                             self.applyAutomaticLabel(Self.cameraModelLabel(for: cameraType))
                         }
                     }
+                    if let fingerprint, self.labelIsAutomatic { self.noteGuess(for: fingerprint) }
                     SharedLogger.info("New camera detected: \(cameraType.rawValue)", category: .transfer)
                 }
             }
         }
+    }
+
+    /// True when the label was typed for one camera and this card is from
+    /// another one whose earlier card BitMatch named.
+    private func labelBelongsToAnotherCamera(
+        than fingerprint: CameraMemoryService.CameraFingerprint?, remembersGuess: Bool
+    ) -> Bool {
+        guard let fingerprint, let typedLabel, typedLabel.label == settings.label,
+              typedLabel.camera != fingerprint.uniqueID else { return false }
+        return remembersGuess
+            || defaults.stringArray(forKey: Self.guessedCamerasKey)?.contains(fingerprint.uniqueID) == true
+    }
+
+    private func noteGuess(for fingerprint: CameraMemoryService.CameraFingerprint) {
+        var cameras = defaults.stringArray(forKey: Self.guessedCamerasKey) ?? []
+        guard !cameras.contains(fingerprint.uniqueID) else { return }
+        cameras.append(fingerprint.uniqueID)
+        defaults.set(cameras, forKey: Self.guessedCamerasKey)
     }
 
     private func applyAutomaticLabel(_ label: String) {
@@ -202,6 +235,8 @@ final class CameraLabelModel: ObservableObject {
     func clearCameraLabel() {
         supersedeDetection()
         setAsideAutomaticLabel = nil
+        typedLabel = nil
+        defaults.removeObject(forKey: Self.typedLabelKey)
         settings.label = ""
         detectedCamera = .generic
         currentFingerprint = nil
@@ -246,6 +281,11 @@ final class CameraLabelModel: ObservableObject {
         // BitMatch filled in is not the person's choice.
         if let fingerprint = currentFingerprint, !settings.label.isEmpty, !labelIsAutomatic {
             cameraMemory.updateLabel(settings.label, for: fingerprint)
+            let typed = TypedLabel(label: settings.label, camera: fingerprint.uniqueID)
+            if typed != typedLabel {
+                typedLabel = typed
+                defaults.set(try? JSONEncoder().encode(typed), forKey: Self.typedLabelKey)
+            }
         }
         defaults.set(labelIsAutomatic, forKey: Self.automaticLabelKey)
         do {
