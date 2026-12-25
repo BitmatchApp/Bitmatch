@@ -70,6 +70,7 @@ struct BusyDriveAdmissionTests {
         let door = Door()
         let s = try setup { _ in try door.knock() }
         defer { s.folders.cleanup() }
+        let heard = HeardAnnouncements(s.coordinator)
         let id = try s.coordinator.enqueue(source: s.folders.source, destinations: [s.folders.primary])
         s.coordinator.startQueue()
         #expect(await waitUntil(timeout: .seconds(30)) {
@@ -80,12 +81,29 @@ struct BusyDriveAdmissionTests {
         #expect(s.coordinator.queueMessage
             == "Drive checks are busy. The card is still queued. Choose Resume Queue to try again.")
         #expect(s.coordinator.queuePausedRecordID == nil)
+        #expect(heard.notices.map(\.title) == ["Queue stopped"])
+        #expect(heard.signals == [.attention])
 
         door.isBusy = false
         s.coordinator.startQueue()
         #expect(await waitUntil(timeout: .seconds(20)) {
             await s.operations.starts.count == 1 && !s.coordinator.isOperationInProgress
         })
+    }
+
+    /// Plant: in `processNextQueuedTransfer`, set only `queueMessage` when the
+    /// next card is being edited.
+    @Test func aQueueStoppedByAnOpenEditSaysSo() async throws {
+        let s = try setup { _ in }
+        defer { s.folders.cleanup() }
+        let heard = HeardAnnouncements(s.coordinator)
+        let id = try s.coordinator.enqueue(source: s.folders.source, destinations: [s.folders.primary])
+        try await s.coordinator.editSetupTransferPrepared(id: id)
+        s.coordinator.startQueue()
+        #expect(await waitUntil(timeout: .seconds(20)) { !s.coordinator.queueIsRunning })
+        #expect(heard.notices == [.queueStopped("Finish editing the next card, then resume the queue.")])
+        #expect(heard.signals == [.attention])
+        #expect(s.journal.storedRecord(id: id)?.state == .queued)
     }
 
     @Test func cancellingWhileAQueuedCardWaitsLeavesItQueued() async throws {

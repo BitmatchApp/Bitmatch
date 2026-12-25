@@ -3114,13 +3114,11 @@ class SharedAppCoordinator: ObservableObject {
         }
         #endif
         guard record.id != editingSetupTransferID else {
-            queueIsRunning = false
-            queueMessage = Self.editBlocksQueue
+            stopQueueBeforeNextCard(Self.editBlocksQueue)
             return
         }
         guard !photographerJobViewModel.hasPreparedIngestAwaitingStart else {
-            queueIsRunning = false
-            queueMessage = "Finish or clear the prepared project card before running the queue."
+            stopQueueBeforeNextCard("Finish or clear the prepared project card before running the queue.")
             return
         }
         let invocationID = UUID()
@@ -3272,8 +3270,7 @@ class SharedAppCoordinator: ObservableObject {
             await executeOperation(context, queuedInvocationID: invocationID)
         } catch DriveAccessWorker.WorkerError.busy {
             guard queueIsRunning, cancelledQueueInvocationID != invocationID else { return }
-            queueIsRunning = false
-            queueMessage = Self.busyQueueMessage
+            stopQueueBeforeNextCard(Self.busyQueueMessage)
         } catch is CancellationError where cancelledQueueInvocationID == invocationID {
             // No engine attempt was admitted. Keep its record and bookmarks
             // queued; an intentional stop is not a failed transfer.
@@ -3297,6 +3294,15 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
+
+    /// The next card did not start and nobody stopped the queue. The cards
+    /// may be left alone for hours, so say it as loudly as a failed card.
+    private func stopQueueBeforeNextCard(_ message: String) {
+        queueIsRunning = false
+        queueMessage = message
+        transferNotifier.post(.queueStopped(message))
+        transferSignals.send(.attention)
+    }
 
     /// Retry only the step refused admission. Restarting the whole preflight
     /// can starve a single-slot worker as its last operation releases its slot.
@@ -3681,7 +3687,7 @@ class SharedAppCoordinator: ObservableObject {
                 if let queuedInvocationID {
                     let stopped = cancelledQueueInvocationID == queuedInvocationID
                     if isBusy || (stopped && startError is CancellationError) {
-                        if isBusy, queueWasRunning, !stopped { queueMessage = Self.busyQueueMessage }
+                        if isBusy, queueWasRunning, !stopped { stopQueueBeforeNextCard(Self.busyQueueMessage) }
                         liveProgress.updateActivity(.reset)
                         return
                     }

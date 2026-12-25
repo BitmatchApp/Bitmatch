@@ -82,6 +82,7 @@ All notable changes to this project will be documented in this file.
 - Mac: **Stop and Quit** asks again if the queue went on to the next card while the question was open. It did nothing.
 - Mac: The question "Cancel this transfer?" from the menu closes when that card ends. It stayed open over the next card, and its button did nothing.
 - **Retry** in History copies only that card. It also started every waiting card that nobody had started, and the retried card came last. A card you add meanwhile is copied too, and **Resume queue** goes on with only these cards. A retry in a queue you started still goes on with the queue.
+- When the queue stops before the next card, because that card is being edited, a project card is prepared or the drives are busy, BitMatch sends a notice, and the Mac plays its attention sound. Until now only a line in the queue said so.
 
 ## [0.3.3] - 2026-12-20
 

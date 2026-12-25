@@ -96,6 +96,11 @@ struct TransferFinishNotice: Equatable, Sendable {
         title: "Queue paused", body: "Open BitMatch to continue with the next card.", kind: .attention
     )
 
+    /// The next card is still waiting, and the queue does not go on by itself.
+    static func queueStopped(_ reason: String) -> TransferFinishNotice {
+        .init(title: "Queue stopped", body: reason, kind: .attention)
+    }
+
     static func queueFinished(title: String, tally: String) -> TransferFinishNotice {
         .init(title: "\(title): \(tally)", body: "", kind: .queueFinished)
     }
