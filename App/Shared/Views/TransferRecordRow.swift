@@ -4,17 +4,20 @@ import BitMatchEngine
 struct TransferRecordRow<Trailing: View>: View {
     let record: LocalTransferRecord
     let history: [LocalTransferRecord]
+    let cardChanged: Bool
     let clipMatchLine: String?
     @ViewBuilder var trailing: () -> Trailing
 
     init(
         record: LocalTransferRecord,
         history: [LocalTransferRecord],
+        cardChanged: Bool,
         clipMatchLine: String? = nil,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.record = record
         self.history = history
+        self.cardChanged = cardChanged
         self.clipMatchLine = clipMatchLine
         self.trailing = trailing
     }
@@ -23,7 +26,7 @@ struct TransferRecordRow<Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        let row = TransferLibraryPresentation.rowPresentation(for: record, in: history)
+        let row = TransferLibraryPresentation.rowPresentation(for: record, in: history, cardChanged: cardChanged)
         HStack(alignment: .center, spacing: Spacing.small) {
             VStack(alignment: .leading, spacing: 5) {
                 ViewThatFits(in: .horizontal) {

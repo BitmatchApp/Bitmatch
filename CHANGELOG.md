@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - One clip that cannot be read no longer ends a check, whether against another folder or saved checksums. BitMatch lists it under "Couldn’t be read", checks the other files and does not call the result a match. If the drive is gone, the check still stops.
 - When Check cannot read a clip, it names the clip. It could say that the saved checksums were damaged, also when the drive was unplugged.
 - In Check, choosing the same second folder again clears the old result, as it already did for the first folder.
+- History and Recent transfers say to keep the card if BitMatch has since found that the card or a backup changed. They still showed a green "Verified at transfer".
 - A PDF, CSV or JSON exported later, from the queue, History or a paired device, now says to keep the card if BitMatch has since found that the card or a backup changed. It remembers this after **Clear finished** and a restart. On the Mac this includes a connected drive it could no longer read. Until now the CSV and JSON could still say "Safe to erase".
 - BitMatch announces a finished card only after its last check of it has ended. If a file on the card or a backup changed, the notice says to keep the card, and the Mac plays its attention sound.
 - A clip too large for a backup's format, such as 4 GB or more on FAT32, now gets its own explanation instead of advice to check the drive's connection. The other backups finish.

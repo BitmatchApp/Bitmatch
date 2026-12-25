@@ -357,7 +357,8 @@ struct TransferLibraryView: View {
                     .onAppear { journal.retryPendingReportWithdrawalsFromView(id: record.id) }
             }
         } label: {
-            TransferRecordRow(record: record, history: journal.records, clipMatchLine: clipLine) {
+            TransferRecordRow(record: record, history: journal.records,
+                              cardChanged: journal.changedIDs.contains(record.id), clipMatchLine: clipLine) {
                 Menu {
                     menuItems(record, actions: actions)
                 } label: {
@@ -481,7 +482,9 @@ struct TransferLibraryView: View {
 
     @ViewBuilder
     private func detailsView(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
-        let safetyState = TransferLibraryPresentation.safetyState(for: record, in: journal.records)
+        let changed = journal.changedIDs.contains(record.id)
+        let savedState = TransferLibraryPresentation.safetyState(for: record, in: journal.records)
+        let safetyState = changed && savedState.isSafe ? CardSafetyState.needsAttention : savedState
         VStack(alignment: .leading, spacing: Spacing.row) {
             if let warning = safetyState.eraseWarning {
                 Label(warning, systemImage: safetyState.symbol)
@@ -489,7 +492,8 @@ struct TransferLibraryView: View {
                     .font(.headline)
                     .foregroundStyle(safetyState.tint.color(scheme: scheme, increasedContrast: false))
             }
-            Text(TransferLibraryPresentation.historyMessage(for: record, in: journal.records, safety: safetyState))
+            Text(TransferLibraryPresentation.historyMessage(
+                for: record, in: journal.records, safety: safetyState, cardChanged: changed))
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             if let conflict = actions.folderConflict {

@@ -408,10 +408,14 @@ enum TransferLibraryPresentation {
         let destinationNames: String?
     }
 
-    static func rowPresentation(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> RowPresentation {
+    /// `cardChanged`: BitMatch later found the card or a backup changed.
+    static func rowPresentation(for record: LocalTransferRecord, in records: [LocalTransferRecord],
+                                cardChanged: Bool = false) -> RowPresentation {
         let verified = TransferOutcomePresentation.hasVerifiedSelectedFiles(record, in: records)
+        let saved = stateLabel(for: record, in: records, hasVerifiedSelectedFiles: verified)
         return RowPresentation(
-            stateLabel: stateLabel(for: record, in: records, hasVerifiedSelectedFiles: verified),
+            // Only a verified card has a historical title to take back.
+            stateLabel: cardChanged && saved.historicalTitle != nil ? changedLabel : saved,
             detailLine: detailLine(
                 destinationCount: record.destinations.count,
                 fileCount: fileCount(for: record)
@@ -432,6 +436,11 @@ enum TransferLibraryPresentation {
         let shown = distinct.prefix(3).joined(separator: " + ")
         return distinct.count > 3 ? "\(shown) + …" : shown
     }
+
+    private static let changedLabel = StateLabel(
+        title: "Keep the card", accessibilityLabel: "Keep the card",
+        systemImage: CardSafetyState.needsAttention.symbol, tint: CardSafetyState.needsAttention.tint,
+        rowDetail: nil, historicalTitle: nil)
 
     private static func stateLabel(_ safetyState: CardSafetyState) -> StateLabel {
         let accessibilityLabel = safetyState == .copiedNotVerified
@@ -461,10 +470,11 @@ enum TransferLibraryPresentation {
     /// failure details, but never repeat a completed attempt's original
     /// success message when an earlier source fault or incomplete plan wins.
     static func historyMessage(for record: LocalTransferRecord, in records: [LocalTransferRecord],
-                               safety: CardSafetyState) -> String {
+                               safety: CardSafetyState, cardChanged: Bool = false) -> String {
         let concern = recordingReviewMessage(for: record, in: records)
         if record.state == .completed {
             if let concern { return concern }
+            if cardChanged { return ReportSummary.LaterCopy.changedGuidance }
             if safety == .safeToErase {
                 let folders = record.destinations.map {
                     $0.displayName ?? DestinationIdentityPresentation.title(for: $0.url)

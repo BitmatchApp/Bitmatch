@@ -589,6 +589,23 @@ struct VerifiedAtTransferTests {
         #expect((ended.finishedText?.contains("Verified at transfer") == true) == fails)
     }
 
+    /// History, its details and the iPad's Recent transfers.
+    /// Plant: in `rowPresentation` or `historyMessage`, ignore `cardChanged`.
+    @Test func historyTakesBackVerifiedForAChangedCard() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let before = TransferLibraryPresentation.rowPresentation(for: record, in: [record]).stateLabel
+        #expect(before.historyTitle == "Verified at transfer")
+        let after = TransferLibraryPresentation.rowPresentation(for: record, in: [record], cardChanged: true).stateLabel
+        #expect(after.historyTitle == "Keep the card")
+        #expect(after.historyAccessibilityLabel == "Keep the card")
+        #expect(after.tint == .amber)
+        let message = TransferLibraryPresentation.historyMessage(
+            for: record, in: [record], safety: .needsAttention, cardChanged: true)
+        #expect(message == ReportSummary.LaterCopy.changedGuidance)
+    }
+
     @Test func aPairedDeviceIsToldAboutAChangedCard() async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
