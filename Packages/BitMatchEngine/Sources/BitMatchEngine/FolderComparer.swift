@@ -145,7 +145,9 @@ public struct FolderComparer: Sendable {
             onlyInRightPaths: onlyInDest.sorted(),
             mismatchedPaths: mismatched.sorted(),
             notComparedPaths: notCompared.sorted(),
-            matchingPaths: matched.sorted()
+            matchingPaths: matched.sorted(),
+            hiddenOnlyInLeftPaths: original.hiddenOnlyInSource.sorted(),
+            hiddenOnlyInRightPaths: original.hiddenOnlyInDest.sorted()
         )
     }
 
@@ -187,22 +189,49 @@ public struct FolderComparer: Sendable {
     /// Finder writes these into any folder it displays, so a card and its offload
     /// differ as soon as someone browses one of them (GitHub issue #8). The
     /// AppleDouble `._` sidecar also travels with real footage on FAT-family
-    /// media. See `compare`: destination-only metadata is view state and is
-    /// not a difference, while source-only metadata is a real gap.
+    /// media, so a `._` name alone proves nothing: see `isMacMetadata`.
     public static func isFinderMetadata(_ relativePath: String) -> Bool {
         let name = (relativePath as NSString).lastPathComponent
         return name == ".DS_Store" || name == "Icon\r" || name.hasPrefix("._")
     }
 
-    /// Hash manifests an offload writes at the destination root: the ASC MHL
-    /// `ascmhl/` history and legacy `.mhl` / `.mhl.md5` files (BitMatch 0.1.4
-    /// paranoid transfers). Only ignored when the destination alone has them;
-    /// one on the source that was not copied is still reported.
-    public static func isOffloadManifest(_ relativePath: String) -> Bool {
-        let parts = relativePath.split(separator: "/")
-        if parts.count > 1 { return parts[0].lowercased() == "ascmhl" }
-        let name = relativePath.lowercased()
-        return name.hasSuffix(".mhl") || name.hasSuffix(".mhl.md5")
+    /// A Finder view file, or a `._` file proven to hold only what macOS keeps
+    /// about the file beside it. Any other `._` file is ordinary data.
+    private static func isMacMetadata(_ file: FileEntry) throws -> Bool {
+        guard isFinderMetadata(file.relativePath) else { return false }
+        guard (file.relativePath as NSString).lastPathComponent.hasPrefix("._") else { return true }
+        do { return try !AppleDoubleSelection.companions(in: [file]).isEmpty }
+        catch is CancellationError { throw CancellationError() }
+        catch { return false }
+    }
+
+    /// Checksum records BitMatch wrote at the root of a backup: its own ASC MHL
+    /// entries, and the `.mhl` with its `.mhl.md5` from BitMatch 0.1.4. A record
+    /// from a camera or another tool is not one of them.
+    static func bitMatchRecords(in paths: Set<String>) -> Set<String> {
+        var own = Set<String>(), chains = Set<String>()
+        var hasOwnManifest = false, hasOtherManifest = false
+        for path in paths {
+            let parts = path.split(separator: "/").map(String.init)
+            if parts.count == 2, parts[0].lowercased() == "ascmhl" {
+                let name = parts[1]
+                if name.range(of: #"^[0-9]{4}_BitMatch_.*\.mhl$"#, options: .regularExpression) != nil {
+                    own.insert(path)
+                    hasOwnManifest = true
+                } else if name == ASCMHLGenerator.publicationStatusName || name.hasPrefix(".bitmatch-") {
+                    own.insert(path)
+                } else if name == "ascmhl_chain.xml" {
+                    chains.insert(path)
+                } else if name.lowercased().hasSuffix(".mhl"), !name.hasPrefix("._") {
+                    hasOtherManifest = true
+                }
+            } else if parts.count == 1, paths.contains(path + ".md5"),
+                      path.range(of: #"_[0-9]{8}_[0-9]{6}[^/]*\.mhl$"#, options: .regularExpression) != nil {
+                own.formUnion([path, path + ".md5"])
+            }
+        }
+        // The chain is BitMatch's only when it lists nobody else's entries.
+        return hasOwnManifest && !hasOtherManifest ? own.union(chains) : own
     }
 
     private struct FoldersChanged: LocalizedError {
@@ -218,6 +247,8 @@ public struct FolderComparer: Sendable {
         let onlyInSource: Set<String>
         let onlyInDest: Set<String>
         let notCompared: Set<String>
+        let hiddenOnlyInSource: Set<String>
+        let hiddenOnlyInDest: Set<String>
 
         var hasSamePaths: Bool { onlyInSource.isEmpty && onlyInDest.isEmpty && notCompared.isEmpty }
 
@@ -250,37 +281,44 @@ public struct FolderComparer: Sendable {
         let sourceSet = Set(sourceMap.keys)
         let destSet = Set(destMap.keys)
 
-        // Finder metadata is asymmetric: macOS writes `.DS_Store`, `._`
-        // sidecars, and `Icon\r` into browsed folders on its own (notably on
-        // exFAT/FAT destinations), so a metadata file that exists ONLY on the
-        // destination side is view state, not a difference. A metadata file
-        // on the SOURCE side that was never copied is a real gap: the card
-        // held a `._` sidecar the backup does not have, and doubt fails
-        // closed. Files present on both sides are never content-compared.
-        let onlyInSource = sourceSet.subtracting(destSet)
+        // Either box can hold the card, so both sides follow the same rules.
         var workingEntries = WorkingReportEntry(records: stagingRecords, markerRead: stagingMarkerRead)
-        var onlyInDest = destSet.subtracting(sourceSet).filter { path in
-            let insideStaging = workingEntries.isOwnedStagingDescendant(path: path, root: right)
-            guard !workingEntries.isWorkingFile(path: path, root: right),
-                  !Self.isFinderMetadata(path) && (insideStaging || !Self.isOffloadManifest(path)) else { return false }
-            #if canImport(Darwin)
-            if !insideStaging, let item = destMap[path], TransferStatusMarker.validatedStatus(at: item.url, relativePath: path) != nil {
-                return false
-            }
-            #endif
-            return true
-        }
-        let stagingEntries = try workingEntries.nonFileStagingEntries(files: destMap.values.map(\.url), root: right)
-        onlyInDest.formUnion(stagingEntries.compactMap { path, isDirectory in
-            var sourceInfo = stat()
-            if isDirectory, lstat(left.appendingPathComponent(path).path, &sourceInfo) == 0,
-               (sourceInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) { return nil }
-            return path
-        })
+        let (onlyInSource, hiddenOnlyInSource) = try extras(in: sourceMap, root: left, notIn: destSet, otherRoot: right,
+                                                            workingEntries: &workingEntries)
+        let (onlyInDest, hiddenOnlyInDest) = try extras(in: destMap, root: right, notIn: sourceSet, otherRoot: left,
+                                                        workingEntries: &workingEntries)
         let common = sourceSet.intersection(destSet).filter { !Self.isFinderMetadata($0) }
 
         return Inventory(source: sourceMap, destination: destMap, common: common,
-                         onlyInSource: onlyInSource, onlyInDest: onlyInDest, notCompared: notCompared)
+                         onlyInSource: onlyInSource, onlyInDest: onlyInDest, notCompared: notCompared,
+                         hiddenOnlyInSource: hiddenOnlyInSource, hiddenOnlyInDest: hiddenOnlyInDest)
+    }
+
+    /// The files only one folder has. macOS writes metadata into folders it
+    /// shows (GitHub issue #8), and BitMatch adds records to a backup, so
+    /// `hidden` ones are not a difference. The card may have held them too, so
+    /// they are named. BitMatch's proven working files are in neither list.
+    private func extras(in files: [String: FileEntry], root: URL, notIn others: Set<String>, otherRoot: URL,
+                        workingEntries: inout WorkingReportEntry) throws -> (differences: Set<String>, hidden: Set<String>) {
+        var differences = Set<String>(), hidden = Set<String>()
+        let ownRecords = Self.bitMatchRecords(in: Set(files.keys))
+        for (path, file) in files where !others.contains(path) {
+            try Task.checkCancellation()
+            let insideStaging = workingEntries.isOwnedStagingDescendant(path: path, root: root)
+            if workingEntries.isWorkingFile(path: path, root: root) { continue }
+            #if canImport(Darwin)
+            if !insideStaging, TransferStatusMarker.validatedStatus(at: file.url, relativePath: path) != nil { continue }
+            #endif
+            if try Self.isMacMetadata(file) || (!insideStaging && ownRecords.contains(path)) { hidden.insert(path) }
+            else { differences.insert(path) }
+        }
+        for (path, isDirectory) in try workingEntries.nonFileStagingEntries(files: files.values.map(\.url), root: root) {
+            var otherInfo = stat()
+            if isDirectory, lstat(otherRoot.appendingPathComponent(path).path, &otherInfo) == 0,
+               (otherInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) { continue }
+            differences.insert(path)
+        }
+        return (differences, hidden)
     }
 
     private func scan(_ base: URL) async throws -> ([String: FileEntry], [String]) {
@@ -310,7 +348,7 @@ public struct FolderComparer: Sendable {
     }
 }
 
-/// Working reports are ignored only as destination extras. A name alone never
+/// Working reports are ignored only when one folder alone has them. A name alone never
 /// establishes ownership of a staging directory. Without History records, only
 /// the validated owner marker is suppressed inside staging.
 struct WorkingReportEntry {

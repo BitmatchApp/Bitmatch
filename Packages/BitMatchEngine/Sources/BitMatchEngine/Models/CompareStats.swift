@@ -18,6 +18,10 @@ public struct CompareStats: Equatable, Sendable {
     /// side. Their contents are never read, so they can never count as a
     /// match.
     public let notComparedPaths: [String]
+    /// Hidden macOS files and BitMatch's own checksum records that only one
+    /// folder has. Not a difference, but never left unsaid.
+    public let hiddenOnlyInLeftPaths: [String]
+    public let hiddenOnlyInRightPaths: [String]
 
     public init(
         onlyInLeftCount: Int,
@@ -28,7 +32,9 @@ public struct CompareStats: Equatable, Sendable {
         onlyInRightPaths: [String] = [],
         mismatchedPaths: [String] = [],
         notComparedPaths: [String] = [],
-        matchingPaths: [String] = []
+        matchingPaths: [String] = [],
+        hiddenOnlyInLeftPaths: [String] = [],
+        hiddenOnlyInRightPaths: [String] = []
     ) {
         self.onlyInLeftCount = onlyInLeftCount
         self.onlyInRightCount = onlyInRightCount
@@ -39,9 +45,12 @@ public struct CompareStats: Equatable, Sendable {
         self.mismatchedPaths = mismatchedPaths
         self.notComparedPaths = notComparedPaths
         self.matchingPaths = matchingPaths
+        self.hiddenOnlyInLeftPaths = hiddenOnlyInLeftPaths
+        self.hiddenOnlyInRightPaths = hiddenOnlyInRightPaths
     }
 
-    /// True only when both folders contain the same files with matching content.
+    /// True only when both folders contain the same files with matching content,
+    /// apart from the `hidden` ones.
     public var isClean: Bool {
         onlyInLeftCount == 0 && onlyInRightCount == 0 && mismatchedCount == 0 && notComparedPaths.isEmpty
     }

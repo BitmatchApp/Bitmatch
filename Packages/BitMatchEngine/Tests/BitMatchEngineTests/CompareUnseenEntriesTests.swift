@@ -188,4 +188,52 @@ final class CompareUnseenEntriesTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
         }
     }
+
+    /// Compares both ways round, with one clip in each folder, and returns
+    /// what was found in the extra folder's own terms.
+    private func compareBothWays(
+        extras: [String: Data]
+    ) async throws -> [(differences: [String], hidden: [String], clean: Bool)] {
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        for side in [folders.left, folders.right] {
+            try Data("clip".utf8).write(to: side.appendingPathComponent("clip.mov"))
+        }
+        for (path, data) in extras {
+            let url = folders.left.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        let first = try await compare(folders.left, folders.right)
+        let second = try await compare(folders.right, folders.left)
+        XCTAssertEqual(first.onlyInRightPaths + first.hiddenOnlyInRightPaths, [])
+        XCTAssertEqual(second.onlyInLeftPaths + second.hiddenOnlyInLeftPaths, [])
+        return [(first.onlyInLeftPaths, first.hiddenOnlyInLeftPaths, first.isClean),
+                (second.onlyInRightPaths, second.hiddenOnlyInRightPaths, second.isClean)]
+    }
+
+    /// Plant: in `FolderComparer.extras`, skip a `hidden` path instead of
+    /// keeping it, or treat only one side's hidden files as `hidden`.
+    func testHiddenFilesAndBitMatchRecordsReadTheSameInEitherBox() async throws {
+        let names = [".DS_Store", "._clip.mov", "ascmhl/0001_BitMatch_2026-12-24_120000Z.mhl", "ascmhl/ascmhl_chain.xml",
+                     "card_20260925_120000.mhl", "card_20260925_120000.mhl.md5"]
+        let extras = Dictionary(uniqueKeysWithValues: names.map {
+            ($0, $0 == "._clip.mov" ? FinderMetadataFixtures.appleDouble() : Data("x".utf8))
+        })
+        for found in try await compareBothWays(extras: extras) {
+            XCTAssertTrue(found.clean)
+            XCTAssertEqual(found.differences, [])
+            XCTAssertEqual(Set(found.hidden), Set(names), "They must be named, whichever box holds them")
+        }
+    }
+
+    /// Plant: in `FolderComparer.bitMatchRecords`, accept every `.mhl`.
+    func testACardsOwnRecordAndUnprovenFilesAreADifferenceInEitherBox() async throws {
+        let names = ["._clip.mov", "ascmhl/0001_card_2026-12-24_120000Z.mhl", "ascmhl/ascmhl_chain.xml", "A001.mhl"]
+        for found in try await compareBothWays(extras: Dictionary(uniqueKeysWithValues: names.map { ($0, Data("x".utf8)) })) {
+            XCTAssertFalse(found.clean)
+            XCTAssertEqual(Set(found.differences), Set(names))
+            XCTAssertEqual(found.hidden, [])
+        }
+    }
 }

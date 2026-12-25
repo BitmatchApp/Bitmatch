@@ -63,6 +63,16 @@ struct CompareResultsView: View {
                     .font(.callout.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            CheckPathGroup(
+                title: "Hidden Mac files and checksum records only in \(leftName)",
+                systemImage: "eye.slash",
+                paths: stats.hiddenOnlyInLeftPaths
+            )
+            CheckPathGroup(
+                title: "Hidden Mac files and checksum records only in \(rightName)",
+                systemImage: "eye.slash",
+                paths: stats.hiddenOnlyInRightPaths
+            )
             if !stats.comparedNothing {
                 CheckExportMenu(filename: "BitMatch-compare") { asCSV in
                     try CompareReportDocument(
@@ -203,6 +213,8 @@ struct CompareReportDocument: FileDocument {
                 ("only in \(rightName)", stats.onlyInRightPaths),
                 (quick ? "size-differs" : "content-differs", stats.mismatchedPaths),
                 ("not-compared", stats.notComparedPaths),
+                ("hidden file or record only in \(leftName)", stats.hiddenOnlyInLeftPaths),
+                ("hidden file or record only in \(rightName)", stats.hiddenOnlyInRightPaths),
                 (quick ? "same-size-not-verified" : "matches", stats.matchingPaths)
             ])
         } else {
@@ -224,6 +236,9 @@ struct CompareReportDocument: FileDocument {
                 let notCompared: [String]
                 let matching: [String]?
                 let sameSizeNotVerified: [String]?
+                /// Left out when there are none.
+                let hiddenOnlyInLeft: [String]?
+                let hiddenOnlyInRight: [String]?
             }
             data = try Self.json(Report(
                 left: leftName,
@@ -241,7 +256,9 @@ struct CompareReportDocument: FileDocument {
                 mismatched: stats.mismatchedPaths,
                 notCompared: stats.notComparedPaths,
                 matching: quick ? nil : stats.matchingPaths,
-                sameSizeNotVerified: quick ? stats.matchingPaths : nil
+                sameSizeNotVerified: quick ? stats.matchingPaths : nil,
+                hiddenOnlyInLeft: stats.hiddenOnlyInLeftPaths.isEmpty ? nil : stats.hiddenOnlyInLeftPaths,
+                hiddenOnlyInRight: stats.hiddenOnlyInRightPaths.isEmpty ? nil : stats.hiddenOnlyInRightPaths
             ))
         }
     }

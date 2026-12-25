@@ -237,18 +237,20 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         choice: CheckAgainstChoice = .anotherFolder
     ) -> Self {
         let plan = CompareCheckPlan.make(for: mode)
+        let hidden = stats.flatMap { hiddenNote($0, leftName: leftName, rightName: rightName) }
         switch outcome {
         case .match:
             return Self(
-                title: "Folders match",
-                detail: "Every file in \(leftName) matches \(rightName). Checked with: \(plan.summary).",
+                title: hidden == nil ? "Folders match" : "All shared files match",
+                detail: (hidden ?? "Every file in \(leftName) matches \(rightName).") + " Checked with: \(plan.summary).",
                 symbol: "checkmark.seal.fill",
                 tone: .verified
             )
         case .sizesMatchNotVerified:
             return Self(
                 title: "Sizes match, not verified",
-                detail: "Every file in \(leftName) has the same size in \(rightName). Quick mode does not read file contents, so a damaged copy of the same size would not be caught.",
+                detail: (hidden.map { "Shared files have the same size. " + $0 }
+                    ?? "Every file in \(leftName) has the same size in \(rightName).") + " Quick mode does not read file contents, so a damaged copy of the same size would not be caught.",
                 symbol: "exclamationmark.shield.fill",
                 tone: .notVerified
             )
@@ -300,6 +302,17 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 tone: .failed
             )
         }
+    }
+
+    /// Names the folder that has hidden files the other lacks. They are not a
+    /// difference, but "every file" would not be true.
+    private static func hiddenNote(_ stats: CompareStats, leftName: String, rightName: String) -> String? {
+        let parts = [(leftName, stats.hiddenOnlyInLeftPaths.count), (rightName, stats.hiddenOnlyInRightPaths.count)]
+            .filter { $0.1 > 0 }
+            .map { name, count in
+                "Only in \(name): \(count) hidden Mac \(count == 1 ? "file or checksum record" : "files or checksum records")."
+            }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     static func makeSaved(

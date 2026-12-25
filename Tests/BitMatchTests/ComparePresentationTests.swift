@@ -709,6 +709,21 @@ struct ComparePresentationTests {
         #expect(verdict.detail.contains("1 only in card"))
     }
 
+    /// Plant: in `CompareVerdictPresentation.make`, ignore `hidden`.
+    @Test
+    func hiddenFilesOnlyOneFolderHasAreNamedWithTheMatch() {
+        let stats = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 2, mismatchedCount: 0,
+                                 hiddenOnlyInRightPaths: ["._A.MOV", "._B.MOV"])
+        #expect(CompareOutcome.resolve(stats: stats, end: .completed, mode: .standard) == .match)
+        let match = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: stats)
+        #expect(match.title == "All shared files match")
+        #expect(match.detail.hasPrefix("Only in card: 2 hidden Mac files or checksum records. Checked with"))
+        let quick = CompareVerdictPresentation.make(.sizesMatchNotVerified, leftName: "backup", rightName: "card", mode: .quick, stats: stats)
+        #expect(quick.detail.hasPrefix("Shared files have the same size. Only in card: 2 hidden"))
+        let plain = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: Self.cleanStats)
+        #expect(plain.title == "Folders match")
+    }
+
     /// With no finished compare for this selection, the screen is in setup.
     /// Plant: in `ComparePresentation.make`, replace `phase = .setup` with
     /// `phase = .finished(.match)`.

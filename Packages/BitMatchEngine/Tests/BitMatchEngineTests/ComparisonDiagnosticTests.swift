@@ -193,8 +193,9 @@ final class ComparisonDiagnosticTests: XCTestCase {
         try Data("real".utf8).write(to: sourceStaging.appendingPathComponent("clip.mov"))
         let result = try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
             .compare(left: left, right: right, verificationMode: .standard, progress: { _ in })
+        // The proven owner marker is BitMatch's own in either box.
         XCTAssertEqual(Set(result.onlyInLeftPaths), [".unsettled-notes", "Reports/" + name,
-            "Reports/.bitmatch-staging-\(id.uuidString)/.bitmatch-owner", "Reports/.bitmatch-staging-\(id.uuidString)/clip.mov"])
+            "Reports/.bitmatch-staging-\(id.uuidString)/clip.mov"])
     }
 
     func testCompareSuppressesOnlyProvenBackupWorkingEntries() async throws {
