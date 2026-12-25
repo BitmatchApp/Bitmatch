@@ -101,7 +101,7 @@ public struct SavedChecksumCheck: Sendable {
         /// this check does not cover, so the result is never intact.
         var unreadRecords: [URL] = []
         /// `ascmhl` folders BitMatch did not finish writing. They are in
-        /// `unreadRecords` too, unless the report lists every file they name.
+        /// `unreadRecords` too, unless every file they name is checked.
         var interruptedHistories: [URL] = []
         /// Every record beside a report that adds nothing to this check, so it
         /// does not have to stay the same.
@@ -269,9 +269,9 @@ public struct SavedChecksumCheck: Sendable {
                                               publicationStatuses: statuses)
             discovery.reportEvidence = reportEvidence
             // After a good retry without ASC MHL the unfinished folder stays
-            // on the drive, but the new report can cover all it lists.
+            // on the drive, but every file it lists can be checked by now.
             let interrupted = try Self.unfinishedThatMatter(publications.interrupted, files: files,
-                                                            covered: Set(reportEntries.map(\.relativePath)), root: canonicalRoot)
+                                                            covered: Set(discovery.expectedFiles.keys), root: canonicalRoot)
             try coverage.includeWarnings(in: &discovery, interrupted: interrupted)
             return discovery
         }
@@ -443,7 +443,8 @@ public struct SavedChecksumCheck: Sendable {
         discovery.chainEvidence = histories.flatMap(\.history.chains)
         discovery.ascEvidence = histories.flatMap(\.history.evidence)
         discovery.classicEvidence = classics.flatMap(\.classic)
-        discovery.unreadRecords = (try recordsThatMatter(unread, files: files, covered: covered, root: root) + disputed)
+        let checked = Set(discovery.expectedFiles.keys)
+        discovery.unreadRecords = (try recordsThatMatter(unread, files: files, covered: checked, root: root) + disputed)
             .sorted { $0.path < $1.path }
         let records = chainFiles + files.filter { $0.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame }
         discovery.recordsSetAside = Set(records.map(\.standardizedFileURL))
@@ -500,8 +501,8 @@ public struct SavedChecksumCheck: Sendable {
         return ASCMHLGenerator.isSystemFile(path)
     }
 
-    /// A record BitMatch cannot use adds nothing when the report lists every
-    /// file it names. The files on the drive cannot show that: a lost clip is
+    /// A record BitMatch cannot use adds nothing when every file it names is
+    /// `covered`: another record or a report has it. The files on the drive cannot show that: a lost clip is
     /// not among them. If the names cannot be read either, the result has to
     /// say that something was not checked.
     private static func recordsThatMatter(_ records: [URL], files: [URL], covered: Set<String>, root: URL) throws -> [URL] {

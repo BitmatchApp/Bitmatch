@@ -684,6 +684,30 @@ struct SavedChecksumCheckTests {
         #expect(result.unreadRecords.map(\.lastPathComponent) == (sameCard ? [] : [record.lastPathComponent]))
     }
 
+    /// The report has one card, the other card has its own record, and an
+    /// unusable record names both. Plant: in `discover(reported:…)` or in
+    /// `discover(under:)`, pass only the report's files as `covered`.
+    @Test(arguments: ["ascmhl", "classic", "unfinished"], [false, true])
+    func anUnusableRecordAddsNothingWhenOtherRecordsHaveItsFiles(kind: String, namesMore: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeFile("B001/clip.mov", text: "second", under: root)
+        try writeRecord("ascmhl", card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second")
+        try writeUnsupportedRecord(kind == "classic" ? kind : "ascmhl", card: root,
+                                   paths: ["A001/clip.mov", "B001/clip.mov"] + (namesMore ? ["C001/clip.mov"] : []))
+        if kind == "unfinished" {
+            try writeFile("ascmhl/" + ASCMHLGenerator.publicationStatusName, text: "interrupted", under: root)
+        }
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov", "B001/clip.mov"])
+        #expect(result.unreadRecords.count == (namesMore ? 1 : 0))
+        #expect(result.isIntact == !namesMore)
+    }
+
     /// Every clip that is left is in the report, so only the record shows
     /// that another card was here. Plant: in `recordsThatMatter`, judge by the
     /// files on the drive, or drop a record whose names cannot be read.
