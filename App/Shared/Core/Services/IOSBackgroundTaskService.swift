@@ -53,7 +53,7 @@ final class DisplayWakeRequests {
     private var isAwake = false
     private var owners = Set<UUID>()
 
-    init(read: @escaping () -> Bool, write: @escaping (Bool) -> Void, isAllowed: @escaping () -> Bool = { true }) {
+    init(read: @escaping () -> Bool, write: @escaping (Bool) -> Void, isAllowed: @escaping () -> Bool) {
         self.read = read
         self.write = write
         self.isAllowed = isAllowed

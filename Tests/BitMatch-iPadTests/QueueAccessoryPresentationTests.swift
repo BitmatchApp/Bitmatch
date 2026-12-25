@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import BitMatch_iPad
 import BitMatchEngine
 
@@ -8,7 +9,7 @@ struct QueueAccessoryPresentationTests {
     func cartAndTransferRestoreIdleTimerOnlyAfterLastOwner(original: Bool) {
         let cart = UUID(), copy = UUID()
         var disabled = original
-        let wake = DisplayWakeRequests(read: { disabled }, write: { disabled = $0 })
+        let wake = DisplayWakeRequests(read: { disabled }, write: { disabled = $0 }, isAllowed: { true })
         for (first, second) in [(cart, copy), (copy, cart)] {
             wake.set(true, for: cart)
             wake.set(true, for: copy)
@@ -43,6 +44,40 @@ struct QueueAccessoryPresentationTests {
         // With nothing running, the switch changes nothing.
         wake.refresh()
         #expect(disabled == original)
+    }
+
+    /// The one that the app uses obeys the saved switch. Nothing here waits,
+    /// so no other test sees the changed values.
+    /// Plant: give `DisplayWakeRequests.shared` `isAllowed: { true }`.
+    @MainActor @Test func theAppsOwnRequestsObeyTheSavedSwitch() {
+        withTheAwakeSwitch { setSwitch in
+            let owner = UUID()
+            defer { DisplayWakeRequests.shared.set(false, for: owner) }
+            DisplayWakeRequests.shared.set(true, for: owner)
+            #expect(!UIApplication.shared.isIdleTimerDisabled)
+            setSwitch(true)
+            #expect(UIApplication.shared.isIdleTimerDisabled)
+        }
+    }
+
+    /// Starts with the switch off and the screen free to lock, and puts
+    /// everything back.
+    @MainActor private func withTheAwakeSwitch(_ body: (_ setSwitch: (Bool) -> Void) -> Void) {
+        let key = "PreventAutoLockDuringTransfer", app = UIApplication.shared
+        let saved = UserDefaults.standard.object(forKey: key)
+        func setSwitch(_ on: Bool) {
+            UserDefaults.standard.set(on, forKey: key)
+            DisplayWakeRequests.shared.refresh()
+        }
+        setSwitch(false)
+        let original = app.isIdleTimerDisabled
+        app.isIdleTimerDisabled = false
+        body(setSwitch)
+        setSwitch(false)
+        app.isIdleTimerDisabled = original
+        UserDefaults.standard.set(saved, forKey: key)
+        if saved == nil { UserDefaults.standard.removeObject(forKey: key) }
+        DisplayWakeRequests.shared.refresh()
     }
 
     /// Plant: leave `isCopying` out of `dimsScreen`.
