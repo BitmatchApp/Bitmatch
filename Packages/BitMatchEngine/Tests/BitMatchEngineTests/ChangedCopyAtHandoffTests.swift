@@ -49,6 +49,31 @@ struct ChangedCopyAtHandoffTests {
         }
     }
 
+    /// Plant: let `withdrawVerified` stop at the first file it can't open.
+    /// The folder's order is not fixed, so there are several of each.
+    @Test func aLockedStatusFileDoesNotStopTheOthers() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bitmatch-status-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rootFD = open(root.path, O_RDONLY | O_DIRECTORY)
+        try #require(rootFD >= 0)
+        defer { close(rootFD) }
+        var names: [String] = []
+        for _ in 0..<12 {
+            let marker = try TransferStatusMarker.create(rootFD: rootFD, attemptID: UUID(), sourcePaths: [])
+            try marker.append(.filesVerified)
+            names.append(marker.name)
+        }
+        for name in names.prefix(6) {
+            try #require(chmod(root.appendingPathComponent(name).path, 0o400) == 0)
+        }
+        #expect(throws: (any Error).self) { try TransferStatusMarker.withdrawVerified(in: root, copiedPaths: []) }
+        for name in names.suffix(6) {
+            #expect(TransferStatusMarker.validatedStatus(at: root.appendingPathComponent(name), relativePath: name) == .incomplete)
+        }
+    }
+
     private func statuses(in root: URL) throws -> [TransferStatusMarker.Status] {
         try FileManager.default.contentsOfDirectory(atPath: root.path)
             .filter { TransferStatusMarker.hasExactName($0) }

@@ -512,19 +512,22 @@ final class CopyVerifyExecutor {
         let (manifestIssues, extended, cardConcern, changedCopies) = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
         operation.accept(extended)
         let failed = operation.failChangedCopies(changedCopies)
+        // What this step showed is recorded first: after a stop, the
+        // authoritative results below are refused.
         for index in failed {
             allResults[index] = TransferCompletion.row(from: operation.results[index], destinationRoots: operation.destinationURLs)
-        }
-        if !extended.isEmpty || !failed.isEmpty {
-            // The same rows, now also saying what the extended chain holds.
-            for index in allResults.indices { allResults[index].published = operation.results[index].verificationResult?.published }
-            try callbacks.onAuthoritativeResults(allResults, TransferCompletion.skippedAtStartSourcePaths(operation))
+            callbacks.onResult(allResults[index])
         }
         if let cardConcern {
             try callbacks.onCardConcern(cardConcern)
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             operation.noteCardConcern(cardConcern)
             #endif
+        }
+        if !extended.isEmpty || !failed.isEmpty {
+            // The same rows, now also saying what the extended chain holds.
+            for index in allResults.indices { allResults[index].published = operation.results[index].verificationResult?.published }
+            try callbacks.onAuthoritativeResults(allResults, TransferCompletion.skippedAtStartSourcePaths(operation))
         }
         try checkCancellation()
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)

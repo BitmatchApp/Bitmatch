@@ -177,25 +177,32 @@ final class TransferStatusMarker: @unchecked Sendable {
 
     /// Takes the "files verified" line back off a backup's status files, which
     /// then read as they did during the copy. Names the card itself holds are
-    /// left alone.
+    /// left alone. One that can't be changed does not stop the others.
     static func withdrawVerified(in root: URL, copiedPaths: [String]) throws {
+        var firstError: Error?
         let copied = Set(copiedPaths.map { $0.precomposedStringWithCanonicalMapping.lowercased() })
         for name in try FileManager.default.contentsOfDirectory(atPath: root.path)
         where hasExactName(name) && !copied.contains(name.lowercased()) {
-            let fd = root.appendingPathComponent(name).path.withCString {
-                Darwin.open($0, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-            }
-            guard fd >= 0 else { throw failure("Unable to update the transfer status file") }
-            defer { _ = Darwin.close(fd) }
-            let data = try readAll(fd, maximum: maximumLength)
-            guard let marker = markerID(in: name),
-                  parse(data, expectedAttempt: nil, expectedMarker: marker) == .filesVerified,
-                  let lastLine = data.dropLast().lastIndex(of: 0x0A) else { continue }
-            guard ftruncate(fd, off_t(lastLine + 1)) == 0 else {
-                throw failure("Unable to update the transfer status file")
-            }
-            try flush(fd, description: "Unable to save transfer status on the drive")
+            do { try withdrawVerified(at: root.appendingPathComponent(name), name: name) }
+            catch { firstError = firstError ?? error }
         }
+        if let firstError { throw firstError }
+    }
+
+    private static func withdrawVerified(at url: URL, name: String) throws {
+        let fd = url.path.withCString {
+            Darwin.open($0, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        }
+        guard fd >= 0 else { throw failure("Unable to update the transfer status file") }
+        defer { _ = Darwin.close(fd) }
+        let data = try readAll(fd, maximum: maximumLength)
+        guard let marker = markerID(in: name),
+              parse(data, expectedAttempt: nil, expectedMarker: marker) == .filesVerified,
+              let lastLine = data.dropLast().lastIndex(of: 0x0A) else { return }
+        guard ftruncate(fd, off_t(lastLine + 1)) == 0 else {
+            throw failure("Unable to update the transfer status file")
+        }
+        try flush(fd, description: "Unable to save transfer status on the drive")
     }
 
     private func writeInitialStatus(hooks: CreationHooks?) throws {
