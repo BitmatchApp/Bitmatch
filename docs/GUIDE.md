@@ -227,7 +227,7 @@ The dashboard keeps track of each card and its verified backups. Reports include
 
 ## Server uploads
 
-Versions before this one offered off-site uploads to your own server over SFTP. They have been removed. Earlier uploads may never have finished, so **don't count on them as a backup**.
+Versions up to 0.3.4 offered off-site uploads to your own server over SFTP. They have been removed. Earlier uploads may never have finished, so **don't count on them as a backup**.
 
 If you saved a server, its name, address, port, user name and folder are still on this device. BitMatch doesn't use them. It never saved a password or key.
 
