@@ -263,6 +263,7 @@ class SharedAppCoordinator: ObservableObject {
             // The person's Settings choice, also while a queued card runs.
             // That card uses the choice in its own record.
             settings.skipFinderViewFiles = composerSkipFinderViewFiles
+            settings.labelIsAutomatic = cameraLabels.labelIsAutomatic ? true : nil
             return settings
         }
         set {
@@ -270,6 +271,7 @@ class SharedAppCoordinator: ObservableObject {
             labelOnly.excludedAppleDoublePaths = nil
             // A project's folders belong to its own cards, never to the next one.
             labelOnly.destinationPathComponents = nil
+            labelOnly.labelIsAutomatic = nil
             cameraLabels.settings = labelOnly
             appleDoubleSelection.replaying = isReplayingQueuedTransfer
             appleDoubleSelection.enabled = newValue.excludedAppleDoublePaths != nil
@@ -1100,6 +1102,7 @@ class SharedAppCoordinator: ObservableObject {
         verificationMode = record.verificationMode
         editingSkipFinderViewFiles = record.cameraSettings.skipFinderViewFiles
         cameraLabelSettings = record.cameraSettings
+        cameraLabels.restoreAutomaticLabel(record.cameraSettings.labelIsAutomatic == true)
         reportSettings = record.reportSettings
         generateASCMHL = record.generateASCMHL
     }
@@ -2256,6 +2259,12 @@ class SharedAppCoordinator: ObservableObject {
         source: URL, destinations: [URL], originalDestinations: [LocalTransferResource] = [],
         mode: VerificationMode, settings: CameraLabelSettings, reports: ReportPrefs, mhl: Bool
     ) async throws -> UUID {
+        var settings = settings
+        // The template's camera name is about its own card.
+        if settings.labelIsAutomatic == true {
+            settings.label = await cameraLabels.automaticLabel(for: source)
+        }
+        let newCardSettings = settings
         let key = driveJobNamespace + ".snapshot." + UUID().uuidString
         let originals = try TransferSelectionPreparation.indexDestinations(originalDestinations)
         let inUse = cardsInUse()
@@ -2268,8 +2277,8 @@ class SharedAppCoordinator: ObservableObject {
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
             try TransferSelectionPreparation.validate(sourceIdentity: identity,
                 destinationIdentities: prepared.orderedDestinationIdentities,
-                settings: settings, requireNonempty: true, inUse: inUse)
-            return (prepared, settings.reviewingAppleDoubles(on: source))
+                settings: newCardSettings, requireNonempty: true, inUse: inUse)
+            return (prepared, newCardSettings.reviewingAppleDoubles(on: source))
         }
         try Task.checkCancellation()
         guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }

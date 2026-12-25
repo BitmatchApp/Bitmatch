@@ -73,6 +73,7 @@ All notable changes to this project will be documented in this file.
 - A card that is waiting or being copied can no longer be a backup for another card, and a drive the queue is still backing up to can't be chosen as the next card or retried. The only copy of one card could have been on another card that was about to be erased. BitMatch checks this when you choose and again before each copy starts.
 - A card added during a copy gets its own list of `._` files to leave out. It could take over the list of the card being copied, and then it failed with nothing copied, also after **Retry**. A retry now makes the list again.
 - iPhone and iPad: **Add card** uses the folder naming and report details of the queue. It took whatever Setup showed for another card.
+- A card added during a copy gets the name of its own camera. If BitMatch had filled in the camera name, the new card was filed under the first card's camera. A name you typed is still used for the added cards.
 
 ## [0.3.3] - 2026-12-20
 

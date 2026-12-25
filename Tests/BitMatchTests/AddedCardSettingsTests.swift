@@ -104,4 +104,37 @@ struct AddedCardSettingsTests {
         #expect(added?.cameraSettings.label == "Running")
         #expect(added?.reportSettings.notes == "For the running card")
     }
+
+    /// Plant: in `enqueuePreparedSnapshot`, drop the `automaticLabel` line; the
+    /// added card is filed under "first A-Cam".
+    @Test(arguments: [true, false])
+    func anAddedCardGetsItsOwnCameraNameUnlessItWasTyped(typed: Bool) async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        coordinator.sourceURL = try card("first", clip: "ACAM_0001.mov", in: fixture.folders)
+        try #require(await waitUntil(timeout: .seconds(20)) {
+            coordinator.cameraLabelSettings.label == "first A-Cam" && coordinator.transferReadiness.isReady
+        })
+        if typed { coordinator.cameraLabelSettings.label = "Mine" }
+        let next = try card("second", clip: "BCAM_0001.mov", in: fixture.folders)
+        let run = try await startCopy(fixture)
+
+        try await coordinator.enqueueAutomaticallyDetectedCardPrepared(source: next)
+        let added = coordinator.transferJournal.records.first { $0.state == .queued }
+        await finish(fixture, run)
+
+        #expect(added?.cameraSettings.label == (typed ? "Mine" : "second B-Cam"))
+        #expect(added?.cameraSettings.labelIsAutomatic == (typed ? nil : true))
+    }
+
+    /// Transfers saved by older versions have no such field.
+    @Test func olderSettingsOpenWithoutTheAutomaticMark() throws {
+        var settings = CameraLabelSettings(label: "FX6")
+        let older = try JSONEncoder().encode(settings)
+        #expect(!String(decoding: older, as: UTF8.self).contains("labelIsAutomatic"))
+        #expect(try JSONDecoder().decode(CameraLabelSettings.self, from: older).labelIsAutomatic == nil)
+        settings.labelIsAutomatic = true
+        let saved = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(CameraLabelSettings.self, from: saved).labelIsAutomatic == true)
+    }
 }

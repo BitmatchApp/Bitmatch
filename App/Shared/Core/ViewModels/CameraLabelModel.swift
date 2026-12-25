@@ -111,33 +111,12 @@ final class CameraLabelModel: ObservableObject {
         if labelIsAutomatic { settings.label = "" }
         let labelAtStart = labelAtStart ?? settings.label
         unfinishedRead = UnfinishedRead(card: url, labelAtStart: labelAtStart)
-        let worker = Self.detectionWorker
-        let jobNamespace = jobNamespace
+        let jobKey = "camera-detection.\(jobNamespace).\(generation)"
         let cameraMemory = cameraMemory
         detectionTask = Task { [weak self] in
             let outcome: DetectionOutcome
             do {
-                outcome = try await worker.performCancellable(
-                    mountKeys: [DriveAccessWorker.mountKey(for: url)],
-                    jobKey: "camera-detection.\(jobNamespace).\(generation)"
-                ) { check in
-                    // The job keeps its own access until it returns; the
-                    // caller may have moved on by then.
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    let isCancelled: @Sendable () -> Bool = {
-                        do { try check(); return false } catch { return true }
-                    }
-                    let detectedName = CameraDetectionOrchestrator.shared.detectCamera(at: url, isCancelled: isCancelled)
-                    try check()
-                    // Then try to get the camera's fingerprint
-                    let fingerprint = cameraMemory.getCameraFingerprint(at: url)
-                    try check()
-                    // Folder-analysis naming suggestion.
-                    let suggestion = CameraNamingService.getBestCameraSuggestion(for: url)
-                    try check()
-                    return DetectionOutcome(detectedName: detectedName, fingerprint: fingerprint, suggestion: suggestion)
-                }
+                outcome = try await Self.readCamera(at: url, cameraMemory: cameraMemory, jobKey: jobKey)
             } catch {
                 return
             }
@@ -185,6 +164,47 @@ final class CameraLabelModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private static func readCamera(
+        at url: URL, cameraMemory: CameraMemoryService, jobKey: String
+    ) async throws -> DetectionOutcome {
+        try await detectionWorker.performCancellable(
+            mountKeys: [DriveAccessWorker.mountKey(for: url)], jobKey: jobKey
+        ) { check in
+            // The job keeps its own access until it returns; the
+            // caller may have moved on by then.
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let isCancelled: @Sendable () -> Bool = {
+                do { try check(); return false } catch { return true }
+            }
+            let detectedName = CameraDetectionOrchestrator.shared.detectCamera(at: url, isCancelled: isCancelled)
+            try check()
+            // Then try to get the camera's fingerprint
+            let fingerprint = cameraMemory.getCameraFingerprint(at: url)
+            try check()
+            // Folder-analysis naming suggestion.
+            let suggestion = CameraNamingService.getBestCameraSuggestion(for: url)
+            try check()
+            return DetectionOutcome(detectedName: detectedName, fingerprint: fingerprint, suggestion: suggestion)
+        }
+    }
+
+    /// The name Setup would fill in for this card, without changing Setup.
+    /// Empty when the camera is unknown or the card cannot be read.
+    func automaticLabel(for url: URL) async -> String {
+        let jobKey = "camera-label.\(jobNamespace).\(UUID().uuidString)"
+        guard let outcome = try? await Self.readCamera(at: url, cameraMemory: cameraMemory, jobKey: jobKey) else {
+            return ""
+        }
+        if let fingerprint = outcome.fingerprint,
+           let remembered = cameraMemory.getRememberedLabel(for: fingerprint) { return remembered }
+        if let suggestion = outcome.suggestion { return suggestion.suggestedName }
+        let type = Self.mapCameraNameToType(outcome.detectedName)
+        guard type != .generic else { return "" }
+        return outcome.detectedName.map { CleanCameraNameService.shared.getCleanCameraName(from: $0) }
+            ?? Self.cameraModelLabel(for: type)
     }
 
     private func applyAutomaticLabel(_ label: String) {
