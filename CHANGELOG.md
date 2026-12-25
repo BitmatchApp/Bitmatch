@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 - Mac: A card already waiting in the queue is no longer chosen again when it reconnects. Start could copy it twice.
 - A camera name that BitMatch guessed no longer replaces a camera label you typed when that camera's next card is chosen.
 - Project setup no longer says a card "appears to have already been ingested" when the earlier attempt failed, was cancelled or never started. It says what happened, and so does the report.
+- That note about an earlier card leaves the screen when you choose another card or cancel the setup.
 
 ## [0.3.3] - 2026-12-20
 

@@ -64,6 +64,15 @@ final class PhotographerJobViewModel: ObservableObject {
         activeCard?.localState == .notStarted
     }
 
+    /// The earlier-card warning for Setup. It is about the card that was
+    /// prepared, so it is gone once that card was cancelled or started, or
+    /// another card or project was chosen. The report keeps `duplicateWarning`.
+    var setupDuplicateWarning: DuplicateCardWarning? {
+        guard hasPreparedIngestAwaitingStart, !sourcePreparationInvalidated,
+              preparedSourcePath == currentSourcePath else { return nil }
+        return duplicateWarning
+    }
+
     /// A project type describes the evidence already recorded for its media.
     /// It remains editable until the first package is prepared.
     var isWorkflowLocked: Bool {

@@ -1037,6 +1037,27 @@ struct PhotographerJobViewModelTests {
         #expect(!viewModel.isStartEligible(preflightReady: true, sourceURL: source, destinationCount: 2))
     }
 
+    /// Plant: in `setupDuplicateWarning`, return `duplicateWarning` always.
+    @Test func theEarlierCardWarningLeavesWithItsCard() throws {
+        let source = URL(fileURLWithPath: "/Volumes/CARD1")
+        func warned() throws -> PhotographerJobViewModel {
+            let viewModel = preparedViewModel(store: InMemoryPhotographerJobStore())
+            viewModel.resetForNextCard()
+            try viewModel.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", sourceURL: source,
+                                      setupSignature: setupSignature(), analysis: analysis("preliminary"))
+            #expect(viewModel.setupDuplicateWarning != nil)
+            return viewModel
+        }
+
+        let otherCard = try warned()
+        otherCard.sourceDidChange(to: URL(fileURLWithPath: "/Volumes/CARD2"))
+        #expect(otherCard.setupDuplicateWarning == nil)
+
+        let cancelled = try warned()
+        cancelled.cancelIngest()
+        #expect(cancelled.setupDuplicateWarning == nil)
+    }
+
     @Test func everySetupSignatureCategoryInvalidatesPreparation() throws {
         let original = setupSignature()
         let variants = [
