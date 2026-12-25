@@ -6,6 +6,7 @@ import BitMatchEngine
 /// each run. The guide explains the rest.
 struct SpeedSection: View {
     @ObservedObject var settings: GeneralSettings
+    /// `SharedAppCoordinator.speedMode`, not just the mode in Setup.
     let mode: VerificationMode
     /// Choosing Custom saves nothing until one of its values changes.
     @State private var showsCustom = false

@@ -130,7 +130,7 @@ Some USB enclosures don’t report the drive type. If a hard drive still slows d
 
 iPhone and iPad can’t tell a hard drive from an SSD. There, Automatic copies up to 4 files at once. If a backup is a hard drive, choose **Custom** and set the numbers to 1.
 
-With **Check while copying** off, BitMatch checks each backup in one pass after all its files are copied, and Settings hides **Files checked at once** because it does nothing. On a hard drive this avoids reading back while it is still writing. Quick checks no contents, so Settings hides both choices there. Your saved choices stay. Changes apply to the next copy.
+With **Check while copying** off, BitMatch checks each backup in one pass after all its files are copied, and Settings hides **Files checked at once** because it does nothing. On a hard drive this avoids reading back while it is still writing. Quick checks no contents, so Settings hides both choices when Setup and every waiting card use Quick. A paired device shows them while any card waits. Your saved choices stay. Changes apply to the next copy.
 
 ## AppleDouble Companions
 

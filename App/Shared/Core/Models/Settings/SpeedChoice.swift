@@ -4,6 +4,12 @@ import BitMatchEngine
 /// Which speed choices do something, here and on a paired device. A hidden
 /// one keeps its saved value.
 enum SpeedChoice {
+    /// The speed is the same for every card, and each card keeps its own mode.
+    /// So Quick counts only when no card that is still to come is checked.
+    static func mode(for modes: [VerificationMode]) -> VerificationMode {
+        modes.first { $0 != .quick } ?? .quick
+    }
+
     /// Quick checks sizes only, so there is nothing to check while copying.
     static func showsCheckWhileCopying(_ mode: VerificationMode) -> Bool { mode != .quick }
 

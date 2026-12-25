@@ -103,7 +103,7 @@ struct SettingsSheetView: View {
     @ViewBuilder private var transfers: some View {
         CheckingSection(coordinator: coordinator)
         HiddenFilesSection(coordinator: coordinator)
-        SpeedSection(settings: generalSettings, mode: coordinator.verificationMode)
+        SpeedSection(settings: generalSettings, mode: coordinator.speedMode)
     }
 }
 

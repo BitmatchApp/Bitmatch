@@ -22,7 +22,7 @@ struct TransfersPage: View {
             CheckingSection(coordinator: coordinator)
             HiddenFilesSection(coordinator: coordinator)
             afterSafe
-            SpeedSection(settings: generalSettings, mode: coordinator.verificationMode)
+            SpeedSection(settings: generalSettings, mode: coordinator.speedMode)
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)

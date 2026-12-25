@@ -29,8 +29,12 @@ struct RemoteSettingsPresentation: Equatable, Sendable {
         let isQuick = snapshot.verificationMode == .quick
         clipPicturesAreLocked = !makesReport || isQuick
         clipPicturesLock = isQuick ? SettingsText.clipPicturesInQuick : nil
-        showsCheckWhileCopying = SpeedChoice.showsCheckWhileCopying(snapshot.verificationMode)
-        showsFilesChecked = SpeedChoice.showsFilesChecked(snapshot.verificationMode,
+        // The Mac doesn't send the mode of a waiting card. It may be one that
+        // is checked, so the choices stay while a card waits.
+        let cardWaits = snapshot.queue.contains { $0.stateRaw == LocalTransferState.queued.rawValue }
+        let speedMode = isQuick && cardWaits ? VerificationMode.standard : snapshot.verificationMode
+        showsCheckWhileCopying = SpeedChoice.showsCheckWhileCopying(speedMode)
+        showsFilesChecked = SpeedChoice.showsFilesChecked(speedMode,
                                                           checksWhileCopying: snapshot.settings.verifyWhileCopying)
         lock = snapshot.operationID != nil || controls?.runningQueue == true ? SettingsText.Remote.macIsBusy : nil
     }

@@ -4997,6 +4997,16 @@ class SharedAppCoordinator: ObservableObject {
     /// O-1): the next card usually goes to the same backups, and keeping the
     /// old source risks copying the same card again by accident.
     /// Whether cards of this queue are still waiting for their turn.
+    /// What Speed in Settings goes by: Setup, the choice an edit puts back
+    /// when it ends, and the cards that wait.
+    var speedMode: VerificationMode {
+        let waiting = transferJournal.records.filter {
+            queueSessionRecordIDs.contains($0.id) && $0.state == .queued
+        }.map(\.verificationMode)
+        let setup = [verificationMode, composerBeforeEditing?.verificationMode].compactMap { $0 }
+        return SpeedChoice.mode(for: setup + waiting)
+    }
+
     var queueHasWaitingCards: Bool {
         transferJournal.records.contains {
             queueSessionRecordIDs.contains($0.id) && $0.state == .queued

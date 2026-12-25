@@ -125,6 +125,33 @@ struct QueuedEditComposerTests {
         #expect(coordinator.settingsLock(.folderName) == nil)
     }
 
+    /// Speed is one setting for every card. It may hide the choices about
+    /// checking only when Quick is all there is.
+    /// Plant: in `speedMode`, return `verificationMode`, or leave out the
+    /// waiting cards or the choice an edit puts back.
+    @Test func speedGoesByEveryCardStillToCome() async throws {
+        let (fixture, id, _) = try await fixtureWithChosenCard()
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        // A Standard card waits while Setup says Quick.
+        coordinator.verificationMode = .quick
+        #expect(coordinator.speedMode == .standard)
+
+        try await coordinator.editSetupTransferPrepared(id: id)
+        coordinator.verificationMode = .quick
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+        _ = try await coordinator.enqueueSelectionPrepared()
+        #expect(coordinator.speedMode == .quick)
+
+        // Editing the Quick card must not hide what the usual mode needs.
+        coordinator.verificationMode = .thorough
+        try await coordinator.editSetupTransferPrepared(id: id)
+        #expect(coordinator.verificationMode == .quick)
+        #expect(coordinator.speedMode == .thorough)
+        coordinator.cancelSetupTransferEdit()
+        #expect(coordinator.speedMode == .thorough)
+    }
+
     /// The whole reports page in Settings is the queued card's during an edit:
     /// "Create reports", the name and the job details. One line above it says
     /// so. Afterwards the earlier values are back, so the text below the job

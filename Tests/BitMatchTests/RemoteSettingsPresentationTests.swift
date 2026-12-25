@@ -68,6 +68,20 @@ struct RemoteSettingsPresentationTests {
         #expect(!quick.showsFilesChecked)
     }
 
+    /// The speed also counts for the cards that wait on the Mac.
+    /// Plant: use `snapshot.verificationMode` for the two speed choices.
+    @Test func quickKeepsTheSpeedChoicesWhileACardWaits() {
+        var waiting = snapshot(mode: .quick)
+        waiting.queue = [RemoteQueueRow(recordID: UUID(), title: "A001", stateLabel: "Waiting", summary: "",
+                                        stateRaw: LocalTransferState.queued.rawValue)]
+        #expect(shown(waiting).showsCheckWhileCopying)
+        #expect(shown(waiting).showsFilesChecked)
+        waiting.queue = [RemoteQueueRow(recordID: UUID(), title: "A001", stateLabel: "Done", summary: "",
+                                        stateRaw: LocalTransferState.completed.rawValue)]
+        #expect(!shown(waiting).showsCheckWhileCopying)
+        #expect(!shown(waiting).showsFilesChecked)
+    }
+
     /// Plant: look only at `operationID`.
     @Test func theGroupSaysWhyItIsOff() {
         #expect(shown(snapshot(operation: UUID())).lock == SettingsText.Remote.macIsBusy)

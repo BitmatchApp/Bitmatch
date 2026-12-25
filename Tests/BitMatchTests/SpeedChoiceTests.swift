@@ -47,6 +47,13 @@ struct SpeedChoiceTests {
         }
     }
 
+    /// Plant: take the first mode.
+    @Test func quickCountsOnlyWhenEveryCardIsQuick() {
+        #expect(SpeedChoice.mode(for: [.quick, .quick]) == .quick)
+        #expect(SpeedChoice.mode(for: [.quick, .thorough]) == .thorough)
+        #expect(SpeedChoice.mode(for: [.standard, .quick]) == .standard)
+    }
+
     /// Plant: leave `verifyWorkers` out of `useAutomaticSpeed`.
     @Test func automaticIsWhatANewMacHas() throws {
         try withDefaults { defaults, suite in
