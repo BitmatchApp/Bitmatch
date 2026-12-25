@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - If one retry finds a problem reading the card, retrying the first attempt again also says to keep the card. It could say "Safe to erase".
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
+- Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.
 
 ## [0.3.3] - 2026-12-20
 

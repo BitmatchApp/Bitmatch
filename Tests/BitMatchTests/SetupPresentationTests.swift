@@ -247,6 +247,41 @@ struct SetupPresentationTests {
         #expect(coordinator.alreadyBackedUpLine?.hasPrefix("Backed up before to \(destinationTitle) on ") == true)
     }
 
+    /// Plant: drop the lineage check from `alreadyBackedUpLine`.
+    @MainActor
+    @Test func aCardWithAnEarlierReadFaultIsNotCalledBackedUp() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let fingerprint = SourceFingerprint.make(try CardSource.enumerateRegularFiles(base: folders.source))
+        let first = try journal.enqueue(
+            sourceURL: folders.source, destinationURLs: [folders.primary], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), generateASCMHL: false)
+        try journal.markRunning(id: first)
+        try journal.fail(id: first, summary: "The card could not be read", reason: .sourceReadFailed)
+        let retry = try journal.requeue(id: first)
+        try journal.markRunning(id: retry)
+        try journal.recordPlan(id: retry, fileCounts: [1])
+        try journal.finish(id: retry, results: [ResultRow(
+            path: folders.source.appendingPathComponent("A.ARW").path,
+            status: ResultOutcome.verified.statusText, size: 4, checksum: "verified",
+            destination: folders.primary.lastPathComponent,
+            destinationPath: folders.primary.appendingPathComponent("A.ARW").path
+        )], summary: "All files copied and verified", hadIssues: false, sourceFingerprint: fingerprint)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: journal, defaults: folders.defaults)
+
+        coordinator.sourceURL = folders.source
+        try #require(await waitUntil(timeout: .seconds(5)) {
+            coordinator.folderInfoService.sourceFingerprint == fingerprint
+        })
+
+        // The retry itself verified; only the attempt before it says to keep the card.
+        #expect(journal.matchingVerifiedRecord(sourceFingerprint: fingerprint)?.id == retry)
+        #expect(coordinator.alreadyBackedUpLine == nil)
+    }
+
     @MainActor
     @Test func coordinatorFeedsSameDiskCountAndWarningIntoSetupReadiness() async {
         let coordinator = SharedAppCoordinator(

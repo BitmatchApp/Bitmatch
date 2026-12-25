@@ -5095,7 +5095,10 @@ class SharedAppCoordinator: ObservableObject {
     var alreadyBackedUpLine: String? {
         guard let fingerprint = folderInfoService.sourceFingerprint,
               let record = transferJournal.matchingVerifiedRecord(sourceFingerprint: fingerprint),
-              let endedAt = record.endedAt else { return nil }
+              let endedAt = record.endedAt,
+              // Say nothing reassuring about a card History says to keep.
+              !SourceFaultLineage.assess(for: record, in: transferJournal.records).preventsSafeToEraseClaim
+        else { return nil }
         let names = record.destinations.map { DestinationIdentityPresentation.title(for: $0.url) }
         return Self.priorBackupLine(destinationNames: names, endedAt: endedAt)
     }
