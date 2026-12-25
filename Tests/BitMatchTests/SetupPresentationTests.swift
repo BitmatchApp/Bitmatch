@@ -255,6 +255,48 @@ struct SetupPresentationTests {
         #expect(coordinator.alreadyBackedUpLine == nil)
     }
 
+    /// The next card is already chosen while another one copies.
+    /// Plant: in `appCameToFront`, return whenever an operation is running.
+    @MainActor
+    @Test func theNextCardIsCountedAgainWhileAnotherOneCopies() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.reportSettings.makeReport = false
+        coordinator.generateASCMHL = false
+        let next = fixture.folders.root.appendingPathComponent("next card", isDirectory: true)
+        try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+        try Data("next".utf8).write(to: next.appendingPathComponent("A.ARW"))
+        let journal = coordinator.transferJournal
+        let id = try journal.enqueue(
+            sourceURL: next, destinationURLs: [fixture.folders.primary], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), generateASCMHL: false)
+        try journal.markRunning(id: id)
+        try journal.recordPlan(id: id, fileCounts: [1])
+        try journal.finish(
+            id: id,
+            results: [ResultRow(
+                path: next.appendingPathComponent("A.ARW").path, status: ResultOutcome.verified.statusText,
+                size: 4, checksum: "verified", destination: fixture.folders.primary.lastPathComponent,
+                destinationPath: fixture.folders.primary.appendingPathComponent("A.ARW").path)],
+            summary: "All files copied and verified", hadIssues: false,
+            sourceFingerprint: SourceFingerprint.make(try CardSource.enumerateRegularFiles(base: next)))
+
+        let live = Task { await coordinator.startOperation() }
+        #expect(await waitUntil(timeout: .seconds(10)) { await fixture.operations.starts.count == 1 })
+        coordinator.sourceURL = next
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.alreadyBackedUpLine != nil })
+        try Data("new clip".utf8).write(to: next.appendingPathComponent("B.ARW"))
+        #expect(coordinator.isOperationInProgress)
+        coordinator.appCameToFront()
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.sourceFolderInfo?.fileCount == 2 })
+        #expect(coordinator.alreadyBackedUpLine == nil)
+
+        coordinator.cancelOperation()
+        await fixture.operations.gate.release()
+        await live.value
+    }
+
     /// Plant: drop the lineage check from `alreadyBackedUpLine`.
     @MainActor
     @Test func aCardWithAnEarlierReadFaultIsNotCalledBackedUp() async throws {

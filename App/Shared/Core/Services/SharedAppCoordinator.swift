@@ -1589,7 +1589,12 @@ class SharedAppCoordinator: ObservableObject {
     /// Counting it again also hides "Backed up before" until the scan ends.
     func appCameToFront() {
         recheckCheckedFolders()
-        guard let url = sourceURL, !isOperationInProgress, !isPreparingTransferStart, !isCommittingSelection else { return }
+        guard let url = sourceURL, !isPreparingTransferStart, !isCommittingSelection else { return }
+        // A running transfer keeps the count it began with. The next card,
+        // already chosen in Setup, is still counted again.
+        if activeStartID != nil {
+            guard let running = activeRunContext, running.sourceURL != url else { return }
+        }
         #if os(macOS)
         // People switch apps on a Mac all the time, and Start waits for the
         // scan. So only a card that Setup calls backed up is worth another look.
