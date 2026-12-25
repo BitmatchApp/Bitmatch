@@ -37,13 +37,13 @@ struct GeneralPage: View {
                     Text(SettingsText.checkNowLock).font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-            Section { ExperimentsRow { openSheet(.experiments) } }
-            #endif
             TransferSettingsSection(coordinator: coordinator)
             Section(SettingsText.crashes) {
                 LocalCrashEvidenceSettingView(settings: generalSettings)
             }
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            Section { ExperimentsRow { openSheet(.experiments) } }
+            #endif
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)

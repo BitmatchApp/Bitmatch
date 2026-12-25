@@ -113,13 +113,13 @@ struct SettingsSheetView: View {
     @ViewBuilder private var general: some View {
         NotifySection(coordinator: coordinator)
         ScreenSection()
-        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        Section { ExperimentsLink() }
-        #endif
         TransferSettingsSection(coordinator: coordinator)
         Section(SettingsText.crashes) {
             LocalCrashEvidenceSettingView(settings: generalSettings)
         }
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        Section { ExperimentsLink() }
+        #endif
     }
 
     // MARK: - Transfers
