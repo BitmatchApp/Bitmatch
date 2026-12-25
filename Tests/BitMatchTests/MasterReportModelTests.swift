@@ -125,6 +125,61 @@ struct MasterReportModelTests {
         #expect(model.cards.first.map { MasterReportPresentation.statusText(for: $0) } == "Keep the card")
     }
 
+    /// Plant: in `MasterReportModel.generate`, drop the `while` loop.
+    @Test func aCardFoundChangedWhileTheReportIsMadeIsNotSavedAsVerified() async {
+        let id = UUID()
+        var found = card(camera: "FX6", roll: "A001")
+        found.jobID = id
+        let cards = [found, card(camera: "FX6", roll: "A002")]
+        var changed: Set<UUID> = []
+        var rendered: [[Bool]] = []
+        let model = MasterReportModel(
+            scanner: { _, _ in ReportScanner.ScanResult(cards: cards, skipped: []) },
+            renderer: { [self] cards, _ in
+                rendered.append(cards.map(\.verified))
+                changed.insert(id)
+                return fakeResult()
+            }
+        )
+        model.hasChanged = { changed.contains($0) }
+        await model.choose(URL(fileURLWithPath: "/Volumes/Backup"))?.value
+        var rendersBeforeDelivery = 0
+        await model.generate(configuration: .default()) { _, _ in
+            rendersBeforeDelivery = rendered.count
+            return .shared
+        }
+        #expect(rendered == [[true, true], [false, true]])
+        #expect(rendersBeforeDelivery == 2)
+        #expect(model.generation == .delivered(.shared))
+    }
+
+    /// Plants: in `MasterReportModel`, always set `.delivered` at the end of
+    /// `generate`; drop the `generation = .idle` line in `withholdChangedCards`.
+    @Test(arguments: [true, false])
+    func aReportWithACardFoundChangedSinceIsNotShownAsSaved(duringSave: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = LocalTransferJournal(fileURL: folder.appendingPathComponent("history.json"))
+        let id = UUID()
+        var found = card(camera: "FX6", roll: "A001")
+        found.jobID = id
+        let model = await scannedModel([found])
+        model.follow(MasterReportView.platform(journal: journal))
+        func findChanged() {
+            journal.changedForGoodIDs.insert(id)
+            journal.objectWillChange.send()
+        }
+        await model.generate(configuration: .default()) { _, _ in
+            if duringSave { findChanged() }
+            return .shared
+        }
+        if !duringSave {
+            #expect(model.generation == .delivered(.shared))
+            findChanged()
+        }
+        #expect(model.generation == .idle)
+    }
+
     // MARK: - Grouping
 
     @Test func zeroByteMasterReportTotalsUseEmptyWording() {
