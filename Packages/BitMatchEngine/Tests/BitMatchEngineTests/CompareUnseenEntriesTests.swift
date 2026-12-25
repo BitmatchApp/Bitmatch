@@ -345,7 +345,7 @@ final class CompareUnseenEntriesTests: XCTestCase {
     /// Compares two clips and a `._` file in both folders. `change` runs before
     /// the first file is read.
     private func compareWhileRewritingCompanion(
-        _ companion: Data, change: @escaping @Sendable (_ left: URL, _ right: URL) throws -> Void
+        _ companion: Data, onRight: Data? = nil, change: @escaping @Sendable (_ left: URL, _ right: URL) throws -> Void
     ) async throws -> CompareStats {
         let folders = try makeFolders()
         defer { try? FileManager.default.removeItem(at: folders.root) }
@@ -353,6 +353,7 @@ final class CompareUnseenEntriesTests: XCTestCase {
             for name in ["A.mov", "B.mov"] { try Data("clip".utf8).write(to: side.appendingPathComponent(name)) }
             try companion.write(to: side.appendingPathComponent("._A.mov"))
         }
+        if let onRight { try onRight.write(to: folders.right.appendingPathComponent("._A.mov")) }
         return try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
             .compare(left: folders.left, right: folders.right, verificationMode: .standard) { progress in
                 guard progress.filesProcessed == 0 else { return }
@@ -375,6 +376,28 @@ final class CompareUnseenEntriesTests: XCTestCase {
             XCTAssertEqual(stats.matchingPaths, ["A.mov", "B.mov"])
             XCTAssertEqual(stats.hiddenDifferPaths, ["._A.mov"])
         }
+    }
+
+    /// Plant: in `compareContents`, drop `hasLostMetadata` in the `catch`, or
+    /// where a file that differs is judged, or in `hasLostMetadata` accept a
+    /// file that was not macOS's own.
+    func testMacOSRemovingItsOwnFileIsNotAProblem() async throws {
+        let original = FinderMetadataFixtures.appleDouble()
+        // With two sizes nothing is read, so there is no read error either.
+        for onRight in [original, original + Data([1])] {
+            let stats = try await compareWhileRewritingCompanion(original, onRight: onRight) { _, right in
+                try FileManager.default.removeItem(at: right)
+            }
+            XCTAssertTrue(stats.isClean)
+            XCTAssertEqual(stats.matchingPaths, ["A.mov", "B.mov"])
+            XCTAssertEqual(stats.hiddenDifferPaths, ["._A.mov"])
+            XCTAssertEqual(stats.hiddenOnlyInLeftPaths, [])
+        }
+        let camera = Data("camera".utf8)
+        let lost = try? await compareWhileRewritingCompanion(camera, onRight: camera + Data([1])) { _, right in
+            try FileManager.default.removeItem(at: right)
+        }
+        XCTAssertEqual(lost?.mismatchedPaths, ["._A.mov"])
     }
 
     /// Plant: in `rewrittenMetadata`, accept every `._` name, or look only at

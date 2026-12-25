@@ -235,7 +235,7 @@ The public mode is **Check**; many source types retain their Compare names. It o
 - **Ignored files.**
   - Either folder can be the card, so the same rules apply to both.
   - `.DS_Store`, `Icon\r`, proven AppleDouble `._` companions and checksum records BitMatch wrote (`bitMatchRecords`) are not a difference when only one folder has them. The verdict and report name them. Another tool's record, or a `._` file that is not proven or whose resource fork holds something, is a difference.
-  - `.DS_Store` and `Icon\r` that both folders have are left out. `._` files are compared. A proven AppleDouble companion that differs, or that macOS rewrites during the comparison, is named and is not a difference; any other `._` file is.
+  - `.DS_Store` and `Icon\r` that both folders have are left out. `._` files are compared. A proven AppleDouble companion that differs, or that macOS rewrites or removes during the comparison, is named and is not a difference; any other `._` file is.
 - **Comparison of common files.**
   1. Sizes are compared first; a size difference is a mismatch.
   2. If sizes are equal, content is checked according to the mode:

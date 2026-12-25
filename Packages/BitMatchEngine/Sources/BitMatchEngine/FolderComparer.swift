@@ -109,12 +109,13 @@ public struct FolderComparer: Sendable {
                 guard SavedChecksumCheck.isReachable(left), SavedChecksumCheck.isReachable(right) else {
                     throw SavedChecksumCheck.CheckError.unreadableMedia(key)
                 }
-                unreadable.insert(key)
+                if !original.hasLostMetadata(key) { unreadable.insert(key) }
             }
             if !matches, !unreadable.contains(key) {
-                // macOS rewrites its own `._` files, so a changed one is named
-                // but is not a difference. Any other `._` file is ordinary data.
-                if try Self.isMacMetadata(src) && Self.isMacMetadata(dst) { hiddenDiffer.insert(key) }
+                // macOS rewrites and removes its own `._` files, so a changed one
+                // is named but is not a difference. Any other is ordinary data.
+                let isMacOSsOwn = try original.hasLostMetadata(key) || (Self.isMacMetadata(src) && Self.isMacMetadata(dst))
+                if isMacOSsOwn { hiddenDiffer.insert(key) }
                 else { mismatched.insert(key) }
             }
             try Task.checkCancellation()
@@ -299,6 +300,17 @@ public struct FolderComparer: Sendable {
         /// True for the same paths too.
         var differsOnlyInRecords: Bool {
             notCompared.isEmpty && onlyInSource.union(onlyInDest).allSatisfy(FolderComparer.isRootChecksumRecord)
+        }
+
+        /// True for a `._` file that was macOS's own on both sides and is gone
+        /// from one of them since it was listed.
+        func hasLostMetadata(_ path: String) -> Bool {
+            guard commonMetadata.contains(path) else { return false }
+            return [source[path], destination[path]].contains { file in
+                var info = stat()
+                guard let file else { return false }
+                return lstat(file.url.path, &info) != 0 && errno == ENOENT
+            }
         }
 
         /// Nil if anything changed since `earlier`, which differed only in
