@@ -9,6 +9,7 @@ struct SettingsLockState: Equatable, Sendable {
     var isEditingQueuedCard = false
     var canMoveSettings = true
     var moreCardsWait = false
+    var isQuick = false
 }
 
 enum SettingsControl: CaseIterable, Sendable {
@@ -35,8 +36,11 @@ enum SettingsLock {
             return state.isEditingQueuedCard ? editing : nil
         case .afterSafe:
             return state.copyIsRunning || state.queueIsRunning || state.isPreparing ? working : nil
-        case .folderName, .clipPictures, .pluggedInCard:
+        case .folderName, .pluggedInCard:
             return state.isEditingQueuedCard ? editing : nil
+        case .clipPictures:
+            if state.isEditingQueuedCard { return editing }
+            return state.isQuick ? SettingsText.clipPicturesInQuick : nil
         case .clearJobDetails:
             return state.isEditingQueuedCard ? "Finish editing the queued card to clear these." : nil
         case .moveSettings:
@@ -51,7 +55,7 @@ extension SharedAppCoordinator {
             copyIsRunning: isOperationInProgress, queuedCardIsRunning: isReplayingQueuedTransfer,
             queueIsRunning: queueIsRunning, isPreparing: isPreparingTransferStart || isCommittingSelection,
             isEditingQueuedCard: editingSetupTransferID != nil, canMoveSettings: canImportTransferSettings,
-            moreCardsWait: queueHasWaitingCards
+            moreCardsWait: queueHasWaitingCards, isQuick: verificationMode == .quick
         )
     }
 

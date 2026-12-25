@@ -12,10 +12,10 @@ struct ReportSections: View {
         Section(SettingsText.afterEachCopy) {
             SettingsToggle(title: TransferOptionsPresentation.reportToggleTitle(), helper: SettingsText.reportsHelp,
                            isOn: $coordinator.reportSettings.makeReport.onlyChanges)
-            SettingsToggle(title: SettingsText.clipPictures, helper: SettingsText.clipPicturesHelp,
-                           isLocked: !coordinator.reportSettings.makeReport || coordinator.settingsLock(.clipPictures) != nil,
+            let lock = coordinator.settingsLock(.clipPictures)
+            SettingsToggle(title: SettingsText.clipPictures, helper: SettingsText.clipPicturesHelp, consequence: lock,
+                           isLocked: !coordinator.reportSettings.makeReport || lock != nil,
                            isOn: $coordinator.reportSettings.includeThumbnails.onlyChanges)
-            if let reason = coordinator.settingsLock(.clipPictures) { note(reason) }
         }
         Section(SettingsText.yourName) {
             field(SettingsText.operatorName, $coordinator.reportSettings.operatorName, prompt: SettingsText.yourName)

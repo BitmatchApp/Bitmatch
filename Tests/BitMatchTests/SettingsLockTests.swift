@@ -6,20 +6,21 @@ import BitMatchEngine
 @MainActor
 @Suite(.serialized)
 struct SettingsLockTests {
-    /// All 128 combinations against the conditions that stood in the views.
+    /// All 256 combinations against the conditions that stood in the views.
     /// Plant: drop `|| state.queuedCardIsRunning` from `.hiddenFiles`.
     @Test func everyControlIsOffExactlyWhenItWas() {
-        for bits in 0..<128 {
+        for bits in 0..<256 {
             func on(_ bit: Int) -> Bool { bits & (1 << bit) != 0 }
             let state = SettingsLockState(copyIsRunning: on(0), queuedCardIsRunning: on(1), queueIsRunning: on(2),
                                           isPreparing: on(3), isEditingQueuedCard: on(4), canMoveSettings: on(5),
-                                          moreCardsWait: on(6))
+                                          moreCardsWait: on(6), isQuick: on(7))
             func isOff(_ control: SettingsControl) -> Bool { SettingsLock.reason(for: control, state) != nil }
             #expect(isOff(.hiddenFiles) == (on(0) || on(1) || on(4)))
             #expect(isOff(.afterSafe) == (on(0) || on(2) || on(3)))
-            for control in [SettingsControl.folderName, .clipPictures, .clearJobDetails, .pluggedInCard] {
+            for control in [SettingsControl.folderName, .clearJobDetails, .pluggedInCard] {
                 #expect(isOff(control) == on(4))
             }
+            #expect(isOff(.clipPictures) == (on(4) || on(7)))
             #expect(isOff(.moveSettings) == !on(5))
         }
     }
@@ -36,6 +37,21 @@ struct SettingsLockTests {
         }
         #expect(SettingsLock.reason(for: .clearJobDetails, .init(isEditingQueuedCard: true))
             == "Finish editing the queued card to clear these.")
+    }
+
+    /// Quick checks no clip, so there is never a picture. The choice stays.
+    /// Plant: leave `isQuick` out of `settingsLockState`.
+    @Test func quickLocksClipPicturesAndKeepsTheChoice() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        coordinator.reportSettings.includeThumbnails = true
+        #expect(coordinator.settingsLock(.clipPictures) == nil)
+        coordinator.verificationMode = .quick
+        #expect(coordinator.settingsLock(.clipPictures) == "Quick doesn’t check clips, so there are no pictures.")
+        #expect(coordinator.reportSettings.includeThumbnails)
+        coordinator.verificationMode = .standard
+        #expect(coordinator.settingsLock(.clipPictures) == nil)
+        await fixture.cleanup()
     }
 
     /// An idle app locks nothing, and a running copy is seen.
