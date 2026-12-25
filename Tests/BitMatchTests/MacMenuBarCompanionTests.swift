@@ -125,6 +125,17 @@ struct MacMenuBarCompanionTests {
         #expect(MenuBarDestinationLabel.text(for: .verifying) == "Verifying")
     }
 
+    /// Plant: in `MenuBarDestinationLabel.text`, drop `state != .problem`.
+    @Test func aFailedBackupIsNotCalledWaitingWhileNothingMoves() {
+        func label(_ state: DestinationProgressRow.State, _ count: String?, waiting: Bool = true) -> String {
+            MenuBarDestinationLabel.text(for: state, countText: count, waitingForProgress: waiting)
+        }
+        #expect(label(.problem, nil) == "Problem")
+        #expect(label(.verifying, "12 of 500") == "12 of 500")
+        #expect(label(.copying, nil) == "Waiting")
+        #expect(label(.copying, "12 of 500", waiting: false) == "Copying")
+    }
+
     @Test func recentStatusUsesDerivedSavedVerdictForOldRecords() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("menu-plan-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
