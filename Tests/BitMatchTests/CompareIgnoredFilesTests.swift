@@ -34,14 +34,14 @@ struct CompareIgnoredFilesTests {
             try Data(contents.utf8).write(to: url)
         }
 
-        /// A `._` companion as macOS writes it, with one resource-fork entry.
+        /// A `._` companion as macOS writes it, with one Finder-info entry.
         func writeCompanion(_ relativePath: String, in base: URL) throws {
-            var bytes = [UInt8](repeating: 0, count: 42)
+            var bytes = [UInt8](repeating: 0, count: 70)
             bytes.replaceSubrange(0..<8, with: [0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00])
             bytes[25] = 1
-            bytes[29] = 2
+            bytes[29] = 9
             bytes[33] = 38
-            bytes[37] = 4
+            bytes[37] = 32
             try Data(bytes).write(to: base.appendingPathComponent(relativePath))
         }
 

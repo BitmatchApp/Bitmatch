@@ -221,11 +221,12 @@ public struct FolderComparer: Sendable {
     }
 
     /// A Finder view file, or a `._` file proven to hold only what macOS keeps
-    /// about the file beside it. Any other `._` file is ordinary data.
+    /// about the file beside it. Any other `._` file is ordinary data, and so
+    /// is one whose resource fork holds something: that is part of the file.
     private static func isMacMetadata(_ file: FileEntry) throws -> Bool {
         guard isFinderMetadata(file.relativePath) else { return false }
         guard isAppleDoubleName(file.relativePath) else { return true }
-        do { return try !AppleDoubleSelection.companions(in: [file]).isEmpty }
+        do { return try !AppleDoubleSelection.companions(in: [file], allowsResourceFork: false).isEmpty }
         catch is CancellationError { throw CancellationError() }
         catch { return false }
     }

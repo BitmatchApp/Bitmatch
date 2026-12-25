@@ -2,17 +2,32 @@ import Foundation
 
 /// Builders for Finder `.DS_Store` fixtures shared by the Finder metadata tests.
 enum FinderMetadataFixtures {
-    /// The smallest valid `._` companion: one resource-fork entry. `tail` sets
+    /// The smallest valid `._` companion: one Finder-info entry. `tail` sets
     /// its last byte, so two companions can differ.
     static func appleDouble(tail: UInt8 = 0) -> Data {
-        var bytes = [UInt8](repeating: 0, count: 42)
+        var bytes = [UInt8](repeating: 0, count: 70)
         func put(_ value: UInt32, _ offset: Int) {
             for index in 0..<4 { bytes[offset + index] = UInt8(truncatingIfNeeded: value >> (24 - 8 * index)) }
         }
         put(0x00051607, 0); put(0x00020000, 4); bytes[25] = 1
-        put(2, 26); put(38, 30); put(4, 34)
-        bytes[41] = tail
+        put(9, 26); put(38, 30); put(32, 34)
+        bytes[69] = tail
         return Data(bytes)
+    }
+
+    /// A `._` companion with a resource fork that holds `forkData`. Without
+    /// any, the fork is the empty one macOS writes: a header and an index.
+    static func appleDouble(forkData: [UInt8]) -> Data {
+        func number(_ value: Int) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: value >> (24 - 8 * $0)) } }
+        let mapLength = 30
+        var fork: [UInt8] = number(256) + number(256 + forkData.count)
+        fork += number(forkData.count) + number(mapLength)
+        fork += [UInt8](repeating: 0, count: 240) + forkData
+        fork += [UInt8](repeating: 0, count: mapLength)
+        var bytes: [UInt8] = number(0x00051607) + number(0x00020000)
+        bytes += [UInt8](repeating: 0, count: 16) + [0, 1]
+        bytes += number(2) + number(38) + number(fork.count)
+        return Data(bytes + fork)
     }
 
     /// A buddy-allocator header: 00 00 00 01, "Bud1", offset, root size, offset

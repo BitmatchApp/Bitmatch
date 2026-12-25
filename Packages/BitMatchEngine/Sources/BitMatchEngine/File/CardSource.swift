@@ -359,16 +359,20 @@ public enum CardSource: Sendable {
             throw posixError("Could not inspect \(file.lastPathComponent)", code: code)
         }
         guard size > 0 else { return false }
-        // Some apps leave a fork with a header and an index but no resources:
-        // its data length, bytes 8 to 11, is zero.
         var header = [UInt8](repeating: 0, count: 16)
         guard getxattr(file.path, name, &header, header.count, 0, XATTR_NOFOLLOW) == header.count else { return true }
-        func number(_ offset: Int) -> Int { header[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) } }
-        let mapLength = number(12)
-        return !(number(8) == 0 && mapLength >= 28 && number(4) + mapLength <= size)
+        return !isEmptyResourceFork(header: header, size: size)
 #else
         return false
 #endif
+    }
+
+    /// Some apps leave a fork with a header and an index but no resources:
+    /// its data length, bytes 8 to 11, is zero. `header` is its first 16 bytes.
+    static func isEmptyResourceFork(header: [UInt8], size: Int) -> Bool {
+        func number(_ offset: Int) -> Int { header[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) } }
+        let mapLength = number(12)
+        return number(8) == 0 && mapLength >= 28 && number(4) + mapLength <= size
     }
 
     /// Enumerates through directory descriptors because Foundation hides every

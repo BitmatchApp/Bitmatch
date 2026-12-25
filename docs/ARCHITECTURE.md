@@ -234,7 +234,7 @@ The public mode is **Check**; many source types retain their Compare names. It o
 - **Enumeration.** Both sides go through `FileSystemService.getFileList`, which is `CardSource.enumerateRegularFiles` on both platforms. It uses the same hidden-file, symlink, and volume-metadata rules as the copy manifest. Files are matched by relative path.
 - **Ignored files.**
   - Either folder can be the card, so the same rules apply to both.
-  - `.DS_Store`, `Icon\r`, proven AppleDouble `._` companions and checksum records BitMatch wrote (`bitMatchRecords`) are not a difference when only one folder has them. The verdict and report name them. Another tool's record, or a `._` file that is not proven, is a difference.
+  - `.DS_Store`, `Icon\r`, proven AppleDouble `._` companions and checksum records BitMatch wrote (`bitMatchRecords`) are not a difference when only one folder has them. The verdict and report name them. Another tool's record, or a `._` file that is not proven or whose resource fork holds something, is a difference.
   - `.DS_Store` and `Icon\r` that both folders have are left out. `._` files are compared. A proven AppleDouble companion that differs is named and is not a difference; any other `._` file is.
 - **Comparison of common files.**
   1. Sizes are compared first; a size difference is a mismatch.

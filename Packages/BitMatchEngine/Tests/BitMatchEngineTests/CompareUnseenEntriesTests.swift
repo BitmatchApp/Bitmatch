@@ -303,4 +303,36 @@ final class CompareUnseenEntriesTests: XCTestCase {
             XCTAssertEqual(stats.mismatchedPaths, ["._camera.mov"], "Not macOS metadata, so it is ordinary data: \(mode)")
         }
     }
+
+    /// Plant: in `FolderComparer.isMacMetadata`, allow every resource fork, or
+    /// in `companions` drop the "Icon\r" exception.
+    func testAHiddenFileWithResourcesIsADifference() async throws {
+        let resources: [UInt8] = [0, 0, 0, 2, 7, 7]
+        for forkData in [[], resources] {
+            let differs = !forkData.isEmpty
+            let companion = FinderMetadataFixtures.appleDouble(forkData: forkData)
+            for found in try await compareBothWays(extras: ["._clip.mov": companion]) {
+                XCTAssertEqual(found.clean, !differs)
+                XCTAssertEqual(found.differences, differs ? ["._clip.mov"] : [])
+                XCTAssertEqual(found.hidden, differs ? [] : ["._clip.mov"])
+            }
+        }
+        let icon = ["Icon\r": Data(), "._Icon\r": FinderMetadataFixtures.appleDouble(forkData: resources)]
+        for found in try await compareBothWays(extras: icon) {
+            XCTAssertTrue(found.clean)
+            XCTAssertEqual(Set(found.hidden), Set(icon.keys))
+        }
+
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        for (index, side) in [folders.left, folders.right].enumerated() {
+            try Data("clip".utf8).write(to: side.appendingPathComponent("clip.mov"))
+            try FinderMetadataFixtures.appleDouble(forkData: [0, 0, 0, 2, 7, UInt8(index)])
+                .write(to: side.appendingPathComponent("._clip.mov"))
+        }
+        let stats = try await compare(folders.left, folders.right)
+        XCTAssertEqual(stats.mismatchedPaths, ["._clip.mov"])
+        XCTAssertEqual(stats.hiddenDifferPaths, [])
+        XCTAssertFalse(stats.isClean)
+    }
 }

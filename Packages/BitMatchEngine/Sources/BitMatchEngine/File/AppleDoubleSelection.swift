@@ -13,7 +13,9 @@ public enum AppleDoubleSelection {
         13: 0, 14: 4, 15: 4
     ]
 
-    public static func companions(in manifest: [FileEntry], checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> [FileEntry] {
+    /// `allowsResourceFork: false` leaves out a file whose resource fork holds
+    /// something, except for the "Icon\r" file that only draws a folder's icon.
+    public static func companions(in manifest: [FileEntry], allowsResourceFork: Bool = true, checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> [FileEntry] {
         try manifest.filter { entry in
             try checkCancellation()
             guard entry.url.lastPathComponent.hasPrefix("._"), entry.size >= 26 else { return false }
@@ -26,7 +28,8 @@ public enum AppleDoubleSelection {
             let fd = open(entry.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
             guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
             defer { close(fd) }
-            return try isMetadataOnlyCompanion(fd: fd, size: entry.size, checkCancellation: checkCancellation)
+            return try isMetadataOnlyCompanion(fd: fd, size: entry.size, allowsResourceFork: allowsResourceFork || name == "Icon\r",
+                                               checkCancellation: checkCancellation)
         }.sorted { $0.relativePath < $1.relativePath }
     }
 
@@ -34,7 +37,8 @@ public enum AppleDoubleSelection {
     /// filesystem-created companions beside a directly published FAT history.
     /// The caller owns the descriptor, which can be opened relative to a
     /// pinned directory without following the companion's pathname.
-    static func isMetadataOnlyCompanion(fd: Int32, size: Int64, checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> Bool {
+    static func isMetadataOnlyCompanion(fd: Int32, size: Int64, allowsResourceFork: Bool = true,
+                                        checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> Bool {
         guard size >= 26 else { return false }
         var before = stat()
         guard fstat(fd, &before) == 0, (before.st_mode & S_IFMT) == S_IFREG,
@@ -77,6 +81,10 @@ public enum AppleDoubleSelection {
             guard let minimumLength = Self.minimumEntryLengths[id], length >= minimumLength,
                   ids.insert(id).inserted,
                   offset >= UInt64(26 + count * 12), offset + length <= UInt64(size) else { return false }
+            if id == 2, length > 0, !allowsResourceFork {
+                guard length >= 16, CardSource.isEmptyResourceFork(header: try read(16, at: Int64(offset)), size: Int(length))
+                else { return false }
+            }
             ranges.append((offset, offset + length))
         }
         let ordered = ranges.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
