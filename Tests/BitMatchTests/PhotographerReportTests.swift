@@ -299,6 +299,30 @@ struct PhotographerReportTests {
         #expect(live.card.localState == (validRows ? .locallySafe : .issues))
     }
 
+    /// Plant: pass the project context to the exporter's evidence unchanged.
+    @Test(arguments: [("/Volumes/CARD", true), ("/Volumes/CARD/DCIM", false)])
+    func projectReportOfASubfolderNeverSaysTheCardIsSafe(source: String, wholeCard: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("report-folder-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rows = exactTwoDestinationResults()
+        let fingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(results: Array(rows.prefix(2)))
+        try await ReportExporter.export(mode: .copyAndVerify, jobID: UUID(), started: eventDate,
+            finished: locallySafeAt, sourceURL: URL(fileURLWithPath: source), destinationURLs: [root], results: rows,
+            fileCount: 2, matchCount: 4, prefs: ReportPrefs(verificationMode: .standard, makeReport: false),
+            workers: 1, totalBytesProcessed: 202, safetyState: .safeToErase, generateFullReport: false,
+            photographerContext: persistedSafeContext(startedAt: eventDate, safeAt: locallySafeAt, fingerprint: fingerprint))
+        let files = try FileManager.default.contentsOfDirectory(
+            at: root.appendingPathComponent("Reports"), includingPropertiesForKeys: nil)
+        let csvURL = try #require(files.first { $0.pathExtension == "csv" })
+        let jsonURL = try #require(files.first { $0.pathExtension == "json" })
+        let csv = try String(contentsOf: csvURL, encoding: .utf8)
+        #expect(csv.contains("Locally Safe,Yes") == wholeCard)
+        #expect(csv.contains("Locally Safe,No") == !wholeCard)
+        let json = try String(contentsOf: jsonURL, encoding: .utf8)
+        #expect(json.contains("\"locallySafeAt\"") == wholeCard)
+    }
+
     @Test func persistedSafeContextSurvivesExactAuthoritativeRowsWithoutRewritingTerminalData() throws {
         let rows = exactTwoDestinationResults()
         let startedAt = eventDate.addingTimeInterval(60)

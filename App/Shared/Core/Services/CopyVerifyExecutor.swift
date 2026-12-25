@@ -1042,15 +1042,7 @@ final class CopyVerifyExecutor {
 
     /// Preserve project identity while withholding its local-safety claim.
     private static func cautiousReportContext(_ context: PhotographerReportContext?) -> PhotographerReportContext? {
-        guard let context else { return nil }
-        var job = context.job
-        if let index = job.cardIngests.firstIndex(where: { $0.id == context.cardIngestID }) {
-            job.cardIngests[index].localState = .issues
-            job.cardIngests[index].locallySafeAt = nil
-        }
-        return PhotographerReportContext(job: job, cardIngestID: context.cardIngestID, analysis: context.analysis,
-            verifiedDestinationCount: context.verifiedDestinationCount, warnings: context.warnings,
-            independentDestinationCount: context.independentDestinationCount, priorSourceFault: context.priorSourceFault)
+        context?.withholdingLocalSafety
     }
 
     /// Publish the final report before History settles. Keep its inputs until

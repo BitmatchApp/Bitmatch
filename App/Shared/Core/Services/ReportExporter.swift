@@ -54,6 +54,8 @@ enum ReportExporter {
         var reportPrefs = prefs
         var automaticNotes = ResultPresentation.automaticReportNotes(results)
         let folderOnly = mode == .copyAndVerify && sourceURL.map(CardFolderScope.isSubfolder) == true
+        // The project's own "Locally Safe" line speaks for the whole card too.
+        let photographerContext = folderOnly ? photographerContext?.withholdingLocalSafety : photographerContext
         var verifiedSelection = verifiedSelection
         var safetyState = safetyState
         if folderOnly, safetyState == .safeToErase {
