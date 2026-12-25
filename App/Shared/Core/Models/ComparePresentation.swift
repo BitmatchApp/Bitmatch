@@ -270,6 +270,7 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 if stats.mismatchedCount > 0 {
                     parts.append("\(stats.mismatchedCount) \(plan.verifiesContents ? "with different contents" : "with different sizes")")
                 }
+                if !stats.unreadablePaths.isEmpty { parts.append("\(stats.unreadablePaths.count) couldn’t be read") }
                 if stats.onlyInLeftCount > 0 { parts.append("\(stats.onlyInLeftCount) only in \(leftName)") }
                 if stats.onlyInRightCount > 0 { parts.append("\(stats.onlyInRightCount) only in \(rightName)") }
                 if !stats.notComparedPaths.isEmpty {
@@ -277,12 +278,12 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                     parts.append("\(count) \(count == 1 ? "link or special file" : "links or special files") that could not be compared")
                 }
             }
-            let onlyUnsupported = stats.map {
-                !$0.notComparedPaths.isEmpty && $0.mismatchedCount == 0 &&
+            let onlyUncompared = stats.map {
+                !($0.notComparedPaths.isEmpty && $0.unreadablePaths.isEmpty) && $0.mismatchedCount == 0 &&
                     $0.onlyInLeftCount == 0 && $0.onlyInRightCount == 0
             } ?? false
             return Self(
-                title: onlyUnsupported ? "Some entries couldn’t be compared" : "Folders differ",
+                title: onlyUncompared ? "Some entries couldn’t be compared" : "Folders differ",
                 detail: parts.isEmpty ? "The folders are not the same." : parts.joined(separator: ", ") + ".",
                 symbol: "xmark.octagon.fill",
                 tone: .differ
@@ -319,7 +320,8 @@ struct CompareVerdictPresentation: Equatable, Sendable {
     /// named and never green. Nil when anything else differs.
     private static func recordsOnlyNote(_ stats: CompareStats, leftName: String, rightName: String) -> String? {
         let paths = stats.onlyInLeftPaths + stats.onlyInRightPaths
-        guard stats.commonCount > 0, stats.mismatchedCount == 0, stats.notComparedPaths.isEmpty, !paths.isEmpty,
+        guard stats.commonCount > 0, stats.mismatchedCount == 0, stats.notComparedPaths.isEmpty,
+              stats.unreadablePaths.isEmpty, !paths.isEmpty,
               paths.count == stats.onlyInLeftCount + stats.onlyInRightCount,
               stats.onlyInLeftCount == 0 || stats.onlyInRightCount == 0,
               paths.allSatisfy(isRootChecksumRecord) else { return nil }

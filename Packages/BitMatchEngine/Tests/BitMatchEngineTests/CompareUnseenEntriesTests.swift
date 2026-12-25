@@ -54,6 +54,49 @@ final class CompareUnseenEntriesTests: XCTestCase {
         XCTAssertEqual(stats.notComparedPaths, [])
     }
 
+    /// Plant: in `compareContents`, rethrow instead of adding to `unreadable`.
+    func testAnUnreadableClipIsNamedAndTheOthersAreStillCompared() async throws {
+        for mode in [VerificationMode.standard, .paranoid] {
+            for lockLeft in [true, false] {
+                let folders = try makeFolders()
+                defer { try? FileManager.default.removeItem(at: folders.root) }
+                for side in [folders.left, folders.right] {
+                    for name in ["bad.mov", "changed.mov", "good.mov"] {
+                        try Data("clip".utf8).write(to: side.appendingPathComponent(name))
+                    }
+                }
+                try Data("CLIP".utf8).write(to: folders.right.appendingPathComponent("changed.mov"))
+                let locked = (lockLeft ? folders.left : folders.right).appendingPathComponent("bad.mov")
+                XCTAssertEqual(chmod(locked.path, 0), 0)
+                let stats = try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                    .compare(left: folders.left, right: folders.right, verificationMode: mode, progress: { _ in })
+                XCTAssertEqual(stats.unreadablePaths, ["bad.mov"])
+                XCTAssertEqual(stats.mismatchedPaths, ["changed.mov"])
+                XCTAssertEqual(stats.matchingPaths, ["good.mov"])
+                XCTAssertFalse(stats.isClean)
+            }
+        }
+    }
+
+    /// Plant: in `compareContents`, drop the `isReachable` guard.
+    func testAPulledDriveEndsTheComparisonAndNamesTheClip() async throws {
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        for side in [folders.left, folders.right] {
+            try Data("clip".utf8).write(to: side.appendingPathComponent("clip.mov"))
+        }
+        do {
+            _ = try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                .compare(left: folders.left, right: folders.right, verificationMode: .standard) { progress in
+                    guard progress.filesProcessed == 0 else { return }
+                    try? FileManager.default.moveItem(at: folders.right, to: folders.root.appendingPathComponent("gone"))
+                }
+            XCTFail("A missing folder cannot be compared")
+        } catch {
+            XCTAssertEqual(error as? SavedChecksumCheck.CheckError, .unreadableMedia("clip.mov"))
+        }
+    }
+
     func testSymlinkOnOneSideIsNamedAndNotClean() async throws {
         let folders = try makeFolders()
         defer { try? FileManager.default.removeItem(at: folders.root) }

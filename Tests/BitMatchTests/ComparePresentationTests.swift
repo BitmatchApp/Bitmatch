@@ -139,6 +139,17 @@ struct ComparePresentationTests {
         #expect(verdict.detail.contains("couldn’t be read"))
     }
 
+    /// Plant: leave `unreadablePaths` out of `CompareStats.isClean`.
+    @Test func anUnreadableFileIsNeverAFolderMatch() {
+        let stats = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 1, mismatchedCount: 0,
+                                 matchingPaths: ["a.mov"], unreadablePaths: ["b.mov"])
+        let outcome = CompareOutcome.completed(stats: stats, mode: .standard)
+        #expect(outcome == .differ)
+        let verdict = CompareVerdictPresentation.make(outcome, leftName: "RAID", rightName: "CARD", mode: .standard, stats: stats)
+        #expect(verdict.title == "Some entries couldn’t be compared")
+        #expect(verdict.detail == "1 couldn’t be read.")
+    }
+
     /// Plant: in `makeSaved` or `isIntact`, leave out `unreadablePaths`.
     @Test func anUnreadableFileIsNamedAndNeverGreen() throws {
         for records in [[URL](), [Self.card.appendingPathComponent("B001/card.mhl")]] {

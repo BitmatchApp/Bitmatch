@@ -74,6 +74,7 @@ public struct FolderComparer: Sendable {
 
         var mismatched: Set<String> = []
         var hiddenDiffer: Set<String> = []
+        var unreadable: Set<String> = []
         // One plan for engine and screen: Paranoid is byte-by-byte plus SHA-256.
         let plan = CompareCheckPlan.make(for: verificationMode)
         let totalCommon = common.count
@@ -93,17 +94,26 @@ public struct FolderComparer: Sendable {
             try Task.checkCancellation()
             guard let src = sourceMap[key], let dst = destMap[key] else { throw FoldersChanged() }
 
-            let matches: Bool
-            if src.size != dst.size, ASCMHLExtension.isChain(key),
-               try src.size < dst.size ? Self.isExtendedRecord(src, dst) : Self.isExtendedRecord(dst, src) {
-                // One side is the card's record with BitMatch's entry added.
-                matches = true
-            } else if src.size != dst.size {
-                matches = false
-            } else {
-                matches = try await contentsMatch(src.url, dst.url, plan: plan)
+            var matches = false
+            do {
+                if src.size == dst.size {
+                    matches = try await contentsMatch(src.url, dst.url, plan: plan)
+                } else if ASCMHLExtension.isChain(key) {
+                    // One side can be the card's record with BitMatch's entry added.
+                    matches = try src.size < dst.size ? Self.isExtendedRecord(src, dst) : Self.isExtendedRecord(dst, src)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                // One bad file must not hide what the others show. Without
+                // both folders, a drive is gone and the comparison ends.
+                guard SavedChecksumCheck.isReachable(left), SavedChecksumCheck.isReachable(right) else {
+                    throw SavedChecksumCheck.CheckError.unreadableMedia(key)
+                }
+                unreadable.insert(key)
             }
-            if !matches {
+            if !matches, !unreadable.contains(key) {
                 // macOS rewrites its own `._` files, so a changed one is named
                 // but is not a difference. Any other `._` file is ordinary data.
                 if try Self.isMacMetadata(src) && Self.isMacMetadata(dst) { hiddenDiffer.insert(key) }
@@ -139,7 +149,7 @@ public struct FolderComparer: Sendable {
             overallProgress: 1, currentFile: lastFile, filesProcessed: processedCommon,
             totalFiles: totalCommon, currentStage: .verifying, speed: nil))
 
-        let matched = common.subtracting(mismatched).subtracting(hiddenDiffer)
+        let matched = common.subtracting(mismatched).subtracting(hiddenDiffer).subtracting(unreadable)
         try Task.checkCancellation()
 
         SharedLogger.info("Comparison complete", category: .transfer)
@@ -157,7 +167,8 @@ public struct FolderComparer: Sendable {
             matchingPaths: matched.sorted(),
             hiddenOnlyInLeftPaths: original.hiddenOnlyInSource.sorted(),
             hiddenOnlyInRightPaths: original.hiddenOnlyInDest.sorted(),
-            hiddenDifferPaths: hiddenDiffer.sorted()
+            hiddenDifferPaths: hiddenDiffer.sorted(),
+            unreadablePaths: unreadable.sorted()
         )
     }
 

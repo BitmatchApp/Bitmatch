@@ -44,6 +44,11 @@ struct CompareResultsView: View {
                     paths: stats.mismatchedPaths
                 )
                 CheckPathGroup(
+                    title: "Couldn’t be read",
+                    systemImage: "exclamationmark.triangle",
+                    paths: stats.unreadablePaths
+                )
+                CheckPathGroup(
                     title: "Only in \(leftName)",
                     systemImage: "folder",
                     paths: stats.onlyInLeftPaths
@@ -217,6 +222,7 @@ struct CompareReportDocument: FileDocument {
                 ("only in \(leftName)", stats.onlyInLeftPaths),
                 ("only in \(rightName)", stats.onlyInRightPaths),
                 (quick ? "size-differs" : "content-differs", stats.mismatchedPaths),
+                ("not-readable", stats.unreadablePaths),
                 ("not-compared", stats.notComparedPaths),
                 ("hidden file or record only in \(leftName)", stats.hiddenOnlyInLeftPaths),
                 ("hidden file or record only in \(rightName)", stats.hiddenOnlyInRightPaths),
@@ -246,6 +252,7 @@ struct CompareReportDocument: FileDocument {
                 let hiddenOnlyInLeft: [String]?
                 let hiddenOnlyInRight: [String]?
                 let hiddenDiffer: [String]?
+                let notReadable: [String]?
             }
             data = try Self.json(Report(
                 left: leftName,
@@ -266,7 +273,8 @@ struct CompareReportDocument: FileDocument {
                 sameSizeNotVerified: quick ? stats.matchingPaths : nil,
                 hiddenOnlyInLeft: stats.hiddenOnlyInLeftPaths.isEmpty ? nil : stats.hiddenOnlyInLeftPaths,
                 hiddenOnlyInRight: stats.hiddenOnlyInRightPaths.isEmpty ? nil : stats.hiddenOnlyInRightPaths,
-                hiddenDiffer: stats.hiddenDifferPaths.isEmpty ? nil : stats.hiddenDifferPaths
+                hiddenDiffer: stats.hiddenDifferPaths.isEmpty ? nil : stats.hiddenDifferPaths,
+                notReadable: stats.unreadablePaths.isEmpty ? nil : stats.unreadablePaths
             ))
         }
     }

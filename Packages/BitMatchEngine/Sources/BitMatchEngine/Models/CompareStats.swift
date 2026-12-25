@@ -24,6 +24,8 @@ public struct CompareStats: Equatable, Sendable {
     public let hiddenOnlyInRightPaths: [String]
     /// macOS's own `._` files that both folders have with different contents.
     public let hiddenDifferPaths: [String]
+    /// Files both folders have, where at least one copy could not be read.
+    public let unreadablePaths: [String]
 
     public init(
         onlyInLeftCount: Int,
@@ -37,7 +39,8 @@ public struct CompareStats: Equatable, Sendable {
         matchingPaths: [String] = [],
         hiddenOnlyInLeftPaths: [String] = [],
         hiddenOnlyInRightPaths: [String] = [],
-        hiddenDifferPaths: [String] = []
+        hiddenDifferPaths: [String] = [],
+        unreadablePaths: [String] = []
     ) {
         self.onlyInLeftCount = onlyInLeftCount
         self.onlyInRightCount = onlyInRightCount
@@ -51,12 +54,14 @@ public struct CompareStats: Equatable, Sendable {
         self.hiddenOnlyInLeftPaths = hiddenOnlyInLeftPaths
         self.hiddenOnlyInRightPaths = hiddenOnlyInRightPaths
         self.hiddenDifferPaths = hiddenDifferPaths
+        self.unreadablePaths = unreadablePaths
     }
 
     /// True only when both folders contain the same files with matching content,
     /// apart from the `hidden` ones.
     public var isClean: Bool {
         onlyInLeftCount == 0 && onlyInRightCount == 0 && mismatchedCount == 0 && notComparedPaths.isEmpty
+            && unreadablePaths.isEmpty
     }
 
     /// True when the folders show no difference but no file was compared
