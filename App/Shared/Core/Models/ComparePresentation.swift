@@ -382,7 +382,7 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         }
         if result.hasIncompleteReport {
             let warning = "The original report contains failed or unverified files. Keep the source."
-            if result.changedPaths.isEmpty && result.missingPaths.isEmpty {
+            if !result.hasProblemFiles {
                 let extras = result.newPaths.isEmpty ? "" : " \(result.newPaths.count) new \(result.newPaths.count == 1 ? "file" : "files") outside the record."
                 return Self(title: "Incomplete report · \(fileCount) \(fileWord) matched",
                             detail: warning + extras + scope,
@@ -392,7 +392,7 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         }
         if !result.unreadRecords.isEmpty {
             let note = "Some other checksum records here couldn’t be read. Files listed only there were not checked."
-            if result.changedPaths.isEmpty && result.missingPaths.isEmpty {
+            if !result.hasProblemFiles {
                 return Self(title: "\(fileCount) \(fileWord) matched, some not checked", detail: note + scope,
                             symbol: "exclamationmark.triangle.fill", tone: .notVerified)
             }
@@ -425,11 +425,13 @@ struct CompareVerdictPresentation: Equatable, Sendable {
             parts.append("\(result.changedPaths.count) \(result.changedPaths.count == 1 ? "file" : "files") changed")
         }
         if !result.missingPaths.isEmpty { parts.append("\(result.missingPaths.count) missing") }
+        if !result.unreadablePaths.isEmpty { parts.append("\(result.unreadablePaths.count) couldn’t be read") }
+        let onlyUnreadable = result.changedPaths.isEmpty && result.missingPaths.isEmpty
         if !result.newPaths.isEmpty {
             parts.append("\(result.newPaths.count) new \(result.newPaths.count == 1 ? "file" : "files") not in the record")
         }
         return Self(
-            title: "Saved checksum check found differences",
+            title: onlyUnreadable ? "Some files couldn’t be read" : "Saved checksum check found differences",
             detail: parts.joined(separator: ", ") + "." + scope,
             symbol: "xmark.octagon.fill",
             tone: .differ
@@ -496,9 +498,9 @@ struct ComparePresentation: Equatable, Sendable {
     /// When the saved-checksum check finished, for its report.
     let savedCheckedAt: Date?
 
-    /// Shown under a saved-checksum result with changed or missing files.
+    /// Shown under a saved-checksum result with changed, missing or unreadable files.
     static func keepOriginals(for result: SavedChecksumCheck.Result) -> String? {
-        result.changedPaths.isEmpty && result.missingPaths.isEmpty ? nil : keepOriginalsMessage
+        result.hasProblemFiles ? keepOriginalsMessage : nil
     }
 
     /// Says when the list of possible moves is cut short.

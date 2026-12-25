@@ -349,6 +349,8 @@ private struct SavedChecksumResultsView: View {
                            paths: result.changedPaths)
             CheckPathGroup(title: "Missing", systemImage: "questionmark.folder",
                            paths: result.missingPaths)
+            CheckPathGroup(title: "Couldn’t be read", systemImage: "exclamationmark.triangle",
+                           paths: result.unreadablePaths)
             if !result.possibleMoves.isEmpty {
                 DisclosureGroup("Possible moves (\(result.possibleMoves.count))") {
                     LazyVStack(alignment: .leading, spacing: 8) {

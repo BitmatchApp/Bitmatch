@@ -284,6 +284,7 @@ struct CompareReportDocument: FileDocument {
             rows += result.unreadRecords.map { ["record-not-read", $0.lastPathComponent, ""] }
             rows += result.changedPaths.map { ["changed", $0, ""] }
             rows += result.missingPaths.map { ["missing", $0, ""] }
+            rows += result.unreadablePaths.map { ["not-readable", $0, ""] }
             rows += result.newPaths.compactMap { path in oldPaths[path].map { ["possible-move", path, $0] } }
             rows += result.newPaths.filter { oldPaths[$0] == nil }.map { ["new-not-checked", $0, ""] }
             rows += result.matchingPaths.map { ["matches", $0, ""] }
@@ -303,6 +304,7 @@ struct CompareReportDocument: FileDocument {
                 let possibleMoves: [String: String]
                 /// Left out when there are none.
                 let recordsNotRead: [String]?
+                let notReadable: [String]?
             }
             data = try Self.json(Report(
                 folder: result.root.lastPathComponent,
@@ -316,7 +318,8 @@ struct CompareReportDocument: FileDocument {
                 missing: result.missingPaths,
                 new: result.newPaths,
                 possibleMoves: result.possibleMoves,
-                recordsNotRead: result.unreadRecords.isEmpty ? nil : result.unreadRecords.map(\.lastPathComponent)
+                recordsNotRead: result.unreadRecords.isEmpty ? nil : result.unreadRecords.map(\.lastPathComponent),
+                notReadable: result.unreadablePaths.isEmpty ? nil : result.unreadablePaths
             ))
         }
     }

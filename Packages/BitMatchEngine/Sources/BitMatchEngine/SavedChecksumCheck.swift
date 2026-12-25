@@ -139,6 +139,9 @@ public struct SavedChecksumCheck: Sendable {
         public let matchingPaths: [String]
         public let changedPaths: [String]
         public let missingPaths: [String]
+        /// Files that are here but could not be read, so nobody knows whether
+        /// they still match.
+        public let unreadablePaths: [String]
         public let newPaths: [String]
         /// Informational only. A moved file still fails its recorded path.
         public let possibleMoves: [String: String]
@@ -162,7 +165,8 @@ public struct SavedChecksumCheck: Sendable {
             records: [Record],
             validatedHistoryDirectories: [URL] = [],
             recordedAlgorithms: [Algorithm] = [],
-            unreadRecords: [URL] = []
+            unreadRecords: [URL] = [],
+            unreadablePaths: [String] = []
         ) {
             self.root = root
             self.matchingPaths = matchingPaths
@@ -174,11 +178,16 @@ public struct SavedChecksumCheck: Sendable {
             self.validatedHistoryDirectories = validatedHistoryDirectories
             self.recordedAlgorithms = recordedAlgorithms
             self.unreadRecords = unreadRecords
+            self.unreadablePaths = unreadablePaths
         }
 
         public var hasIncompleteReport: Bool { records.contains(where: \.incompleteReport) }
-        public var isIntact: Bool { !hasIncompleteReport && unreadRecords.isEmpty && changedPaths.isEmpty && missingPaths.isEmpty }
-        public var recordedFileCount: Int { matchingPaths.count + changedPaths.count + missingPaths.count }
+        public var isIntact: Bool { !hasIncompleteReport && unreadRecords.isEmpty && !hasProblemFiles }
+        /// A recorded file is changed, missing or unreadable.
+        public var hasProblemFiles: Bool { !(changedPaths.isEmpty && missingPaths.isEmpty && unreadablePaths.isEmpty) }
+        public var recordedFileCount: Int {
+            matchingPaths.count + changedPaths.count + missingPaths.count + unreadablePaths.count
+        }
         public var newestRecordDate: Date { records.map(\.date).max() ?? .distantPast }
     }
 
@@ -558,6 +567,7 @@ public struct SavedChecksumCheck: Sendable {
         var matching: [String] = []
         var changed: [String] = []
         var missing: [String] = []
+        var unreadable: [String] = []
         var checkedMedia: [URL: (identity: ClassicMHLFile.Identity, onChange: CheckError)] = [:]
         // Checking an unexpected file for a possible move can mean hashing
         // a large clip. Reserve completion until that work and the final
@@ -578,29 +588,35 @@ public struct SavedChecksumCheck: Sendable {
                 await report(index + 1, path)
                 continue
             }
-            if entry.record.kind != .bitMatchReport {
-                // The listed file, not the manifest's spelling under root: on a
-                // filesystem that does not fold Unicode forms they can differ.
-                let mediaURL = file
-                let checked: (matches: Bool, identity: ClassicMHLFile.Identity)
-                do { checked = try await checkInventoryFile(mediaURL, entry: entry) }
-                catch is CancellationError { throw CancellationError() }
-                catch CheckError.unreadableEvidence { throw CheckError.changedDuringCheck }
-                catch let error as CheckError { throw error }
-                catch { throw CheckError.unreadableMedia(path) }
-                checkedMedia[mediaURL] = (checked.identity, .changedDuringCheck)
-                if try checked.matches || Self.isExtendedRecord(file, path: path, entry: entry) { matching.append(path) }
-                else { changed.append(path) }
-            } else {
-                let (actualChecksum, identity) = try await readReportedFile(file, entry: entry)
-                checkedMedia[file] = (identity, .changedDuringCheck)
-                if try (actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame
-                        && (!entry.isExtendedChain || Self.historyIsIntact(chain: file)))
-                    || Self.isExtendedRecord(file, path: path, entry: entry) {
-                    matching.append(path)
+            do {
+                if entry.record.kind != .bitMatchReport {
+                    // The listed file, not the manifest's spelling under root: on a
+                    // filesystem that does not fold Unicode forms they can differ.
+                    let mediaURL = file
+                    let checked: (matches: Bool, identity: ClassicMHLFile.Identity)
+                    do { checked = try await checkInventoryFile(mediaURL, entry: entry) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch CheckError.unreadableEvidence { throw CheckError.changedDuringCheck }
+                    catch let error as CheckError { throw error }
+                    catch { throw CheckError.unreadableMedia(path) }
+                    checkedMedia[mediaURL] = (checked.identity, .changedDuringCheck)
+                    if try checked.matches || Self.isExtendedRecord(file, path: path, entry: entry) { matching.append(path) }
+                    else { changed.append(path) }
                 } else {
-                    changed.append(path)
+                    let (actualChecksum, identity) = try await readReportedFile(file, entry: entry)
+                    checkedMedia[file] = (identity, .changedDuringCheck)
+                    if try (actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame
+                            && (!entry.isExtendedChain || Self.historyIsIntact(chain: file)))
+                        || Self.isExtendedRecord(file, path: path, entry: entry) {
+                        matching.append(path)
+                    } else {
+                        changed.append(path)
+                    }
                 }
+            } catch CheckError.unreadableMedia(_) where Self.isReachable(root) {
+                // One bad file must not hide what the others show. Without the
+                // folder itself, the drive is gone and the check ends.
+                unreadable.append(path)
             }
             await report(index + 1, path)
         }
@@ -649,8 +665,15 @@ public struct SavedChecksumCheck: Sendable {
             validatedHistoryDirectories: discovery.chainEvidence.map(\.directory),
             recordedAlgorithms: Set(expected.values.lazy.flatMap(\.requiredDigests).map(\.algorithm))
                 .sorted { $0.rawValue < $1.rawValue },
-            unreadRecords: discovery.unreadRecords
+            unreadRecords: discovery.unreadRecords,
+            unreadablePaths: unreadable
         )
+    }
+
+    /// False once the drive that holds this folder is gone.
+    static func isReachable(_ folder: URL) -> Bool {
+        var info = stat()
+        return stat(folder.path, &info) == 0 && (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR)
     }
 
     /// A clip that cannot be read says nothing about the saved checksums, so

@@ -139,6 +139,25 @@ struct ComparePresentationTests {
         #expect(verdict.detail.contains("couldn’t be read"))
     }
 
+    /// Plant: in `makeSaved` or `isIntact`, leave out `unreadablePaths`.
+    @Test func anUnreadableFileIsNamedAndNeverGreen() throws {
+        for records in [[URL](), [Self.card.appendingPathComponent("B001/card.mhl")]] {
+            let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["a.mov"], changedPaths: [], missingPaths: [],
+                newPaths: [], records: [], unreadRecords: records, unreadablePaths: ["b.mov"])
+            #expect(!result.isIntact)
+            let verdict = CompareVerdictPresentation.makeSaved(result)
+            #expect(verdict.tone == .differ)
+            #expect(verdict.title == "Some files couldn’t be read")
+            #expect(verdict.detail.hasPrefix("1 couldn’t be read."))
+            #expect(ComparePresentation.keepOriginals(for: result) != nil)
+            let csv = try CompareReportDocument(saved: result, checkedAt: nil, asCSV: true).data
+            #expect(String(decoding: csv, as: UTF8.self).contains("not-readable,b.mov,"))
+            let json = try CompareReportDocument(saved: result, checkedAt: nil, asCSV: false).data
+            let report = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+            #expect(report["notReadable"] as? [String] == ["b.mov"])
+        }
+    }
+
     /// Plant: let classic results use the copy-age title, or omit their
     /// content-only scope. A manifest timestamp is not a recorded copy time.
     @Test(arguments: [0, 1, 2])

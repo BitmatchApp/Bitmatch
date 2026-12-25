@@ -107,6 +107,43 @@ struct SavedChecksumCheckTests {
         #expect(try Data(contentsOf: report) == saved)
     }
 
+    /// Plant: in `check`, rethrow `unreadableMedia` instead of adding the
+    /// path to `unreadable`.
+    @Test(arguments: ["report", "ascmhl", "classic"])
+    func anUnreadableClipDoesNotHideTheOtherResults(kind: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["a.mov", "b.mov", "c.mov", "d.mov"] { try writeFile(name, text: name, under: root) }
+        if kind == "report" {
+            for name in ["a.mov", "b.mov", "c.mov", "d.mov"] {
+                try writeReport(root: root, target: root.appendingPathComponent(name), checksum: sha256(name),
+                                date: date(2026, 2, 1), suffix: name)
+            }
+        } else {
+            for name in ["a.mov", "b.mov", "c.mov", "d.mov"] {
+                // One record per file, each beside the others.
+                try writeRecord(kind, card: root, path: name, text: name)
+                let written = root.appendingPathComponent(kind == "ascmhl" ? "ascmhl/0001_test.mhl" : "card.mhl")
+                try FileManager.default.moveItem(
+                    at: written, to: written.deletingLastPathComponent().appendingPathComponent(name + ".mhl"))
+            }
+        }
+        let locked = root.appendingPathComponent("a.mov")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: locked.path) }
+        try Data("B.mov".utf8).write(to: root.appendingPathComponent("b.mov"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("c.mov"))
+
+        let result = try await run(root)
+
+        #expect(result.unreadablePaths == ["a.mov"])
+        #expect(result.changedPaths == ["b.mov"])
+        #expect(result.missingPaths == ["c.mov"])
+        #expect(result.matchingPaths == ["d.mov"])
+        #expect(result.recordedFileCount == 4)
+        #expect(!result.isIntact)
+    }
+
     /// Plant: in `readReportedFile`, let the first `currentIdentity` error through.
     @Test func aPulledDriveIsNotBlamedOnTheSavedChecksums() async throws {
         let root = try makeRoot()
