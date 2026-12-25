@@ -2264,7 +2264,7 @@ class SharedAppCoordinator: ObservableObject {
     private func enqueuePreparedSnapshot(
         source: URL, destinations: [URL], originalDestinations: [LocalTransferResource] = [],
         mode: VerificationMode, settings: CameraLabelSettings, reports: ReportPrefs, mhl: Bool
-    ) async throws -> UUID {
+    ) async throws -> (id: UUID, queueHadEnded: Bool) {
         var settings = settings
         // The template's camera name is about its own card.
         if settings.labelIsAutomatic == true {
@@ -2294,11 +2294,12 @@ class SharedAppCoordinator: ObservableObject {
             destinations: prepared.orderedDestinationIdentities, verificationMode: mode,
             cameraSettings: cardSettings, reportSettings: reports, generateASCMHL: mhl,
             using: driveAccessWorker, jobKey: key + ".commit")
+        let queueHadEnded = queueSessionEnded
         queueSessionEnded = false
         addQueueSessionRecord(id)
         if let volumeID = identity.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
         persistQueueSession()
-        return id
+        return (id, queueHadEnded)
     }
 
     func enqueueAutomaticallyDetectedCardPrepared(source: URL) async throws {
@@ -2321,15 +2322,28 @@ class SharedAppCoordinator: ObservableObject {
         let template = runningOneTimeTransfer ?? transferJournal.records.first {
             queueSessionRecordIDs.contains($0.id) && $0.projectID == nil
         }
-        _ = try await enqueuePreparedSnapshot(source: source, destinations: destinations,
+        let joinsRun = isOperationInProgress || queueIsRunning
+        let runningAtStart = runningOneTimeTransfer
+        let added = try await enqueuePreparedSnapshot(source: source, destinations: destinations,
             mode: verificationMode, settings: template?.cameraSettings ?? cameraLabelSettings,
             reports: template?.reportSettings ?? reportSettings, mhl: generateASCMHL)
-        if let running = runningOneTimeTransfer {
+        // The last card can finish while this one is read. A run that was
+        // stopped, or that ended with a problem, does not go on by itself.
+        let ranAlone = runningAtStart.flatMap { queueSessionRecordIDs.contains($0.id) ? nil : $0 }
+        let endedWell = ranAlone.map { running in
+            transferJournal.records.contains {
+                $0.id == running.id && !$0.state.showsInQueue
+                    && !QueueCommandPolicy.needsReview($0, in: transferJournal.records)
+            }
+        } ?? added.queueHadEnded
+        let runEndedMeanwhile = joinsRun && !isOperationInProgress && !queueIsRunning
+            && operationState != .cancelled && endedWell
+        if let running = runningOneTimeTransfer ?? (runEndedMeanwhile ? ranAlone : nil) {
             addQueueSessionRecord(running.id)
             if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
             persistQueueSession()
         }
-        if isOperationInProgress || queueIsRunning { startQueue() }
+        if isOperationInProgress || queueIsRunning || runEndedMeanwhile { startQueue() }
     }
 
     var runningOneTimeTransfer: LocalTransferRecord? {

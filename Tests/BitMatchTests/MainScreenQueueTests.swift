@@ -504,7 +504,8 @@ struct MainScreenQueueTests {
     }
 
     /// A queued card runs with the choice saved in its own record. A card
-    /// added meanwhile gets the choice in Settings, from Setup or the queue.
+    /// added from Setup meanwhile gets the choice in Settings, and one added in
+    /// the queue gets the queue's choice.
     /// Plant: in `cameraLabelSettings`, use the choice in Settings only when
     /// `isReplayingQueuedTransfer` is false.
     @Test(arguments: [true, false])

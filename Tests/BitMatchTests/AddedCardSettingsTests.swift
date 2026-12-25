@@ -3,6 +3,30 @@ import Testing
 import BitMatchEngine
 @testable import BitMatch
 
+/// The real copy, held until the test lets it go on.
+private final class HeldPipeline: FileOperationsService, @unchecked Sendable {
+    let gate = RecordingOperationsGate(blocked: true)
+    private let pipeline = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+
+    func performFileOperation(
+        sourceURL: URL, destinationURLs: [URL], verificationMode: VerificationMode, settings: CameraLabelSettings,
+        estimatedTotalBytes: Int64?, progressCallback: @escaping ProgressCallback, onFileResult: FileResultCallback?
+    ) async throws -> FileOperation {
+        await gate.record(RecordedStart(
+            source: sourceURL, destinations: destinationURLs, label: settings.label,
+            destinationPathComponents: settings.destinationPathComponents, mode: verificationMode,
+            skipFinderViewFiles: settings.skipFinderViewFiles))
+        return try await pipeline.performFileOperation(
+            sourceURL: sourceURL, destinationURLs: destinationURLs, verificationMode: verificationMode,
+            settings: settings, estimatedTotalBytes: estimatedTotalBytes,
+            progressCallback: progressCallback, onFileResult: onFileResult)
+    }
+
+    func cancelOperation() { pipeline.cancelOperation(); let gate = gate; Task { await gate.release() } }
+    func pauseOperation() async { await pipeline.pauseOperation() }
+    func resumeOperation() async { await pipeline.resumeOperation() }
+}
+
 /// A card added while another one copies uses the running transfer's choices,
 /// but never what BitMatch found out about the other card.
 @MainActor
@@ -103,6 +127,71 @@ struct AddedCardSettingsTests {
 
         #expect(added?.cameraSettings.label == "Running")
         #expect(added?.reportSettings.notes == "For the running card")
+    }
+
+    /// Reading the new card takes a while, and the last copy can finish first.
+    /// A copy the person stopped must not start the next card by itself.
+    /// Plant: in `enqueueInlineCardPrepared`, drop `runEndedMeanwhile`.
+    @Test(arguments: [true, false], [true, false])
+    func aCardAddedAsTheLastCopyEndsStillStarts(asQueue: Bool, stopped: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let worker = DriveAccessWorker(useBlockingThreads: true)
+        let operations = HeldPipeline()
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: operations),
+            transferJournal: journal, projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks(), driveAccessWorker: worker)
+        coordinator.verificationMode = .standard
+        coordinator.reportSettings.makeReport = false
+        coordinator.generateASCMHL = false
+        coordinator.destinationURLs = [folders.primary]
+        coordinator.sourceURL = folders.source
+        try #require(await waitUntil(timeout: .seconds(20)) { coordinator.transferReadiness.isReady })
+        let next = try card("next-card", clip: "B.ARW", in: folders)
+        let gate = DriveWorkerGate()
+        defer { gate.release() }
+        let holdsNextCard = Task {
+            try await worker.perform(mountKey: DriveAccessWorker.mountKey(for: next), jobKey: "test.hold") { gate.wait() }
+        }
+        try #require(await waitUntil(timeout: .seconds(10)) { gate.didEnter })
+
+        let run = Task {
+            if asQueue {
+                _ = try await coordinator.startSetupTransfersPrepared()
+            } else {
+                await coordinator.startOperation()
+            }
+        }
+        try #require(await waitUntil(timeout: .seconds(20)) {
+            await operations.gate.starts.count == 1 && worker.queuedCount == 0
+        })
+        let add = Task {
+            try await coordinator.enqueueInlineCardPrepared(
+                source: next, destinations: [folders.primary], verificationMode: .standard, generateASCMHL: false)
+        }
+        try #require(await waitUntil(timeout: .seconds(10)) { worker.queuedCount == 1 })
+        if stopped { coordinator.cancelOperation() }
+        await operations.gate.release()
+        try await run.value
+        try #require(await waitUntil(timeout: .seconds(20)) {
+            !coordinator.isOperationInProgress && !coordinator.queueIsRunning
+        })
+        #expect(journal.records.map(\.state) == [stopped ? .cancelled : .completed])
+        gate.release()
+        try await holdsNextCard.value
+        try await add.value
+
+        if stopped {
+            #expect(!coordinator.queueIsRunning)
+            #expect(journal.records.filter { $0.state == .queued }.count == 1)
+            return
+        }
+        #expect(await waitUntil(timeout: .seconds(20)) {
+            journal.records.count == 2 && journal.records.allSatisfy { $0.state == .completed }
+                && !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+        })
     }
 
     /// Plant: in `enqueuePreparedSnapshot`, drop the `automaticLabel` line; the
