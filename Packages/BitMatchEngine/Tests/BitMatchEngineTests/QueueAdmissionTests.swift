@@ -109,6 +109,42 @@ struct QueueAdmissionTests {
         #expect(journal.records.allSatisfy { $0.state == .queued })
     }
 
+    /// iOS can mount two cards at one identifier-named path. Reading the
+    /// waiting card's record must not file this card under the other's name.
+    /// Plant: in `TransferJournal.markRunning`, drop the `VolumeRoute.adopt` line.
+    @Test func aCardKeepsItsOwnNameWhenAnotherRecordNamesTheSamePath() throws {
+        let f = try fixture()
+        let card = f.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            VolumeRoute.forget(card)
+            try? FileManager.default.removeItem(at: f.root)
+        }
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        VolumeRoute.adopt("A001", for: card)
+        let first = try f.journal.enqueue(sourceURL: card, destinationURLs: [f.backup], verificationMode: .standard,
+                                          cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        VolumeRoute.adopt("A002", for: card)
+        let second = try f.journal.enqueue(sourceURL: card, destinationURLs: [f.backup], verificationMode: .standard,
+                                           cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        // Make the first record another card, not a second copy of this one.
+        var saved = try #require(JSONSerialization.jsonObject(
+            with: Data(contentsOf: f.root.appendingPathComponent("journal.json"))) as? [[String: Any]])
+        let index = try #require(saved.firstIndex { $0["id"] as? String == first.uuidString })
+        var source = try #require(saved[index]["source"] as? [String: Any])
+        source["creationDate"] = try #require(source["creationDate"] as? Double) - 60
+        saved[index]["source"] = source
+        let edited = f.root.appendingPathComponent("edited.json")
+        try JSONSerialization.data(withJSONObject: saved).write(to: edited)
+
+        let journal = TransferJournal(fileURL: edited)
+        #expect(journal.records.first { $0.id == first }?.source.displayName == "A001")
+        let access = try journal.prepareToRun(id: second)
+        defer { access.release() }
+        try journal.markRunning(id: second, sourceURL: access.sourceURL, destinationURLs: access.destinationURLs,
+                                reserveOutputFolders: true)
+        #expect(journal.records.first { $0.id == second }?.outputReservation?.components == ["A002"])
+    }
+
     @Test func finishedCardStillReservesItsOutputWithinTheCurrentSession() throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }

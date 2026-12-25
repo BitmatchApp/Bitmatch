@@ -2322,6 +2322,9 @@ public final class TransferJournal: Sendable {
                     beforeQueueOutputLookup?()
                     queueOutputs[other.id] = Self.readQueueOutputs(of: other)
                 }
+                // Another card's record can name the same mount path. This card's
+                // own name must be the last one set before its folder is chosen.
+                if let name = record.source.displayName { VolumeRoute.adopt(name, for: sourceURL ?? record.source.url) }
             }
             do {
                 return try markRunning(id: id, independentDestinationCount: independentDestinationCount,
