@@ -3051,7 +3051,10 @@ class SharedAppCoordinator: ObservableObject {
 
     /// The classification an error carried, if the code that threw it knew.
     nonisolated static func taggedFailureReason(of error: Error) -> ResultFailureReason? {
-        ((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
+        // Reports are written after every file was checked. One that cannot be
+        // settled is a problem of the backup that holds it, not of the card.
+        if let report = error as? ReportExportError, !report.pendingWithdrawalPaths.isEmpty { return .destinationUnavailable }
+        return ((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
     }
 
     /// The folder check before copying refuses only backup locations. An

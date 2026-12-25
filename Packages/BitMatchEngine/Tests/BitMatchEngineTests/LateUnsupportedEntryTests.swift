@@ -86,7 +86,8 @@ struct LateUnsupportedEntryTests {
             let source = try LocalTransferResource(url: card)
             let destinations = try backups.map { try LocalTransferResource(url: $0) }
             let looks = Mutex(0)
-            #expect(throws: (any Error).self) {
+            // The error names the backup, so a later retry can still be safe.
+            #expect {
                 try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {
                     // The second look comes once the first backup is open.
                     guard looks.withLock({ $0 += 1; return $0 }) == 2 else { return }
@@ -96,6 +97,9 @@ struct LateUnsupportedEntryTests {
                         try FileManager.default.moveItem(at: backups[0], to: root.appendingPathComponent("away"))
                     }
                 })
+            } throws: { error in
+                (error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String
+                    == ResultFailureReason.destinationUnavailable.rawValue
             }
             // The error above came from the check, not from this move.
             #expect(!FileManager.default.fileExists(atPath: backups[0].path))

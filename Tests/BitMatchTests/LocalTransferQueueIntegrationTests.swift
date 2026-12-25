@@ -1275,6 +1275,56 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertTrue(record.summary.contains("reports could not be replaced"))
     }
 
+    /// The backup is unplugged after every file was verified, before the last
+    /// look. The card was fine, so a later full retry may say it is safe.
+    /// Plant: in `LiveTransferEvidence.compare`, rethrow the backup's error as it is.
+    func testRetryAfterABackupLeftAtTheEndCanBeSafe() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let copies = f.root.appendingPathComponent("copies")
+        var unplugs = true
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let first = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: .init(),
+            reportSettings: ReportPrefs(makeReport: false), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                guard unplugs else { return }
+                unplugs = false
+                // The folder itself stays the same one for the retry.
+                try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
+                for item in try FileManager.default.contentsOfDirectory(at: f.destination, includingPropertiesForKeys: nil) {
+                    try FileManager.default.moveItem(at: item, to: copies.appendingPathComponent(item.lastPathComponent))
+                }
+            })
+        coordinator.startQueue()
+        let stopped = await waitUntil(timeout: .seconds(20)) {
+            journal.records.first(where: { $0.id == first })?.state == .interrupted
+                && !coordinator.isOperationInProgress && !coordinator.queueIsRunning
+        }
+        XCTAssertTrue(stopped)
+        let interrupted = try XCTUnwrap(journal.records.first { $0.id == first })
+        XCTAssertEqual(interrupted.failureReason, ResultFailureReason.destinationCheckFailed.rawValue, interrupted.summary)
+
+        for item in try FileManager.default.contentsOfDirectory(at: copies, includingPropertiesForKeys: nil) {
+            try FileManager.default.moveItem(at: item, to: f.destination.appendingPathComponent(item.lastPathComponent))
+        }
+        coordinator.retryTransfer(first)
+        let finished = await waitUntil(timeout: .seconds(25)) {
+            journal.records.contains { $0.retryOf == first && $0.state == .completed } && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(finished, coordinator.queueMessage ?? "")
+        let retry = try XCTUnwrap(journal.records.first { $0.retryOf == first })
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: retry, in: journal.records), .safeToErase)
+    }
+
+    func testReportsLeftOnAnUnpluggedBackupNameTheBackup() {
+        XCTAssertEqual(SharedAppCoordinator.taggedFailureReason(
+            of: ReportExportError.unsettledReports("Drive left", ["/Volumes/Backup/Reports/a.pdf"])), .destinationUnavailable)
+        XCTAssertNil(SharedAppCoordinator.taggedFailureReason(of: ReportExportError.replacementFilesChanged))
+    }
+
     func testFinalReportSettlementDoesNotPublishToReplacementDestination() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }

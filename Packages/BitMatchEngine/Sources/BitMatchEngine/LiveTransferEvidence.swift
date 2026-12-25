@@ -90,23 +90,29 @@ public struct LiveTransferEvidence: Sendable {
                          checkCancellation: @Sendable () throws -> Void) throws -> Bool {
         guard destinations.count == roots.count else { return false }
         for (index, destination) in destinations.enumerated() {
-            try checkCancellation()
-            let access = try destination.beginReadAccess()
-            defer { access.release() }
-            let directory = try PinnedDestinationDirectory.open(
-                destination: access.url, rootComponents: roots[index], createMissing: false)
-            for (path, expected) in Array(zip(paths, readback[index])) + added[index].map({ ($0.key, $0.value) }) {
+            do {
                 try checkCancellation()
-                guard try directory.currentRegularFileIdentity(at: path) == expected else {
-                    // A drive that left during this check takes its files with
-                    // it. Nothing changed then, so fail instead of saying so.
+                let access = try destination.beginReadAccess()
+                defer { access.release() }
+                let directory = try PinnedDestinationDirectory.open(
+                    destination: access.url, rootComponents: roots[index], createMissing: false)
+                for (path, expected) in Array(zip(paths, readback[index])) + added[index].map({ ($0.key, $0.value) }) {
+                    try checkCancellation()
+                    guard try directory.currentRegularFileIdentity(at: path) == expected else {
+                        // A drive that left during this check takes its files with
+                        // it. Nothing changed then, so fail instead of saying so.
+                        try destination.validateIdentity(at: access.url)
+                        return false
+                    }
+                }
+                guard directory.logicalRootStillMatchesPinnedDirectory() else {
                     try destination.validateIdentity(at: access.url)
                     return false
                 }
-            }
-            guard directory.logicalRootStillMatchesPinnedDirectory() else {
-                try destination.validateIdentity(at: access.url)
-                return false
+            } catch {
+                // The card was not looked at here. Name the backup, or no
+                // later retry could call the card safe.
+                throw ResultFailureReason.explainingBackupFault(error, refusal: .destinationCheckFailed)
             }
         }
 
