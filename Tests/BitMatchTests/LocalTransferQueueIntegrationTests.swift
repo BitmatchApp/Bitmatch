@@ -3273,7 +3273,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
     }
 
     /// Without the failed card the queue could say that every card is safe.
-    /// Plant: in `removeQueuedTransfer`, do not put `repeated` back.
+    /// Plant: in `putBackAttempt`, return at once, or do not mark it reviewed.
     func testRemovingAWaitingRetryPutsTheFailedCardBack() throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
@@ -3299,8 +3299,15 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.queuePresentation.rows.map(\.id), [failed, last])
         XCTAssertEqual(coordinator.queuePresentation.rows.first?.safetyState, .failed)
         XCTAssertEqual(journal.loadQueueSession()?.recordIDs, [failed, last])
-        // The person already chose what to do about it, so it does not stop the others.
+        // The person already chose what to do about it, so it does not stop
+        // the others, also after a relaunch.
         XCTAssertFalse(coordinator.hasUnresolvedQueueRecords)
+        let reopened = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
+            transferJournal: journal, defaults: f.defaults)
+        XCTAssertEqual(reopened.queueSessionRecordOrder, [failed, last])
+        XCTAssertNil(reopened.queuePausedRecordID)
+        XCTAssertEqual(reopened.queuePresentation.rows.first?.safetyState, .failed)
     }
 
     func testOldInterruptedCardNeedsNoRemovalAndKeepsHistoryEvidence() throws {

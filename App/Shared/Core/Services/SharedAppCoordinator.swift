@@ -998,12 +998,14 @@ class SharedAppCoordinator: ObservableObject {
         // The last card can finish while this one is being saved.
         var runEndedMeanwhile = false
         if let editingID {
+            let repeated = transferJournal.records.first { $0.id == editingID }?.retryOf
             try await transferJournal.replaceQueuedPrepared(
                 id: editingID, source: source, destinations: prepared.orderedDestinationIdentities,
                 verificationMode: mode, cameraSettings: settings, reportSettings: reports,
                 generateASCMHL: mhl, estimatedSourceBytes: bytes,
                 using: driveAccessWorker, jobKey: driveJobNamespace + ".commit"
             )
+            putBackAttemptAfterEdit(repeated, of: editingID)
             id = editingID
         } else {
             id = try await transferJournal.enqueuePrepared(
@@ -2043,6 +2045,7 @@ class SharedAppCoordinator: ObservableObject {
             guard try CardSource.containsRegularFile(base: sourceURL) else {
                 throw FileOperationError.unsafeOperation("Source folder is empty. Choose a source that contains files.")
             }
+            let repeated = transferJournal.records.first { $0.id == id }?.retryOf
             try transferJournal.replaceQueued(
                 id: id,
                 sourceURL: sourceURL,
@@ -2055,6 +2058,7 @@ class SharedAppCoordinator: ObservableObject {
                     $0.url.standardizedFileURL == sourceURL.standardizedFileURL ? $0.totalSize : nil
                 }
             )
+            putBackAttemptAfterEdit(repeated, of: id)
             committedID = id
         } else {
             if let running = runningOneTimeTransfer {
@@ -2397,15 +2401,27 @@ class SharedAppCoordinator: ObservableObject {
         let repeated = transferJournal.records.first { $0.id == id }?.retryOf
         try transferJournal.removeQueued(id: id)
         queueSessionRecordIDs.remove(id)
-        // A retry took the place of the attempt it repeats. Without it, that
-        // attempt is the last word on the card and must be in the queue again.
-        if let repeated, !queueSessionRecordIDs.contains(repeated),
-           transferJournal.records.contains(where: { $0.id == repeated }),
-           let index = queueSessionRecordOrder.firstIndex(of: id) {
-            queueSessionRecordOrder[index] = repeated
-            queueSessionRecordIDs.insert(repeated)
-        }
+        putBackAttempt(repeated, before: id)
         queueSessionRecordOrder.removeAll { $0 == id }
+        persistQueueSession()
+    }
+
+    /// A retry took the place of the attempt it repeats. Without it, that
+    /// attempt is the last word on the card and must be in the queue again.
+    /// The person chose this, so it does not hold up the other cards.
+    private func putBackAttempt(_ repeated: UUID?, before id: UUID) {
+        guard let repeated, !queueSessionRecordIDs.contains(repeated),
+              transferJournal.records.contains(where: { $0.id == repeated }),
+              let index = queueSessionRecordOrder.firstIndex(of: id) else { return }
+        queueSessionRecordOrder.insert(repeated, at: index)
+        queueSessionRecordIDs.insert(repeated)
+        reviewedQueueAttentionIDs.insert(repeated)
+    }
+
+    /// An edit that chose another card is no retry any more.
+    private func putBackAttemptAfterEdit(_ repeated: UUID?, of id: UUID) {
+        guard repeated != nil, transferJournal.records.first(where: { $0.id == id })?.retryOf == nil else { return }
+        putBackAttempt(repeated, before: id)
         persistQueueSession()
     }
 

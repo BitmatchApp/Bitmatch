@@ -66,6 +66,45 @@ struct QueuedEditComposerTests {
         #expect(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
     }
 
+    /// The edited row is another card now, so the failed card needs its own
+    /// row again. Without it the queue could say that every card is safe.
+    /// Plant: in `putBackAttemptAfterEdit`, return at once.
+    @Test(arguments: [true, false])
+    func editingARetryToAnotherCardPutsTheFailedCardBack(prepared: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let failed = try journal.enqueue(
+            sourceURL: folders.source, destinationURLs: [folders.primary], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init())
+        try journal.fail(id: failed, summary: "Card failed")
+        let retry = try journal.requeue(id: failed)
+        try journal.saveQueueSession(PersistedQueueSession(
+            recordIDs: [retry], skippedRecordIDs: [], pausedRecordID: nil, ended: false, started: true))
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: journal, projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks())
+        let other = folders.root.appendingPathComponent("other-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: other.appendingPathComponent("B.ARW"))
+
+        try await coordinator.editSetupTransferPrepared(id: retry)
+        coordinator.sourceURL = other
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
+        if prepared {
+            _ = try await coordinator.enqueueSelectionPrepared()
+        } else {
+            _ = try coordinator.enqueueSelection()
+        }
+
+        #expect(journal.records.first { $0.id == retry }?.source.url.lastPathComponent == "other-card")
+        #expect(coordinator.queueSessionRecordOrder == [failed, retry])
+        #expect(coordinator.queuePresentation.rows.first?.safetyState == .failed)
+        #expect(journal.loadQueueSession()?.recordIDs == [failed, retry])
+        #expect(coordinator.queueRunCommandEnabled)
+    }
+
     /// An edit stops the read of the chosen card's camera. The card gets its
     /// name after the edit, whether it was saved or cancelled.
     /// Plant: in `cancelSetupTransferEdit`, do not start the read again.
