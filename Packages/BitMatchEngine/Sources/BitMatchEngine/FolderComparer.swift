@@ -290,7 +290,14 @@ public struct FolderComparer: Sendable {
         private func unchanged(_ current: FileEntry?, _ old: FileEntry?) -> Bool {
             guard let current, let old else { return false }
             return current.relativePath.utf8.elementsEqual(old.relativePath.utf8)
-                && current.size == old.size && current.identity == old.identity
+                && current.size == old.size
+                && (current.identity == old.identity || isSameEmptyFile(current.identity, old.identity))
+        }
+
+        /// See `VerifiedFileIdentity.isSameEmptyFile`.
+        private func isSameEmptyFile(_ current: VerifiedFileIdentity?, _ old: VerifiedFileIdentity?) -> Bool {
+            guard let current, let old else { return false }
+            return current.isSameEmptyFile(as: old)
         }
     }
 

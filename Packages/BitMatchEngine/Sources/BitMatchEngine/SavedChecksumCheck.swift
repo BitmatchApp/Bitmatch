@@ -657,7 +657,7 @@ public struct SavedChecksumCheck: Sendable {
             } catch CheckError.unreadableEvidence {
                 throw checked.onChange
             }
-            guard current == checked.identity else { throw checked.onChange }
+            guard current.isUnchanged(from: checked.identity) else { throw checked.onChange }
         }
         let stagingEntries = try workingEntries.nonFileStagingEntries(files: files, root: root)
         let newPaths = Set(actual.keys).union(stagingEntries.keys).subtracting(expected.keys).sorted()
@@ -705,7 +705,7 @@ public struct SavedChecksumCheck: Sendable {
             throw error
         } catch {
             try Task.checkCancellation()
-            if let current = try? ClassicMHLFile.currentIdentity(at: file), current != identity {
+            if let current = try? ClassicMHLFile.currentIdentity(at: file), !current.isUnchanged(from: identity) {
                 throw CheckError.changedDuringCheck
             }
             throw CheckError.unreadableMedia(entry.relativePath)

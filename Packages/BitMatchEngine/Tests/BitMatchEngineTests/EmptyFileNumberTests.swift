@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 @testable import BitMatchEngine
@@ -100,6 +101,87 @@ struct EmptyFileNumberTests {
         #expect(try laterCheck(card: { moved($0) }, of: "clip.mov") == .changed)
         #expect(try laterCheck(backup: { moved($0) }, of: "clip.mov") == .changed)
         #expect(try laterCheck(streamed: 9, card: { moved($0) }) == .changed)
+    }
+
+    /// Real folders, but the drive gives one file a new number at every look.
+    private struct Renumbering: FileAccess {
+        let name: String
+        let looks = Locked<UInt64>(0)
+        private let real = LocalFileAccess()
+
+        init(name: String) { self.name = name }
+
+        func comparisonInventory(from folderURL: URL) async throws -> CardSource.SourceEnumeration? {
+            let look = looks.value + 1
+            looks.set(look)
+            let found = try CardSource.enumerateSource(base: folderURL)
+            let files = found.files.map { file in
+                guard file.relativePath == name, let old = file.identity else { return file }
+                var file = file
+                file.identity = VerifiedFileIdentity(
+                    device: old.device, inode: old.inode &+ look, size: old.size,
+                    modificationSeconds: old.modificationSeconds, modificationNanoseconds: old.modificationNanoseconds,
+                    changeSeconds: old.changeSeconds, changeNanoseconds: old.changeNanoseconds)
+                return file
+            }
+            return CardSource.SourceEnumeration(files: files, unsupported: found.unsupported)
+        }
+
+        func validateFileAccess(url: URL) async -> Bool { await real.validateFileAccess(url: url) }
+        func startAccessing(url: URL) -> Bool { true }
+        func stopAccessing(url: URL) {}
+        func getFileList(from folderURL: URL) async throws -> [URL] { try await real.getFileList(from: folderURL) }
+        func getFileSize(for url: URL) throws -> Int64 { try real.getFileSize(for: url) }
+        func createDirectory(at url: URL) throws { try real.createDirectory(at: url) }
+        func freeSpace(at url: URL) -> Int64 { real.freeSpace(at: url) }
+    }
+
+    /// Plant: in `FolderComparer.Inventory.unchanged`, compare the identities
+    /// with `==` alone, or accept any new number.
+    @Test(arguments: ["EMPTY.BIN", "clip.mov"])
+    func aFolderCheckAcceptsANewNumberOnlyOnAnEmptyFile(renumbered: String) async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bitmatch-empty-compare-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let left = root.appendingPathComponent("left"), right = root.appendingPathComponent("right")
+        for folder in [left, right] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data().write(to: folder.appendingPathComponent("EMPTY.BIN"))
+            try Data("camera data".utf8).write(to: folder.appendingPathComponent("clip.mov"))
+        }
+        let comparer = FolderComparer(fileAccess: Renumbering(name: renumbered), checksum: ChecksumEngine.shared)
+        do {
+            let stats = try await comparer.compare(left: left, right: right, verificationMode: .standard) { _ in }
+            #expect(renumbered == "EMPTY.BIN")
+            #expect(stats.isClean && stats.commonCount == 2)
+        } catch {
+            #expect(renumbered == "clip.mov" && error.localizedDescription.contains("changed during comparison"), "\(error)")
+        }
+    }
+
+    /// The saved-checksum check compares its own kind of identity.
+    /// Plant: in `ClassicMHLFile.Identity.isUnchanged`, use `==` alone, or
+    /// leave out any one of the compared fields.
+    @Test func aSavedChecksumCheckAcceptsANewNumberOnlyOnAnEmptyFile() {
+        func file(_ change: (inout stat) -> Void = { _ in }) -> ClassicMHLFile.Identity {
+            var info = stat()
+            info.st_dev = 7
+            info.st_ino = 100
+            info.st_mtimespec = timespec(tv_sec: 50, tv_nsec: 1)
+            info.st_ctimespec = timespec(tv_sec: 60, tv_nsec: 2)
+            change(&info)
+            return ClassicMHLFile.Identity(info)
+        }
+        #expect(file { $0.st_ino = 101 }.isUnchanged(from: file()))
+        #expect(!file { $0.st_dev = 8 }.isUnchanged(from: file()))
+        #expect(!file { $0.st_size = 1 }.isUnchanged(from: file()))
+        #expect(!file { $0.st_mtimespec.tv_sec = 51 }.isUnchanged(from: file()))
+        #expect(!file { $0.st_mtimespec.tv_nsec = 3 }.isUnchanged(from: file()))
+        #expect(!file { $0.st_ctimespec.tv_sec = 61 }.isUnchanged(from: file()))
+        #expect(!file { $0.st_ctimespec.tv_nsec = 3 }.isUnchanged(from: file()))
+        let clip = file { $0.st_size = 9 }
+        #expect(clip.isUnchanged(from: clip))
+        #expect(!file { $0.st_size = 9; $0.st_ino = 101 }.isUnchanged(from: clip))
     }
 
     private func row(reused: Bool, success: Bool = true, size: Int64 = 0) -> FileOperationResult {
