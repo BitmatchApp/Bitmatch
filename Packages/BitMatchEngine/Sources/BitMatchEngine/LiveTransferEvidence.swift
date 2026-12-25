@@ -113,7 +113,7 @@ public struct LiveTransferEvidence: Sendable {
             // A pulled hub takes the card along, so a card that can't be read
             // at this moment is not blamed. A difference seen on it counts.
             guard case .success(let finding) = card, finding != .unchanged else { throw error }
-            throw ResultFailureReason.explainingCardChange(besides: error)
+            throw ResultFailureReason.explainingCardChange(besides: error, cardDiffers: finding == .changed)
         }
     }
 

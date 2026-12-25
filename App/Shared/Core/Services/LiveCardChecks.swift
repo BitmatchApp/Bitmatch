@@ -240,6 +240,10 @@ extension LocalTransferJournal {
                 && records.first(where: { $0.id == id })?.revision == record.revision
         } catch is CancellationError {
             return false
+        } catch where ResultFailureReason.sawChangedCard(error) {
+            // A backup that is gone as well must not hide it.
+            markChanged(id, forGood: true)
+            return false
         } catch {
             // Withdraw the claim before asking why the check failed.
             let hold = ticket ?? UUID()

@@ -153,14 +153,24 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
     }
 
     /// A backup could not be checked, and the card was seen to have changed.
-    /// The card's reason is the one a later retry needs.
-    static func explainingCardChange(besides backupError: any Error) -> any Error {
+    /// The card's reason is the one a later retry needs. `cardDiffers`: more
+    /// than files that are gone from it.
+    static func explainingCardChange(besides backupError: any Error, cardDiffers: Bool) -> any Error {
         let original = backupError as NSError
         return NSError(domain: original.domain, code: original.code, userInfo: [
             NSLocalizedDescriptionKey: "The card changed after verification. Keep it and verify again. "
                 + backupError.localizedDescription,
-            userInfoKey: Self.sourceUnstable.rawValue
+            userInfoKey: Self.sourceUnstable.rawValue,
+            cardDiffersKey: cardDiffers
         ])
+    }
+
+    private static let cardDiffersKey = "BitMatchCardDiffers"
+
+    /// A check could not reach a backup, but it did see that the card is no
+    /// longer what was verified.
+    public static func sawChangedCard(_ error: any Error) -> Bool {
+        (error as NSError).userInfo[cardDiffersKey] as? Bool == true
     }
 
     /// Whether an error was tagged as a fault of the card where it was read.

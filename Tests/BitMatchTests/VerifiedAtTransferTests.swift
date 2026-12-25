@@ -97,6 +97,28 @@ struct VerifiedAtTransferTests {
         #expect(try row(run.app, run.id).safetyState != .safeToErase)
     }
 
+    /// A backup went offline, and the card has a new clip. Clips that are only
+    /// gone from a safe card are no reason for a warning.
+    /// Plant: in `recheck`, drop `sawChangedCard`, or answer it for any error.
+    @Test(arguments: [true, false])
+    func anOfflineBackupDoesNotHideAChangedCard(newClip: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        // Only the check below may see what happens here.
+        run.journal.stopWatchingFiles(run.id)
+        run.journal.isUnmounted = { _, _ in true }
+        if newClip {
+            try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
+        } else {
+            try FileManager.default.removeItem(at: run.card.appendingPathComponent("A.ARW"))
+        }
+        try FileManager.default.removeItem(at: run.folders.primary)
+        #expect(await run.journal.recheck(run.id, using: run.app.selectionWorker) == false)
+        #expect(run.journal.changedIDs.contains(run.id) == newClip)
+        #expect(run.journal.notConnectedIDs.contains(run.id) != newClip)
+        #expect(try row(run.app, run.id).liveHold == (newClip ? nil : .notConnected))
+    }
+
     @Test(arguments: [false, true])
     func reopeningTheAppIsQuietUnlessTheCardHadChanged(changed: Bool) async throws {
         let run = try await verifiedRun()
