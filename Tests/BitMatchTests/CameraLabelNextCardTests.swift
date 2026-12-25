@@ -91,6 +91,37 @@ struct CameraLabelNextCardTests {
         #expect(model.settings.label == "A7SIII")
     }
 
+    /// Plant: in `settingsDidChange`, delete `!labelIsAutomatic`.
+    @Test func aGuessedNameIsNotRemembered() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let card = try fixture.fx6()
+        let model = fixture.model()
+        await detect(card, serial: "FX6-0001", in: model)
+        #expect(model.settings.label == "FX6")
+
+        let camera = try #require(model.currentFingerprint)
+        #expect(fixture.memory.getRememberedLabel(for: camera) == nil)
+    }
+
+    /// Earlier versions saved the guess as if it had been typed.
+    /// Plant: in `detectCameraWithMemory`, delete the
+    /// `guesses` condition.
+    @Test func aGuessSavedByAnOlderVersionDoesNotReplaceATypedLabel() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let card = try fixture.fx6()
+        let model = fixture.model()
+        await detect(card, serial: "FX6-0001", in: model)
+        fixture.memory.rememberLabel("FX6", for: try #require(model.currentFingerprint))
+        model.clearCameraLabel()
+        model.settings.label = "A-Cam"
+
+        await detect(card, serial: "FX6-0001", in: model)
+
+        #expect(model.settings.label == "A-Cam")
+    }
+
     @Test func aRememberedLabelStillComesBack() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

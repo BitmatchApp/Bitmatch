@@ -160,8 +160,12 @@ final class CameraLabelModel: ObservableObject {
                     self.settingsDidChange()
                     return
                 }
+                // Earlier versions also remembered names BitMatch guessed, so a
+                // remembered name equal to a guess never replaces a typed one.
+                let guesses = [suggestion?.suggestedName, cleanName, Self.cameraModelLabel(for: cameraType)]
                 if let fingerprint = fingerprint,
-                   let rememberedLabel = cameraMemory.getRememberedLabel(for: fingerprint) {
+                   let rememberedLabel = cameraMemory.getRememberedLabel(for: fingerprint),
+                   self.settings.label.isEmpty || !guesses.contains(rememberedLabel) {
                     // We've seen this exact camera before! Use its remembered label
                     self.applyAutomaticLabel(rememberedLabel)
                     SharedLogger.info("Recognized camera: \(fingerprint.displayName) → Auto-applied label: \"\(rememberedLabel)\"", category: .transfer)
@@ -238,8 +242,9 @@ final class CameraLabelModel: ObservableObject {
 
     private func settingsDidChange() {
         guard !suspendsSaving else { return }
-        // Remember the label for this exact camera for next time.
-        if let fingerprint = currentFingerprint, !settings.label.isEmpty {
+        // Remember a typed label for this exact camera for next time. A name
+        // BitMatch filled in is not the person's choice.
+        if let fingerprint = currentFingerprint, !settings.label.isEmpty, !labelIsAutomatic {
             cameraMemory.updateLabel(settings.label, for: fingerprint)
         }
         defaults.set(labelIsAutomatic, forKey: Self.automaticLabelKey)
