@@ -358,7 +358,7 @@ struct TransferLibraryView: View {
             }
         } label: {
             TransferRecordRow(record: record, history: journal.records,
-                              cardChanged: journal.changedIDs.contains(record.id), clipMatchLine: clipLine) {
+                              cardChanged: journal.changedForGoodIDs.contains(record.id), clipMatchLine: clipLine) {
                 Menu {
                     menuItems(record, actions: actions)
                 } label: {
@@ -482,7 +482,7 @@ struct TransferLibraryView: View {
 
     @ViewBuilder
     private func detailsView(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
-        let changed = journal.changedIDs.contains(record.id)
+        let changed = journal.changedForGoodIDs.contains(record.id)
         let savedState = TransferLibraryPresentation.safetyState(for: record, in: journal.records)
         let safetyState = changed && savedState.isSafe ? CardSafetyState.needsAttention : savedState
         VStack(alignment: .leading, spacing: Spacing.row) {

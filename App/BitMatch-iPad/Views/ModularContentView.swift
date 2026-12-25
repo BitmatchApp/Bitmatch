@@ -231,7 +231,7 @@ private struct RecentTransfersSection: View {
                 }
                 ForEach(records) { record in
                     TransferRecordRow(record: record, history: journal.records,
-                                      cardChanged: journal.changedIDs.contains(record.id)) { EmptyView() }
+                                      cardChanged: journal.changedForGoodIDs.contains(record.id)) { EmptyView() }
                 }
             }
             .padding(12)

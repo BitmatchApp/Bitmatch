@@ -79,6 +79,7 @@ final class LocalTransferJournal: ObservableObject {
     /// Verified this session or restored, then found changed or unreadable.
     var changedIDs: Set<UUID> = []
     /// Those that a check saw changed. They stay marked after their row is gone.
+    /// History shows only these: erasing a safe card is no reason for a warning.
     var changedForGoodIDs: Set<UUID> = []
     var onChangedCard: (() -> Void)?
     /// Checks that ended without an answer. Nothing is known to be wrong, but

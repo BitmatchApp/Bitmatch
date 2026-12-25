@@ -483,12 +483,14 @@ struct VerifiedAtTransferTests {
 
     /// The row on this Mac already says to keep a card that changed. A report
     /// sent to a paired device must say it too, in every format.
-    /// Plant: in `RemoteCommandExecutor.export`, leave `cardChanged` out.
+    /// Plant: in `RemoteCommandExecutor.export`, leave `cardChanged` out, or
+    /// read `changedIDs`, which also holds a safe card that was erased.
     @Test(arguments: [false, true])
     func aReportSentToAPairedDeviceSaysWhenTheCardChanged(changed: Bool) async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
-        if changed { run.journal.changedIDs = [run.id] }
+        run.journal.changedIDs = [run.id]
+        if changed { run.journal.changedForGoodIDs = [run.id] }
         let verdict = changed ? "Keep the card" : "Safe to erase"
         let safe = changed ? "false" : "true"
         let executor = RemoteCommandExecutor(
@@ -527,12 +529,14 @@ struct VerifiedAtTransferTests {
     }
 
     /// "Mac transfer history" on a paired iPhone or iPad.
-    /// Plant: in `RemoteCommandExecutor.history`, pass `changed: false`.
+    /// Plant: in `RemoteCommandExecutor.history`, pass `changed: false`, or
+    /// read `changedIDs`.
     @Test(arguments: [false, true])
     func thePairedHistoryListKnowsAChangedCard(changed: Bool) async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
-        if changed { run.journal.changedIDs = [run.id] }
+        run.journal.changedIDs = [run.id]
+        if changed { run.journal.changedForGoodIDs = [run.id] }
         let executor = RemoteCommandExecutor(
             surface: run.app, host: RemoteHostState(),
             admission: try RemoteAdmissionStore(fileURL: run.folders.root.appendingPathComponent("admissions.json")),
