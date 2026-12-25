@@ -22,9 +22,12 @@ public struct LiveTransferEvidence: Sendable {
     /// Manifests BitMatch added after the copy, per backup.
     private var added: [[String: VerifiedFileIdentity]]
     private let skipFinderFiles: Bool
+    /// Reviewed `._` files that were left out. They were never verified, so
+    /// they may stay on the card, and nothing is said about them.
+    private let excluded: Set<String>
 
     init?(files: [FileEntry], readback: [[VerifiedFileIdentity]], destinations: [URL],
-          roots: [URL], skipFinderFiles: Bool) {
+          roots: [URL], skipFinderFiles: Bool, excluded: [FileEntry] = []) {
         guard !files.isEmpty, !destinations.isEmpty, destinations.count == roots.count,
               readback.count == roots.count, readback.allSatisfy({ $0.count == files.count }) else { return nil }
         var identities = [String: VerifiedFileIdentity]()
@@ -45,6 +48,7 @@ public struct LiveTransferEvidence: Sendable {
         self.rootPaths = roots.map { ResultPathMatch.comparablePath($0.path) }
         self.added = roots.map { _ in [:] }
         self.skipFinderFiles = skipFinderFiles
+        self.excluded = Set(excluded.map(\.relativePath))
     }
 
     /// BitMatch itself just added its entry to the card's ASC MHL chain on this
@@ -118,7 +122,7 @@ public struct LiveTransferEvidence: Sendable {
                 guard source[stored].key.utf8.elementsEqual(file.relativePath.utf8),
                       source[stored].value == file.identity,
                       seen.insert(file.relativePath).inserted else { return false }
-            } else {
+            } else if !excluded.contains(file.relativePath) {
                 guard skipFinderFiles, file.url.lastPathComponent == ".DS_Store",
                       try TransferPipeline.isStillFinderViewFile(file, checkCancellation: checkCancellation)
                 else { return false }

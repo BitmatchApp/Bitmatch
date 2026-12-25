@@ -4175,6 +4175,35 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         try await runStandaloneExpectedExclusionSignalScenario(reportFails: true)
     }
 
+    /// "Selected files verified" needs the same last look as "Safe to erase".
+    /// Plant: in `startOperation`, run the last check for `info.success` only.
+    func testBackupChangedBeforeTheEndIsNotSavedAsSelectedFilesVerified() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let settings = try seedQueueAppleDouble(f.source)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let output = SafetyValidator.resolvedDestinationRoot(source: f.source, destination: f.destination, settings: settings)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
+                try Data("changed on the backup".utf8).write(to: output.appendingPathComponent("clip.mov"))
+            })
+        let id = try coordinator.enqueue(source: f.source, destinations: [f.destination], verificationMode: .standard,
+            cameraSettings: settings, generateASCMHL: false, reportSettings: ReportPrefs(makeReport: false))
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(25)) { @MainActor in
+            !coordinator.isOperationInProgress
+                && (coordinator.queueSessionEnded || coordinator.queuePausedRecordID == id)
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertEqual(record.state, .interrupted)
+        XCTAssertTrue(record.summary.contains("changed after verification"))
+        XCTAssertFalse(TransferOutcomePresentation.hasVerifiedSelectedFiles(record))
+        XCTAssertEqual(coordinator.queuePausedRecordID, id)
+    }
+
     private func runStandaloneExpectedExclusionSignalScenario(reportFails: Bool) async throws {
         let f = try QueueFixture()
         let startingFailures = testRun?.failureCount ?? 0

@@ -2074,11 +2074,11 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         let permitsLiveEvidence = true
         #endif
         if permitsLiveEvidence, selectedFilesSucceeded, operation.verificationMode != .quick,
-           excluded.isEmpty, unsupportedEntries.isEmpty {
+           unsupportedEntries.isEmpty {
             completed.liveEvidence = LiveTransferEvidence(
                 files: sourceManifest, readback: readback, destinations: operation.destinationURLs,
                 roots: pinnedDestinations.compactMap { $0?.logicalRootURL },
-                skipFinderFiles: operation.settings.skipFinderViewFiles)
+                skipFinderFiles: operation.settings.skipFinderViewFiles, excluded: excluded)
         }
         completed.reviewedAppleDoubleExclusionPaths = excluded.map(\.relativePath)
         completed.skippedFinderMetadataPaths = operation.settings.skipFinderViewFiles ? skipped.map(\.relativePath) : nil

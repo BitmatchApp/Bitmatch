@@ -3773,7 +3773,7 @@ class SharedAppCoordinator: ObservableObject {
                 // readback. Check the original identities before publishing
                 // a terminal success or committing a project card.
                 let liveCheck = currentOperation?.liveEvidence.map(LiveCardCheck.init)
-                if publicationFailure == nil, info.success, let liveCheck {
+                if publicationFailure == nil, info.success || info.expectedExclusionQueueQualification != nil, let liveCheck {
                     guard let running = transferJournal.storedRecord(id: recordID),
                           try await liveCheck.validate(running, using: driveAccessWorker,
                               jobKey: driveJobNamespace + ".settle.\(recordID)",

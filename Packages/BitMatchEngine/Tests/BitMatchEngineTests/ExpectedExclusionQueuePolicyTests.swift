@@ -83,6 +83,23 @@ final class ExpectedExclusionQueuePolicyTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The last check knows the `._` files that were left out, and no others.
+    /// Plant: in `LiveTransferEvidence.compare`, drop the `excluded` test.
+    func testLastCheckAllowsOnlyTheReviewedExclusions() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let f = try Fixture(); defer { f.cleanup() }
+            let operation = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                .performFileOperation(sourceURL: f.source, destinationURLs: f.destinations, verificationMode: .standard,
+                    settings: f.settings, progressCallback: { _ in }, onFileResult: nil)
+            let evidence = try XCTUnwrap(operation.liveEvidence)
+            let source = try LocalTransferResource(url: f.source)
+            let destinations = try f.destinations.map { try LocalTransferResource(url: $0) }
+            XCTAssertTrue(try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {}))
+            try Data("late".utf8).write(to: f.source.appendingPathComponent("._other.bin"))
+            XCTAssertFalse(try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {}))
+        }
+    }
+
     func testManualStatusRowsWithoutPipelineProvenanceNeverQualify() throws {
         let f = try Fixture(); defer { f.cleanup() }
         XCTAssertNil(qualification(f.operation(proof: nil)))
