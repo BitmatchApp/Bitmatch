@@ -40,6 +40,7 @@ All notable changes to this project will be documented in this file.
 - Adding a card again after BitMatch could not read it also says to keep the card, as Retry does. It could say "Safe to erase" and hide the failed attempt. A card that was formatted and used again is not held back.
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
+- Setup counts a chosen card again when you come back to BitMatch, so "Backed up before" goes away if clips were added. On a Mac it does this when that line is showing.
 - Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.
 - A result in Check keeps the age it had when the folder was checked. Left open for days, it could say "4 days after copying" for a check done on the first day.
 - Mac: A camera card or camera SSD of 1 TB or more is listed as a card, not as a backup drive, when the camera's own folders or clips, and no other folders, are at its top level. A paired iPhone or iPad offered it as a backup, and it could not be sent to ParaShoot.

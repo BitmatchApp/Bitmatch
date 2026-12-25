@@ -245,6 +245,14 @@ struct SetupPresentationTests {
         #expect(matchedHistory)
         let destinationTitle = DestinationIdentityPresentation.title(for: folders.primary)
         #expect(coordinator.alreadyBackedUpLine?.hasPrefix("Backed up before to \(destinationTitle) on ") == true)
+
+        // A new clip, added from another app while the card stays chosen.
+        // Plant: do not scan again in `appCameToFront`.
+        let count = try #require(coordinator.sourceFolderInfo?.fileCount)
+        try Data("new clip".utf8).write(to: folders.source.appendingPathComponent("B.ARW"))
+        coordinator.appCameToFront()
+        #expect(await waitUntil(timeout: .seconds(5)) { coordinator.sourceFolderInfo?.fileCount == count + 1 })
+        #expect(coordinator.alreadyBackedUpLine == nil)
     }
 
     /// Plant: drop the lineage check from `alreadyBackedUpLine`.

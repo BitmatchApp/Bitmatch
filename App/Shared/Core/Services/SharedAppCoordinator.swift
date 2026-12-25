@@ -1524,7 +1524,34 @@ class SharedAppCoordinator: ObservableObject {
     }
     #endif
     
+    /// Clips can be added to a chosen card while the person is in another app.
+    /// Counting it again also hides "Backed up before" until the scan ends.
+    func appCameToFront() {
+        guard let url = sourceURL, !isOperationInProgress, !isPreparingTransferStart, !isCommittingSelection else { return }
+        #if os(macOS)
+        // People switch apps on a Mac all the time, and Start waits for the
+        // scan. So only a card that Setup calls backed up is worth another look.
+        guard alreadyBackedUpLine != nil else { return }
+        #endif
+        Task { @MainActor [weak self] in
+            guard let self, self.sourceURL == url else { return }
+            await self.folderInfoService.updateSource(url)
+        }
+    }
+
     private func setupBindings() {
+        #if os(macOS)
+        let cameToFront = NSApplication.didBecomeActiveNotification
+        #else
+        let cameToFront = UIApplication.willEnterForegroundNotification
+        #endif
+        NotificationCenter.default.publisher(for: cameToFront)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.appCameToFront() }
+            }
+            .store(in: &cancellables)
+
         // A prepared project card is tied to its source. `dropFirst()` skips
         // the replay Combine delivers on subscribing: without it every launch
         // reports "source changed to nil" and invalidates a card prepared
