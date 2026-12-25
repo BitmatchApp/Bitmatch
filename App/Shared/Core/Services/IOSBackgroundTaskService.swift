@@ -423,13 +423,19 @@ final class IOSBackgroundTaskService: ObservableObject {
             return
         }
         task.progress.totalUnitCount = Self.continuedProgressUnits
-        task.expirationHandler = {
-            Task { @MainActor in
-                await IOSBackgroundTaskService.shared.continuedTaskDidExpire(identifier: identifier)
-            }
-        }
+        task.expirationHandler = expirationHandler(for: identifier)
         continuedTaskBox = task
         continuedProcessingState = .running
+    }
+
+    /// iOS does not promise to call this on the main thread. `@Sendable`
+    /// keeps Swift from stopping the app if it does not.
+    func expirationHandler(for identifier: String) -> @Sendable () -> Void {
+        return {
+            Task { @MainActor in
+                await self.continuedTaskDidExpire(identifier: identifier)
+            }
+        }
     }
 
     /// iOS does not say whether it ran out of time or the person pressed

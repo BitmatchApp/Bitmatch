@@ -104,6 +104,25 @@ struct BackgroundCopyRequestTests {
         #expect(service.continuedProcessingState == .expired)
     }
 
+    /// Without `@Sendable` on the handler this does not compile, or stops
+    /// the app when the handler runs off the main thread.
+    @Test func theEndOfExtendedTimeMayArriveOnAnyThread() async throws {
+        let service = IOSBackgroundTaskService()
+        let pauses = Pauses()
+        service.pauseCopy = { pauses.count += 1; return true }
+        service.system.state = { .background }
+        service.continuedTaskIdentifier = "current"
+        service.continuedProcessingState = .running
+
+        DispatchQueue.global().async(execute: service.expirationHandler(for: "current"))
+
+        for _ in 0..<500 where pauses.count == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(pauses.count == 1)
+        #expect(service.continuedProcessingState == .expired)
+    }
+
     @Test func aPausedCopyIsNotReportedAsDone() {
         let end = IOSBackgroundTaskService.continuedCompletion(.copyPaused)
         #expect(!end.success)
