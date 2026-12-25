@@ -2348,7 +2348,11 @@ class SharedAppCoordinator: ObservableObject {
         )
     }
 
-    func autoQueueCandidates(volumes: [ConnectedDrivesPresentation.Volume]) -> [ConnectedDrivesPresentation.Row] {
+    /// Only cards that were plugged in during this run, and never the card in
+    /// Setup: the person left the others alone, or is choosing its backups.
+    func autoQueueCandidates(
+        volumes: [ConnectedDrivesPresentation.Volume], arrivedVolumeIDs: Set<String>
+    ) -> [ConnectedDrivesPresentation.Row] {
         guard let record = queueTemplateRecord else { return [] }
         var seen = autoQueueSeenVolumeIDs
         if let volumeID = record.source.volumeID { seen.insert(volumeID) }
@@ -2356,7 +2360,11 @@ class SharedAppCoordinator: ObservableObject {
             eligibleRows: queueCandidates(volumes: volumes),
             seenVolumeIDs: seen,
             activeDestinationVolumeIDs: Set(record.destinations.compactMap { $0.volumeID })
-        )
+        ).filter { row in
+            guard let volumeID = row.volumeID, arrivedVolumeIDs.contains(volumeID) else { return false }
+            guard let chosen = sourceURL else { return true }
+            return !PathContainment.isWithin(chosen.standardizedFileURL.path, root: row.url.standardizedFileURL.path)
+        }
     }
 
     var autoQueueSeenVolumeIDs: Set<String> { queueSessionSourceVolumeIDs }

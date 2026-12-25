@@ -127,7 +127,7 @@ final class MacCameraAutoSourceController: ObservableObject {
               shared.reportSettings.autoPopulateSource,
               volumeAccess?.needsDriveAccess != true,
               shared.sourceURL == nil,
-              !shared.isOperationInProgress, !shared.showsOutcomeSummary else { return false }
+              !shared.isOperationInProgress, !shared.queueIsRunning, !shared.showsOutcomeSummary else { return false }
         // The executor can become terminal before its journal record settles.
         // Finish is not safe to display yet, but a new card must not silently
         // replace the source until the operator starts a new transfer.

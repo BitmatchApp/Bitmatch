@@ -124,6 +124,8 @@ final class MacVolumeAccessModel: ObservableObject {
     /// it, so rediscovery never undoes a deliberate removal.
     private var dismissedDestinationPaths = Set<String>()
     private var autoQueuedVolumeIDs = Set<String>()
+    /// Volumes plugged in since the current copy or queue began.
+    private(set) var arrivedDuringRunVolumeIDs = Set<String>()
     private var selectedSourceMountIdentity: String?
     private var sourceIdentityGeneration: UInt64 = 0
     private var sourceIdentityTask: Task<Void, Never>?
@@ -190,6 +192,11 @@ final class MacVolumeAccessModel: ObservableObject {
             .sink { [weak self] url in
                 guard let self else { return }
                 self.captureSelectedSourceIdentity(url)
+            }
+            .store(in: &cancellables)
+        shared.$isOperationInProgress.combineLatest(shared.$queueIsRunning)
+            .sink { [weak self] copying, queueRuns in
+                if !copying && !queueRuns { self?.arrivedDuringRunVolumeIDs.removeAll() }
             }
             .store(in: &cancellables)
         shared.$destinationURLs.dropFirst()
@@ -324,14 +331,20 @@ final class MacVolumeAccessModel: ObservableObject {
 
     /// Internal so a missed event gap can be driven without a real mount.
     func handleConnectedVolumesUpdate(_ volumes: [ConnectedDrivesPresentation.Volume]) {
-        let goneIDs = Set(latestConnectedVolumes.compactMap(\.volumeID))
-            .subtracting(volumes.compactMap(\.volumeID))
+        let earlierIDs = Set(latestConnectedVolumes.compactMap(\.volumeID))
+        let currentIDs = Set(volumes.compactMap(\.volumeID))
+        let goneIDs = earlierIDs.subtracting(currentIDs)
+        arrivedDuringRunVolumeIDs.formIntersection(currentIDs)
+        // The first list holds what was there before BitMatch looked.
+        if hasReceivedConnectedVolumesUpdate, shared?.isOperationInProgress == true || shared?.queueIsRunning == true {
+            arrivedDuringRunVolumeIDs.formUnion(currentIDs.subtracting(earlierIDs))
+        }
         for volumeID in goneIDs { shared?.markQueueSourceRemoved(volumeID: volumeID) }
         latestConnectedVolumes = volumes
         hasReceivedConnectedVolumesUpdate = true
         connectedVolumesGeneration &+= 1
         shared?.refreshSourceAvailability()
-        autoQueuedVolumeIDs.formIntersection(Set(volumes.compactMap(\.volumeID)))
+        autoQueuedVolumeIDs.formIntersection(currentIDs)
         guard connectedVolumesTask == nil else { return }
         connectedVolumesTask = Task { [weak self] in
             await self?.reconcileConnectedVolumes()
@@ -369,7 +382,7 @@ final class MacVolumeAccessModel: ObservableObject {
         guard !needsDriveAccess, let shared, shared.generalSettings.queueNewCardsAutomatically,
               shared.runningOneTimeTransfer != nil || shared.queueIsRunning else { return }
         let candidates = AutoQueuePolicy.candidates(
-            eligibleRows: shared.autoQueueCandidates(volumes: volumes),
+            eligibleRows: shared.autoQueueCandidates(volumes: volumes, arrivedVolumeIDs: arrivedDuringRunVolumeIDs),
             seenVolumeIDs: autoQueuedVolumeIDs,
             activeDestinationVolumeIDs: []
         )
@@ -381,7 +394,8 @@ final class MacVolumeAccessModel: ObservableObject {
             guard !needsDriveAccess, shared.generalSettings.queueNewCardsAutomatically,
                   shared.runningOneTimeTransfer != nil || shared.queueIsRunning else { return }
             let stillCandidate = AutoQueuePolicy.candidates(
-                eligibleRows: shared.autoQueueCandidates(volumes: latestConnectedVolumes),
+                eligibleRows: shared.autoQueueCandidates(
+                    volumes: latestConnectedVolumes, arrivedVolumeIDs: arrivedDuringRunVolumeIDs),
                 seenVolumeIDs: autoQueuedVolumeIDs,
                 activeDestinationVolumeIDs: []
             ).contains { $0.url == row.url }
