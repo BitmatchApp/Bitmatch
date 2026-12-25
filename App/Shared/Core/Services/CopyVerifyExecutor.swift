@@ -582,7 +582,8 @@ final class CopyVerifyExecutor {
                 elapsedTime: nil, averageSpeed: nil, peakSpeed: nil, bytesProcessed: nil, totalBytes: nil,
                 perDestinationTotals: lastMediaProgress?.perDestinationTotals,
                 perDestinationCompleted: lastMediaProgress?.perDestinationCompleted,
-                perDestinationProgress: lastMediaProgress?.perDestinationProgress), callbacks: callbacks)
+                perDestinationProgress: lastMediaProgress?.perDestinationProgress,
+                perDestinationFailed: lastMediaProgress?.perDestinationFailed), callbacks: callbacks)
             let selection = VerifiedReportSelection.beforeReport(
                 operation: operation, expectedMode: config.verificationMode, handoffIssues: handoffIssues,
                 project: Self.expectedExclusionProjectGate(config: config, lifecycle: photographerLifecycle),
@@ -785,7 +786,8 @@ final class CopyVerifyExecutor {
             bytesProcessed: update.bytesProcessed, totalBytes: update.totalBytes, stageProgress: fraction,
             perDestinationTotals: mediaProgress?.perDestinationTotals,
             perDestinationCompleted: mediaProgress?.perDestinationCompleted, isASCMHL: true,
-            perDestinationProgress: mediaProgress?.perDestinationProgress)
+            perDestinationProgress: mediaProgress?.perDestinationProgress,
+            perDestinationFailed: mediaProgress?.perDestinationFailed)
     }
 
     private func handleError(

@@ -31,6 +31,7 @@ public actor RunLedger {
         public let reusedCopies: Int
         public let perDestinationTotals: [Int]
         public let perDestinationCompleted: [Int]
+        public let perDestinationFailed: [Int]
     }
 
     public struct Event: Sendable {
@@ -50,6 +51,7 @@ public actor RunLedger {
     private var filesVerified = 0
     private var reusedCopies = 0
     private var perDestinationCompleted: [Int]
+    private var perDestinationFailed: [Int]
     private let perDestinationTotals: [Int]
     private var lastEmit = Date.distantPast
     private var lastLoggedCopies = 0
@@ -58,6 +60,7 @@ public actor RunLedger {
         totalFiles = destinationCount * filesPerDestination
         self.throttle = throttle
         perDestinationCompleted = Array(repeating: 0, count: destinationCount)
+        perDestinationFailed = Array(repeating: 0, count: destinationCount)
         perDestinationTotals = Array(repeating: filesPerDestination, count: destinationCount)
     }
 
@@ -88,6 +91,7 @@ public actor RunLedger {
         store(row, relativePath: relativePath, destination: destination)
         filesCopied += 1
         completeOne(on: destination)
+        if perDestinationFailed.indices.contains(destination) { perDestinationFailed[destination] += 1 }
     }
 
     /// A pipelined verify's outcome. The last verify always reports.
@@ -125,7 +129,8 @@ public actor RunLedger {
 
     public func snapshot() -> Snapshot {
         Snapshot(filesCopied: filesCopied, bytesCopied: bytesCopied, filesVerified: filesVerified, reusedCopies: reusedCopies,
-                 perDestinationTotals: perDestinationTotals, perDestinationCompleted: perDestinationCompleted)
+                 perDestinationTotals: perDestinationTotals, perDestinationCompleted: perDestinationCompleted,
+                 perDestinationFailed: perDestinationFailed)
     }
 
     public func results() -> [FileOperationResult] { rows }
@@ -1054,7 +1059,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                             filesVerified: max(previous.filesVerified, incoming.filesVerified),
                             reusedCopies: max(previous.reusedCopies, incoming.reusedCopies),
                             perDestinationTotals: incoming.perDestinationTotals,
-                            perDestinationCompleted: zip(previous.perDestinationCompleted, incoming.perDestinationCompleted).map { max($0, $1) })
+                            perDestinationCompleted: zip(previous.perDestinationCompleted, incoming.perDestinationCompleted).map { max($0, $1) },
+                            perDestinationFailed: zip(previous.perDestinationFailed, incoming.perDestinationFailed).map { max($0, $1) })
                     } else { cached = incoming }
                 }
                 guard let snapshot = cached else { return }
@@ -1080,7 +1086,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     perDestinationTotals: snapshot.perDestinationTotals,
                     perDestinationCompleted: snapshot.perDestinationCompleted,
                     workBytesProcessed: work.completed, totalWorkBytes: work.total,
-                    perDestinationProgress: work.perDestination
+                    perDestinationProgress: work.perDestination,
+                    perDestinationFailed: snapshot.perDestinationFailed
                 ))
             }
         }

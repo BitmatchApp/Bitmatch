@@ -307,6 +307,7 @@ enum MenuBarDestinationLabel {
         case .verifying: "Verifying"
         case .paused: "Paused"
         case .resultPending: "Result pending"
+        case .problem: "Problem"
         }
     }
 }

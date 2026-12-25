@@ -510,7 +510,7 @@ private struct DestinationProgressRowView: View {
     private var statusColor: Color {
         switch row.state {
         case .waiting, .copied, .resultPending: .secondary
-        case .copying, .verifying, .paused: tint
+        case .copying, .verifying, .paused, .problem: tint
         }
     }
 }

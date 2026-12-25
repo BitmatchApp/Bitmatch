@@ -56,6 +56,8 @@ struct DestinationProgressRow: Equatable, Identifiable, Sendable {
         case paused
         /// Media work ended without a complete set of per-backup counts.
         case resultPending
+        /// Not one file could be copied to this backup.
+        case problem
     }
 
     let id: String
@@ -83,6 +85,7 @@ struct DestinationProgressRow: Equatable, Identifiable, Sendable {
         case .verifying: "Verifying"
         case .paused: "Paused"
         case .resultPending: "Result pending"
+        case .problem: "Problem"
         }
     }
 
@@ -134,6 +137,7 @@ struct DestinationProgressRow: Equatable, Identifiable, Sendable {
         case .verifying: "magnifyingglass"
         case .paused: "pause.circle"
         case .resultPending: "hourglass"
+        case .problem: "exclamationmark.triangle.fill"
         }
     }
 }
@@ -470,6 +474,14 @@ struct TransferProgressPresentation: Equatable, Sendable {
                 // The first large file has no completed-file count yet.
                 // Successful recent writes prove this destination is active.
                 state = .copying
+            }
+            if hasCounts, let totals, totals[index] > 0,
+               let failed = progress?.perDestinationFailed, failed.count == destinations.count,
+               failed[index] >= totals[index] {
+                // A full count of failures is not progress.
+                state = .problem
+                fraction = nil
+                countText = nil
             }
             let showsIO = phase == .copying || phase == .verifying
                 || phase == .paused || phase == .resuming

@@ -43,6 +43,9 @@ public struct OperationProgress: Codable, Hashable, Sendable {
     // Per-destination progress (optional)
     public let perDestinationTotals: [Int]?
     public let perDestinationCompleted: [Int]?
+    /// Copies that failed, by backup; also counted in `perDestinationCompleted`.
+    /// Absent from an older Mac.
+    public let perDestinationFailed: [Int]?
     /// Presentation work only, distinct from actual copied bytes/evidence.
     public let workBytesProcessed: Double?
     public let totalWorkBytes: Double?
@@ -66,13 +69,14 @@ public struct OperationProgress: Codable, Hashable, Sendable {
         self.isASCMHL = nil
         self.perDestinationTotals = nil
         self.perDestinationCompleted = nil
+        self.perDestinationFailed = nil
         self.workBytesProcessed = nil
         self.totalWorkBytes = nil
         self.perDestinationProgress = nil
     }
     
     // Full initializer with timing information
-    public init(overallProgress: Double, currentFile: String?, filesProcessed: Int, totalFiles: Int, currentStage: ProgressStage, speed: Double?, elapsedTime: TimeInterval?, averageSpeed: Double?, peakSpeed: Double?, bytesProcessed: Int64?, totalBytes: Int64?, stageProgress: Double? = nil, reusedCopies: Int? = nil, perDestinationTotals: [Int]? = nil, perDestinationCompleted: [Int]? = nil, isASCMHL: Bool? = nil, workBytesProcessed: Double? = nil, totalWorkBytes: Double? = nil, perDestinationProgress: [Double]? = nil) {
+    public init(overallProgress: Double, currentFile: String?, filesProcessed: Int, totalFiles: Int, currentStage: ProgressStage, speed: Double?, elapsedTime: TimeInterval?, averageSpeed: Double?, peakSpeed: Double?, bytesProcessed: Int64?, totalBytes: Int64?, stageProgress: Double? = nil, reusedCopies: Int? = nil, perDestinationTotals: [Int]? = nil, perDestinationCompleted: [Int]? = nil, isASCMHL: Bool? = nil, workBytesProcessed: Double? = nil, totalWorkBytes: Double? = nil, perDestinationProgress: [Double]? = nil, perDestinationFailed: [Int]? = nil) {
         self.overallProgress = overallProgress
         self.currentFile = currentFile
         self.filesProcessed = filesProcessed
@@ -89,6 +93,7 @@ public struct OperationProgress: Codable, Hashable, Sendable {
         self.isASCMHL = isASCMHL
         self.perDestinationTotals = perDestinationTotals
         self.perDestinationCompleted = perDestinationCompleted
+        self.perDestinationFailed = perDestinationFailed
         self.workBytesProcessed = workBytesProcessed
         self.totalWorkBytes = totalWorkBytes
         self.perDestinationProgress = perDestinationProgress
@@ -103,6 +108,6 @@ public struct OperationProgress: Codable, Hashable, Sendable {
             reusedCopies: reusedCopies, perDestinationTotals: perDestinationTotals,
             perDestinationCompleted: perDestinationCompleted, isASCMHL: isASCMHL,
             workBytesProcessed: workBytesProcessed, totalWorkBytes: totalWorkBytes,
-            perDestinationProgress: perDestinationProgress)
+            perDestinationProgress: perDestinationProgress, perDestinationFailed: perDestinationFailed)
     }
 }
