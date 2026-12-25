@@ -2409,13 +2409,14 @@ class SharedAppCoordinator: ObservableObject {
         }
         let joinsRun = isOperationInProgress || queueIsRunning
         let joinsRetries = queueIsRunning && !retriesRunAlone.isEmpty
-        let runningAtStart = runningOneTimeTransfer
+        // A copy started on its own is in the session too, so ask before the
+        // wait whether the queue runs it.
+        let ranAlone = queueIsRunning ? nil : runningOneTimeTransfer
         let added = try await enqueuePreparedSnapshot(source: source, destinations: destinations,
             mode: verificationMode, settings: template?.cameraSettings ?? cameraLabelSettings,
             reports: template?.reportSettings ?? reportSettings, mhl: generateASCMHL)
         // The last card can finish while this one is read. A run that was
         // stopped, or that ended with a problem, does not go on by itself.
-        let ranAlone = runningAtStart.flatMap { queueSessionRecordIDs.contains($0.id) ? nil : $0 }
         let endedWell = ranAlone.map { running in
             transferJournal.records.contains {
                 $0.id == running.id && !$0.state.showsInQueue
