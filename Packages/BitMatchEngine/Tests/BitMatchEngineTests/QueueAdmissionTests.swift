@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import BitMatchEngine
 
@@ -51,6 +52,61 @@ struct QueueAdmissionTests {
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: f.backup.path).isEmpty)
         #expect(try String(contentsOf: f.source.appendingPathComponent("clip.mov"), encoding: .utf8) == "source remains untouched")
+    }
+
+    /// A dead network drive can hold up the reading of another waiting card's
+    /// drives. History has to stay readable meanwhile, or the app freezes.
+    /// Plant: in `TransferJournal.markRunning`, read the other cards' outputs inside `commit`.
+    @Test func historyStaysReadableWhileAnotherCardsDrivesAreRead() throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let other = f.root.appendingPathComponent("reader-b/B001")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let box = Mutex<(journal: TransferJournal?, answers: [Bool])>((nil, []))
+        let journal = TransferJournal(fileURL: f.root.appendingPathComponent("second.json"), beforeQueueOutputLookup: {
+            guard let journal = box.withLock({ $0.journal }) else { return }
+            let answered = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                _ = journal.records
+                answered.signal()
+            }
+            let inTime = answered.wait(timeout: .now() + 5) == .success
+            box.withLock { $0.answers.append(inTime) }
+        })
+        box.withLock { $0.journal = journal }
+        defer { box.withLock { $0.journal = nil } }
+        let first = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.backup], verificationMode: .standard,
+                                        cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        try journal.enqueue(sourceURL: other, destinationURLs: [f.backup], verificationMode: .standard,
+                            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        try journal.markRunning(id: first)
+        let answers = box.withLock { $0.answers }
+        #expect(answers == [true])
+        #expect(journal.records.first { $0.id == first }?.state == .running)
+    }
+
+    /// Plant: in `TransferJournal.markRunning`, skip a neighbor whose outputs were not read.
+    @Test func aCardAddedWhileDrivesAreReadStillCountsAsACollision() throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let sibling = f.root.appendingPathComponent("reader-b/B001")
+        let sameName = f.root.appendingPathComponent("reader-c/NO NAME")
+        for url in [sibling, sameName] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        let box = Mutex<TransferJournal?>(nil)
+        let journal = TransferJournal(fileURL: f.root.appendingPathComponent("second.json"), beforeQueueOutputLookup: {
+            // Only during the first lookup.
+            guard let journal = box.withLock({ held in defer { held = nil }; return held }) else { return }
+            _ = try? journal.enqueue(sourceURL: sameName, destinationURLs: [f.backup], verificationMode: .standard,
+                                     cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        })
+        box.withLock { $0 = journal }
+        let first = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.backup], verificationMode: .standard,
+                                        cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        try journal.enqueue(sourceURL: sibling, destinationURLs: [f.backup], verificationMode: .standard,
+                            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs())
+        #expect(throws: FileOperationError.self) { try journal.markRunning(id: first) }
+        #expect(journal.records.count == 3)
+        #expect(journal.records.allSatisfy { $0.state == .queued })
     }
 
     @Test func finishedCardStillReservesItsOutputWithinTheCurrentSession() throws {

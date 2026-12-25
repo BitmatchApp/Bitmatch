@@ -35,6 +35,7 @@ All notable changes to this project will be documented in this file.
 - Project setup no longer says a card "appears to have already been ingested" when the earlier attempt failed, was cancelled or never started. It says the card was not confirmed safe, and so does the report.
 - That note about an earlier card leaves the screen when you choose another card or cancel the setup.
 - A project made after a restart, or after **Show earlier ingest**, shows its own cards again. Setup could name the earlier project and list its cards instead. The list now says which project it shows.
+- BitMatch no longer freezes when a card starts while another card in the queue uses a network drive that has stopped answering. The start itself still waits for that drive.
 
 ## [0.3.3] - 2026-12-20
 
