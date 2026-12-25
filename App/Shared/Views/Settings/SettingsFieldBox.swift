@@ -5,12 +5,12 @@ import SwiftUI
 /// The box around every text field in the Mac's Settings. A one-line field and
 /// the notes share it, so that edges, border and first line match.
 struct SettingsFieldBox: ViewModifier {
-    static let width: CGFloat = 320
-    static let topPadding: CGFloat = 4
-    static let textInset: CGFloat = 7
+    nonisolated static let width: CGFloat = 320
+    nonisolated static let topPadding: CGFloat = 4
+    nonisolated static let textInset: CGFloat = 7
     /// Where a text editor's first line stands in the box. It has no text
     /// baseline of its own for the title beside it.
-    static let firstBaseline = topPadding + NSFont.preferredFont(forTextStyle: .body).ascender
+    nonisolated static let firstBaseline = topPadding + NSFont.preferredFont(forTextStyle: .body).ascender
 
     @FocusState private var isFocused: Bool
     @Environment(\.colorSchemeContrast) private var contrast
