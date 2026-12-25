@@ -360,6 +360,42 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: again, in: [again, both]).preventsSafeToEraseClaim)
     }
 
+    /// "The card changed during the copy. Run it again." Retry is that, too.
+    /// Plant: in `sourceFaultReasons`, leave out `saysCardChanged` or
+    /// `changedAfterReading`, or let either accept any `sourceUnstable`.
+    @Test func aRetryOfACardThatOnlyChangedCanBecomeSafe() throws {
+        func row(_ path: String, _ reason: ResultFailureReason, detail: String?) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.failed.statusText, size: 4, checksum: nil, destination: "backup",
+                      failureReason: reason.rawValue, failureDetail: detail)
+        }
+        let changed = row("CLIPS/clip.MOV", .sourceUnstable, detail: SourceFaultLineage.cardChangedDetail)
+        var first = try record(rows: [changed], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let retry = try record(retryOf: first.id, rows: [successRow()])
+        defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+        // A retry that found the change, beside another retry.
+        let sibling = try record(retryOf: first.id, rows: [changed], state: .issues)
+        defer { try? FileManager.default.removeItem(at: sibling.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, sibling, first]) == .noFaultObserved)
+        // Everything had verified when the last look found the change.
+        first.state = .interrupted
+        first.results = [successRow()]
+        first.failureReason = ResultFailureReason.sourceUnstable.rawValue
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+        first.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]).preventsSafeToEraseClaim)
+        // A clip that read badly still counts, also in a record from 0.3.3.
+        first.state = .issues
+        first.failureReason = nil
+        for bad in [row("CLIPS/other.MOV", .sourceReadFailed, detail: nil),
+                    row("CLIPS/other.MOV", .sourceUnstable, detail: ResultFailureReason.sourceUnstable.rowNote),
+                    row("CLIPS/other.MOV", .sourceUnstable, detail: nil)] {
+            first.results = [changed, bad]
+            #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]).preventsSafeToEraseClaim)
+        }
+    }
+
     /// Two clips could not be read, and the larger one was then deleted.
     /// Plant: in `stillHolds`, ask for at least half of the bytes again.
     @Test func deletingOneBadClipDoesNotHideAnother() throws {

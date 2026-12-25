@@ -1369,7 +1369,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
 
     /// Something deletes a copy just before the last look of the first attempt.
     /// The card was fine. A file added to the card at the end of the retry is
-    /// a card problem, also for a new retry of the first attempt.
+    /// a change of the card. It read fine, so it does not hold a new retry.
     /// Plant: in `startOperation`, save the last check's finding without its
     /// reason.
     func testTheLastLookNamesTheSideThatChanged() async throws {
@@ -1412,8 +1412,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         try FileManager.default.removeItem(at: late)
         let again = try journal.requeue(id: first)
         let sibling = try XCTUnwrap(journal.records.first { $0.id == again })
-        XCTAssertEqual(SourceFaultLineage.assess(for: sibling, in: journal.records),
-                       .priorFaultFound([.init(attemptID: retry.id, reasons: [ResultFailureReason.sourceUnstable.rawValue])]))
+        XCTAssertEqual(SourceFaultLineage.assess(for: sibling, in: journal.records), .noFaultObserved)
     }
 
     func testReportsLeftOnAnUnpluggedBackupNameTheBackup() {

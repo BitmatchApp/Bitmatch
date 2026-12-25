@@ -65,18 +65,32 @@ public enum SourceFaultLineage {
         return byID
     }
 
-    /// Source faults recorded by the record itself.
+    /// Source faults recorded by the record itself. A card that only changed
+    /// has to be copied again, as the person was told. It read fine.
     public static func sourceFaultReasons(in record: LocalTransferRecord) -> [String] {
         var reasons = Set(record.results.compactMap { row -> String? in
-            guard !row.isSuccessStatus, let reason = row.failureReason,
+            guard !row.isSuccessStatus, !saysCardChanged(row), let reason = row.failureReason,
                   ResultFailureReason(rawValue: reason)?.isSourceFault == true
             else { return nil }
             return reason
         })
-        if let reason = record.failureReason, ResultFailureReason(rawValue: reason)?.isSourceFault == true {
+        if let reason = record.failureReason, ResultFailureReason(rawValue: reason)?.isSourceFault == true,
+           !changedAfterReading(record, onlyChanged: saysCardChanged) {
             reasons.insert(reason)
         }
         return reasons.sorted()
+    }
+
+    /// The last look at the card found that it had changed.
+    private static func saysCardChanged(_ row: ResultRow) -> Bool {
+        row.failureReason == ResultFailureReason.sourceUnstable.rawValue && row.failureDetail == cardChangedDetail
+    }
+
+    /// The attempt ended because the card changed, and no file says that it
+    /// could not be read.
+    private static func changedAfterReading(_ record: LocalTransferRecord, onlyChanged: (ResultRow) -> Bool) -> Bool {
+        record.failureReason == ResultFailureReason.sourceUnstable.rawValue && !record.results.isEmpty
+            && record.results.allSatisfy { $0.isSuccessStatus || $0.isOmittedBySelection || onlyChanged($0) }
     }
 
     /// Whether an earlier attempt says anything reliable about the card.
@@ -367,8 +381,7 @@ public enum SourceFaultLineage {
         // a clip was added, has to be copied again. It read fine.
         let wholeCardChanged = changedAsAWhole(earlier)
         func onlyChanged(_ row: ResultRow) -> Bool {
-            row.recordedChecksumBeforeFailure != nil || wholeCardChanged
-                || (row.failureReason == ResultFailureReason.sourceUnstable.rawValue && row.failureDetail == cardChangedDetail)
+            row.recordedChecksumBeforeFailure != nil || wholeCardChanged || saysCardChanged(row)
         }
         func isSourceFault(_ row: ResultRow) -> Bool {
             !onlyChanged(row)
@@ -376,11 +389,9 @@ public enum SourceFaultLineage {
         }
         let rows = earlier.results.filter { !$0.isSuccessStatus && (isSourceFault($0) || rowLeavesCardUnproven($0)) }
         var reasons = Set(rows.filter(isSourceFault).compactMap(\.failureReason))
-        if let reason = earlier.failureReason.flatMap(ResultFailureReason.init(rawValue:)), reason.isSourceFault {
-            let readFine = reason == .sourceUnstable && !earlier.results.isEmpty && earlier.results.allSatisfy {
-                $0.isSuccessStatus || $0.isOmittedBySelection || onlyChanged($0)
-            }
-            if !readFine { reasons.insert(reason.rawValue) }
+        if let reason = earlier.failureReason.flatMap(ResultFailureReason.init(rawValue:)), reason.isSourceFault,
+           !changedAfterReading(earlier, onlyChanged: onlyChanged) {
+            reasons.insert(reason.rawValue)
         }
         guard !rows.isEmpty || !reasons.isEmpty,
               stillHolds(rows.isEmpty ? earlier.results : rows, of: earlier, in: record) else {
