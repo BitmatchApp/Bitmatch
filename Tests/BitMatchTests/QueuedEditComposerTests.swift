@@ -131,7 +131,7 @@ struct QueuedEditComposerTests {
         let (fixture, id, _) = try await fixtureWithChosenCard()
         defer { fixture.folders.cleanup() }
         let coordinator = fixture.coordinator
-        let usual = "Used for new copies until you clear it. Cards already in the queue keep theirs."
+        let usual = "Used for new copies and Master Reports until you clear it. Cards already in the queue keep theirs."
         #expect(coordinator.jobDetailsNote == usual)
         #expect(coordinator.reportsEditNote == nil)
 

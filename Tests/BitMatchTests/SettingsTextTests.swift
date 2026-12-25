@@ -53,7 +53,7 @@ struct SettingsTextTests {
         (SettingsText.projectHelp, "Shown in History, not in the PDF."),
         (SettingsText.clearJobMessage,
          "Clear client, production, company, project and notes? Your operator name stays. Finished reports and cards already in the queue don’t change."),
-        (SettingsText.jobDetailsHelp, "Used for new copies until you clear it. Cards already in the queue keep theirs."),
+        (SettingsText.jobDetailsHelp, "Used for new copies and Master Reports until you clear it. Cards already in the queue keep theirs."),
         (SettingsText.clipPictures, "Include clip pictures in PDFs"),
         (SettingsText.clipPicturesHelp,
          "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check.")
