@@ -126,6 +126,10 @@ final class MacVolumeAccessModel: ObservableObject {
     private var autoQueuedVolumeIDs = Set<String>()
     /// Volumes plugged in since the current copy or queue began.
     private(set) var arrivedDuringRunVolumeIDs = Set<String>()
+    /// Volumes that were mounted but still being read when the run began.
+    /// Their rows appear later, and that is no arrival.
+    private var unreadMountPathsAtRunStart = Set<String>()
+    private var runIsActive = false
     private var selectedSourceMountIdentity: String?
     private var sourceIdentityGeneration: UInt64 = 0
     private var sourceIdentityTask: Task<Void, Never>?
@@ -196,7 +200,7 @@ final class MacVolumeAccessModel: ObservableObject {
             .store(in: &cancellables)
         shared.$isOperationInProgress.combineLatest(shared.$queueIsRunning)
             .sink { [weak self] copying, queueRuns in
-                if !copying && !queueRuns { self?.arrivedDuringRunVolumeIDs.removeAll() }
+                self?.noteRun(active: copying || queueRuns)
             }
             .store(in: &cancellables)
         shared.$destinationURLs.dropFirst()
@@ -208,6 +212,19 @@ final class MacVolumeAccessModel: ObservableObject {
                 if !urls.isEmpty { self.saveLastDestinations(urls) }
             }
             .store(in: &cancellables)
+    }
+
+    private func noteRun(active: Bool) {
+        guard active != runIsActive else { return }
+        runIsActive = active
+        arrivedDuringRunVolumeIDs.removeAll()
+        unreadMountPathsAtRunStart = active
+            ? volumeMonitor.currentlyListedMountPaths.subtracting(mountPaths(of: latestConnectedVolumes))
+            : []
+    }
+
+    private func mountPaths(of volumes: [ConnectedDrivesPresentation.Volume]) -> Set<String> {
+        Set(volumes.map { volumeMonitor.mountPath(forPublishedRowURL: $0.url) })
     }
 
     deinit {
@@ -335,10 +352,16 @@ final class MacVolumeAccessModel: ObservableObject {
         let currentIDs = Set(volumes.compactMap(\.volumeID))
         let goneIDs = earlierIDs.subtracting(currentIDs)
         arrivedDuringRunVolumeIDs.formIntersection(currentIDs)
-        // The first list holds what was there before BitMatch looked.
-        if hasReceivedConnectedVolumesUpdate, shared?.isOperationInProgress == true || shared?.queueIsRunning == true {
-            arrivedDuringRunVolumeIDs.formUnion(currentIDs.subtracting(earlierIDs))
+        if hasReceivedConnectedVolumesUpdate, runIsActive {
+            let arrived = volumes.filter { volume in
+                guard let id = volume.volumeID, !earlierIDs.contains(id) else { return false }
+                return !unreadMountPathsAtRunStart.contains(volumeMonitor.mountPath(forPublishedRowURL: volume.url))
+            }
+            arrivedDuringRunVolumeIDs.formUnion(arrived.compactMap(\.volumeID))
         }
+        // Once read, or gone, a volume that comes back has been plugged in.
+        unreadMountPathsAtRunStart.subtract(mountPaths(of: volumes))
+        unreadMountPathsAtRunStart.formIntersection(volumeMonitor.currentlyListedMountPaths)
         for volumeID in goneIDs { shared?.markQueueSourceRemoved(volumeID: volumeID) }
         latestConnectedVolumes = volumes
         hasReceivedConnectedVolumesUpdate = true

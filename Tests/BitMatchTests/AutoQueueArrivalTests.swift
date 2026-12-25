@@ -52,4 +52,36 @@ struct AutoQueueArrivalTests {
         #expect(await waitUntil(timeout: .seconds(10)) { model.arrivedDuringRunVolumeIDs.isEmpty })
         await fixture.cleanup()
     }
+
+    /// A card is mounted before BitMatch has read it. If a copy starts in
+    /// between, its row comes later, but the card was there all along.
+    /// Plant: in `handleConnectedVolumesUpdate`, drop the check of
+    /// `unreadMountPathsAtRunStart`.
+    @Test func aCardStillBeingReadWhenTheCopyBeganDidNotArrive() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        let early = try volume("early", in: fixture.folders)
+        let earlyURL = early.url
+        let monitor = VolumeMonitorService(
+            testMountedPathsReader: { [earlyURL] }, testIdentityReader: { _ in nil })
+        let model = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        model.volumeMonitor = monitor
+        monitor.refreshVolumes()
+        try #require(await waitUntil(timeout: .seconds(10)) { !monitor.currentlyListedMountPaths.isEmpty })
+        model.handleConnectedVolumesUpdate([])
+
+        let run = Task { await coordinator.startOperation() }
+        try #require(await waitUntil(timeout: .seconds(20)) { await fixture.operations.starts.count == 1 })
+        let arrived = try volume("arrived", in: fixture.folders)
+        model.handleConnectedVolumesUpdate([early, arrived])
+        #expect(model.arrivedDuringRunVolumeIDs == ["arrived-id"])
+        // Unplugged and plugged in again, it has arrived.
+        model.handleConnectedVolumesUpdate([arrived])
+        model.handleConnectedVolumesUpdate([early, arrived])
+        #expect(model.arrivedDuringRunVolumeIDs == ["arrived-id", "early-id"])
+
+        coordinator.cancelOperation()
+        await run.value
+        await fixture.cleanup()
+    }
 }
