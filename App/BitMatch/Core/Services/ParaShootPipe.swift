@@ -9,7 +9,7 @@ final class ParaShootPipe: Sendable {
     static let relativePath = "/Library/Application Support/ParaShoot/erase_mountpoint"
 
     enum Failure: Error {
-        case unavailable, permission, invalidEndpoint, invalidMount, changed, timeout, write
+        case unavailable, permission, invalidEndpoint, invalidMount, usedAsBackup, changed, timeout, write
 
         var message: String {
             switch self {
@@ -17,6 +17,7 @@ final class ParaShootPipe: Sendable {
             case .permission: "BitMatch couldn’t access ParaShoot. Review the card manually."
             case .invalidEndpoint: "Couldn’t verify ParaShoot. Review the card manually."
             case .invalidMount: "ParaShoot needs a whole, detected camera card with a supported name."
+            case .usedAsBackup: "This drive was used as a backup before. Nothing sent to ParaShoot."
             case .changed: "Card or queue changed. Nothing sent to ParaShoot."
             case .timeout: "ParaShoot check timed out. Nothing sent. Review the card on the Mac."
             case .write: "Couldn’t confirm delivery. Check ParaShoot on the Mac before trying manually."

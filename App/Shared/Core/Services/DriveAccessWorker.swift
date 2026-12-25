@@ -91,7 +91,7 @@ final class DriveAccessWorker {
 
     /// The mount grouping key is lexical. It does not standardize the URL,
     /// inspect the filesystem, or resolve symlinks.
-    static func mountKey(for url: URL) -> String {
+    nonisolated static func mountKey(for url: URL) -> String {
         let path = url.path
         let volumesPrefix = "/Volumes/"
         guard path.hasPrefix(volumesPrefix) else { return path }

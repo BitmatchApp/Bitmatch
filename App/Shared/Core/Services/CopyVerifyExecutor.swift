@@ -201,6 +201,7 @@ final class CopyVerifyExecutor {
     private(set) var reportReplacementMismatch: String?
     private var lastReportFiles: [URL] = []
     private var cancellationRequested = false
+    private var pipelineTask: Task<FileOperation, Error>?
     private var loggedFileError = false
     private var lastDiagnosticProgress: Date?
     private var diagnosticRun: UUID?
@@ -349,27 +350,30 @@ final class CopyVerifyExecutor {
                     callbacks: callbacks
                 )
             }
+            // Stop cancels this task. The engine drops a cancel that comes
+            // before it has taken the run, and would then copy the whole card.
+            let fileOperations = platformManager.fileOperations
+            let work = Task { () async throws -> FileOperation in
 #if DEBUG
-            // Screenshot seam (`-BitMatchDemoSlow`): only a config carrying
-            // the demo seeder's hooks takes the scoped-pipeline path, and only
-            // when the platform runs the real pipeline. Every other run —
-            // including every Release run — takes the hook-free path below.
-            let operation: FileOperation
-            if let demoHooks = config.fanOutHooks,
-               let pipeline = platformManager.fileOperations as? TransferPipeline {
-                operation = try await pipeline.performFileOperation(
-                    sourceURL: config.sourceURL,
-                    destinationURLs: config.destinationURLs,
-                    verificationMode: config.verificationMode,
-                    settings: config.cameraLabelSettings,
-                    estimatedTotalBytes: config.estimatedBytes,
-                    progressCallback: progressCallback,
-                    ioProgressCallback: ioProgressCallback,
-                    onFileResult: fileResultCallback,
-                    fanOutHooks: demoHooks
-                )
-            } else {
-                operation = try await platformManager.fileOperations.performFileOperation(
+                // Screenshot seam (`-BitMatchDemoSlow`): only a config carrying
+                // the demo seeder's hooks takes the scoped-pipeline path, and only
+                // when the platform runs the real pipeline. Every other run —
+                // including every Release run — takes the hook-free path below.
+                if let demoHooks = config.fanOutHooks, let pipeline = fileOperations as? TransferPipeline {
+                    return try await pipeline.performFileOperation(
+                        sourceURL: config.sourceURL,
+                        destinationURLs: config.destinationURLs,
+                        verificationMode: config.verificationMode,
+                        settings: config.cameraLabelSettings,
+                        estimatedTotalBytes: config.estimatedBytes,
+                        progressCallback: progressCallback,
+                        ioProgressCallback: ioProgressCallback,
+                        onFileResult: fileResultCallback,
+                        fanOutHooks: demoHooks
+                    )
+                }
+#endif
+                return try await fileOperations.performFileOperation(
                     sourceURL: config.sourceURL,
                     destinationURLs: config.destinationURLs,
                     verificationMode: config.verificationMode,
@@ -380,18 +384,9 @@ final class CopyVerifyExecutor {
                     onFileResult: fileResultCallback
                 )
             }
-#else
-            let operation = try await platformManager.fileOperations.performFileOperation(
-                sourceURL: config.sourceURL,
-                destinationURLs: config.destinationURLs,
-                verificationMode: config.verificationMode,
-                settings: config.cameraLabelSettings,
-                estimatedTotalBytes: config.estimatedBytes,
-                progressCallback: progressCallback,
-                ioProgressCallback: ioProgressCallback,
-                onFileResult: fileResultCallback
-            )
-#endif
+            pipelineTask = work
+            defer { pipelineTask = nil }
+            let operation = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
 
             if let finalUpdate = lastPipelineProgress.withLock({ $0 }) {
                 lastMediaProgress = finalUpdate
@@ -509,18 +504,25 @@ final class CopyVerifyExecutor {
         let provenSkippedSourcePaths = finderSkipsProven
             ? Set(allResults.filter(\.isSkippedFinderMetadata).map(\.path)) : []
         try checkCancellation()
-        let (manifestIssues, extended, cardConcern) = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
+        let (manifestIssues, extended, cardConcern, changedCopies) = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
         operation.accept(extended)
-        if !extended.isEmpty {
-            // The same rows, now also saying what the extended chain holds.
-            for index in allResults.indices { allResults[index].published = operation.results[index].verificationResult?.published }
-            try callbacks.onAuthoritativeResults(allResults, TransferCompletion.skippedAtStartSourcePaths(operation))
+        let failed = operation.failChangedCopies(changedCopies)
+        // What this step showed is recorded first: after a stop, the
+        // authoritative results below are refused.
+        for index in failed {
+            allResults[index] = TransferCompletion.row(from: operation.results[index], destinationRoots: operation.destinationURLs)
+            callbacks.onResult(allResults[index])
         }
         if let cardConcern {
             try callbacks.onCardConcern(cardConcern)
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             operation.noteCardConcern(cardConcern)
             #endif
+        }
+        if !extended.isEmpty || !failed.isEmpty {
+            // The same rows, now also saying what the extended chain holds.
+            for index in allResults.indices { allResults[index].published = operation.results[index].verificationResult?.published }
+            try callbacks.onAuthoritativeResults(allResults, TransferCompletion.skippedAtStartSourcePaths(operation))
         }
         try checkCancellation()
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -580,7 +582,8 @@ final class CopyVerifyExecutor {
                 elapsedTime: nil, averageSpeed: nil, peakSpeed: nil, bytesProcessed: nil, totalBytes: nil,
                 perDestinationTotals: lastMediaProgress?.perDestinationTotals,
                 perDestinationCompleted: lastMediaProgress?.perDestinationCompleted,
-                perDestinationProgress: lastMediaProgress?.perDestinationProgress), callbacks: callbacks)
+                perDestinationProgress: lastMediaProgress?.perDestinationProgress,
+                perDestinationFailed: lastMediaProgress?.perDestinationFailed), callbacks: callbacks)
             let selection = VerifiedReportSelection.beforeReport(
                 operation: operation, expectedMode: config.verificationMode, handoffIssues: handoffIssues,
                 project: Self.expectedExclusionProjectGate(config: config, lifecycle: photographerLifecycle),
@@ -680,8 +683,8 @@ final class CopyVerifyExecutor {
     }
 
     private func createASCMHLHistories(operation: FileOperation, config: CopyVerifyConfig,
-                                       callbacks: CopyVerifyCallbacks) async throws -> ([String], [ASCMHLChainExtension], String?) {
-        guard config.generateASCMHL, config.verificationMode != .quick else { return ([], [], nil) }
+                                       callbacks: CopyVerifyCallbacks) async throws -> ([String], [ASCMHLChainExtension], String?, [URL]) {
+        guard config.generateASCMHL, config.verificationMode != .quick else { return ([], [], nil, []) }
         let plan = TransferCompletion.ascmhlPlan(
             results: operation.results,
             sourceFiles: operation.sourceManifest,
@@ -721,6 +724,7 @@ final class CopyVerifyExecutor {
         let reportSettings = config.reportSettings
         let extended = Mutex<[ASCMHLChainExtension]>([])
         let concern = Mutex<String?>(nil)
+        let changedCopies = Mutex<[URL]>([])
         let work = Task.detached(priority: .utility) { () throws -> [String] in
             defer { channel.continuation.finish() }
             return try TransferCompletion.writeASCMHL(
@@ -729,7 +733,8 @@ final class CopyVerifyExecutor {
                 progress: { channel.continuation.yield($0) }, diagnosticRun: run,
                 operatorName: reportSettings.operatorName, notes: reportSettings.notes,
                 chainExtended: { item in extended.withLock { $0.append(item) } },
-                cardConcern: { text in concern.withLock { $0 = $0 ?? text } }
+                cardConcern: { text in concern.withLock { $0 = $0 ?? text } },
+                changedCopy: { file in changedCopies.withLock { $0.append(file) } }
             )
         }
         handoffTask = work
@@ -741,11 +746,15 @@ final class CopyVerifyExecutor {
             })
             await consumer.value
             SharedLogger.transferEvent(.mhlFinished, run: run, code: issues.count)
-            return (issues, extended.withLock { $0 }, concern.withLock { $0 })
+            return (issues, extended.withLock { $0 }, concern.withLock { $0 }, changedCopies.withLock { $0 })
         } catch {
             await consumer.value
             // Stopping during a later backup does not unlearn what an earlier
-            // one showed about the card.
+            // one showed about the card or about its own copy.
+            var stopped = operation
+            for index in stopped.failChangedCopies(changedCopies.withLock { $0 }) {
+                callbacks.onResult(TransferCompletion.row(from: stopped.results[index], destinationRoots: stopped.destinationURLs))
+            }
             if let text = concern.withLock({ $0 }) { try callbacks.onCardConcern(text) }
             throw error
         }
@@ -777,7 +786,8 @@ final class CopyVerifyExecutor {
             bytesProcessed: update.bytesProcessed, totalBytes: update.totalBytes, stageProgress: fraction,
             perDestinationTotals: mediaProgress?.perDestinationTotals,
             perDestinationCompleted: mediaProgress?.perDestinationCompleted, isASCMHL: true,
-            perDestinationProgress: mediaProgress?.perDestinationProgress)
+            perDestinationProgress: mediaProgress?.perDestinationProgress,
+            perDestinationFailed: mediaProgress?.perDestinationFailed)
     }
 
     private func handleError(
@@ -1055,15 +1065,18 @@ final class CopyVerifyExecutor {
 
     /// Publish the final report before History settles. Keep its inputs until
     /// the journal write succeeds so a failed write can publish a warning.
-    func settleReportAfterHistory(failure: String?, record: LocalTransferRecord?) async throws {
+    /// `priorSourceFault` is what the files of this run revealed about earlier
+    /// attempts. The config was made before they were known.
+    func settleReportAfterHistory(failure: String?, record: LocalTransferRecord?, priorSourceFault: Bool = false) async throws {
         guard let pending = pendingReport else { return }
+        let heldBack = failure != nil || (priorSourceFault && pending.safetyState == .safeToErase)
         func export(replacing: [URL]?) async throws -> String? {
             try await generateReport(
             operation: pending.operation, results: pending.results, config: pending.config,
             photographerContext: failure == nil ? pending.photographerContext : Self.cautiousReportContext(pending.photographerContext),
             handoffSummary: pending.handoffSummary,
-            safetyState: failure == nil ? pending.safetyState : .needsAttention,
-            verifiedSelection: failure == nil ? pending.verifiedSelection : nil,
+            safetyState: heldBack ? .needsAttention : pending.safetyState,
+            verifiedSelection: heldBack || priorSourceFault ? nil : pending.verifiedSelection,
             phaseDurations: pending.phaseDurations, verdictMessage: pending.verdictMessage,
             skipsProven: pending.skipsProven,
             additionalNotes: failure.map { "\($0). Keep the card." },
@@ -1166,6 +1179,7 @@ final class CopyVerifyExecutor {
     /// Cancel the current operation
     func cancel() {
         cancellationRequested = true
+        pipelineTask?.cancel()
         handoffTask?.cancel()
         reportTask?.cancel()
         platformManager.fileOperations.cancelOperation()

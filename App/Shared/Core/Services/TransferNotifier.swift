@@ -152,7 +152,7 @@ final class TransferNotifier: ObservableObject {
 
     /// Tests replace both.
     var center: any NoticeCenter = SystemNoticeCenter()
-    var appIsInFront: @MainActor () -> Bool = { TransferNotifier.appIsActive }
+    var appIsInFront: @MainActor () -> Bool = { TransferNotifier.appIsInFront }
     /// Sending and taking back happen in the order they were asked for.
     private var lastWork: Task<Void, Never>?
     /// The notices sent since launch, by name. The system can list a notice
@@ -185,21 +185,27 @@ final class TransferNotifier: ObservableObject {
         }
     }
 
-    /// Takes back every notice that speaks about these cards. Notification
-    /// Center must not go on saying "safe to erase" once that has ended.
-    /// With `onlySafeClaims`, a notice that says to keep a card stays.
+    /// Tests set this to see which cards lose their notice.
+    var interceptWithdrawal: ((Set<UUID>) -> Void)?
+
+    /// Takes every notice that calls one of these cards safe to erase out of
+    /// Notification Center. A notice that only says to keep a card stays.
     @discardableResult
-    func withdraw(cards: Set<UUID>, onlySafeClaims: Bool = false) -> Task<Void, Never> {
-        inOrder { [self, center] in
+    func withdrawSafeNotices(for cards: Set<UUID>) -> Task<Void, Never> {
+        if let interceptWithdrawal {
+            if !cards.isEmpty { interceptWithdrawal(cards) }
+            return Task {}
+        }
+        return inOrder { [self, center] in
             var notices = Dictionary(await center.delivered().map { ($0.name, $0.subject) }, uniquingKeysWith: { $1 })
             // The list can still show the notice that a newer one replaced.
             notices.merge(sent) { $1 }
-            var names = Set(notices.filter {
-                !cards.isDisjoint(with: $0.value.cards) && (!onlySafeClaims || $0.value.saysSafeToErase)
-            }.keys)
-            if !onlySafeClaims { names.formUnion(cards.map(TransferFinishNotice.name(card:))) }
+            let names = notices.filter {
+                $0.value.saysSafeToErase && !cards.isDisjoint(with: $0.value.cards)
+            }.map(\.key)
+            guard !names.isEmpty else { return }
             for name in names { sent[name] = nil }
-            center.remove(Array(names))
+            center.remove(names)
         }
     }
 
@@ -240,11 +246,23 @@ final class TransferNotifier: ObservableObject {
         return content
     }
 
-    private static var appIsActive: Bool {
-        #if os(macOS)
-        NSApp?.isActive ?? false
-        #else
-        UIApplication.shared.applicationState == .active
-        #endif
+    #if os(macOS)
+    /// The window that shows the verdict, set by the app delegate.
+    static weak var mainWindow: NSWindow?
+
+    static var appIsInFront: Bool {
+        isInFront(appIsActive: NSApp?.isActive ?? false, window: mainWindow)
     }
+
+    /// The Mac app stays active after its window is closed or minimized, and
+    /// then nothing on screen shows the verdict.
+    static func isInFront(appIsActive: Bool, window: NSWindow?) -> Bool {
+        guard appIsActive, let window else { return false }
+        return window.isVisible && !window.isMiniaturized
+    }
+    #else
+    static var appIsInFront: Bool {
+        UIApplication.shared.applicationState == .active
+    }
+    #endif
 }

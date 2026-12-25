@@ -170,12 +170,6 @@ struct RemoteTransferControls: View {
                             Button("Pause", systemImage: "pause.fill") { run { await remote.pauseOperation(from: snapshot) } }
                         }
                     }
-                    if let claim = remote.currentSafetyClaim(at: Date()) {
-                        Text(claim.wording).bold()
-                        if claim.isSafeToErase, let card = snapshot.cards.first(where: { $0.media == claim.media })?.id {
-                            Button("Eject card") { run { await remote.ejectQueueSource(claim.recordID, cardID: card, from: snapshot) } }
-                        }
-                    }
                     Button("Cart display", systemImage: "arrow.up.left.and.arrow.down.right") { showCart = true }
                         .font(.headline)
                         .accessibilityIdentifier("remoteCartDisplay")
@@ -196,8 +190,16 @@ struct RemoteTransferControls: View {
                         Button { run { await remote.chooseSourcePrepared(cardID: card.id, from: snapshot) } } label: {
                             choice(card.name, selected: card.id == snapshot.selectedCardID, bytes: card.capacityBytes)
                         }
+                        .disabled(snapshot.operationID != nil && snapshot.controls?.project?.enabled == true)
+                        // Another card may be copying above, so name this one.
+                        if let verdict = remote.cardVerdict(for: card, at: Date()) {
+                            Text(verdict.text).bold()
+                            if let title = verdict.ejectTitle {
+                                Button(title) { run { await remote.ejectQueueSource(verdict.recordID, cardID: card.id, from: snapshot) } }
+                            }
+                        }
                     }
-                }.disabled(snapshot.operationID != nil && snapshot.controls?.project?.enabled == true)
+                }
                 Section("Backups on the Mac") {
                     if snapshot.backups.isEmpty { Text("Choose a backup folder on the Mac to make it available here.") }
                     ForEach(snapshot.backups, id: \.id) { backup in

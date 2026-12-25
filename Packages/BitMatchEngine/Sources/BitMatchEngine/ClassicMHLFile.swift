@@ -23,6 +23,15 @@ final class ClassicMHLFile {
             changeSeconds = Int64(info.st_ctimespec.tv_sec)
             changeNanoseconds = Int64(info.st_ctimespec.tv_nsec)
         }
+
+        /// The same file, unchanged. An empty file on exFAT can get another
+        /// file number while nobody touches it; see `VerifiedFileIdentity`.
+        func isUnchanged(from old: Identity) -> Bool {
+            self == old || (size == 0 && old.size == 0 && device == old.device
+                && modificationSeconds == old.modificationSeconds
+                && modificationNanoseconds == old.modificationNanoseconds
+                && changeSeconds == old.changeSeconds && changeNanoseconds == old.changeNanoseconds)
+        }
     }
 
     private struct Link {

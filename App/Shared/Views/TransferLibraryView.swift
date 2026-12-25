@@ -357,7 +357,8 @@ struct TransferLibraryView: View {
                     .onAppear { journal.retryPendingReportWithdrawalsFromView(id: record.id) }
             }
         } label: {
-            TransferRecordRow(record: record, history: journal.records, clipMatchLine: clipLine) {
+            TransferRecordRow(record: record, history: journal.records,
+                              cardChanged: journal.laterCheckFailed(record.id), clipMatchLine: clipLine) {
                 Menu {
                     menuItems(record, actions: actions)
                 } label: {
@@ -481,7 +482,9 @@ struct TransferLibraryView: View {
 
     @ViewBuilder
     private func detailsView(_ record: LocalTransferRecord, actions: TransferLibraryPresentation.Actions) -> some View {
-        let safetyState = TransferLibraryPresentation.safetyState(for: record, in: journal.records)
+        let changed = journal.laterCheckFailed(record.id)
+        let savedState = TransferLibraryPresentation.safetyState(for: record, in: journal.records)
+        let safetyState = changed && savedState.isSafe ? CardSafetyState.needsAttention : savedState
         VStack(alignment: .leading, spacing: Spacing.row) {
             if let warning = safetyState.eraseWarning {
                 Label(warning, systemImage: safetyState.symbol)
@@ -489,7 +492,8 @@ struct TransferLibraryView: View {
                     .font(.headline)
                     .foregroundStyle(safetyState.tint.color(scheme: scheme, increasedContrast: false))
             }
-            Text(TransferLibraryPresentation.historyMessage(for: record, in: journal.records, safety: safetyState))
+            Text(TransferLibraryPresentation.historyMessage(
+                for: record, in: journal.records, safety: safetyState, cardChanged: changed))
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             if let conflict = actions.folderConflict {
@@ -506,9 +510,8 @@ struct TransferLibraryView: View {
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if journal.canMarkReportsHandled(id: record.id) {
-                    Button("Mark reports as handled") { reportsToMarkHandled = record }
+                    HistoryDetailButton("Mark reports as handled") { reportsToMarkHandled = record }
                         .disabled(journal.withdrawalRetryIsInFlight(id: record.id))
-                        .modifier(TouchTarget())
                     if journal.withdrawalRetryIsInFlight(id: record.id) {
                         Text("Wait for the report withdrawal retry to finish.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -532,11 +535,10 @@ struct TransferLibraryView: View {
             TransferRecoveryDetails(record: record, history: journal.records)
             evidenceActions(record, actions: actions)
             if actions.retryWithoutASCMHL {
-                Button("Retry without ASC MHL") {
+                HistoryDetailButton("Retry without ASC MHL") {
                     retry(record.id, generateASCMHL: false)
                 }
                 .disabled(retryTask != nil)
-                .modifier(TouchTarget())
                 Text("Rechecks copies and retries unfinished work. Existing ASC MHL histories are preserved; this attempt won’t create new ones.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -676,6 +678,25 @@ struct TransferLibraryView: View {
             }
             onBack?()
         }
+    }
+}
+
+/// A button inside an expanded History entry. On iPhone and iPad a List
+/// gives a button without an explicit style the whole row, so a tap on the
+/// text around it would run the action.
+struct HistoryDetailButton: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.bordered)
+            .modifier(TouchTarget())
     }
 }
 

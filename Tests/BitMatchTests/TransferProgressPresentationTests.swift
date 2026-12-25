@@ -169,6 +169,27 @@ struct TransferProgressPresentationTests {
             == ["This Mac won’t fall asleep during this transfer."])
     }
 
+    /// Plant: in `TransferProgressPresentation.rows`, ignore
+    /// `perDestinationFailed`.
+    @Test func aBackupThatFailedCompletelyIsNotShownAsVerifying() {
+        func rows(failed: [Int]?) -> [DestinationProgressRow] {
+            make(state: .inProgress, progress: OperationProgress(
+                overallProgress: 0.6, currentFile: nil, filesProcessed: 1000, totalFiles: 1000,
+                currentStage: .verifying, speed: nil, elapsedTime: nil, averageSpeed: nil, peakSpeed: nil,
+                bytesProcessed: nil, totalBytes: nil, perDestinationTotals: [500, 500],
+                perDestinationCompleted: [500, 500], perDestinationProgress: [0.6, 0.6],
+                perDestinationFailed: failed
+            )).destinations
+        }
+        let lost = rows(failed: [0, 500])
+        #expect(lost.map(\.stateLabel) == ["Verifying", "Problem"])
+        #expect(lost[0].countText == "500 of 500")
+        #expect(lost[1].countText == nil && lost[1].fraction == nil)
+        // Some files are still being verified there.
+        #expect(rows(failed: [0, 499]).map(\.stateLabel) == ["Verifying", "Verifying"])
+        #expect(rows(failed: nil).map(\.stateLabel) == ["Verifying", "Verifying"])
+    }
+
     /// The state stays `.inProgress` for the whole run; the stage comes from
     /// the engine, so a copy in progress is never "Preparing" with no bar.
     /// Plant: in `TransferProgressPresentation.phase`, add

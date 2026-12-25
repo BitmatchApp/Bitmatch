@@ -130,6 +130,86 @@ struct BackupRecoveryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: f.target.url.path).isEmpty)
     }
 
+    /// Plant: in `revalidate`, drop the `ENOENT` catch.
+    @Test func aCheckNamesARecordedFileThatIsGone() throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        let plan = try BackupRecoveryPlan(record: f.record, index: 0)
+        try FileManager.default.removeItem(at: f.donorFile)
+        var changed: String?
+        do { try plan.check() } catch BackupRecoveryError.changed(let path) { changed = path } catch {}
+        #expect(changed == "Sound/clip.wav")
+    }
+
+    enum LateEvent: CaseIterable, Sendable { case touched, rewritten, emptyFileRenumbered }
+
+    /// The bytes matched, then the file's details moved before the check ended.
+    /// Only a rewritten file is a change.
+    /// Plant: in `confirmSame`, throw `.changed` for `.touched`, or drop `isSameEmptyFile`.
+    @Test(arguments: LateEvent.allCases)
+    func onlyARewrittenFileIsAChangeAfterItsBytesMatched(event: LateEvent) throws {
+        let f = try RecordedFixture(data: Data((event == .emptyFileRenumbered ? "" : "original").utf8))
+        defer { f.clean() }
+        let plan = try BackupRecoveryPlan(record: f.record, index: 0)
+        let root = try PinnedDestinationDirectory.open(destination: f.record.destinations[0].url,
+                                                       rootComponents: [], createMissing: false)
+        var stamp = try #require(try plan.revalidate(root, progress: { _, _ in }).first)
+        switch event {
+        case .touched:
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.donorFile.path)
+        case .rewritten:
+            try Data("0riginal".utf8).write(to: f.donorFile)
+        case .emptyFileRenumbered:
+            stamp = VerifiedFileIdentity(
+                device: stamp.device, inode: stamp.inode &+ 1, size: 0,
+                modificationSeconds: stamp.modificationSeconds, modificationNanoseconds: stamp.modificationNanoseconds,
+                changeSeconds: stamp.changeSeconds, changeNanoseconds: stamp.changeNanoseconds)
+        }
+        var found: LateEvent?
+        do {
+            try plan.confirm(root, [stamp], donor: true)
+            found = .emptyFileRenumbered
+        } catch BackupRecoveryError.touched { found = .touched } catch BackupRecoveryError.changed { found = .rewritten }
+        #expect(found == event)
+    }
+
+    /// Finder's file sorts before the clip, and Finder rewrites or removes it.
+    /// Plant: in `revalidate`, throw at once, or only for a file that is gone;
+    /// or in `isFinderFile`, leave out one of the names.
+    @Test(arguments: [".DS_Store", "._Sound"])
+    func aRewrittenFinderFileDoesNotHideADamagedClip(name: String) throws {
+        let f = try RecordedFixture()
+        defer { f.clean() }
+        var record = f.record
+        let finder = f.donorFile.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(name)
+        let view = Data("view".utf8)
+        try view.write(to: finder)
+        record.plannedFileCounts = [2, 2]
+        for row in f.record.results {
+            let backup = try #require(row.destinationPath).replacingOccurrences(of: "Sound/clip.wav", with: name)
+            let digest = SHA256.hash(data: view).map { String(format: "%02x", $0) }.joined()
+            record.results.append(ResultRow(
+                path: row.path.replacingOccurrences(of: "Sound/clip.wav", with: name), status: row.status,
+                size: Int64(view.count), checksum: row.checksum == nil ? nil : digest,
+                destination: row.destination, destinationPath: backup))
+        }
+        let plan = try BackupRecoveryPlan(record: record, index: 0)
+        #expect(plan.files.map(\.path) == [name, "Sound/clip.wav"])
+        func changedFile() -> String? {
+            do { try plan.check() } catch BackupRecoveryError.changed(let path) { return path } catch {}
+            return nil
+        }
+        #expect(changedFile() == nil)
+        try Data("View".utf8).write(to: finder)
+        #expect(changedFile() == name)
+        try Data("damaged!".utf8).write(to: f.donorFile)
+        #expect(changedFile() == "Sound/clip.wav")
+        try FileManager.default.removeItem(at: finder)
+        #expect(changedFile() == "Sound/clip.wav")
+        try Data("original".utf8).write(to: f.donorFile)
+        #expect(changedFile() == name)
+    }
+
     @Test func raceKeepsOtherWritersFileAndOriginalReceipt() async throws {
         let f = try RecordedFixture()
         defer { f.clean() }

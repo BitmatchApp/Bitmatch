@@ -13,7 +13,9 @@ public enum AppleDoubleSelection {
         13: 0, 14: 4, 15: 4
     ]
 
-    public static func companions(in manifest: [FileEntry], checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> [FileEntry] {
+    /// `allowsResourceFork: false` leaves out a file whose resource fork holds
+    /// something, except for the "Icon\r" file that only draws a folder's icon.
+    public static func companions(in manifest: [FileEntry], allowsResourceFork: Bool = true, checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> [FileEntry] {
         try manifest.filter { entry in
             try checkCancellation()
             guard entry.url.lastPathComponent.hasPrefix("._"), entry.size >= 26 else { return false }
@@ -26,7 +28,8 @@ public enum AppleDoubleSelection {
             let fd = open(entry.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
             guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
             defer { close(fd) }
-            return try isMetadataOnlyCompanion(fd: fd, size: entry.size, checkCancellation: checkCancellation)
+            return try isMetadataOnlyCompanion(fd: fd, size: entry.size, allowsResourceFork: allowsResourceFork || name == "Icon\r",
+                                               checkCancellation: checkCancellation)
         }.sorted { $0.relativePath < $1.relativePath }
     }
 
@@ -34,7 +37,8 @@ public enum AppleDoubleSelection {
     /// filesystem-created companions beside a directly published FAT history.
     /// The caller owns the descriptor, which can be opened relative to a
     /// pinned directory without following the companion's pathname.
-    static func isMetadataOnlyCompanion(fd: Int32, size: Int64, checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> Bool {
+    static func isMetadataOnlyCompanion(fd: Int32, size: Int64, allowsResourceFork: Bool = true,
+                                        checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> Bool {
         guard size >= 26 else { return false }
         var before = stat()
         guard fstat(fd, &before) == 0, (before.st_mode & S_IFMT) == S_IFREG,
@@ -77,6 +81,10 @@ public enum AppleDoubleSelection {
             guard let minimumLength = Self.minimumEntryLengths[id], length >= minimumLength,
                   ids.insert(id).inserted,
                   offset >= UInt64(26 + count * 12), offset + length <= UInt64(size) else { return false }
+            if id == 2, length > 0, !allowsResourceFork {
+                guard length >= 16, CardSource.isEmptyResourceFork(header: try read(16, at: Int64(offset)), size: Int(length))
+                else { return false }
+            }
             ranges.append((offset, offset + length))
         }
         let ordered = ranges.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
@@ -97,6 +105,10 @@ public enum AppleDoubleSelection {
                        checkCancellation: checkCancellation).map(\.relativePath)
     }
 
+    /// Saved as the attempt's summary, and recognised there by
+    /// `SourceFaultLineage`, so it must stay as it is.
+    static let refusal = "AppleDouble exclusions changed since review. Review the source again; nothing was copied."
+
     /// Re-prove the classification at Start. A stale review must never silently
     /// omit a new file or a file whose contents are no longer AppleDouble.
     public static func excluded(in manifest: [FileEntry], reviewedPaths: [String]?) throws -> [FileEntry] {
@@ -104,8 +116,23 @@ public enum AppleDoubleSelection {
         let entries = try companions(in: manifest)
         guard Set(reviewedPaths).count == reviewedPaths.count,
               entries.map(\.relativePath) == reviewedPaths.sorted() else {
-            throw FileOperationError.unsafeOperation("AppleDouble exclusions changed since review. Review the source again; nothing was copied.")
+            throw FileOperationError.unsafeOperation(refusal)
         }
         return entries
+    }
+}
+
+public extension CameraLabelSettings {
+    /// The list of left-out `._` files belongs to one card at one moment. A
+    /// new card, or a retry, needs its own list or the transfer is refused.
+    /// A card that cannot be read keeps the list: its transfer says why.
+    func reviewingAppleDoubles(on source: URL) -> CameraLabelSettings {
+        guard excludedAppleDoublePaths != nil else { return self }
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        guard let paths = try? AppleDoubleSelection.review(source: source) else { return self }
+        var settings = self
+        settings.excludedAppleDoublePaths = paths
+        return settings
     }
 }

@@ -380,9 +380,9 @@ struct TransferOutcomePresentation: Equatable, Sendable {
             advisoryLines: [
                 mediaConcern,
                 priorSourceFault && resolvedSafetyState == .safeToErase
-                    ? "An earlier attempt could not read this card reliably. This backup verified, but do not erase the card."
+                    ? "Another attempt could not read this card reliably. This backup verified, but do not erase the card."
                     : mediaConcern == nil && lineageIncomplete && resolvedSafetyState == .safeToErase
-                        ? "The record of earlier attempts is incomplete, so BitMatch cannot confirm how this card read before. This backup verified, but do not erase the card."
+                        ? "The record of other attempts is incomplete, so BitMatch cannot confirm how this card read before. This backup verified, but do not erase the card."
                         : nil,
                 ResultPresentation.incompleteClipAdvisory(rows)
             ].compactMap { $0 },

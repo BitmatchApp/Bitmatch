@@ -30,7 +30,7 @@ If a file conflicts or a failed copy could still have its original name, keep bo
 
 If History cannot read saved file results, it may offer **Review recovery…**. Check the affected count. **Archive and recover** saves the original history locally and marks the affected attempts interrupted. Reopen BitMatch and check the backups again. Keep the card even if an earlier report said the transfer was verified. If recovery is unavailable, preserve the original history for review.
 
-Notifications say when a card is safe to erase, when something needs you, and when the queue is done. With **Each card in a queue finishes** on, every card that finishes gets its own notice. For a card copied with Quick it says not to erase the card. A card with a problem gets one when **A card needs attention** is on. On iPhone and iPad this switch is called **A card or the queue needs attention**, because it also covers a paused queue and background time that is running out. Change them in **Settings → General**. If BitMatch later finds that a card changed, its notice leaves Notification Center.
+Notifications say when a card is safe to erase, when something needs you, and when the queue is done. With **Each card in a queue finishes** on, every card that finishes gets its own notice. For a card copied with Quick it says not to erase the card. A card with a problem gets one when **A card or the queue needs attention** is on. This switch also covers a queue that stops before the next card and, on iPhone and iPad, background time that is running out. Change them in **Settings → General**. If BitMatch later finds that a card changed, its notice leaves Notification Center.
 
 **Selected files verified** covers only the files you chose. If you picked a folder such as DCIM, other folders on the card may still contain footage, audio or sidecars. Keep the card and select its root to verify the entire card. A Files provider may hide the location of the volume root, so confirm your selection before you copy.
 
@@ -132,6 +132,12 @@ iPhone and iPad can’t tell a hard drive from an SSD. There, Automatic copies u
 
 With **Check while copying** off, BitMatch checks each backup in one pass after all its files are copied, and Settings hides **Files checked at once** because it does nothing. On a hard drive this avoids reading back while it is still writing. Quick checks no contents, so Settings hides both choices when Setup and every waiting card use Quick. A paired device shows them while any card waits. Your saved choices stay. Changes apply to the next copy.
 
+## Finder Information
+
+BitMatch copies what is inside each file. Finder tags, comments and custom folder icons are not copied, and they don't affect the result.
+
+Some files on APFS or Mac OS Extended drives also have a resource fork: extra contents kept beside the file, used by some old Mac apps and by custom file icons. BitMatch doesn't copy these either. When a file has one, the file is copied and checked, the resource fork is listed as not copied, and the card is not called safe to erase.
+
 ## AppleDouble Companions
 
 BitMatch leaves out recognized AppleDouble `._` companion files by default. These can contain resource forks and Finder metadata, so turn off **Settings → Transfers → Leave out “._” companion files** if you need to preserve them. Older versions and older History entries call this switch **Ignore AppleDouble metadata files**. An explicit saved choice is kept across launches.
@@ -167,6 +173,8 @@ Choose **Check**, then pick the folder or drive you want to check. Use **Its sav
 If BitMatch finds no saved inventory, choose **Choose a .md5 or .sha256 list…** to open an external GNU or BSD checksum list. Choose the media folder first. Each path in the list must be relative to that folder. A match covers only listed files. A malformed line, unsafe path, duplicate name or changed list stops the check. BitMatch never automatically switches to a loose list when other evidence fails.
 
 **Possible moves** appears when Check finds a new file with the same nonzero size and SHA-256 as a missing one, with just one match in each direction. The original path remains missing. BitMatch never renames files or repairs a report automatically. The CSV lists them as `possible-move`, with the new and the old path.
+
+If a clip cannot be read, Check lists it under **Couldn’t be read** and goes on with the others. The result is not a match until every file can be read. If a drive is unplugged, the check stops.
 
 If the backup or its saved checksums change during Check, wait for any writes to finish, choose the same folder again and run **Check**. Choosing the folder again reloads the records. A successful retry is included in later checks. If an older report mixes verification and failure in one status and BitMatch cannot confirm which files to check, compare the backup with a known good copy using **Another folder**.
 

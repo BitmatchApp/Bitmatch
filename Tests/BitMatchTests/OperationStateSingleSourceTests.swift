@@ -190,6 +190,73 @@ struct OperationStateSingleSourceTests {
         #expect(engine.pauseCount == 1)
     }
 
+    /// When iOS ends the background time, the engine must pause and the
+    /// person must hear of it once. A copy they paused gets no notice.
+    @Test func endedBackgroundTimePausesTheEngineAndSaysSo() async {
+        let engine = PauseRecordingFileOperations()
+        let coordinator = SharedAppCoordinator(
+            platformManager: PauseRecordingPlatform(fileOperations: engine),
+            defaults: .isolatedWorkflowDefaults()
+        )
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        #expect(await coordinator.pauseForEndedBackgroundTime() == nil)
+        #expect(notices.isEmpty)
+
+        _ = start(coordinator.stateService)
+        #expect(await coordinator.pauseForEndedBackgroundTime() == .copyPaused)
+        #expect(engine.pauseCount == 1)
+        guard case .paused(let info) = coordinator.operationState else {
+            Issue.record("not paused: \(coordinator.operationState)")
+            return
+        }
+        #expect(info.reason == .backgrounded)
+        #expect(notices == [.copyPausedInBackground])
+
+        #expect(await coordinator.pauseForEndedBackgroundTime() == .copyPaused)
+        #expect(notices.count == 1)
+    }
+
+    /// Fails if the end of the background time passes without a word while
+    /// ASC MHL records or reports are written, or if it claims a pause.
+    @Test(arguments: HandoffStage.allCases)
+    func endedBackgroundTimeSaysACopyThatCannotPauseIsNotFinished(stage: HandoffStage) async {
+        let engine = PauseRecordingFileOperations()
+        let coordinator = SharedAppCoordinator(
+            platformManager: PauseRecordingPlatform(fileOperations: engine),
+            defaults: .isolatedWorkflowDefaults()
+        )
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        let id = start(coordinator.stateService)
+        coordinator.progress = stage.progress
+
+        #expect(await coordinator.pauseForEndedBackgroundTime() == .notFinished)
+        #expect(engine.pauseCount == 0)
+        #expect(!coordinator.operationState.isPaused)
+        #expect(notices == [.copyUnfinishedInBackground])
+
+        coordinator.stateService.completeOperation(
+            operationId: id, info: OperationCompletionInfo(success: true, message: "done")
+        )
+        #expect(await coordinator.pauseForEndedBackgroundTime() == nil)
+        #expect(notices.count == 1)
+    }
+
+    /// Fails if the end of a copy's background time pauses a Check that was
+    /// started just after it, and calls it a paused copy.
+    @Test func endedBackgroundTimeLeavesACheckRunning() async {
+        let coordinator = makeCoordinator()
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        coordinator.currentMode = .compareFolders
+        _ = start(coordinator.stateService)
+
+        #expect(await coordinator.pauseForEndedBackgroundTime() == nil)
+        #expect(coordinator.operationState == .inProgress)
+        #expect(notices.isEmpty)
+    }
+
     /// A run that finishes while Pause waits on the engine must stay
     /// finished, with no Resume offered. Fails if `pauseOperation` stops
     /// re-checking the state after the engine pause returns.

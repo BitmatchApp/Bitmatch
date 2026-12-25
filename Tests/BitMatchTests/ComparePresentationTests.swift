@@ -27,6 +27,109 @@ struct ComparePresentationTests {
         onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 3, mismatchedCount: 0
     )
 
+    private func matched(_ folders: CoordinatorFolders) async throws -> SharedAppCoordinator {
+        try Data("card".utf8).write(to: folders.primary.appendingPathComponent("A.ARW"))
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        coordinator.currentMode = .compareFolders
+        coordinator.leftURL = folders.source
+        coordinator.rightURL = folders.primary
+        coordinator.verificationMode = .standard
+        await coordinator.compareFolders()
+        let presentation = ComparePresentation.make(coordinator: coordinator)
+        try #require(presentation.phase == .finished(.match))
+        let checkedAt = try #require(presentation.checkedAt)
+        #expect(presentation.checkedLine(now: checkedAt)?.hasPrefix("Checked at ") == true)
+        #expect(presentation.checkedLine(now: checkedAt.addingTimeInterval(3 * 86_400))?.hasPrefix("Checked at ") == false)
+        return coordinator
+    }
+
+    /// Another card with the same name takes the checked card's place, or the
+    /// card is simply gone. Coming back to the app looks for that too.
+    /// Plant: in `refreshSourceAvailability` or `appCameToFront`, drop
+    /// `recheckCheckedFolders()`, or let `isStillThere` only look for the path.
+    @Test(arguments: [true, false], [true, false])
+    func aMatchGoesAwayWithTheCheckedCard(swapped: Bool, onReturn: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = try await matched(folders)
+        func look() { if onReturn { coordinator.appCameToFront() } else { coordinator.refreshSourceAvailability() } }
+
+        // Some other drive came or went.
+        look()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(coordinator.lastCompareEnd == .completed)
+
+        try FileManager.default.moveItem(at: folders.source, to: folders.root.appendingPathComponent("removed"))
+        if swapped {
+            try FileManager.default.createDirectory(at: folders.source, withIntermediateDirectories: true)
+            try Data("other".utf8).write(to: folders.source.appendingPathComponent("A.ARW"))
+        }
+        look()
+        #expect(await waitUntil(timeout: .seconds(5)) { coordinator.lastCompareEnd == nil })
+        #expect(ComparePresentation.make(coordinator: coordinator).verdict == nil)
+        #expect(coordinator.lastCompareStats == nil)
+        #expect(coordinator.leftURL == folders.source)
+    }
+
+    /// The card is swapped or pulled after its last file was read, while the
+    /// drive is too busy to answer. Plant: identify the folders only after the
+    /// comparison, or drop `requireStillThere`.
+    @Test(arguments: [true, false])
+    func aCardThatLeavesAtTheEndOfACheckGetsNoResult(swapped: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        let gate = DriveWorkerGate()
+        defer { gate.release(); folders.cleanup() }
+        try Data("card".utf8).write(to: folders.primary.appendingPathComponent("A.ARW"))
+        let worker = DriveAccessWorker(maxConcurrent: 2, maxQueued: 8, useBlockingThreads: true)
+        let source = folders.source
+        let checksum = HookedChecksum {
+            Task { try await worker.perform(mountKey: DriveAccessWorker.mountKey(for: source), jobKey: "hold") { gate.wait() } }
+            _ = await waitUntil(timeout: .seconds(5)) { gate.didEnter }
+        }
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations(), checksum: checksum),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults, driveAccessWorker: worker)
+        coordinator.currentMode = .compareFolders
+        coordinator.leftURL = source
+        coordinator.rightURL = folders.primary
+        coordinator.verificationMode = .standard
+        let check = Task { await coordinator.compareFolders() }
+        try #require(await waitUntil(timeout: .seconds(10)) { gate.didEnter && worker.queuedCount == 1 })
+        try FileManager.default.moveItem(at: source, to: folders.root.appendingPathComponent("removed"))
+        if swapped {
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            try Data("other".utf8).write(to: source.appendingPathComponent("A.ARW"))
+        }
+        gate.release()
+        await check.value
+        #expect(coordinator.lastCompareEnd == .failed(
+            "“\(source.lastPathComponent)” was removed or replaced during the check. Check again."))
+        #expect(coordinator.lastCompareStats == nil)
+        #expect(coordinator.lastCheckedAt == nil)
+        #expect(!coordinator.isOperationInProgress)
+    }
+
+    /// Plant: in `executeOperation`, drop `dropCheckResult(writingTo:)`.
+    @Test(arguments: [true, false])
+    func aTransferIntoACheckedFolderDropsItsResult(sameBackup: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = try await matched(folders)
+        coordinator.switchMode(to: .copyAndVerify)
+        coordinator.sourceURL = folders.source
+        coordinator.destinationURLs = [sameBackup ? folders.primary : folders.secondary]
+        try #require(await waitUntil(timeout: .seconds(10)) {
+            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
+        })
+        await coordinator.startOperation()
+        try #require(!coordinator.transferJournal.records.isEmpty)
+        #expect((coordinator.lastCompareEnd == nil) == sameBackup)
+    }
+
     @Test func noFilesOrOnlyLinksCannotCompleteAsAVerifiedMatch() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
@@ -56,7 +159,7 @@ struct ComparePresentationTests {
             return
         }
         #expect(!links.success)
-        #expect(links.message.contains("1 link or special file"))
+        #expect(links.message.contains("1 item that could not be compared"))
         #expect(coordinator.lastCompareStats?.notComparedPaths == ["alias"])
         #expect(ComparePresentation.make(coordinator: coordinator).verdict?.title == "Some entries couldn’t be compared")
     }
@@ -116,6 +219,25 @@ struct ComparePresentationTests {
         #expect(verdict.tone == .verified)
     }
 
+    /// A result left on screen for days was still checked on the first day.
+    /// Plant: in `ComparePresentation.verdict`, leave out `now`.
+    @Test func anOldSavedChecksumResultKeepsItsAge() {
+        let copied = Date(timeIntervalSince1970: 1_700_000_000)
+        let checked = copied.addingTimeInterval(24 * 60 * 60)
+        let record = SavedChecksumCheck.Record(
+            url: Self.card.appendingPathComponent("Reports/BitMatch_Report_test.json"),
+            date: copied, kind: .bitMatchReport)
+        let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["one.mov"],
+            changedPaths: [], missingPaths: [], newPaths: [], records: [record])
+        let presentation = ComparePresentation.make(
+            left: .make(url: Self.card, infoURL: nil, fileCount: nil, totalSize: nil, isFetching: false),
+            right: .make(url: nil, infoURL: nil, fileCount: nil, totalSize: nil, isFetching: false),
+            choice: .savedChecksums, savedAvailability: .found(fileCount: 1), mode: .standard, isRunning: false,
+            progress: nil, stats: nil, savedResult: result, savedCheckedAt: checked, end: .completed)
+
+        #expect(presentation.verdict?.title == "card still matches: 1 file intact, 1 day after copying")
+    }
+
     @Test func incompleteReportCannotProduceAnIntactVerdict() {
         let record = SavedChecksumCheck.Record(url: Self.card, date: Date(), kind: .bitMatchReport,
                                                incompleteReport: true)
@@ -125,6 +247,61 @@ struct ComparePresentationTests {
         #expect(verdict.tone == .notVerified)
         #expect(verdict.title.contains("Incomplete report"))
         #expect(verdict.detail.contains("Keep the source"))
+    }
+
+    /// Plant: remove `unreadRecords` from `SavedChecksumCheck.Result.isIntact`
+    /// and from `makeSaved`.
+    @Test func anUnreadRecordCannotProduceAnIntactVerdict() {
+        let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["a.mov"], changedPaths: [], missingPaths: [],
+            newPaths: [], records: [], unreadRecords: [Self.card.appendingPathComponent("B001/card.mhl")])
+        #expect(!result.isIntact)
+        let verdict = CompareVerdictPresentation.makeSaved(result)
+        #expect(verdict.tone == .notVerified)
+        #expect(verdict.title == "1 file matched, some not checked")
+        #expect(verdict.detail.contains("Couldn’t use “B001/card.mhl”."))
+    }
+
+    /// Plant: leave `unreadablePaths` out of `CompareStats.isClean`.
+    @Test func anUnreadableFileIsNeverAFolderMatch() {
+        let stats = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 1, mismatchedCount: 0,
+                                 matchingPaths: ["a.mov"], unreadablePaths: ["b.mov"])
+        let outcome = CompareOutcome.completed(stats: stats, mode: .standard)
+        #expect(outcome == .differ)
+        let verdict = CompareVerdictPresentation.make(outcome, leftName: "RAID", rightName: "CARD", mode: .standard, stats: stats)
+        #expect(verdict.title == "Some entries couldn’t be compared")
+        #expect(verdict.detail == "1 couldn’t be read.")
+    }
+
+    /// A resource fork is not a link or a special file.
+    /// Plant: count it as a "link or special file".
+    @Test func aResourceForkThatWasNotComparedIsNotCalledALink() {
+        let stats = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 1, mismatchedCount: 0,
+                                 notComparedPaths: ["clip.mov (resource fork)"], matchingPaths: ["clip.mov"])
+        let outcome = CompareOutcome.completed(stats: stats, mode: .standard)
+        #expect(outcome == .differ)
+        let verdict = CompareVerdictPresentation.make(outcome, leftName: "RAID", rightName: "CARD", mode: .standard, stats: stats)
+        #expect(verdict.title == "Some entries couldn’t be compared")
+        #expect(verdict.detail == "1 item that could not be compared.")
+        #expect(ComparePresentation.notComparedTitle.contains("resource forks"))
+    }
+
+    /// Plant: in `makeSaved` or `isIntact`, leave out `unreadablePaths`.
+    @Test func anUnreadableFileIsNamedAndNeverGreen() throws {
+        for records in [[URL](), [Self.card.appendingPathComponent("B001/card.mhl")]] {
+            let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["a.mov"], changedPaths: [], missingPaths: [],
+                newPaths: [], records: [], unreadRecords: records, unreadablePaths: ["b.mov"])
+            #expect(!result.isIntact)
+            let verdict = CompareVerdictPresentation.makeSaved(result)
+            #expect(verdict.tone == .differ)
+            #expect(verdict.title == "Some files couldn’t be read")
+            #expect(verdict.detail.hasPrefix("1 couldn’t be read."))
+            #expect(ComparePresentation.keepOriginals(for: result) != nil)
+            let csv = try CompareReportDocument(saved: result, checkedAt: nil, asCSV: true).data
+            #expect(String(decoding: csv, as: UTF8.self).contains("not-readable,b.mov,"))
+            let json = try CompareReportDocument(saved: result, checkedAt: nil, asCSV: false).data
+            let report = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+            #expect(report["notReadable"] as? [String] == ["b.mov"])
+        }
     }
 
     /// Plant: let classic results use the copy-age title, or omit their
@@ -709,6 +886,55 @@ struct ComparePresentationTests {
         #expect(verdict.detail.contains("1 only in card"))
     }
 
+    /// Plant: in `CompareVerdictPresentation.make`, ignore `hidden`.
+    @Test
+    func hiddenFilesOnlyOneFolderHasAreNamedWithTheMatch() {
+        let stats = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 2, mismatchedCount: 0,
+                                 hiddenOnlyInRightPaths: ["._A.MOV", "._B.MOV"])
+        #expect(CompareOutcome.resolve(stats: stats, end: .completed, mode: .standard) == .match)
+        let match = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: stats)
+        #expect(match.title == "All shared files match")
+        #expect(match.detail.hasPrefix("Only in card: 2 hidden Mac files or checksum records. Checked with"))
+        let quick = CompareVerdictPresentation.make(.sizesMatchNotVerified, leftName: "backup", rightName: "card", mode: .quick, stats: stats)
+        #expect(quick.detail.hasPrefix("All shared files have the same size. Only in card: 2 hidden"))
+        let changed = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 2, mismatchedCount: 0,
+                                   hiddenDifferPaths: ["._A.MOV"])
+        let differ = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: changed)
+        #expect(differ.title == "All other files match")
+        #expect(differ.detail.hasPrefix("1 hidden Mac file differs. Checked with"))
+        let plain = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: Self.cleanStats)
+        #expect(plain.title == "Folders match")
+    }
+
+    /// Plant: in `CompareVerdictPresentation.make`, skip `recordsOnlyNote`, or
+    /// in `recordsOnlyNote` drop any one of its conditions.
+    @Test
+    func onlyAnotherToolsRecordIsNamedAndNeitherRedNorGreen() {
+        func verdict(left: [String] = [], right: [String] = [], changed: Int = 0, links: [String] = [],
+                     common: Int = 2, mode: VerificationMode = .standard) -> CompareVerdictPresentation {
+            let stats = CompareStats(onlyInLeftCount: left.count, onlyInRightCount: right.count, commonCount: common,
+                                     mismatchedCount: changed, onlyInLeftPaths: left, onlyInRightPaths: right, notComparedPaths: links)
+            let outcome = CompareOutcome.completed(stats: stats, mode: mode)
+            #expect(outcome == .differ)
+            return .make(outcome, leftName: "card", rightName: "backup", mode: mode, stats: stats)
+        }
+        let one = verdict(right: ["A001.mhl"])
+        #expect(one.tone == .notVerified)
+        #expect(one.title == "All other files match")
+        #expect(one.detail == "Only in backup: 1 checksum record.")
+        let two = verdict(left: ["ascmhl/0001_card.mhl", "ascmhl/ascmhl_chain.xml"])
+        #expect(two.tone == .notVerified)
+        #expect(two.detail == "Only in card: 2 checksum records.")
+        #expect(verdict(right: ["A001.mhl"], mode: .quick).title == "Sizes match, not verified")
+        for red in [verdict(right: ["A001.mhl", "clip.mov"]), verdict(right: ["Clip/A001.mhl"]), verdict(right: ["ascmhl/clip.mov"]),
+                    verdict(right: ["._A001.mhl"]), verdict(left: ["A001.mhl"], right: ["B001.mhl"]),
+                    verdict(right: ["A001.mhl"], changed: 1), verdict(right: ["A001.mhl"], links: ["link"]),
+                    verdict(right: ["A001.mhl"], common: 0)] {
+            #expect(red.tone == .differ)
+            #expect(red.title == "Folders differ")
+        }
+    }
+
     /// With no finished compare for this selection, the screen is in setup.
     /// Plant: in `ComparePresentation.make`, replace `phase = .setup` with
     /// `phase = .finished(.match)`.
@@ -845,5 +1071,26 @@ struct ComparePresentationTests {
         #expect(ModeSwitchPolicy.isLocked(isOperationInProgress: true, queueIsRunning: false))
         #expect(ModeSwitchPolicy.isLocked(isOperationInProgress: false, queueIsRunning: true))
         #expect(!ModeSwitchPolicy.isLocked(isOperationInProgress: false, queueIsRunning: false))
+    }
+}
+
+/// Calls `beforeReading` ahead of each real verification.
+private struct HookedChecksum: ChecksumService {
+    let beforeReading: @Sendable () async -> Void
+
+    func generateChecksum(for fileURL: URL, type: ChecksumAlgorithm, progressCallback: ProgressCallback?) async throws -> String {
+        try await ChecksumEngine.shared.generateChecksum(for: fileURL, type: type, progressCallback: progressCallback)
+    }
+
+    func verifyFileIntegrity(sourceURL: URL, destinationURL: URL, type: ChecksumAlgorithm,
+                             progressCallback: ProgressCallback?) async throws -> VerificationResult {
+        await beforeReading()
+        return try await ChecksumEngine.shared.verifyFileIntegrity(
+            sourceURL: sourceURL, destinationURL: destinationURL, type: type, progressCallback: progressCallback)
+    }
+
+    func performByteComparison(sourceURL: URL, destinationURL: URL, progressCallback: ProgressCallback?) async throws -> Bool {
+        try await ChecksumEngine.shared.performByteComparison(
+            sourceURL: sourceURL, destinationURL: destinationURL, progressCallback: progressCallback)
     }
 }

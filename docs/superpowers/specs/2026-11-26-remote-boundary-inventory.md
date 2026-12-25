@@ -127,7 +127,7 @@ All 18 read members and 19 intents exist on the coordinator under the brief's na
 | operationDuration | Progress adapters | read | no (derived from timingService) |
 | markQueueTransferReviewed | Queue | intent | yes |
 | isInBackground | Progress adapters | read | no (local UI: the device's own lifecycle) |
-| hasUnresolvedQueueRecords | Setup | read | no (derived from transferJournal) |
+| hasUnresolvedQueueRecords | Setup | read | yes (Start is refused while it is true) |
 | hasErrors | Progress adapters | read | no (derived from stateService) |
 | hasCriticalErrors | Progress adapters | read | no (derived from stateService) |
 | enqueueSelection | Setup | intent | no (superseded by `enqueueSelectionPrepared`) |

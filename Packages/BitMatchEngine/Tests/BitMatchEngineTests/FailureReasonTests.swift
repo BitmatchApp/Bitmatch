@@ -55,7 +55,7 @@ import Testing
     }
 
     @Test func summaryNamesAnUnsupportedEntryAndKeepsTheCard() {
-        #expect(summary(["unsupportedSourceEntry"]).hasPrefix("1 file failed; the card holds an item BitMatch does not copy (a link, pipe, socket or device). Keep the card"))
+        #expect(summary(["unsupportedSourceEntry"]).hasPrefix("1 file failed; the card holds an item BitMatch does not copy (a link, pipe, socket, device or resource fork). Keep the card"))
         #expect(summary(["unsupportedSourceEntry", "unsupportedSourceEntry"]).hasPrefix("2 files failed; the card holds items BitMatch does not copy"))
     }
 

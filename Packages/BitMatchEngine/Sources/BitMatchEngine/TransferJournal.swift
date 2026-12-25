@@ -573,6 +573,7 @@ public final class TransferJournal: Sendable {
     private let afterJournalRename: (@Sendable () throws -> Void)?
     private let afterFlushedMarkerRename: (@Sendable () throws -> Void)?
     private let beforeSettlementMarkerRemoval: (@Sendable () throws -> Void)?
+    private let beforeQueueOutputLookup: (@Sendable () -> Void)?
 
     public var records: [LocalTransferRecord] { state.withLock { $0.records } }
     public var persistenceError: String? { state.withLock { $0.persistenceError } }
@@ -583,7 +584,9 @@ public final class TransferJournal: Sendable {
                 afterJournalRename: (@Sendable () throws -> Void)? = nil,
                 afterFlushedMarkerRename: (@Sendable () throws -> Void)? = nil,
                 beforeSettlementMarkerRemoval: (@Sendable () throws -> Void)? = nil,
-                beforeRecoveryPersist: (@Sendable () throws -> Void)? = nil) {
+                beforeRecoveryPersist: (@Sendable () throws -> Void)? = nil,
+                beforeQueueOutputLookup: (@Sendable () -> Void)? = nil) {
+        self.beforeQueueOutputLookup = beforeQueueOutputLookup
         self.afterJournalRename = afterJournalRename
         self.afterFlushedMarkerRename = afterFlushedMarkerRename
         self.beforeSettlementMarkerRemoval = beforeSettlementMarkerRemoval
@@ -2027,7 +2030,8 @@ public final class TransferJournal: Sendable {
         defer { access.release() }
         var retry = LocalTransferRecord(id: UUID(), createdAt: Date(), source: original.source,
                                         destinations: original.destinations, verificationMode: original.verificationMode,
-                                        cameraSettings: original.cameraSettings, reportSettings: original.reportSettings,
+                                        cameraSettings: original.cameraSettings.reviewingAppleDoubles(on: access.sourceURL),
+                                        reportSettings: original.reportSettings,
                                         generateASCMHL: generateASCMHL ?? original.generateASCMHL,
                                         projectID: original.projectID, projectCardID: original.projectCardID, retryOf: original.id)
         retry.outputReservation = original.outputReservation
@@ -2299,7 +2303,13 @@ public final class TransferJournal: Sendable {
             guard record.state == .running, record.operationID == operationID else {
                 throw LocalTransferJournalError.invalidState
             }
-            record.sourceMediaConcern = record.sourceMediaConcern ?? concern
+            // A clip that differs from the card's own record is only seen in a
+            // run that compares them, so an earlier concern must not hide it.
+            if let known = record.sourceMediaConcern {
+                if !known.contains(concern) { record.sourceMediaConcern = known + " " + concern }
+            } else {
+                record.sourceMediaConcern = concern
+            }
             record.summary = record.sourceMediaConcern ?? concern
         }
     }
@@ -2308,8 +2318,45 @@ public final class TransferJournal: Sendable {
                             sourceURL: URL? = nil, destinationURLs: [URL]? = nil,
                             sessionRecordIDs: Set<UUID> = [], operationID: UUID? = nil,
                             reserveOutputFolders: Bool = false, projectRetryID: UUID? = nil) throws {
+        var queueOutputs: [UUID: QueueOutputs] = [:]
+        while true {
+            // A drive that does not answer can hold this up for minutes, so
+            // read the other cards' drives while History is not locked.
+            let snapshot = records
+            if !snapshot.contains(where: { $0.state == .running }), let record = snapshot.first(where: { $0.id == id }) {
+                for other in Self.queueNeighbors(of: record, in: snapshot, sessionRecordIDs: sessionRecordIDs)
+                where queueOutputs[other.id]?.revision != other.revision ?? 0 {
+                    beforeQueueOutputLookup?()
+                    queueOutputs[other.id] = Self.readQueueOutputs(of: other)
+                }
+                // Another card's record can name the same mount path. This card's
+                // own name must be the last one set before its folder is chosen.
+                if let name = record.source.displayName { VolumeRoute.adopt(name, for: sourceURL ?? record.source.url) }
+            }
+            do {
+                return try markRunning(id: id, independentDestinationCount: independentDestinationCount,
+                                       sourceURL: sourceURL, destinationURLs: destinationURLs,
+                                       sessionRecordIDs: sessionRecordIDs, operationID: operationID,
+                                       reserveOutputFolders: reserveOutputFolders, projectRetryID: projectRetryID,
+                                       queueOutputs: queueOutputs)
+            } catch is QueueOutputsOutdated {
+                continue
+            }
+        }
+    }
+
+    private func markRunning(id: UUID, independentDestinationCount: Int?, sourceURL: URL?, destinationURLs: [URL]?,
+                             sessionRecordIDs: Set<UUID>, operationID: UUID?, reserveOutputFolders: Bool,
+                             projectRetryID: UUID?, queueOutputs: [UUID: QueueOutputs]) throws {
         try commit { records in
             guard !records.contains(where: { $0.state == .running }) else { throw LocalTransferJournalError.invalidState }
+            // Before anything is created: the queue may have changed meanwhile.
+            if let record = records.first(where: { $0.id == id }) {
+                let neighbors = Self.queueNeighbors(of: record, in: records, sessionRecordIDs: sessionRecordIDs)
+                guard neighbors.allSatisfy({ queueOutputs[$0.id]?.revision == $0.revision ?? 0 }) else {
+                    throw QueueOutputsOutdated()
+                }
+            }
             return try Self.updated(records, id: id) { record in
                 guard (record.state == .queued || record.canRetry), (record.pendingWithdrawalPaths ?? []).isEmpty else { throw LocalTransferJournalError.invalidState }
                 // Repeat identity checks after asynchronous preflight, against the exact
@@ -2320,9 +2367,16 @@ public final class TransferJournal: Sendable {
                     throw LocalTransferJournalError.invalidState
                 }
                 try record.source.validateIdentity(at: source)
-                for (resource, url) in zip(record.destinations, destinations) {
-                    try resource.validateIdentity(at: url)
+                // The card was not read yet. A start that fails on a backup
+                // says so, or no later retry could call the card safe.
+                func explained(_ error: any Error) -> any Error {
+                    reserveOutputFolders ? ResultFailureReason.explainingBackupFault(error, refusal: .backupRefused) : error
                 }
+                do {
+                    for (resource, url) in zip(record.destinations, destinations) {
+                        try resource.validateIdentity(at: url)
+                    }
+                } catch { throw explained(error) }
                 if projectRetryID != nil || (record.projectID != nil && record.retryOf != nil) {
                     guard reserveOutputFolders, let job = record.projectID, let card = record.projectCardID,
                           let projectRetryID, projectRetryID == record.retryOf,
@@ -2333,29 +2387,32 @@ public final class TransferJournal: Sendable {
                     guard reservation?.directories == record.outputReservation?.directories else { throw Self.staleProjectRetry }
                     record.outputReservation = reservation
                 }
-                if reserveOutputFolders {
-                    if let reservation = record.outputReservation {
-                        guard reservation.directories.count == destinations.count else { throw LocalTransferJournalError.invalidState }
-                        try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: record.runCameraSettings)
-                        for (index, destination) in destinations.enumerated() {
-                            let pinned = try PinnedDestinationDirectory.open(destination: destination, rootComponents: reservation.components,
-                                                                            createMissing: false)
-                            try reservation.verify(pinned, at: index)
-                        }
-                    } else {
-                        let requested = record
-                        record.outputReservation = try OffloadFolderReservation.reserve(
-                            source: source, destinations: destinations, settings: requested.cameraSettings, exact: requested.projectID != nil
-                        ) { components in
-                            var candidate = requested
-                            candidate.outputReservation = OffloadFolderReservation(components: components, directories: [])
-                            try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: candidate.runCameraSettings)
-                            try Self.validateQueueOutputs(record: candidate, source: source, destinations: destinations,
-                                                          records: records, sessionRecordIDs: sessionRecordIDs)
+                do {
+                    if reserveOutputFolders {
+                        if let reservation = record.outputReservation {
+                            guard reservation.directories.count == destinations.count else { throw LocalTransferJournalError.invalidState }
+                            try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: record.runCameraSettings)
+                            for (index, destination) in destinations.enumerated() {
+                                let pinned = try PinnedDestinationDirectory.open(destination: destination, rootComponents: reservation.components,
+                                                                                createMissing: false)
+                                try reservation.verify(pinned, at: index)
+                            }
+                        } else {
+                            let requested = record
+                            record.outputReservation = try OffloadFolderReservation.reserve(
+                                source: source, destinations: destinations, settings: requested.cameraSettings, exact: requested.projectID != nil
+                            ) { components in
+                                var candidate = requested
+                                candidate.outputReservation = OffloadFolderReservation(components: components, directories: [])
+                                try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: candidate.runCameraSettings)
+                                try Self.validateQueueOutputs(record: candidate, source: source, destinations: destinations,
+                                                              records: records, sessionRecordIDs: sessionRecordIDs, queueOutputs: queueOutputs)
+                            }
                         }
                     }
-                }
-                try Self.validateQueueOutputs(record: record, source: source, destinations: destinations, records: records, sessionRecordIDs: sessionRecordIDs)
+                    try Self.validateQueueOutputs(record: record, source: source, destinations: destinations, records: records,
+                                                  sessionRecordIDs: sessionRecordIDs, queueOutputs: queueOutputs)
+                } catch { throw explained(error) }
                 record.state = .running
                 record.operationID = operationID
                 record.reportPublicationID = nil
@@ -2402,27 +2459,53 @@ public final class TransferJournal: Sendable {
         }
     }
 
+    /// Where another card in the queue writes, read from its drives.
+    private struct QueueOutputs {
+        /// The record's revision when they were read.
+        let revision: UInt64
+        let paths: Result<[String], any Error>
+    }
+
+    /// A card was added or changed while the drives were being read.
+    private struct QueueOutputsOutdated: Error {}
+
+    /// The other cards whose output folders a start must stay clear of.
+    private static func queueNeighbors(of record: LocalTransferRecord, in records: [LocalTransferRecord],
+                                       sessionRecordIDs: Set<UUID>) -> [LocalTransferRecord] {
+        records.filter { other in
+            other.id != record.id && (other.state == .queued || other.state == .running
+                || (sessionRecordIDs.contains(other.id) && other.startedAt != nil))
+                // Rechecking the same original card is an intentional supported operation.
+                && !record.source.namesSameFolder(as: other.source)
+        }
+    }
+
+    /// Can block on a drive that does not answer. Never call it with History locked.
+    private static func readQueueOutputs(of other: LocalTransferRecord) -> QueueOutputs {
+        let urls = ([other.source] + other.destinations).map { (try? $0.resolve()) ?? $0.url }
+        let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
+        defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+        return QueueOutputs(revision: other.revision ?? 0, paths: Result {
+            try outputPaths(source: urls[0], destinations: Array(urls.dropFirst()), settings: other.runCameraSettings)
+        })
+    }
+
+    private static func outputPaths(source: URL, destinations: [URL], settings: CameraLabelSettings) throws -> [String] {
+        try destinations.map {
+            let root = try SafetyValidator.resolvedDestinationRootChecked(source: source, destination: $0, settings: settings)
+            // Portable names: also catch case-only collisions on exFAT/HFS+.
+            return PathContainment.comparablePath(root.resolvingSymlinksInPath().path)
+                .precomposedStringWithCanonicalMapping.lowercased()
+        }
+    }
+
     private static func validateQueueOutputs(record: LocalTransferRecord, source: URL,
                                              destinations: [URL], records: [LocalTransferRecord],
-                                             sessionRecordIDs: Set<UUID>) throws {
-        func roots(source: URL, destinations: [URL], settings: CameraLabelSettings) throws -> [String] {
-            try destinations.map {
-                let root = try SafetyValidator.resolvedDestinationRootChecked(source: source, destination: $0, settings: settings)
-                // Portable names: also catch case-only collisions on exFAT/HFS+.
-                return PathContainment.comparablePath(root.resolvingSymlinksInPath().path)
-                    .precomposedStringWithCanonicalMapping.lowercased()
-            }
-        }
-        let outputs = try roots(source: source, destinations: destinations, settings: record.runCameraSettings)
-        for other in records where other.id != record.id && (other.state == .queued || other.state == .running
-            || (sessionRecordIDs.contains(other.id) && other.startedAt != nil)) {
-            // Rechecking the same original card is an intentional supported operation.
-            if record.source.namesSameFolder(as: other.source) { continue }
-            let resources = [other.source] + other.destinations
-            let urls = resources.map { (try? $0.resolve()) ?? $0.url }
-            let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
-            defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-            let otherOutputs = try roots(source: urls[0], destinations: Array(urls.dropFirst()), settings: other.runCameraSettings)
+                                             sessionRecordIDs: Set<UUID>, queueOutputs: [UUID: QueueOutputs]) throws {
+        let outputs = try outputPaths(source: source, destinations: destinations, settings: record.runCameraSettings)
+        for other in queueNeighbors(of: record, in: records, sessionRecordIDs: sessionRecordIDs) {
+            guard let known = queueOutputs[other.id] else { throw QueueOutputsOutdated() }
+            let otherOutputs = try known.paths.get()
             if outputs.contains(where: { a in otherOutputs.contains { b in
                 // A fresh waiting card can choose its own suffix when it starts.
                 if a == b && record.outputReservation != nil && other.state == .queued

@@ -64,7 +64,8 @@ Every flow is one shared screen in `App/Shared/Views/`. Each screen draws a pure
 ### iPhone and iPad
 
 - **Entry point.** `App/BitMatch-iPad/BitMatch_iPadApp.swift` shows `ContentView`; `IOSBackgroundTaskService` asks for extended background time per transfer (iOS 26 and later).
-- **Coordinator.** `App/BitMatch-iPad/ContentView.swift` owns a `SharedAppCoordinator()` directly. Its iOS convenience initializer passes in `IOSPlatformManager.shared`.
+- **One window.** `App/Config/BitMatch-iPad-Info.plist` turns off multiple windows, because the screens, pickers and notices expect one. Split View beside other apps still works.
+- **Coordinator.** `App/BitMatch-iPad/ContentView.swift` keeps one `SharedAppCoordinator()` for the life of the app, so a window that iOS rebuilds finds the running copy. Its iOS convenience initializer passes in `IOSPlatformManager.shared`.
 - **Layout.** The layout is chosen by window width, not device idiom:
   - `.compact`: `App/BitMatch-iPad/Views/PhoneContentView.swift`
   - `.toolbar` or `.sidebar`: `App/BitMatch-iPad/Views/ModularContentView.swift`. The mode switcher is `AdaptiveModeNavigation` (`App/BitMatch-iPad/Views/HeaderTabsView.swift`).
@@ -226,7 +227,7 @@ For each operation, in order:
 
 ## Compare
 
-The public mode is **Check**; many source types retain their Compare names. It offers **Its saved checksums** and **Another folder**. `SavedChecksumCheck` discovers supported saved records, selects evidence per file and re-reads the selected folder. Contributing records are deduplicated by record URL, since one report or MHL can contain many files. The folder-to-folder path follows below. Both paths emit privacy-safe phase, count and terminal diagnostics correlated by run ID; exported differences can contain paths.
+The public mode is **Check**; many source types retain their Compare names. It offers **Its saved checksums** and **Another folder**. `SavedChecksumCheck` discovers supported saved records, selects evidence per file and re-reads the selected folder. A BitMatch report decides for the files it lists; ASC and classic MHL records cover the rest. Each is read on its own, and one the report lists as a copied file adds nothing. If one cannot be read, or two disagree about a file, the result is not called intact, unless its file names can still be read and the report or another usable record has every one. Without a report, ASC MHL is used first, and a classic MHL beside it follows the same rule without being checked. The files on the drive never decide this, because a lost clip is not among them. An `ascmhl` folder BitMatch did not finish writing counts as a record that cannot be read, unless its record can be read after all. A BitMatch report that was cut short is named and set aside, and then the result is never called intact. Contributing records are deduplicated by record URL, since one report or MHL can contain many files. The folder-to-folder path follows below. Both paths emit privacy-safe phase, count and terminal diagnostics correlated by run ID; exported differences can contain paths.
 
 - **Entry point.** `SharedAppCoordinator.compareFolders()` calls `ComparisonCoordinator.compareFolders(left:right:verificationMode:onProgress:)` (`App/Shared/Core/Services/ComparisonCoordinator.swift`).
 - **Callers.**
@@ -234,8 +235,9 @@ The public mode is **Check**; many source types retain their Compare names. It o
   - On iPhone and iPad, the `CompareFoldersView` adapter in `App/BitMatch-iPad/Views/ModularContentView.swift` (used by both layouts) calls `compareFolders()` directly.
 - **Enumeration.** Both sides go through `FileSystemService.getFileList`, which is `CardSource.enumerateRegularFiles` on both platforms. It uses the same hidden-file, symlink, and volume-metadata rules as the copy manifest. Files are matched by relative path.
 - **Ignored files.**
-  - `isFinderMetadata` ignores `.DS_Store`, `Icon\r`, and `._*` on both sides.
-  - `isOffloadManifest` ignores a top-level `ascmhl/` folder and root-level `*.mhl` / `*.mhl.md5` files, but only when they appear on the destination side alone.
+  - Either folder can be the card, so the same rules apply to both.
+  - `.DS_Store`, `Icon\r`, proven AppleDouble `._` companions and checksum records BitMatch wrote (`bitMatchRecords`) are not a difference when only one folder has them. The verdict and report name them. Another tool's record, or a `._` file that is not proven or whose resource fork holds something, is a difference.
+  - `.DS_Store` and `Icon\r` that both folders have are left out. `._` files are compared. A proven AppleDouble companion that differs, or that macOS rewrites or removes during the comparison, is named and is not a difference; any other `._` file is.
 - **Comparison of common files.**
   1. Sizes are compared first; a size difference is a mismatch.
   2. If sizes are equal, content is checked according to the mode:

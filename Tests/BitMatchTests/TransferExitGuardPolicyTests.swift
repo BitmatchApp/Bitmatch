@@ -127,6 +127,69 @@ struct TransferExitGuardPolicyTests {
         #expect(delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false))
     }
 
+    /// The question from the menu closes when its card ends. It stayed open
+    /// over the next card, and its button did nothing.
+    /// Plant: in `isShown`, compare only `target != nil`.
+    @Test func theMenuCancelQuestionClosesWhenItsCardEnds() {
+        let first = UUID(), next = UUID()
+        var prompt = TransferCancelPrompt()
+        #expect(!prompt.isShown(running: nil))
+        prompt.ask(about: first)
+        #expect(prompt.isShown(running: first))
+        prompt.runningChanged(to: first)
+        #expect(prompt.target == first)
+
+        #expect(!prompt.isShown(running: next))
+        #expect(!prompt.isShown(running: nil))
+        prompt.runningChanged(to: next)
+        #expect(prompt.target == nil)
+        #expect(!prompt.isShown(running: first))
+    }
+
+    /// The queue starts the next card while the question about the last one is
+    /// open. "Stop and Quit" then did nothing.
+    /// Plant: in `cancelAndSettle`, drop `askAgain`.
+    @Test @MainActor func stopAndQuitAsksAgainWhenTheQueueMovedOn() async throws {
+        let coordinator = SharedAppCoordinator(
+            platformManager: MacOSPlatformManager.shared,
+            defaults: .isolatedWorkflowDefaults()
+        )
+        func run(_ id: UUID) {
+            coordinator.stateService.startOperation(
+                id: id, sourceURL: URL(fileURLWithPath: "/card"), destinationURLs: [URL(fileURLWithPath: "/backup")],
+                totalFiles: 1, totalBytes: 1, verificationMode: "standard", mode: "copy")
+        }
+        coordinator.isOperationInProgress = true
+        run(UUID())
+        let delegate = AppDelegate()
+        delegate.coordinator = coordinator
+        let replies = Locked<[Bool]>([])
+        delegate.replyToQuit = { _, quits in replies.mutate { $0.append(quits) } }
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 400, height: 300),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        delegate.registerContentWindow(window)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
+        let first = try #require(delegate.exitGuardAlert)
+        #expect(first.messageText == TransferExitGuardPolicy.title)
+        run(UUID())
+        window.endSheet(first.window, returnCode: .alertSecondButtonReturn)
+
+        #expect(await waitUntil(timeout: .seconds(5)) { delegate.exitGuardAlert.map { $0 !== first } == true })
+        let second = try #require(delegate.exitGuardAlert)
+        #expect(second.messageText == TransferExitGuardPolicy.againTitle)
+        #expect(replies.value.isEmpty)
+        #expect(coordinator.isOperationInProgress)
+
+        window.endSheet(second.window, returnCode: .alertFirstButtonReturn)
+        #expect(await waitUntil(timeout: .seconds(5)) { replies.value == [false] })
+        coordinator.isOperationInProgress = false
+    }
+
     @Test @MainActor func idleQuitTerminatesNowWithoutPrompt() {
         let delegate = AppDelegate()
         delegate.coordinator = SharedAppCoordinator(

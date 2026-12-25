@@ -61,6 +61,20 @@ struct LineageVerdictSurfacesTests {
         #expect(TransferLibraryPresentation.safetyState(for: retry, in: [retry]) == .needsAttention)
     }
 
+    /// The other attempt can be the later one, so the reason must not call
+    /// it earlier. Plant: say "An earlier attempt" in `cause`.
+    @Test func aFaultFoundByALaterRetryHoldsTheFinishedOne() throws {
+        let first = try record(state: .issues, row: (.failed, ResultFailureReason.outOfSpace.rawValue))
+        let done = try record(state: .completed, retryOf: first.id, row: (.verified, nil))
+        #expect(TransferLibraryPresentation.safetyState(for: done, in: [done, first]) == .safeToErase)
+        let later = try record(state: .issues, retryOf: first.id,
+                               row: (.failed, ResultFailureReason.sourceReadFailed.rawValue))
+        let all = [later, done, first]
+        #expect(TransferLibraryPresentation.safetyState(for: done, in: all) == .needsAttention)
+        #expect(QueueSessionPresentation.completedRow(for: done, in: all)?.cause
+            == "Another attempt could not read this card reliably · Keep the card")
+    }
+
     @Test func historyRowLabelIsNotSafe() throws {
         let clean = try cleanFirstAttempt()
         let safe = TransferLibraryPresentation.rowPresentation(for: clean, in: [clean]).stateLabel

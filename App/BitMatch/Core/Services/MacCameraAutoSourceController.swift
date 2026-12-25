@@ -96,9 +96,12 @@ final class MacCameraAutoSourceController: ObservableObject {
             serialGroup: VolumeMonitorService.probeSerialGroup(for: sourceURL)
         ) { [weak self] in
             let isReadable = probe(sourceURL)
+            // The identity the queue stored for a waiting card, read here
+            // because it touches the drive.
+            let volumeID = isReadable ? (try? LocalTransferResource(url: sourceURL))?.volumeID : nil
             await self?.finishAutoSelection(
                 at: sourceURL, path: path, requestID: requestID,
-                cardID: cardID, isReadable: isReadable
+                cardID: cardID, isReadable: isReadable, volumeID: volumeID
             )
         }
         guard accepted else {
@@ -110,7 +113,7 @@ final class MacCameraAutoSourceController: ObservableObject {
 
     private func finishAutoSelection(
         at sourceURL: URL, path: String, requestID: UInt64,
-        cardID: UUID?, isReadable: Bool
+        cardID: UUID?, isReadable: Bool, volumeID: String?
     ) {
         guard pendingReadabilityRequests[path]?.id == requestID else { return }
         pendingReadabilityRequests.removeValue(forKey: path)
@@ -122,7 +125,30 @@ final class MacCameraAutoSourceController: ObservableObject {
         }
         if let cardID,
            !detectionService.detectedCameraCards.contains(where: { $0.id == cardID }) { return }
+        // A card that is already waiting would be copied twice.
+        guard shared?.stagedSetupTransfers.contains(where: {
+            Self.covers($0.source.url, volumeID: $0.source.volumeID, card: sourceURL, cardVolumeID: volumeID)
+        }) != true, shared?.cardsBeingAdded.values.contains(where: {
+            Self.covers($0, volumeID: nil, card: sourceURL, cardVolumeID: volumeID)
+        }) != true else { return }
         shared?.sourceURL = sourceURL
+    }
+
+    /// Whether a waiting source includes the whole detected card. The mount
+    /// folder's name can change on a reconnect ("CARD 1"), so on the same
+    /// volume only the path inside it counts. Another card at the same path
+    /// has another volume ID.
+    static func covers(_ waiting: URL, volumeID: String?, card: URL, cardVolumeID: String?) -> Bool {
+        var outer = PathContainment.comparableComponents(waiting.path)
+        var inner = PathContainment.comparableComponents(card.path)
+        if let volumeID, let cardVolumeID {
+            guard volumeID == cardVolumeID else { return false }
+            if outer.count > 2, inner.count > 2, outer[1] == "Volumes", inner[1] == "Volumes" {
+                outer.removeFirst(3)
+                inner.removeFirst(3)
+            }
+        }
+        return inner.starts(with: outer)
     }
 
     private func canAutomaticallySelectSource() -> Bool {
@@ -131,7 +157,7 @@ final class MacCameraAutoSourceController: ObservableObject {
               shared.reportSettings.autoPopulateSource,
               volumeAccess?.needsDriveAccess != true,
               shared.sourceURL == nil,
-              !shared.isOperationInProgress, !shared.showsOutcomeSummary else { return false }
+              !shared.isOperationInProgress, !shared.queueIsRunning, !shared.showsOutcomeSummary else { return false }
         // The executor can become terminal before its journal record settles.
         // Finish is not safe to display yet, but a new card must not silently
         // replace the source until the operator starts a new transfer.

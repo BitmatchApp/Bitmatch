@@ -268,6 +268,45 @@ struct DriveUIResponsivenessTests {
         #expect(coordinator.sourceURL == newerSource)
     }
 
+    /// Another drive mounts while Start still checks the chosen folders.
+    /// Plant: in `refreshSourceAvailability`, drop `selectionChanged: false`.
+    @Test(arguments: [false, true])
+    func aDriveEventDoesNotStopAStart(project: Bool) async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: project)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        let worker = coordinator.selectionWorker
+        let gate = HeldDriveProbe()
+        defer { gate.release() }
+        let key = DriveAccessWorker.mountKey(for: fixture.folders.primary)
+        let drive = Task {
+            try await worker.perform(mountKey: key, jobKey: "test.drive-event") {
+                gate.wait()
+                return true
+            }
+        }
+        #expect(await waitUntil { gate.didEnter })
+        let start = Task { () async throws -> Void in
+            if project {
+                _ = await coordinator.startProjectOperation()
+            } else {
+                _ = try await coordinator.startSetupTransfersPrepared()
+            }
+        }
+        #expect(await waitUntil { coordinator.isPreparingTransferStart && worker.queuedCount > 0 })
+
+        coordinator.refreshSourceAvailability()
+        gate.release()
+
+        _ = try await drive.value
+        try await start.value
+        #expect(await waitUntil(timeout: 20) {
+            !coordinator.isOperationInProgress && !coordinator.queueIsRunning
+                && coordinator.transferJournal.records.first.map { !$0.state.showsInQueue } == true
+        })
+        #expect(await fixture.operations.starts.count == 1)
+    }
+
     @Test func mountRefreshDropsStaleDestinationCapacity() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }

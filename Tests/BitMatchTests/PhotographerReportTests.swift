@@ -299,6 +299,50 @@ struct PhotographerReportTests {
         #expect(live.card.localState == (validRows ? .locallySafe : .issues))
     }
 
+    /// The copies stay counted: only the claim about the card goes.
+    /// Plant: ignore `folderOnly` in the payload, or build it from a cautious context.
+    @Test(arguments: [("/Volumes/CARD", true), ("/Volumes/CARD/DCIM", false)])
+    func projectReportOfASubfolderNeverSaysTheCardIsSafe(source: String, wholeCard: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("report-folder-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rows = exactTwoDestinationResults()
+        let fingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(results: Array(rows.prefix(2)))
+        try await ReportExporter.export(mode: .copyAndVerify, jobID: UUID(), started: eventDate,
+            finished: locallySafeAt, sourceURL: URL(fileURLWithPath: source), destinationURLs: [root], results: rows,
+            fileCount: 2, matchCount: 4, prefs: ReportPrefs(verificationMode: .standard, makeReport: false),
+            workers: 1, totalBytesProcessed: 202, safetyState: .safeToErase, generateFullReport: false,
+            photographerContext: persistedSafeContext(startedAt: eventDate, safeAt: locallySafeAt, fingerprint: fingerprint))
+        let files = try FileManager.default.contentsOfDirectory(
+            at: root.appendingPathComponent("Reports"), includingPropertiesForKeys: nil)
+        let csvURL = try #require(files.first { $0.pathExtension == "csv" })
+        let jsonURL = try #require(files.first { $0.pathExtension == "json" })
+        let csv = try String(contentsOf: csvURL, encoding: .utf8)
+        #expect(csv.contains("Locally Safe,Yes") == wholeCard)
+        #expect(csv.contains("Locally Safe,No") == !wholeCard)
+        let json = try String(contentsOf: jsonURL, encoding: .utf8)
+        #expect(json.contains("\"locallySafeAt\"") == wholeCard)
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])
+        let project = try #require(object["photographyJob"] as? [String: Any])
+        #expect(project["verifiedDestinationCount"] as? Int == 2)
+        let card = try #require(project["card"] as? [String: Any])
+        #expect((card["provenance"] as? [String: Any])?["confirmedFingerprint"] as? String == fingerprint)
+    }
+
+    @Test @MainActor func aVerifiedFolderIsNotCalledIncompleteInTheProjectSection() throws {
+        let rows = exactTwoDestinationResults()
+        let fingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(results: Array(rows.prefix(2)))
+        let context = persistedSafeContext(startedAt: eventDate, safeAt: locallySafeAt, fingerprint: fingerprint)
+        let folder = try PhotographerReportPayload.make(context: context, results: rows, finishedAt: nil, folderOnly: true)
+        #expect(!folder.isLocallySafe && folder.fullyBackedUpAt == nil)
+        #expect(ReportView.photographerVerificationNotice(for: folder, folderOnly: true) == CardFolderScope.guidance)
+        // A backup short of the required copies is still incomplete.
+        let short = try PhotographerReportPayload.make(context: context, results: Array(rows.prefix(2)),
+                                                       finishedAt: nil, folderOnly: true)
+        #expect(ReportView.photographerVerificationNotice(for: short, folderOnly: true)
+            == "Photographer verification incomplete — this card is not locally safe.")
+    }
+
     @Test func persistedSafeContextSurvivesExactAuthoritativeRowsWithoutRewritingTerminalData() throws {
         let rows = exactTwoDestinationResults()
         let startedAt = eventDate.addingTimeInterval(60)

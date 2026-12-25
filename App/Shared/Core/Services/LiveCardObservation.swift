@@ -17,14 +17,59 @@ final class LiveCardObservation {
     #endif
     private var fallback: Task<Void, Never>?
 
+    /// Asks for a quiet check now and then, less often as nothing happens.
     @MainActor
-    init(record: LocalTransferRecord, changed: @escaping @MainActor @Sendable (Bool) -> Void) {
+    private final class Poll {
+        private let changed: @MainActor @Sendable (Bool) -> Void
+        private var last = ContinuousClock.now
+
+        init(_ changed: @escaping @MainActor @Sendable (Bool) -> Void) { self.changed = changed }
+
+        func look() {
+            last = .now
+            changed(false)
+        }
+
+        func lookAgain(after pause: Duration) {
+            if last.duration(to: .now) >= pause { look() }
+        }
+
+        func run(first: Duration, longest: Duration) async {
+            var delay = first
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: delay) } catch { return }
+                look()
+                delay = min(delay * 2, longest)
+            }
+        }
+    }
+    private var sharePoll: Poll?
+    @MainActor var watchesShare: Bool { sharePoll != nil }
+
+    /// A look wakes a sleeping server, so they start five minutes apart and
+    /// end an hour apart. Returning to BitMatch looks again.
+    static let sharePause: Duration = .seconds(300)
+    static let longestSharePause: Duration = .seconds(3600)
+
+    @MainActor
+    init(record: LocalTransferRecord, sharePause: Duration = LiveCardObservation.sharePause,
+         isOnShare: (URL) -> Bool = { VolumePresence.isOnShare($0) },
+         usesEvents: Bool = true, eventlessPause: Duration = .seconds(30),
+         changed: @escaping @MainActor @Sendable (Bool) -> Void) {
+        let poll = Poll(changed)
         #if os(macOS)
         let components = record.outputReservation?.components ?? []
         let backups = (record.runDestinationURLs ?? record.destinations.map(\.url)).map { parent in
             components.reduce(parent) { $0.appendingPathComponent($1, isDirectory: true) }
         }
-        let paths = ([record.runSourceURL ?? record.source.url] + backups).map(\.path)
+        let watched = [record.runSourceURL ?? record.source.url] + backups
+        // File events tell only what this Mac did. Another computer can
+        // change a file on a share without one.
+        if watched.contains(where: isOnShare) {
+            sharePoll = poll
+            fallback = Task { await poll.run(first: sharePause, longest: Self.longestSharePause) }
+        }
+        let paths = watched.map(\.path)
         let handler = Handler(changed)
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(handler).toOpaque(),
             retain: { pointer in
@@ -43,7 +88,7 @@ final class LiveCardObservation {
         }
         if let events {
             FSEventStreamSetDispatchQueue(events, .main)
-            if FSEventStreamStart(events) {
+            if usesEvents, FSEventStreamStart(events) {
                 stream = events
                 return
             }
@@ -52,12 +97,16 @@ final class LiveCardObservation {
         }
         #endif
         // iOS has no FSEvents. Also cover volumes where a stream cannot start.
-        fallback = Task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                changed(false)
-            }
-        }
+        // Then the card and the local backups need the short pause too.
+        fallback?.cancel()
+        fallback = Task { await poll.run(first: eventlessPause, longest: eventlessPause) }
+    }
+
+    /// Someone is looking at BitMatch again. Switching between apps must not
+    /// read the share every time.
+    @MainActor
+    func appBecameActive(after pause: Duration = .seconds(60)) {
+        sharePoll?.lookAgain(after: pause)
     }
 
     deinit {

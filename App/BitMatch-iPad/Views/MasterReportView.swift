@@ -24,7 +24,8 @@ struct MasterReportView: View {
                 try await MasterReportView.share(result, suggestedName: suggestedName)
             },
             reveal: nil,
-            hasChanged: { journal.changedForGoodIDs.contains($0) }
+            hasChanged: { journal.laterCheckFailed($0) },
+            historyChanges: journal.objectWillChange
         )
     }
 

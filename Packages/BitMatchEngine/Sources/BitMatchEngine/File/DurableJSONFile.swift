@@ -85,10 +85,22 @@ enum DurableJSONFile {
         try flushToDrive(directoryFD, what: folder)
     }
 
+    /// Opened for writing, because a network share may refuse to flush a file
+    /// that is only open for reading. Nothing is written.
+    static func flushFile(_ file: URL, what: String) throws {
+        let (fd, openFailure) = file.withUnsafeFileSystemRepresentation { path -> (Int32, Int32) in
+            let fd = open(path!, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            return (fd, errno)
+        }
+        guard fd >= 0 else { throw posixError("Could not open \(what) to flush it", code: openFailure) }
+        defer { _ = Darwin.close(fd) }
+        try flushToDrive(fd, what: what)
+    }
+
     /// F_FULLFSYNC reaches the drive's platters or flash. Only a filesystem
     /// that does not offer it falls back to fsync; an I/O error is a failed
     /// write, not a reason to try something weaker. Signals are retried.
-    private static func flushToDrive(_ fd: Int32, what: String) throws {
+    static func flushToDrive(_ fd: Int32, what: String) throws {
         while true {
             if fcntl(fd, F_FULLFSYNC) != -1 { return }
             let failure = errno

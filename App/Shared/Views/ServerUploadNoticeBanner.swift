@@ -6,7 +6,8 @@ struct ServerUploadNoticeBanner: View {
     @ObservedObject var coordinator: SharedAppCoordinator
 
     var body: some View {
-        if coordinator.showsServerUploadNotice && !coordinator.showsNotificationPermissionPrompt {
+        if coordinator.showsServerUploadNotice && !coordinator.showsNotificationPermissionPrompt
+            && !coordinator.isOperationInProgress && !coordinator.queueIsRunning && !coordinator.showsOutcomeSummary {
             HStack(spacing: 10) {
                 Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
                 Text(ServerUploadRetirement.sentence)

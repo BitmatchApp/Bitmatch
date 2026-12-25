@@ -106,10 +106,37 @@ struct TransferFinishNotice: Equatable, Sendable {
         }
     }
 
+    /// iOS ended the background time during a copy.
+    static let copyPausedInBackground = TransferFinishNotice(
+        title: "Copy paused", body: "Open BitMatch and tap Resume to continue. Do not erase the card.", kind: .attention
+    )
+
+    /// iOS ended the background time while BitMatch wrote records or reports.
+    static let copyUnfinishedInBackground = TransferFinishNotice(
+        title: "Copy not finished", body: "Open BitMatch to let it finish. Do not erase the card.", kind: .attention
+    )
+
     /// iPhone and iPad start the next card only while BitMatch is open.
     static let queuePausedInBackground = TransferFinishNotice(
         title: "Queue paused", body: "Open BitMatch to continue with the next card.", kind: .attention
     )
+
+    /// The Mac queues plugged-in cards by itself; this one it could not.
+    static func cardNotQueued(_ name: String) -> TransferFinishNotice {
+        .init(title: "\(name) was not added to the queue",
+              body: "Open BitMatch to add it. Do not erase the card.", kind: .attention)
+    }
+
+    static func resultNotSaved(id: UUID, card: String) -> TransferFinishNotice {
+        .init(title: "\(card.isEmpty ? "The card" : card): keep the card",
+              body: "BitMatch could not save the result. Open BitMatch to review it. Do not erase the card.",
+              kind: .attention, cards: [id])
+    }
+
+    /// The next card is still waiting, and the queue does not go on by itself.
+    static func queueStopped(_ reason: String) -> TransferFinishNotice {
+        .init(title: "Queue stopped", body: reason, kind: .attention)
+    }
 
     static func queueFinished(title: String, tally: String, cards: [UUID] = [], saysSafeToErase: Bool) -> TransferFinishNotice {
         .init(title: "\(title): \(tally)", body: "", kind: .queueFinished, cards: cards, saysSafeToErase: saysSafeToErase)

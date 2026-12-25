@@ -115,6 +115,9 @@ struct CompareScreen: View {
     private var results: some View {
         VStack(alignment: .leading, spacing: Spacing.row) {
             context
+            if let line = presentation.checkedLine() {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+            }
             phaseContent
             if showsInlineAction { inlineAction }
         }
@@ -332,23 +335,26 @@ struct CompareScreen: View {
                 }
             }
         case .savedFinished(let result):
-            SavedChecksumResultsView(result: result, checkedAt: presentation.savedCheckedAt)
+            SavedChecksumResultsView(result: result, verdict: presentation.verdict, checkedAt: presentation.savedCheckedAt)
         }
     }
 }
 
 private struct SavedChecksumResultsView: View {
     let result: SavedChecksumCheck.Result
+    let verdict: CompareVerdictPresentation?
     /// When the check finished, not when this view appeared or was exported.
     let checkedAt: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            CompareVerdictHeader(verdict: CompareVerdictPresentation.makeSaved(result))
+            if let verdict { CompareVerdictHeader(verdict: verdict) }
             CheckPathGroup(title: "Changed", systemImage: "exclamationmark.triangle",
                            paths: result.changedPaths)
             CheckPathGroup(title: "Missing", systemImage: "questionmark.folder",
                            paths: result.missingPaths)
+            CheckPathGroup(title: "Couldn’t be read", systemImage: "exclamationmark.triangle",
+                           paths: result.unreadablePaths)
             if !result.possibleMoves.isEmpty {
                 DisclosureGroup("Possible moves (\(result.possibleMoves.count))") {
                     LazyVStack(alignment: .leading, spacing: 8) {

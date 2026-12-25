@@ -20,9 +20,9 @@ enum DirectPublicationFilesystems {
     /// returns ENOTSUP.
     static let measuredWithoutHardLinks: Set<String> = ["smbfs", "lifs"]
     /// Volumes where a refused exclusive rename may fall back to an
-    /// exclusive copy: the FAT family, and the user-space mount iOS puts in
-    /// front of it.
-    static let exclusiveRenameMayBeRefused: Set<String> = fatFamily.union(["lifs"])
+    /// exclusive copy: the FAT family, the user-space mount iOS puts in
+    /// front of it, and SMB (measured above).
+    static let exclusiveRenameMayBeRefused: Set<String> = fatFamily.union(["lifs", "smbfs"])
 }
 import CryptoKit
 #if canImport(Darwin)
@@ -213,6 +213,19 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         }
     }
 
+    /// A linked file's bytes are fully flushed before it gets its final name;
+    /// the name itself only reaches the drive's cache. The next file's flush
+    /// takes it along, but nothing follows the last one. A full flush covers
+    /// the volume, so one is enough. Direct publication flushes its status
+    /// file last instead.
+    func flushPublishedNames() throws {
+        guard !usesDirectFinalPublication, fcntl(directoryFD, F_FULLFSYNC) == -1 else { return }
+        // Some filesystems offer the full flush for files only.
+        guard [ENOTSUP, EOPNOTSUPP, EINVAL, ENOTTY].contains(errno), fsync(directoryFD) == 0 else {
+            throw Self.posixError("Unable to flush the file names to the drive")
+        }
+    }
+
     /// Confirms that the folder path shown to the user still names this pinned
     /// directory. Verification may still succeed through the descriptor after
     /// a rename, but that orphaned location is not a safe completed backup.
@@ -390,13 +403,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     }
 
     /// Identify the mounted filesystem before considering a fresh empty-file proof.
-    func isActualExFAT() throws -> Bool {
-        var info = statfs()
-        guard fstatfs(directoryFD, &info) == 0 else { throw Self.posixError("Unable to identify destination filesystem") }
-        return withUnsafeBytes(of: info.f_fstypename) { bytes in
-            String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self).lowercased() == "exfat"
-        }
-    }
+    func fileSystemType() throws -> String { try Self.fileSystemType(directoryFD: directoryFD) }
 
     /// Read-only traversal: a recheck must never recreate a missing ancestor.
     func openExistingRegularFile(at relativePath: String) throws -> PinnedDestinationFile {
@@ -440,6 +447,10 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         return false
     }
 
+    /// Other accounts may read a copied clip, as with a copy made in Finder.
+    /// The system takes the process's umask off this when it makes the file.
+    private static let clipPermissions: mode_t = 0o644
+
     /// The copy is written with the system cache off, so the pages are not
     /// left in memory: the verify pass then has to read the backup drive, not
     /// RAM (measured: with the cache on, a just-written file is 100% resident
@@ -447,7 +458,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// fails the file rather than verifying from memory.
     public static func createTemporaryFile(named name: String, relativeTo parentFD: Int32) throws -> Int32 {
         let flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
-        let fd = name.withCString { openat(parentFD, $0, flags, 0o600) }
+        let fd = name.withCString { openat(parentFD, $0, flags, clipPermissions) }
         guard fd >= 0 else { throw posixError("Unable to create temporary destination file") }
         guard fcntl(fd, F_NOCACHE, 1) != -1 else {
             let error = posixError("This drive would not let BitMatch bypass the system cache, so the copy could not be checked on the drive itself")
@@ -463,7 +474,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// evidence; it never pathname-unlinks that file.
     static func createDirectFinalFile(named name: String, relativeTo parentFD: Int32) throws -> Int32 {
         let fd = name.withCString {
-            openat(parentFD, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            openat(parentFD, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, clipPermissions)
         }
         guard fd >= 0 else {
             if errno == EEXIST {
@@ -873,6 +884,8 @@ public final class DestinationWriter {
         // CancellationError always means the whole operation was cancelled.
         public var beforeSourceOpen: (@Sendable (URL) throws -> Void)?
         public var sourceDidOpen: (@Sendable (URL) -> Void)?
+        /// Test hook: whether the card's volume is gone.
+        var sourceIsGone: (@Sendable () -> Bool)?
         /// Stands in for a CODEX HDE clip: file, offset, most bytes to return.
         var readStream: (@Sendable (URL, Int64, Int) throws -> Data)?
         /// Test hook for a card that misreads during the copy itself.
@@ -905,6 +918,11 @@ public final class DestinationWriter {
         /// all source/destination digests are untouched. This permits a real
         /// mounted-filesystem retry to exercise otherwise nondeterministic drift.
         var recordedIdentityBeforeFinalCoverage: (@Sendable (Int, String, VerifiedFileIdentity) -> VerifiedFileIdentity)? = nil
+        /// Test hook: the card file's identity as the copy recorded it, as if
+        /// the drive gave out another file number since.
+        var recordedCardIdentityBeforeVerify: (@Sendable (String, VerifiedFileIdentity) -> VerifiedFileIdentity)? = nil
+        /// Runs just before a link-publishing backup's last full flush.
+        var beforeFinalNameFlush: (@Sendable (Int) throws -> Void)? = nil
 
         public init(
             beforeSourceOpen: (@Sendable (URL) throws -> Void)? = nil,
@@ -1151,6 +1169,7 @@ public final class DestinationWriter {
         onIOBytes: IOByteCallback? = nil,
         onSourceReadEvidence: @escaping @Sendable (String, SourceReadEvidence) async -> Void = { _, _ in },
         onPublished: @escaping @Sendable (Int, String, PublishedFile) async -> Void = { _, _, _ in },
+        onEmptyFolderFailure: @escaping @Sendable (Int, String) async -> Void = { _, _ in },
         onProgress: @escaping @Sendable (Int, String, Int64, Bool) async -> Void,
         onError: @escaping @Sendable (Int, String, Error) async -> Void
     ) async throws {
@@ -1183,8 +1202,13 @@ public final class DestinationWriter {
         }
         for destination in prepared {
             try Task.checkCancellation()
-            try await createDirectoryTreeSafely(from: src, in: destination.root) { path, error in
-                await onError(destination.index, path, error)
+            let failedFolders = try createDirectoryTreeSafely(from: src, in: destination.root)
+            // No file below it can fail, so the folder has to be named itself.
+            // One is enough to keep this backup from counting as complete.
+            if let empty = failedFolders.first(where: { folder in
+                !sourcePaths.contains { $0.hasPrefix(folder + "/") }
+            }) {
+                await onEmptyFolderFailure(destination.index, empty)
             }
         }
         #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
@@ -1893,7 +1917,7 @@ public final class DestinationWriter {
                                                  currentSourceIdentityPresent: false,
                                                  lookupError: error)
                     // The source vanished or changed under the copy.
-                    throw sourceInstabilityError(error)
+                    throw sourceLookupFailure(sourceInstabilityError(error))
                 }
                 var finalSourceStat = stat()
                 guard bytesRead == copiedSize else {
@@ -1922,7 +1946,7 @@ public final class DestinationWriter {
                     let failure = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                     recordSourceStabilityFailure(.copyFinalDescriptorLookup, initial: verifiedIdentity(from: initialSourceStat),
                                                  currentSourceIdentityPresent: false, lookupError: failure)
-                    throw sourceChangedError()
+                    throw sourceLookupFailure(sourceChangedError())
                 }
                 let finalDescriptorIdentity = verifiedIdentity(from: finalSourceStat)
                 guard pinnedFileRemainedStable(initialSourceStat, finalSourceStat) else {
@@ -2203,6 +2227,16 @@ public final class DestinationWriter {
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
 
+    /// Set when the card gave no answer about a file, not a different one.
+    /// Then it may have been pulled.
+    static let sourceLookupFailedKey = "BitMatchSourceLookupFailed"
+
+    private static func sourceLookupFailure(_ error: NSError) -> NSError {
+        var info = error.userInfo
+        info[sourceLookupFailedKey] = true
+        return NSError(domain: error.domain, code: error.code, userInfo: info)
+    }
+
     private static func recordSourceStabilityFailure(
         _ stage: SharedLogger.SourceStabilityStage,
         initial: VerifiedFileIdentity? = nil,
@@ -2262,33 +2296,34 @@ public final class DestinationWriter {
     #endif
 
     #if canImport(Darwin)
+    /// A folder that cannot be made gets no result row: rows are files, and
+    /// the saved plan counts files. Each file below it tries to make the
+    /// folder again and fails as its own row. Returns the folders that failed.
     private static func createDirectoryTreeSafely(
         from sourceRoot: URL,
-        in pinnedRoot: PinnedDestinationDirectory,
-        onError: @escaping @Sendable (String, Error) async -> Void
-    ) async throws {
+        in pinnedRoot: PinnedDestinationDirectory
+    ) throws -> [String] {
+        var failed: [String] = []
         let entries: [CardSource.TreeEntry]
         do { entries = try CardSource.enumerateTree(base: sourceRoot) }
         catch is CancellationError { throw CancellationError() }
         catch { throw sourceReadError(error) }
         for entry in entries where entry.kind == .directory {
             try Task.checkCancellation()
-            let relative = entry.relativePath
-            guard let components = safeRelativeComponents(relative) else {
-                await onError(relative, NSError(
-                    domain: "DestinationWriter",
-                    code: NSFileWriteNoPermissionError,
-                    userInfo: [NSLocalizedDescriptionKey: "Directory path contains traversal component"]
-                ))
+            guard let components = safeRelativeComponents(entry.relativePath) else {
+                SharedLogger.warning("Skipped an unsafe folder path: \(entry.relativePath)", category: .transfer)
+                failed.append(entry.relativePath)
                 continue
             }
             do {
                 let fd = try pinnedRoot.openOrCreateDirectory(at: components)
                 _ = Darwin.close(fd)
             } catch {
-                await onError(relative, ResultFailureReason.taggingBackupFault(error))
+                SharedLogger.warning("Could not make folder \(entry.relativePath): \(error.localizedDescription)", category: .transfer)
+                failed.append(entry.relativePath)
             }
         }
+        return failed
     }
     #endif
 
@@ -2674,10 +2709,16 @@ public final class DestinationWriter {
             }
         }
         if let sourceReadEvidence {
+            let copied = hooks?.recordedCardIdentityBeforeVerify?(relativePath, sourceReadEvidence.identity)
+                ?? sourceReadEvidence.identity
+            // An empty file may get another number on exFAT. An HDE clip only
+            // looks empty.
+            func isWhatWasCopied(_ current: VerifiedFileIdentity) -> Bool {
+                current == copied || (sourceReadEvidence.streamedSize == nil && copied.isSameEmptyFile(as: current))
+            }
             let beforeIdentity = try sourceIdentity(at: source, stage: .checksumIdentityBefore)
-            guard beforeIdentity == sourceReadEvidence.identity else {
-                recordSourceStabilityFailure(.checksumIdentityBefore,
-                                             initial: sourceReadEvidence.identity, current: beforeIdentity)
+            guard isWhatWasCopied(beforeIdentity) else {
+                recordSourceStabilityFailure(.checksumIdentityBefore, initial: copied, current: beforeIdentity)
                 throw sourceChangedError()
             }
             for type in requiredTypes {
@@ -2688,9 +2729,8 @@ public final class DestinationWriter {
                 }
             }
             let afterIdentity = try sourceIdentity(at: source, stage: .checksumIdentityAfter)
-            guard afterIdentity == sourceReadEvidence.identity else {
-                recordSourceStabilityFailure(.checksumIdentityAfter,
-                                             initial: sourceReadEvidence.identity, current: afterIdentity)
+            guard isWhatWasCopied(afterIdentity) else {
+                recordSourceStabilityFailure(.checksumIdentityAfter, initial: copied, current: afterIdentity)
                 throw sourceChangedError()
             }
         } else {
@@ -2766,9 +2806,29 @@ public final class DestinationWriter {
         }
     }
 
+    /// Whether a verified empty file differs from its readback in nothing but
+    /// its file number, on a drive where that can change on its own. `lifs` is
+    /// what iPhone and iPad report for an external exFAT drive.
+    static func emptyFileNeedsFreshRead(
+        _ row: FileOperationResult, currentIdentity: VerifiedFileIdentity?, mode: VerificationMode, fileSystem: String
+    ) -> Bool {
+        guard ["exfat", "lifs"].contains(fileSystem), mode != .quick, row.success, row.fileSize == 0,
+              let previous = row.verificationResult, previous.isValid, previous.fileSize == 0,
+              previous.checksumType == .sha256,
+              let before = previous.destinationReadIdentity, let currentIdentity,
+              before.inode != currentIdentity.inode,
+              before.isSameEmptyFile(as: currentIdentity),
+              validHex(previous.sourceChecksum, count: 64),
+              previous.destinationChecksum.lowercased() == previous.sourceChecksum.lowercased(),
+              previous.sourceDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
+              previous.destinationDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
+              let oldMD5 = previous.destinationDigests?.md5, validHex(oldMD5, count: 32) else { return false }
+        return true
+    }
+
     /// A changed inode requires a fresh proof; old readback is never treated as
     /// current evidence. No source or destination writes occur here.
-    static func refreshReusedEmptyExFATFile(
+    static func refreshEmptyFile(
         _ row: FileOperationResult,
         currentIdentity: VerifiedFileIdentity?,
         pinnedRoot: PinnedDestinationDirectory,
@@ -2779,18 +2839,9 @@ public final class DestinationWriter {
         publish: (@Sendable (FileOperationResult) async -> Void)? = nil
     ) async throws -> FileOperationResult? {
         try Task.checkCancellation()
-        guard mode == .standard, row.success, row.wasReused, row.fileSize == 0,
-              let previous = row.verificationResult, previous.isValid, previous.fileSize == 0,
-              previous.checksumType == .sha256,
-              let before = previous.destinationReadIdentity, let currentIdentity,
-              before.inode != currentIdentity.inode,
-              sameEmptyMetadata(before, currentIdentity),
-              validHex(previous.sourceChecksum, count: 64),
-              previous.destinationChecksum.lowercased() == previous.sourceChecksum.lowercased(),
-              previous.sourceDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
-              previous.destinationDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
-              let oldMD5 = previous.destinationDigests?.md5, validHex(oldMD5, count: 32),
-              try pinnedRoot.isActualExFAT() else { return nil }
+        guard emptyFileNeedsFreshRead(row, currentIdentity: currentIdentity, mode: mode,
+                                      fileSystem: try pinnedRoot.fileSystemType()),
+              let previous = row.verificationResult, let oldMD5 = previous.destinationDigests?.md5 else { return nil }
 
         let started = Date()
         let destination = try pinnedRoot.openExistingRegularFile(at: relativePath)
@@ -2836,7 +2887,8 @@ public final class DestinationWriter {
         let refreshed = FileOperationResult(sourceURL: row.sourceURL, destinationURL: row.destinationURL,
             success: true, error: nil, fileSize: 0, verificationResult: verification,
             processingTime: row.processingTime + Date().timeIntervalSince(started),
-            clipIntegrity: row.clipIntegrity, wasReused: true)
+            clipIntegrity: row.clipIntegrity, wasReused: row.wasReused,
+            failedOutputMarking: row.failedOutputMarking, recopyOutcome: row.recopyOutcome)
         // Retain the original pin and fresh reader through result publication.
         // A callback may suspend or replace a visible name, so the proof is not
         // accepted until every identity/path check is repeated after it returns.
@@ -2854,13 +2906,6 @@ public final class DestinationWriter {
 
     private static func validHex(_ value: String, count: Int) -> Bool {
         value.count == count && value.allSatisfy { $0.isASCII && $0.isHexDigit }
-    }
-
-    private static func sameEmptyMetadata(_ a: VerifiedFileIdentity, _ b: VerifiedFileIdentity) -> Bool {
-        a.size == 0 && b.size == 0 && a.device == b.device
-            && a.modificationSeconds == b.modificationSeconds
-            && a.modificationNanoseconds == b.modificationNanoseconds
-            && a.changeSeconds == b.changeSeconds && a.changeNanoseconds == b.changeNanoseconds
     }
 
     private static func pinnedDestinationDigests(
@@ -2954,7 +2999,7 @@ public final class DestinationWriter {
             recordSourceStabilityFailure(.thoroughFinalDescriptorLookup,
                                          initial: verifiedIdentity(from: initial),
                                          currentSourceIdentityPresent: false, lookupError: failure)
-            throw sourceChangedError()
+            throw sourceLookupFailure(sourceChangedError())
         }
         guard pinnedFileRemainedStable(initial, final) else {
             recordSourceStabilityFailure(.thoroughDescriptorChanged,
@@ -3143,7 +3188,7 @@ public final class DestinationWriter {
                                          sourceIdentityPresent: true,
                                          currentSourceIdentityPresent: false,
                                          lookupError: error)
-            throw sourceInstabilityError(error)
+            throw sourceLookupFailure(sourceInstabilityError(error))
         }
         guard sourceRemainedStable(
             initialSize: sourceSize,
@@ -3187,7 +3232,7 @@ public final class DestinationWriter {
             let failure = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             recordSourceStabilityFailure(stage, sourceIdentityPresent: true,
                                          currentSourceIdentityPresent: false, lookupError: failure)
-            throw sourceChangedError()
+            throw sourceLookupFailure(sourceChangedError())
         }
         guard (info.st_mode & S_IFMT) == S_IFREG else {
             recordSourceStabilityFailure(stage, sourceIdentityPresent: true,

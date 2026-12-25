@@ -136,7 +136,7 @@ struct SingleCardQueueNoticeTests {
 
     /// Something else takes the place of the card's new folder on the backup
     /// just before the copy starts. The queue pauses, and that card is what
-    /// "A card needs attention" is about.
+    /// "A card or the queue needs attention" is about.
     /// Plant: in `executeOperation`, only call `pauseQueueAttempt` when the
     /// backup folder check refuses a queued card.
     @Test func aQueuedCardRefusedByTheBackupFolderCheckIsAnnounced() async throws {
@@ -181,6 +181,73 @@ struct SingleCardQueueNoticeTests {
             physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks(),
             sourceEjectability: { _ in true }
         )
+    }
+
+    /// The card is used again. Its old notice goes as the new copy starts, so
+    /// it is gone even if that copy fails.
+    /// Plant: in `executeOperation`, drop `withdrawSafeNotices`.
+    @Test func anOldSafeNoticeGoesWhenTheCardIsCopiedAgain() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        var withdrawn: [Set<UUID>] = []
+        coordinator.transferNotifier.interceptWithdrawal = { withdrawn.append($0) }
+        try await folders.runCard(in: coordinator, .direct)
+        let first = try #require(coordinator.transferJournal.records.first?.id)
+        #expect(await waitUntil(timeout: .seconds(20)) { notices.first?.saysSafeToErase == true })
+        #expect(withdrawn.isEmpty)
+
+        // Another card leaves it alone.
+        let other = folders.root.appendingPathComponent("other-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: other.appendingPathComponent("C.ARW"))
+        for (card, expected) in [(other, []), (try folders.physicalCardRoot(), [[first]])] as [(URL, [Set<UUID>])] {
+            try coordinator.enqueue(source: card, destinations: [folders.secondary],
+                                    verificationMode: .standard, generateASCMHL: false)
+            coordinator.startQueue()
+            try #require(await waitUntil(timeout: .seconds(30)) {
+                coordinator.queueSessionEnded && !coordinator.isOperationInProgress
+            })
+            #expect(withdrawn == expected)
+        }
+    }
+
+    /// Plant: in `persistChangedCards`, drop `withdrawSafeNotices`.
+    @Test func aSafeNoticeGoesWhenABackupIsFoundDamaged() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.transferNotifier.interceptNotice = { _ in }
+        var withdrawn = Set<UUID>()
+        coordinator.transferNotifier.interceptWithdrawal = { withdrawn.formUnion($0) }
+        try await folders.runCard(in: coordinator, .direct)
+        let id = try #require(coordinator.transferJournal.records.first?.id)
+        #expect(withdrawn.isEmpty)
+        await coordinator.transferJournal.noteFailedBackupCheck(id, backup: 0, error: BackupRecoveryError.changed("A.ARW"))
+        #expect(withdrawn == [id])
+    }
+
+    /// Plant: in `withdrawWithoutAnswer`, drop `onChangedCard`, or in
+    /// `persistChangedCards`, look only at `changedIDs`.
+    @Test func aSafeNoticeGoesWhenALaterCheckHasNoAnswer() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let journal = coordinator.transferJournal
+        coordinator.transferNotifier.interceptNotice = { _ in }
+        var withdrawn = Set<UUID>()
+        coordinator.transferNotifier.interceptWithdrawal = { withdrawn.formUnion($0) }
+        try await folders.runCard(in: coordinator, .direct)
+        let id = try #require(journal.records.first?.id)
+        try #require(await waitUntil(timeout: .seconds(20)) { journal.hasLiveCheck(id) })
+        #expect(withdrawn.isEmpty)
+        journal.liveChecks[id] = LiveCardCheck { _, _ in throw CancellationError() }
+        journal.refreshLiveChecks(using: coordinator.selectionWorker)
+        #expect(await waitUntil(timeout: .seconds(20)) { withdrawn == [id] })
+        #expect(!journal.changedIDs.contains(id))
+        #expect(journal.claimWasWithdrawn(id))
     }
 
     /// How a check of a card ends. Without an answer the row asks to keep the
@@ -279,8 +346,8 @@ struct SingleCardQueueNoticeTests {
     /// never be taken back. A warning stays: starting the next queue does not
     /// answer it.
     /// Plant: in `removeQueueSessionRows` (cleared rows) or
-    /// `clearQueueSessionState` (the others), don't withdraw the notices, or
-    /// leave out `onlySafeClaims`.
+    /// `clearQueueSessionState` (the others), don't withdraw the notices;
+    /// in `withdrawSafeNotices`, take warnings too.
     @Test(arguments: Leaving.allCases, [true, false])
     func onlyASafeNoticeGoesWithTheRowOfItsCard(leaving: Leaving, safe: Bool) async throws {
         let folders = try CoordinatorFolders()
@@ -312,7 +379,7 @@ struct SingleCardQueueNoticeTests {
         }
         #expect(coordinator.queueSessionRecordIDs.isEmpty)
         // Whatever was asked for has been done after this.
-        await coordinator.transferNotifier.withdraw(cards: []).value
+        await coordinator.transferNotifier.withdrawSafeNotices(for: []).value
         #expect(center.names.isEmpty == safe)
     }
 
@@ -351,5 +418,43 @@ struct SingleCardQueueNoticeTests {
         let summaries = heard.notices.filter { $0.kind == .queueFinished }
         #expect(summaries.count == 1)
         #expect(summaries.first?.title.contains("1 to review") == true)
+    }
+
+    /// The card is still waiting after such a failure, so the same record
+    /// runs again. The last notice must not go on asking to keep a safe card.
+    /// Plant: in `processNextQueuedTransfer`, keep the ID in `noticedRecordIDs`.
+    @Test func aCardThatRunsAgainAfterAnUnsavedResultIsAnnouncedAgain() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        let heard = HeardAnnouncements(coordinator)
+        let id = try coordinator.enqueue(source: folders.source, destinations: [folders.primary],
+                                         verificationMode: .standard, generateASCMHL: false)
+        let title = try #require(coordinator.transferJournal.records.first).title
+
+        // An empty card fails before it is copied, and a folder in the place
+        // of the History file keeps that from being saved.
+        let clip = folders.source.appendingPathComponent("A.ARW")
+        try FileManager.default.removeItem(at: clip)
+        let held = folders.root.appendingPathComponent("held-history.json")
+        try FileManager.default.moveItem(at: folders.journalURL, to: held)
+        try FileManager.default.createDirectory(at: folders.journalURL, withIntermediateDirectories: false)
+        for attempt in 1...2 {
+            coordinator.startQueue()
+            try #require(await waitUntil(timeout: .seconds(20)) {
+                heard.notices.count == attempt && !coordinator.queueIsRunning
+            })
+            #expect(heard.notices.last == .resultNotSaved(id: id, card: title))
+            #expect(coordinator.transferJournal.records.first?.state == .queued)
+        }
+
+        try FileManager.default.removeItem(at: folders.journalURL)
+        try FileManager.default.moveItem(at: held, to: folders.journalURL)
+        try Data("card".utf8).write(to: clip)
+        coordinator.startQueue()
+        #expect(await waitUntil(timeout: .seconds(30)) { heard.notices.count == 3 })
+        #expect(coordinator.transferJournal.records.first { $0.id == id }?.state == .completed)
+        #expect(heard.notices.last?.kind == .standaloneFinish)
     }
 }

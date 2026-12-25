@@ -491,7 +491,7 @@ struct TransferLibraryPresentationTests {
             #expect(!actions.retry && !actions.retryWithoutASCMHL)
             let warning = try #require(actions.folderConflict)
             #expect(warning.contains("empty folder"))
-            let remote = RemoteSnapshotBuilder.row(record, history: [record])
+            let remote = RemoteSnapshotBuilder.row(record, history: [record], changed: false)
             #expect(remote.canRetry == false && remote.summary == warning)
             let action = TransferLibraryPresentation.reconnectAction
             #expect(action(record, [], 0, [record]) == .reviewConflict)

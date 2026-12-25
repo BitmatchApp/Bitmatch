@@ -62,9 +62,7 @@ public struct RecordedBackupFile: Codable, Sendable, Equatable {
             }
             try consume(original)
             try inspect(handle)
-            guard file.nameStillMatchesPinnedFile(info),
-                  try root.currentRegularFileIdentity(at: relative) == identity,
-                  root.logicalRootStillMatchesPinnedDirectory() else { throw BackupRecoveryError.changed(path) }
+            try confirmUntouched(file, info, in: root, at: relative)
             return identity
         }
         var hash = SHA256()
@@ -83,21 +81,41 @@ public struct RecordedBackupFile: Codable, Sendable, Equatable {
         guard actual == sha256.lowercased() else { throw BackupRecoveryError.changed(path) }
         try Task.checkCancellation()
         try inspect(handle)
-        guard file.nameStillMatchesPinnedFile(info),
-              try root.currentRegularFileIdentity(at: relative) == identity,
-              root.logicalRootStillMatchesPinnedDirectory() else { throw BackupRecoveryError.changed(path) }
+        try confirmUntouched(file, info, in: root, at: relative)
         return identity
+    }
+
+    private func confirmUntouched(_ file: PinnedDestinationFile, _ info: stat, in root: PinnedDestinationDirectory,
+                                  at relative: String) throws {
+        try confirmSame(try root.currentRegularFileIdentity(at: relative), as: VerifiedFileIdentity(info))
+        guard file.nameStillMatchesPinnedFile(info), root.logicalRootStillMatchesPinnedDirectory() else {
+            throw BackupRecoveryError.touched(path)
+        }
+    }
+
+    /// The bytes matched a moment ago. The same size and modification date
+    /// mean that something only touched the file, for example Finder.
+    func confirmSame(_ current: VerifiedFileIdentity?, as checked: VerifiedFileIdentity) throws {
+        guard let current, current.size == checked.size,
+              current.modificationSeconds == checked.modificationSeconds,
+              current.modificationNanoseconds == checked.modificationNanoseconds else {
+            throw BackupRecoveryError.changed(path)
+        }
+        guard current == checked || current.isSameEmptyFile(as: checked) else { throw BackupRecoveryError.touched(path) }
     }
 }
 
 public enum BackupRecoveryError: LocalizedError {
     case evidence, storage, conflict, changed(String)
+    /// The bytes matched, but something used the file during the check.
+    case touched(String)
     public var errorDescription: String? {
         switch self {
         case .evidence: "This backup lacks a complete, consistent list of verified files and SHA-256 checksums."
         case .storage: "Choose a folder on a separate local drive. BitMatch must confirm both drives and exclude the original card."
         case .conflict: "The recovery folder changed or its name is already in use. Keep all copies and inspect the drive."
         case .changed(let path): "The file no longer matches the saved transfer. Check \(path) and keep all copies."
+        case .touched(let path): "Something used \(path) during the check. Keep all copies and check again."
         }
     }
 }
@@ -181,13 +199,31 @@ public struct BackupRecoveryPlan: Sendable {
         try Task.checkCancellation()
     }
 
+    /// Finder rewrites or removes these when somebody opens or tags something.
+    public static func isFinderFile(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent
+        return name == ".DS_Store" || name.hasPrefix("._")
+    }
+
     func revalidate(_ root: PinnedDestinationDirectory,
                     progress: @Sendable (Int, Int) -> Void) throws -> [VerifiedFileIdentity] {
         var identities: [VerifiedFileIdentity] = []
-        for file in files {
-            identities.append(try file.read(from: root, at: file.backupPath))
-            progress(identities.count, files.count)
+        // Finder rewrites its own files. That must not hide a damaged clip.
+        var finderFile: BackupRecoveryError?
+        for (index, file) in files.enumerated() {
+            do {
+                identities.append(try file.read(from: root, at: file.backupPath))
+            } catch {
+                // A recorded file that is gone is a difference too.
+                let cause = error as NSError
+                let isGone = cause.domain == NSPOSIXErrorDomain && cause.code == Int(ENOENT)
+                let found: any Error = isGone ? BackupRecoveryError.changed(file.path) : error
+                guard Self.isFinderFile(file.path), let difference = found as? BackupRecoveryError else { throw found }
+                finderFile = finderFile ?? difference
+            }
+            progress(index + 1, files.count)
         }
+        if let finderFile { throw finderFile }
         try confirm(root, identities, donor: true)
         return identities
     }
@@ -196,9 +232,7 @@ public struct BackupRecoveryPlan: Sendable {
         guard identities.count == files.count else { throw BackupRecoveryError.evidence }
         for (file, stamp) in zip(files, identities) {
             try Task.checkCancellation()
-            guard try root.currentRegularFileIdentity(at: donor ? file.backupPath : file.path) == stamp else {
-                throw BackupRecoveryError.changed(file.path)
-            }
+            try file.confirmSame(try root.currentRegularFileIdentity(at: donor ? file.backupPath : file.path), as: stamp)
         }
         guard root.logicalRootStillMatchesPinnedDirectory() else { throw BackupRecoveryError.conflict }
     }

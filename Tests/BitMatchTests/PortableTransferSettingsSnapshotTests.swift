@@ -145,7 +145,7 @@ final class PortableTransferSettingsSnapshotTests: XCTestCase {
         }
         for dark in [true, false] {
             let suffix = dark ? "" : "-light"
-            try page("General", "mac-settings-general" + suffix, expected: ["notify me when", "a card needs attention"],
+            try page("General", "mac-settings-general" + suffix, expected: ["notify me when", "a card or the queue needs attention"],
                      scrolled: ["move settings to another device", "import settings", "export settings", "updates", "check now"],
                      heading: "notify me when", dark: dark)
             app.generalSettings.verifiedCardAction = .paraShoot

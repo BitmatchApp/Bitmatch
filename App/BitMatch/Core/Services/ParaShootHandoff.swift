@@ -81,6 +81,11 @@ struct ParaShootHandoff {
               record.source.url.path.utf8.elementsEqual(root.path.utf8) else {
             return Failure.invalidMount.message
         }
+        // A backup keeps the camera's folders, so its drive can look like a
+        // card. Never offer a drive that BitMatch has backed up to.
+        guard !coordinator.transferJournal.records.contains(where: { earlier in
+            earlier.id != id && earlier.destinations.contains { $0.volumeID == volumeID }
+        }) else { return Failure.usedAsBackup.message }
 
         @MainActor func stillEligible() -> Bool {
             let records = coordinator.transferJournal.records

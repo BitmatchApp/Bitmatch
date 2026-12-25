@@ -80,17 +80,31 @@ final class LocalTransferJournal: ObservableObject {
     var changedIDs: Set<UUID> = []
     /// Those that a check saw changed. They stay marked after their row is gone.
     var changedForGoodIDs: Set<UUID> = []
-    var onChangedCard: (() -> Void)?
-    /// The card's claim "safe to erase" has ended: it changed, or a check got
+    /// "Check a backup" could not read a file on a connected backup. That may
+    /// pass, so it is not saved.
+    var unreadableBackupIDs: Set<UUID> = []
+    /// What History, the Master Report and a paired device warn about. Not all
+    /// of `changedIDs`: erasing a safe card is no reason for a warning.
+    func laterCheckFailed(_ id: UUID) -> Bool {
+        changedForGoodIDs.contains(id) || unreadableBackupIDs.contains(id)
+    }
+    /// A card's claim "safe to erase" has ended: it changed, or a check got
     /// no answer. A card that was only unplugged keeps what was said.
-    var onClaimWithdrawn: ((UUID) -> Void)?
+    var onChangedCard: (() -> Void)?
     /// Checks that ended without an answer. Nothing is known to be wrong, but
     /// the row asks to keep the card.
     var unansweredIDs: Set<UUID> = []
     /// Is the volume holding this selection unmounted? Tests replace it.
     var isUnmounted: @Sendable (URL, LocalTransferResource) -> Bool = { VolumePresence.isUnmounted($0, resource: $1) }
+    /// Has the server of a network share stopped answering? Tests replace it.
+    var isShareGone: @Sendable ([URL]) -> Bool = { VolumePresence.isShareGone($0) }
+    /// The waits before a failed check of a run on a share is tried again.
+    var sharePauses: [Duration] = [.seconds(5), .seconds(15), .seconds(30)]
     var pendingChecks: [UUID: UUID] = [:]
     var observations: [UUID: LiveCardObservation] = [:]
+    /// Runs whose files changed after watching began and before their verdict
+    /// was saved. The last check may have passed those files already.
+    var changedBeforeVerdictIDs: Set<UUID> = []
 
     private static func sourcesOnBusyVolumes(in records: [LocalTransferRecord]) -> Set<UUID> {
         var volumes = Set<String>()
@@ -234,6 +248,7 @@ final class LocalTransferJournal: ObservableObject {
     private var withdrawalViewLastAttempt: [UUID: Date] = [:]
     private var mountObserver: AnyCancellable?
     private var foregroundObserver: AnyCancellable?
+    private var activeObserver: AnyCancellable?
     /// Counts expensive derivations, so performance tests need no timing limit.
     private(set) var completedQueueRowBuildCount = 0
     var completedQueueRowCacheCount: Int { completedQueueRows.count }
@@ -280,6 +295,11 @@ final class LocalTransferJournal: ObservableObject {
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in self?.retryAllPendingReportWithdrawals() }
             }
+        activeObserver = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.observations.values.forEach { $0.appBecameActive() } }
+            }
         #elseif os(iOS)
         foregroundObserver = NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
             .receive(on: DispatchQueue.main)
@@ -294,6 +314,29 @@ final class LocalTransferJournal: ObservableObject {
         return try? JSONDecoder().decode(PersistedQueueSession.self, from: data)
     }
 
+    /// The saved queue, plus any waiting card that is in History but was lost
+    /// from the queue's own file, for example after a crash or a full disk.
+    /// Hidden, such a card could not be removed and still blocked others.
+    /// Project cards never wait in this queue.
+    func restoredQueueSession() -> PersistedQueueSession? {
+        let saved = loadQueueSession()
+        let known = Set(saved?.recordIDs ?? [])
+        let lost = records.reversed().filter {
+            $0.state == .queued && $0.projectID == nil && !known.contains($0.id)
+        }
+        guard !lost.isEmpty else { return saved?.restored(against: records) }
+        var session = saved ?? PersistedQueueSession(recordIDs: [], skippedRecordIDs: [], pausedRecordID: nil, ended: false)
+        for record in lost {
+            // A retry takes the place of the attempt it repeats.
+            if let index = session.recordIDs.firstIndex(where: { $0 == record.retryOf }) {
+                session.recordIDs[index] = record.id
+            } else {
+                session.recordIDs.append(record.id)
+            }
+        }
+        return session.restored(against: records)
+    }
+
     func saveQueueSession(_ session: PersistedQueueSession) throws {
         try FileManager.default.createDirectory(
             at: queueSessionFileURL.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -306,6 +349,22 @@ final class LocalTransferJournal: ObservableObject {
     func clearQueueSession() throws {
         guard FileManager.default.fileExists(atPath: queueSessionFileURL.path) else { return }
         try FileManager.default.removeItem(at: queueSessionFileURL)
+    }
+
+    /// Finished transfers of the card that `job` reads or writes to. The name
+    /// counts too, because it is all that a notice says about the card.
+    func earlierTransfers(ofCardUsedBy job: LocalTransferRecord) -> Set<UUID> {
+        func mount(_ resource: LocalTransferResource) -> String { DriveAccessWorker.mountKey(for: resource.url) }
+        func isOnVolume(_ resource: LocalTransferResource) -> Bool { mount(resource).hasPrefix("/Volumes/") }
+        let used = [job.source] + job.destinations
+        let mounts = Set(used.map(mount))
+        // Folders on the Mac's own disk all share one volume ID.
+        let volumes = Set(used.filter(isOnVolume).compactMap(\.volumeID))
+        return Set(records.lazy.filter { record in
+            record.id != job.id && record.state == .completed
+                && (record.title == job.title || mounts.contains(mount(record.source))
+                    || (isOnVolume(record.source) && record.source.volumeID.map(volumes.contains) == true))
+        }.map(\.id))
     }
 
     func loadChangedCards() -> Set<UUID> {

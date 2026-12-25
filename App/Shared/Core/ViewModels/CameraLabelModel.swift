@@ -11,6 +11,8 @@ import BitMatchEngine
 final class CameraLabelModel: ObservableObject {
     static let settingsKey = "destLabelSettings"
     static let automaticLabelKey = "destLabelIsAutomatic"
+    static let typedLabelKey = "destLabelTypedFor"
+    static let guessedCamerasKey = "destLabelGuessedCameras"
     /// Every name that versions up to 0.3.3 could take from a card's camera
     /// model. They saved it without `automaticLabelKey`. This list is history:
     /// a new camera name does not belong here.
@@ -39,6 +41,13 @@ final class CameraLabelModel: ObservableObject {
     /// Cancelling a queued card's edit puts it back, still automatic. The
     /// next card's detection forgets it.
     private var setAsideAutomaticLabel: String?
+    /// The label last typed with an identified camera's card chosen. It stays
+    /// for the next card, but not for another camera that BitMatch named.
+    private struct TypedLabel: Codable, Equatable {
+        let label: String
+        let camera: String
+    }
+    private var typedLabel: TypedLabel?
     @Published private(set) var detectedCamera: CameraType = .generic
     @Published private(set) var currentFingerprint: CameraMemoryService.CameraFingerprint?
     /// The detected camera's clean display name ("Sony FX6"), for showing
@@ -67,6 +76,8 @@ final class CameraLabelModel: ObservableObject {
     init(defaults: UserDefaults = .standard, cameraMemory: CameraMemoryService = .shared) {
         self.defaults = defaults
         self.cameraMemory = cameraMemory
+        typedLabel = defaults.data(forKey: Self.typedLabelKey)
+            .flatMap { try? JSONDecoder().decode(TypedLabel.self, from: $0) }
         if let data = defaults.data(forKey: Self.settingsKey),
            var saved = try? JSONDecoder().decode(CameraLabelSettings.self, from: data) {
             // Retrying a project card could save that project's folders here,
@@ -111,39 +122,17 @@ final class CameraLabelModel: ObservableObject {
         if labelIsAutomatic { settings.label = "" }
         let labelAtStart = labelAtStart ?? settings.label
         unfinishedRead = UnfinishedRead(card: url, labelAtStart: labelAtStart)
-        let worker = Self.detectionWorker
-        let jobNamespace = jobNamespace
+        let jobKey = "camera-detection.\(jobNamespace).\(generation)"
         let cameraMemory = cameraMemory
         detectionTask = Task { [weak self] in
             let outcome: DetectionOutcome
             do {
-                outcome = try await worker.performCancellable(
-                    mountKeys: [DriveAccessWorker.mountKey(for: url)],
-                    jobKey: "camera-detection.\(jobNamespace).\(generation)"
-                ) { check in
-                    // The job keeps its own access until it returns; the
-                    // caller may have moved on by then.
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    let isCancelled: @Sendable () -> Bool = {
-                        do { try check(); return false } catch { return true }
-                    }
-                    let detectedName = CameraDetectionOrchestrator.shared.detectCamera(at: url, isCancelled: isCancelled)
-                    try check()
-                    // Then try to get the camera's fingerprint
-                    let fingerprint = cameraMemory.getCameraFingerprint(at: url)
-                    try check()
-                    // Folder-analysis naming suggestion.
-                    let suggestion = CameraNamingService.getBestCameraSuggestion(for: url)
-                    try check()
-                    return DetectionOutcome(detectedName: detectedName, fingerprint: fingerprint, suggestion: suggestion)
-                }
+                outcome = try await Self.readCamera(at: url, cameraMemory: cameraMemory, jobKey: jobKey)
             } catch {
                 return
             }
             let detectedName = outcome.detectedName
             let fingerprint = outcome.fingerprint
-            let suggestion = outcome.suggestion
             let cameraType = Self.mapCameraNameToType(detectedName)
             let cleanName = detectedName.map { CleanCameraNameService.shared.getCleanCameraName(from: $0) }
 
@@ -154,37 +143,106 @@ final class CameraLabelModel: ObservableObject {
                 self.currentFingerprint = fingerprint
                 self.detectedCameraName = cleanName
 
-                // Check if we remember this specific camera
                 // A name typed while the card was being read is the newest choice.
                 if self.settings.label != labelAtStart, !self.settings.label.isEmpty {
                     self.settingsDidChange()
                     return
                 }
-                if let fingerprint = fingerprint,
-                   let rememberedLabel = cameraMemory.getRememberedLabel(for: fingerprint) {
-                    // We've seen this exact camera before! Use its remembered label
-                    self.applyAutomaticLabel(rememberedLabel)
-                    SharedLogger.info("Recognized camera: \(fingerprint.displayName) → Auto-applied label: \"\(rememberedLabel)\"", category: .transfer)
-
-                } else if self.settings.label.isEmpty {
-                    // Try intelligent camera naming from video files first
-                    if let cameraSuggestion = suggestion {
-                        self.applyAutomaticLabel(cameraSuggestion.suggestedName)
-                        SharedLogger.info("Auto-detected camera designation: \(cameraSuggestion.cameraDesignation) from \(cameraSuggestion.sourceFilename)", category: .transfer)
-                        SharedLogger.debug("Suggested folder name: \"\(cameraSuggestion.suggestedName)\" (confidence: \(cameraSuggestion.confidence * 100)%)", category: .transfer)
-
-                    } else if cameraType != .generic {
-                        // Fallback to model-based naming using clean camera names
-                        if let cleanName {
-                            self.applyAutomaticLabel(cleanName)
-                        } else {
-                            self.applyAutomaticLabel(Self.cameraModelLabel(for: cameraType))
-                        }
-                    }
-                    SharedLogger.info("New camera detected: \(cameraType.rawValue)", category: .transfer)
-                }
+                guard let name = self.cameraName(for: outcome, replacing: self.settings.label) else { return }
+                self.applyAutomaticLabel(name.label)
+                if name.isGuess, let fingerprint, self.labelIsAutomatic { self.noteGuess(for: fingerprint) }
+                SharedLogger.info("Camera: \(cameraType.rawValue), label from \(name.isGuess ? "the card" : "memory"): \"\(name.label)\"", category: .transfer)
             }
         }
+    }
+
+    private static func readCamera(
+        at url: URL, cameraMemory: CameraMemoryService, jobKey: String
+    ) async throws -> DetectionOutcome {
+        try await detectionWorker.performCancellable(
+            mountKeys: [DriveAccessWorker.mountKey(for: url)], jobKey: jobKey
+        ) { check in
+            // The job keeps its own access until it returns; the
+            // caller may have moved on by then.
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let isCancelled: @Sendable () -> Bool = {
+                do { try check(); return false } catch { return true }
+            }
+            let detectedName = CameraDetectionOrchestrator.shared.detectCamera(at: url, isCancelled: isCancelled)
+            try check()
+            // Then try to get the camera's fingerprint
+            let fingerprint = cameraMemory.getCameraFingerprint(at: url)
+            try check()
+            // Folder-analysis naming suggestion.
+            let suggestion = CameraNamingService.getBestCameraSuggestion(for: url)
+            try check()
+            return DetectionOutcome(detectedName: detectedName, fingerprint: fingerprint, suggestion: suggestion)
+        }
+    }
+
+    private struct CameraName {
+        let label: String
+        /// False for a name the person once typed for this camera.
+        let isGuess: Bool
+    }
+
+    /// The one rule for naming a card, in Setup and for a card added during a
+    /// copy. Nil keeps the label that is there.
+    private func cameraName(for outcome: DetectionOutcome, replacing label: String) -> CameraName? {
+        let cameraType = Self.mapCameraNameToType(outcome.detectedName)
+        let modelLabel = Self.cameraModelLabel(for: cameraType)
+        let cleanName = outcome.detectedName.map { CleanCameraNameService.shared.getCleanCameraName(from: $0) }
+        // Earlier versions also remembered names BitMatch guessed, so a
+        // remembered name equal to a guess never replaces a typed one,
+        // unless that was typed for another camera.
+        let guesses = [outcome.suggestion?.suggestedName, cleanName, modelLabel]
+        let remembered = outcome.fingerprint.flatMap { cameraMemory.getRememberedLabel(for: $0) }
+        let remembersGuess = remembered != nil && guesses.contains(remembered)
+        let needsLabel = label.isEmpty
+            || isLabel(label, typedForAnotherCameraThan: outcome.fingerprint, remembersGuess: remembersGuess)
+        if let remembered, needsLabel || !remembersGuess { return CameraName(label: remembered, isGuess: false) }
+        guard needsLabel else { return nil }
+        // The clips' own names say more than the camera model.
+        if let suggestion = outcome.suggestion { return CameraName(label: suggestion.suggestedName, isGuess: true) }
+        guard cameraType != .generic else { return nil }
+        return CameraName(label: cleanName ?? modelLabel, isGuess: true)
+    }
+
+    /// The running transfer's settings, named for a card added beside it.
+    /// Leaves Setup alone. An automatic name was about the other card, so it
+    /// goes even when this camera is unknown or the card cannot be read.
+    func settingsForAddedCard(at url: URL, like template: CameraLabelSettings) async -> CameraLabelSettings {
+        var settings = template
+        if settings.labelIsAutomatic == true { settings.label = "" }
+        settings.labelIsAutomatic = nil
+        let jobKey = "camera-label.\(jobNamespace).\(UUID().uuidString)"
+        guard let outcome = try? await Self.readCamera(at: url, cameraMemory: cameraMemory, jobKey: jobKey),
+              let name = cameraName(for: outcome, replacing: settings.label),
+              name.label != settings.label else { return settings }
+        settings.label = name.label
+        settings.labelIsAutomatic = true
+        if name.isGuess, let fingerprint = outcome.fingerprint { noteGuess(for: fingerprint) }
+        return settings
+    }
+
+    /// True when the label was typed for one camera and this card is from
+    /// another one whose earlier card BitMatch named.
+    private func isLabel(
+        _ label: String, typedForAnotherCameraThan fingerprint: CameraMemoryService.CameraFingerprint?,
+        remembersGuess: Bool
+    ) -> Bool {
+        guard let fingerprint, let typedLabel, typedLabel.label == label,
+              typedLabel.camera != fingerprint.uniqueID else { return false }
+        return remembersGuess
+            || defaults.stringArray(forKey: Self.guessedCamerasKey)?.contains(fingerprint.uniqueID) == true
+    }
+
+    private func noteGuess(for fingerprint: CameraMemoryService.CameraFingerprint) {
+        var cameras = defaults.stringArray(forKey: Self.guessedCamerasKey) ?? []
+        guard !cameras.contains(fingerprint.uniqueID) else { return }
+        cameras.append(fingerprint.uniqueID)
+        defaults.set(cameras, forKey: Self.guessedCamerasKey)
     }
 
     private func applyAutomaticLabel(_ label: String) {
@@ -198,6 +256,8 @@ final class CameraLabelModel: ObservableObject {
     func clearCameraLabel() {
         supersedeDetection()
         setAsideAutomaticLabel = nil
+        typedLabel = nil
+        defaults.removeObject(forKey: Self.typedLabelKey)
         settings.label = ""
         detectedCamera = .generic
         currentFingerprint = nil
@@ -242,9 +302,15 @@ final class CameraLabelModel: ObservableObject {
     }
 
     func saveChoice() {
-        // Remember the label for this exact camera for next time.
-        if let fingerprint = currentFingerprint, !settings.label.isEmpty {
+        // Remember a typed label for this exact camera for next time. A name
+        // BitMatch filled in is not the person's choice.
+        if let fingerprint = currentFingerprint, !settings.label.isEmpty, !labelIsAutomatic {
             cameraMemory.updateLabel(settings.label, for: fingerprint)
+            let typed = TypedLabel(label: settings.label, camera: fingerprint.uniqueID)
+            if typed != typedLabel {
+                typedLabel = typed
+                defaults.set(try? JSONEncoder().encode(typed), forKey: Self.typedLabelKey)
+            }
         }
         defaults.set(labelIsAutomatic, forKey: Self.automaticLabelKey)
         do {

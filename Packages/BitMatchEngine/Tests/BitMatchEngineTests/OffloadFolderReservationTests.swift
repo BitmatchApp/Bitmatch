@@ -425,6 +425,9 @@ extension OffloadFolderReservationTests {
         try Data("another camera".utf8).write(to: existing)
         XCTAssertThrowsError(try journal.markRunning(id: id, reserveOutputFolders: true)) { error in
             XCTAssertTrue(error.localizedDescription.contains("A017"))
+            // Nothing was read from the card, and the error says so.
+            XCTAssertEqual((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String,
+                           ResultFailureReason.backupRefused.rawValue)
         }
         XCTAssertEqual(try Data(contentsOf: existing), Data("another camera".utf8))
         XCTAssertFalse(fm.fileExists(atPath: roots[0].path))

@@ -32,8 +32,8 @@ struct SettingsSheetTests {
         #expect(SettingsText.filesChecked == "Files checked at once")
     }
 
-    /// Here the switch also covers a paused queue and low background time.
-    /// Plant: show the Mac's name here too.
+    /// The switch also covers a paused queue and low background time.
+    /// Plant: name only the card.
     @Test func hereTheAttentionNoticeNamesTheQueue() {
         #expect(SettingsText.notifyAttention == "A card or the queue needs attention")
         #expect(SettingsText.spokenNotify(SettingsText.notifyAttention)

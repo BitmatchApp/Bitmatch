@@ -42,7 +42,36 @@ struct LiveCardCheck: Sendable {
     }
 }
 
-/// Asks the system's mount table, which never touches the drive.
+/// A folder as Check read it, to notice another card at the same path.
+struct CheckedFolder: Sendable {
+    let url: URL
+    /// Nil where the system cannot name the folder, as on some shares.
+    private let identity: LocalTransferResource?
+
+    init(url: URL, readsIdentity: Bool = true) {
+        self.url = url
+        if readsIdentity, let resource = try? LocalTransferResource(url: url), Self.matches(resource, url) {
+            identity = resource
+        } else {
+            identity = nil
+        }
+    }
+
+    var isStillThere: Bool {
+        if let identity { return Self.matches(identity, url) }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private static func matches(_ resource: LocalTransferResource, _ url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return (try? resource.validateIdentity(at: url)) != nil
+    }
+}
+
+/// Asks the system's mount table, which does not touch a local drive.
 enum VolumePresence {
     static func isUnmounted(_ url: URL, resource: LocalTransferResource? = nil, mountPoints: Set<String>? = nil) -> Bool {
         let path = url.standardizedFileURL.path
@@ -70,17 +99,65 @@ enum VolumePresence {
         #endif
     }
 
+    /// Asks the mount table only. Unknown counts as a local drive.
+    static func isOnShare(_ url: URL, mounts: [String: Bool]? = nil) -> Bool {
+        shareMount(for: url, mounts: mounts) != nil
+    }
+
+    /// For the locations of a run that had a share among them. Either no share
+    /// is mounted there now, or one stays in the table after its server has gone.
+    static func isShareGone(_ urls: [URL]) -> Bool {
+        #if os(macOS)
+        let shares = Set(urls.compactMap { shareMount(for: $0) })
+        return shares.isEmpty || shares.contains { shareStoppedAnswering(at: $0) }
+        #else
+        return false
+        #endif
+    }
+
+    private static func shareMount(for url: URL, mounts: [String: Bool]? = nil) -> String? {
+        #if os(macOS)
+        guard let localMounts = mounts ?? mountTable() else { return nil }
+        let path = url.standardizedFileURL.path
+        let mount = localMounts.keys
+            .filter { $0 == "/" || path == $0 || path.hasPrefix($0 + "/") }
+            .max { $0.utf8.count < $1.utf8.count }
+        return mount.flatMap { localMounts[$0] == false ? $0 : nil }
+        #else
+        return nil
+        #endif
+    }
+
     #if os(macOS)
+    /// Reads the share. Only asked after a check there has failed.
+    private static func shareStoppedAnswering(at mount: String) -> Bool {
+        guard let folder = opendir(mount) else { return isConnectionLoss(errno) }
+        defer { closedir(folder) }
+        errno = 0
+        return readdir(folder) == nil && isConnectionLoss(errno)
+    }
+
+    static func isConnectionLoss(_ code: Int32) -> Bool {
+        [ENOTCONN, ETIMEDOUT, EHOSTDOWN, EHOSTUNREACH, ENETDOWN, ENETUNREACH,
+         ECONNRESET, ECONNABORTED, EPIPE, ESTALE, ENXIO, EIO].contains(code)
+    }
+
     private static func currentMountPoints() -> Set<String>? {
+        mountTable().map { Set($0.keys) }
+    }
+
+    /// Every mount point, and whether its volume is local.
+    private static func mountTable() -> [String: Bool]? {
         let count = getfsstat(nil, 0, MNT_NOWAIT)
         guard count > 0 else { return nil }
         // Room for a drive that mounts between the two calls.
         var stats = Array(repeating: Darwin.statfs(), count: Int(count) + 8)
         let filled = getfsstat(&stats, Int32(stats.count * MemoryLayout<Darwin.statfs>.stride), MNT_NOWAIT)
         guard filled > 0 else { return nil }
-        return Set(stats.prefix(Int(filled)).map { stat in
-            withUnsafeBytes(of: stat.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        })
+        return Dictionary(stats.prefix(Int(filled)).map { stat in
+            (withUnsafeBytes(of: stat.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) },
+             stat.f_flags & UInt32(MNT_LOCAL) != 0)
+        }, uniquingKeysWith: { _, last in last })
     }
     #endif
 }
@@ -143,7 +220,8 @@ extension LocalTransferJournal {
 
     /// Run a new check immediately before acting. Never trust an earlier UI
     /// probe. Earlier results arriving after a newer check cannot revive it.
-    func recheck(_ id: UUID, using worker: DriveAccessWorker, background: Bool = false) async -> Bool {
+    /// `attempt` counts the checks that already failed on a network share.
+    func recheck(_ id: UUID, using worker: DriveAccessWorker, background: Bool = false, attempt: Int = 0) async -> Bool {
         guard let validation = liveChecks[id],
               let record = records.first(where: { $0.id == id }), record.state == .completed else { return false }
         // Coalesce mount and file notifications on a slow volume. They
@@ -155,12 +233,16 @@ extension LocalTransferJournal {
                 self.canRecheck(id) && self.pendingChecks[id] == ticket
             }
             guard finding == .unchanged else {
-                markChanged(id, forGood: finding == .changed)
+                markChanged(id, forGood: finding != .cardFilesRemoved && finding != .backupTouched)
                 return false
             }
             return !Task.isCancelled && liveChecks[id] != nil
                 && records.first(where: { $0.id == id })?.revision == record.revision
         } catch is CancellationError {
+            return false
+        } catch let error where ResultFailureReason.sawChangedCard(error) {
+            // A backup that is gone as well must not hide it.
+            markChanged(id, forGood: true)
             return false
         } catch {
             // Withdraw the claim before asking why the check failed.
@@ -170,7 +252,20 @@ extension LocalTransferJournal {
             let gone = await wasUnplugged(record)
             // A newer check owns the answer now.
             guard liveChecks[id] != nil, pendingChecks[id] == hold else { return false }
-            if gone {
+            let watchesShare = observations[id]?.watchesShare == true
+            if !gone, watchesShare, attempt < sharePauses.count {
+                checkAgain(id, after: sharePauses[attempt], attempt: attempt + 1, using: worker)
+                return false
+            }
+            var lostShare = false
+            if !gone, watchesShare {
+                let urls = ([record.runSourceURL ?? record.source.url]
+                    + (record.runDestinationURLs ?? record.destinations.map(\.url)))
+                let isShareGone = isShareGone
+                lostShare = await Task.detached(operation: { isShareGone(urls) }).value
+                guard liveChecks[id] != nil, pendingChecks[id] == hold else { return false }
+            }
+            if gone || lostShare {
                 retireCheck(id, notConnected: true)
             } else {
                 #if os(iOS)
@@ -184,9 +279,34 @@ extension LocalTransferJournal {
         }
     }
 
+    /// A share needs a moment after sleep or a network drop. The row shows
+    /// that it is being checked, not "Safe to erase", until there is an answer.
+    private func checkAgain(_ id: UUID, after pause: Duration, attempt: Int, using worker: DriveAccessWorker) {
+        // A new ticket, so that whoever asked for the failed check leaves the
+        // row to this one.
+        let ticket = UUID()
+        pendingChecks[id] = ticket
+        objectWillChange.send()
+        Task { [weak self] in
+            // Time asleep does not count. The network is not back yet then.
+            try? await Task.sleep(for: pause, clock: .suspending)
+            await self?.finishPendingCheck(id, ticket: ticket, attempt: attempt, using: worker)
+        }
+    }
+
+    private func finishPendingCheck(_ id: UUID, ticket: UUID, attempt: Int = 0, using worker: DriveAccessWorker) async {
+        guard pendingChecks[id] == ticket else { return }
+        let valid = await recheck(id, using: worker, background: true, attempt: attempt)
+        guard pendingChecks[id] == ticket else { return }
+        // `recheck` already recorded a change. Anything left is unknown.
+        if !valid { withdrawWithoutAnswer(id) }
+        pendingChecks[id] = nil
+        objectWillChange.send()
+    }
+
     /// `forGood` marks every later report too, even after the row was cleared.
     /// Only a difference that a check saw may do that. A read error, a later
-    /// transfer onto the same drive, or clips deleted from a card that was
+    /// transfer onto the same drive, a file that was only touched, or clips deleted from a card that was
     /// safe to erase say nothing against the transfer.
     private func markChanged(_ id: UUID, forGood: Bool = false) {
         guard liveChecks[id] != nil || notConnectedIDs.contains(id) else { return }
@@ -194,21 +314,62 @@ extension LocalTransferJournal {
         if forGood { changedForGoodIDs.insert(id) }
         retireCheck(id)
         onChangedCard?()
-        onClaimWithdrawn?(id)
+    }
+
+    /// "Check a backup" failed. If it found a recorded file that differs, is
+    /// gone or cannot be read, every screen and later report must know it.
+    func noteFailedBackupCheck(_ id: UUID, backup index: Int, error: any Error) async {
+        // A read error may pass, so only a difference is kept for good.
+        let forGood: Bool
+        switch error {
+        case BackupRecoveryError.changed(let path):
+            // The check names one of these only when every other file matched.
+            guard !BackupRecoveryPlan.isFinderFile(path) else { return }
+            forGood = true
+        case is BackupRecoveryError, is LocalTransferJournalError, is CancellationError:
+            // These say nothing against a file.
+            return
+        default:
+            forGood = false
+        }
+        guard let record = records.first(where: { $0.id == id }),
+              record.destinations.indices.contains(index) else { return }
+        // A drive that left during the check says nothing about its files.
+        let backup = record.destinations[index]
+        func isReachable() async -> Bool {
+            await Task.detached(operation: { (try? backup.beginReadAccess()) != nil }).value
+        }
+        guard await isReachable() else { return }
+        if !forGood {
+            // A share can fail for a moment. Say only that there is no answer.
+            if VolumePresence.isOnShare(backup.url) {
+                withdrawWithoutAnswer(id)
+                return
+            }
+            // A drive can look connected for a moment after it has gone.
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard await isReachable() else { return }
+            }
+        }
+        changedIDs.insert(id)
+        if forGood { changedForGoodIDs.insert(id) } else { unreadableBackupIDs.insert(id) }
+        retireCheck(id)
+        objectWillChange.send()
+        onChangedCard?()
     }
 
     private func withdrawWithoutAnswer(_ id: UUID) {
         guard liveChecks[id] != nil else { return }
         unansweredIDs.insert(id)
         retireCheck(id)
-        onClaimWithdrawn?(id)
+        // An old notice may not go on calling the card safe.
+        onChangedCard?()
     }
 
     /// The project's cards that were found changed after their copy.
     func changedCards(projectID: UUID) -> Set<UUID> {
-        guard !changedForGoodIDs.isEmpty else { return [] }
-        return Set(records.filter { $0.projectID == projectID && changedForGoodIDs.contains($0.id) }
-            .compactMap(\.projectCardID))
+        Set(records.filter { $0.projectID == projectID && laterCheckFailed($0.id) }.compactMap(\.projectCardID))
     }
 
     /// The saved verdict was good, but the row asks to keep the card now.
@@ -231,12 +392,36 @@ extension LocalTransferJournal {
         return false
     }
 
+    /// Call once the verdict is saved, before the first suspension.
     func observeVerifiedFiles(_ id: UUID, using worker: DriveAccessWorker) {
         guard liveChecks[id] != nil, let record = records.first(where: { $0.id == id }),
-              TransferLibraryPresentation.safetyState(for: record, in: records) == .safeToErase else { return }
+              TransferLibraryPresentation.safetyState(for: record, in: records) == .safeToErase else {
+            stopWatchingFiles(id)
+            return
+        }
+        if observations[id] == nil { watchFiles(of: record, using: worker) }
+        if changedBeforeVerdictIDs.remove(id) != nil {
+            refreshLiveChecks(for: record.source.url, using: worker)
+        }
+    }
+
+    func stopWatchingFiles(_ id: UUID) {
+        observations[id] = nil
+        changedBeforeVerdictIDs.remove(id)
+    }
+
+    /// Call before the last check of a run. A change during that check, or
+    /// before the verdict is saved, then still asks for another one.
+    func watchFiles(of record: LocalTransferRecord, using worker: DriveAccessWorker) {
+        let id = record.id
         let source = record.source.url
+        changedBeforeVerdictIDs.remove(id)
         observations[id] = LiveCardObservation(record: record) { [weak self, weak worker] event in
-            guard let self, let worker, self.liveChecks[id] != nil else { return }
+            guard let self, let worker, self.observations[id] != nil else { return }
+            guard self.liveChecks[id] != nil else {
+                if event { self.changedBeforeVerdictIDs.insert(id) }
+                return
+            }
             if event {
                 self.refreshLiveChecks(for: source, using: worker)
             } else if self.pendingChecks[id] == nil {
@@ -255,15 +440,7 @@ extension LocalTransferJournal {
             let ticket = UUID()
             pendingChecks[id] = ticket
             objectWillChange.send()
-            Task { [weak self] in
-                guard let self, self.pendingChecks[id] == ticket else { return }
-                let valid = await self.recheck(id, using: worker, background: true)
-                guard self.pendingChecks[id] == ticket else { return }
-                // `recheck` already recorded a change. Anything left is unknown.
-                if !valid { self.withdrawWithoutAnswer(id) }
-                self.pendingChecks[id] = nil
-                self.objectWillChange.send()
-            }
+            Task { [weak self] in await self?.finishPendingCheck(id, ticket: ticket, using: worker) }
         }
     }
 }

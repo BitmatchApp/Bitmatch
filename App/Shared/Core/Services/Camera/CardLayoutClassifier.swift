@@ -84,6 +84,46 @@ struct CardListing {
         return listing
     }
 
+    /// Only what a camera writes at the root of its own card: its folders,
+    /// and clips at the root or in DCIM. A clip one folder down can be a copy
+    /// on a backup drive, and a folder can be called ARRI on any drive.
+    var atCardRootOnly: CardListing {
+        var listing = CardListing()
+        let anyDriveFolders: Set<String> = ["ARRI", "BRAW", "BLACKMAGIC RAW"]
+        listing.directories = directories.subtracting(anyDriveFolders)
+        listing.files = files.filter { $0.depth == 1 || $0.path.hasPrefix("DCIM/") }
+        return listing
+    }
+
+    /// Without these folders and what is in them (uppercased, relative to the
+    /// root). A camera's own folders always stay.
+    func leavingOut(_ folders: Set<String>) -> CardListing {
+        let folders = folders.filter { !Self.isCameraFolder(String($0.prefix { $0 != "/" })) }
+        guard !folders.isEmpty else { return self }
+        func stays(_ path: String) -> Bool { !folders.contains { path == $0 || path.hasPrefix($0 + "/") } }
+        var listing = CardListing()
+        listing.directories = directories.filter(stays)
+        listing.files = files.filter { stays($0.path) }
+        return listing
+    }
+
+    /// False when the top level holds a folder no camera makes, or the main
+    /// folders of two cameras or magazines. Then it is a drive with copies.
+    var hasOnlyOneCamerasFolders: Bool {
+        let shared: Set<String> = ["DCIM", "PRIVATE", "MISC", "AVF_INFO", "MP_ROOT", "AVCHD", "CANONMSC", "ASCMHL",
+                                   "LOST.DIR", "SYSTEM VOLUME INFORMATION", "$RECYCLE.BIN"]
+        let others = subdirectories(of: "").filter { !shared.contains($0) }
+        return others.count <= 1 && others.allSatisfy {
+            ["XDROOT", "BPAV", "CONTENTS"].contains($0) || $0.hasSuffix(".RDM")
+        }
+    }
+
+    /// A folder that only a camera makes at the root of its card, in any case.
+    static func isCameraFolder(_ name: String) -> Bool {
+        let name = name.uppercased()
+        return ["DCIM", "PRIVATE", "AVCHD", "XDROOT", "BPAV", "CONTENTS"].contains(name) || name.hasSuffix(".RDM")
+    }
+
     // MARK: Queries (all arguments uppercase)
 
     func hasDirectory(_ path: String) -> Bool {
@@ -153,6 +193,13 @@ enum CardLayoutClassifier {
         let listing = CardListing.scan(root)
         guard !Task.isCancelled else { return nil }
         return classify(listing)
+    }
+
+    /// Strict form for a volume as large as a backup drive.
+    static func isCardRoot(_ root: URL) -> Bool {
+        let listing = CardListing.scan(root)
+        return !Task.isCancelled && listing.hasOnlyOneCamerasFolders
+            && classify(listing.atCardRootOnly) != nil
     }
 
     static func classify(_ l: CardListing) -> CardLayoutMatch? {

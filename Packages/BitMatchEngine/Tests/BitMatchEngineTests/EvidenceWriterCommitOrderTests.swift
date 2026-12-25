@@ -42,6 +42,44 @@ struct EvidenceWriterCommitOrderTests {
         })
     }
 
+    /// Plant: remove "smbfs", or accept only ENOTSUP.
+    @Test func aRefusedExclusiveRenameFallsBackOnlyWhereItIsKnownToBeRefused() {
+        for code in [ENOTSUP, EOPNOTSUPP, EINVAL] {
+            for type in ["smbfs", "exfat", "msdos", "lifs"] {
+                #expect(PinnedReportFile.permitsExclusiveCopy(code: code, fileSystem: type), "\(type) \(code)")
+            }
+            for type in ["apfs", "hfs", "nfs", "webdav"] {
+                #expect(!PinnedReportFile.permitsExclusiveCopy(code: code, fileSystem: type), "\(type) \(code)")
+            }
+        }
+        for code in [EEXIST, EIO, ENOSPC, EACCES, ENOENT] {
+            #expect(!PinnedReportFile.permitsExclusiveCopy(code: code, fileSystem: "smbfs"), "\(code)")
+        }
+    }
+
+    /// Plant: open the copy without O_EXCL.
+    @Test func theExclusiveCopyNeverReplacesAFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staged = root.appendingPathComponent("staged.json")
+        let taken = root.appendingPathComponent("taken.json")
+        let free = root.appendingPathComponent("free.json")
+        try Data("ours".utf8).write(to: staged)
+        try Data("theirs".utf8).write(to: taken)
+        let pinned = try PinnedReportFile(url: staged)
+        do {
+            try pinned.copyExclusively(to: taken)
+            Issue.record("An occupied name must be refused")
+        } catch {
+            #expect((error as NSError).domain == NSPOSIXErrorDomain)
+            #expect((error as NSError).code == Int(EEXIST))
+        }
+        #expect(try Data(contentsOf: taken) == Data("theirs".utf8))
+        try pinned.copyExclusively(to: free)
+        #expect(try Data(contentsOf: free) == Data("ours".utf8))
+    }
+
     @Test func pinnedReportRefusesReplacementAfterDigest() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -52,6 +90,51 @@ struct EvidenceWriterCommitOrderTests {
         try Data("foreign".utf8).write(to: path, options: .atomic)
         #expect(throws: (any Error).self) { try pinned.requireUnchanged() }
         #expect(try Data(contentsOf: path) == Data("foreign".utf8))
+    }
+
+    private func write(to root: URL, beforePublish: (@Sendable (URL) throws -> Void)? = nil,
+                       beforeFlush: (@Sendable (URL) throws -> Void)? = nil) async throws -> [URL] {
+        try await EvidenceWriter.write(kind: .copyAndVerify, destinationURLs: [root],
+            pdfData: Data("test PDF".utf8), results: [], finished: Date(), checksumAlgorithm: nil,
+            jobID: UUID(), started: Date(), duration: 1, sourceURL: nil, fileCount: 0, matchCount: 0,
+            totalBytesProcessed: 0, workers: 1, filesPerSecond: 1, prefs: .init(),
+            generateFullReport: true, projectCSV: nil, projectJSON: Optional<String>.none,
+            safeToErase: true, beforePublish: beforePublish, beforeFlush: beforeFlush)
+    }
+
+    /// Plant: remove a flush, or flush the names before they are published.
+    @Test func reportsAreFlushedBeforeAndAfterTheyGetTheirNames() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let steps = Mutex<[String]>([])
+        let files = try await write(
+            to: root, beforePublish: { url in steps.withLock { $0.append("publish " + url.pathExtension) } },
+            beforeFlush: { url in
+                let staged = url.deletingLastPathComponent().lastPathComponent.contains("staging")
+                let name = url.pathExtension.isEmpty ? (url.lastPathComponent == "Reports" ? "Reports" : "backup") : url.pathExtension
+                steps.withLock { $0.append((staged ? "flush staged " : "flush ") + name) }
+            })
+        #expect(files.count == 3)
+        #expect(steps.withLock { $0 } == [
+            "flush staged csv", "flush staged json", "flush staged pdf",
+            "publish csv", "publish pdf", "publish json",
+            "flush Reports", "flush backup", "flush json"
+        ])
+    }
+
+    @Test func reportsThatCannotBeFlushedAreNotKept() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await write(to: root, beforeFlush: { url in
+                if url.lastPathComponent == "Reports" { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)) }
+            })
+            Issue.record("A failed flush must fail the export")
+        } catch { }
+        let left = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Reports").path)
+        #expect(left == [])
     }
 
     @Test(arguments: [false, true])

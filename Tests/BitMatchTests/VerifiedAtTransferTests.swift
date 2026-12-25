@@ -64,7 +64,7 @@ struct VerifiedAtTransferTests {
 
     /// Notification Center may not go on saying "safe to erase" about a card
     /// that changed. Unplugging it takes nothing back.
-    /// Plant: don't call `onClaimWithdrawn` in `markChanged`.
+    /// Plant: don't call `onChangedCard` in `markChanged`.
     @Test(arguments: [true, false])
     func theNoticeGoesWhenTheClaimEnds(changes: Bool) async throws {
         let run = try await verifiedRun()
@@ -125,6 +125,28 @@ struct VerifiedAtTransferTests {
         #expect(try row(run.app, run.id).liveHold == (unplugged ? .notConnected : nil))
         #expect(try row(run.app, run.id).statusTint == (unplugged ? .gray : .amber))
         #expect(try row(run.app, run.id).safetyState != .safeToErase)
+    }
+
+    /// A backup went offline, and the card has a new clip. Clips that are only
+    /// gone from a safe card are no reason for a warning.
+    /// Plant: in `recheck`, drop `sawChangedCard`, or answer it for any error.
+    @Test(arguments: [true, false])
+    func anOfflineBackupDoesNotHideAChangedCard(newClip: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        // Only the check below may see what happens here.
+        run.journal.stopWatchingFiles(run.id)
+        run.journal.isUnmounted = { _, _ in true }
+        if newClip {
+            try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
+        } else {
+            try FileManager.default.removeItem(at: run.card.appendingPathComponent("A.ARW"))
+        }
+        try FileManager.default.removeItem(at: run.folders.primary)
+        #expect(await run.journal.recheck(run.id, using: run.app.selectionWorker) == false)
+        #expect(run.journal.changedIDs.contains(run.id) == newClip)
+        #expect(run.journal.notConnectedIDs.contains(run.id) != newClip)
+        #expect(try row(run.app, run.id).liveHold == (newClip ? nil : .notConnected))
     }
 
     @Test(arguments: [false, true])
@@ -195,17 +217,58 @@ struct VerifiedAtTransferTests {
         #expect(csv.contains("\"savedSafeToErase\",\"false\""))
     }
 
+    enum BackupCheckEnd: CaseIterable, Sendable { case changedClip, missingClip, unreadableClip, touchedClip, changedMetadata, driveLeft }
+
+    /// "Check a backup" in History. Its row was cleared, so no live check of
+    /// the card can notice the damage first.
+    /// Plant: in `noteFailedBackupCheck`, return at once, or return in `default`.
+    @Test(arguments: BackupCheckEnd.allCases)
+    func aFailedBackupCheckIsRemembered(end: BackupCheckEnd) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        run.app.clearFinishedQueueRows()
+        run.app.sourceURL = nil
+        run.app.sourceURL = run.card
+        try #require(await waitUntil(timeout: .seconds(15)) { run.app.alreadyBackedUpLine != nil })
+        let record = try #require(run.journal.records.first { $0.id == run.id })
+        let plan = try BackupRecoveryPlan(record: record, index: 0)
+        let clip = URL(fileURLWithPath: try #require(record.results.first?.destinationPath))
+        switch end {
+        case .missingClip: try FileManager.default.removeItem(at: clip)
+        case .unreadableClip: try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: clip.path)
+        case .changedClip, .touchedClip, .changedMetadata, .driveLeft: try Data("diff".utf8).write(to: clip)
+        }
+        var failure: (any Error)?
+        do { try plan.check() } catch { failure = error }
+        // A touch cannot be timed here. The engine's own tests cover it.
+        if end == .touchedClip { failure = BackupRecoveryError.touched("A.ARW") }
+        // Finder rewrites this file next to a clip that somebody tags.
+        if end == .changedMetadata { failure = BackupRecoveryError.changed("DCIM/._A.ARW") }
+        let found = try #require(failure)
+        if end == .driveLeft { try FileManager.default.removeItem(at: run.folders.primary) }
+
+        await run.journal.noteFailedBackupCheck(run.id, backup: 0, error: found)
+
+        let kept = ![.driveLeft, .touchedClip, .changedMetadata].contains(end)
+        #expect(run.journal.changedIDs.contains(run.id) == kept)
+        #expect(run.journal.loadChangedCards().contains(run.id) == (kept && end != .unreadableClip))
+        #expect(run.journal.laterCheckFailed(run.id) == kept)
+        #expect((run.app.alreadyBackedUpLine?.hasPrefix("Backed up before") != true) == kept)
+        let csv = String(decoding: try run.journal.historyDocument(for: record, asCSV: true).data, as: UTF8.self)
+        #expect(csv.contains("\"savedSafeToErase\",\"false\"") == kept)
+    }
+
     /// Why a verified card stops being safe to erase.
     enum Cause: CaseIterable, Sendable {
         case newClip, reusedCard, changedBackup, missingBackupClip
-        case deletedClip, unreadableCard, transferOntoTheCard
+        case touchedBackup, deletedClip, unreadableCard, transferOntoTheCard
 
         /// Later reports keep saying it only after a check saw a difference.
         /// Deleting the clips of a safe card is what it is safe for.
         var isKept: Bool {
             switch self {
             case .newClip, .reusedCard, .changedBackup, .missingBackupClip: true
-            case .deletedClip, .unreadableCard, .transferOntoTheCard: false
+            case .touchedBackup, .deletedClip, .unreadableCard, .transferOntoTheCard: false
             }
         }
     }
@@ -230,6 +293,9 @@ struct VerifiedAtTransferTests {
             try FileManager.default.removeItem(at: clip)
         case .changedBackup:
             try Data("diff".utf8).write(to: backup)
+        case .touchedBackup:
+            // Like a tag set in Finder.
+            try #require(setxattr(backup.path, "com.bitmatch.test", "1", 1, 0, 0) == 0)
         case .missingBackupClip:
             try FileManager.default.removeItem(at: backup)
         case .deletedClip:
@@ -252,6 +318,152 @@ struct VerifiedAtTransferTests {
         #expect(try row(run.app, run.id).safetyState != .safeToErase)
         #expect(run.journal.changedIDs.contains(run.id))
         #expect(run.journal.loadChangedCards().contains(run.id) == cause.isKept)
+    }
+
+    /// The verdict is being saved: the last check has ended.
+    /// Plant: in `startOperation`, drop the call of `watchFiles`.
+    @Test func aChangeWhileTheVerdictIsSavedIsNoticed() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let newClip = try folders.physicalCardRoot().appendingPathComponent("B.ARW")
+        let journal = LocalTransferJournal(fileURL: folders.journalURL, beforeFinish: { _ in
+            try Data("new".utf8).write(to: newClip)
+            // Long enough that watching from here on would miss it.
+            Thread.sleep(forTimeInterval: 1.5)
+        })
+        let app = app(folders, journal)
+        try await folders.runCard(in: app, .direct)
+        let id = try #require(journal.records.first?.id)
+        #expect(await waitUntil(timeout: .seconds(15)) { journal.changedIDs.contains(id) })
+        #expect(try row(app, id).safetyState != .safeToErase)
+    }
+
+    /// The last check is still running and has passed the file already.
+    /// Plant: in `watchFiles`, do not remember an early event.
+    @Test func aChangeDuringTheLastCheckIsNoticed() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let removed = run.journal.liveChecks.removeValue(forKey: run.id)
+        let check = try #require(removed)
+        run.journal.stopWatchingFiles(run.id)
+        run.journal.watchFiles(of: record, using: run.app.selectionWorker)
+        try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
+        try await Task.sleep(for: .milliseconds(1_500))
+        run.journal.liveChecks[run.id] = check
+        run.journal.observeVerifiedFiles(run.id, using: run.app.selectionWorker)
+        #expect(await waitUntil(timeout: .seconds(15)) { run.journal.changedIDs.contains(run.id) })
+    }
+
+    @MainActor private final class Looks { var count = 0 }
+
+    /// Another computer can change a file on a share, and this Mac gets no
+    /// file event for it.
+    /// Plant: in `LiveCardObservation.init`, drop the `isOnShare` block.
+    @Test(arguments: [true, false])
+    func onlyABackupOnAShareIsLookedAtNowAndThen(onShare: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let looks = Looks()
+        let observation = LiveCardObservation(
+            record: record, sharePause: .milliseconds(20),
+            isOnShare: { onShare && $0.path.contains(run.folders.primary.lastPathComponent) }
+        ) { event in if !event { looks.count += 1 } }
+        if onShare {
+            #expect(await waitUntil(timeout: .seconds(10)) { looks.count >= 2 })
+        } else {
+            try await Task.sleep(for: .milliseconds(300))
+            observation.appBecameActive(after: .zero)
+            #expect(looks.count == 0)
+        }
+        withExtendedLifetime(observation) {}
+    }
+
+    /// Plant: in `lookAgain`, look every time.
+    @Test func openingBitMatchLooksAtAShareAgainButNotEveryTime() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let looks = Looks()
+        let observation = LiveCardObservation(record: record, isOnShare: { _ in true }) { event in
+            if !event { looks.count += 1 }
+        }
+        observation.appBecameActive()
+        #expect(looks.count == 0)
+        observation.appBecameActive(after: .zero)
+        #expect(looks.count == 1)
+    }
+
+    /// Without file events, the card and the local backups are looked at as
+    /// often as in a run without a share.
+    /// Plant: in `LiveCardObservation.init`, keep the timer of the share.
+    @Test func aRunWithAShareIsLookedAtOftenWhenThereAreNoFileEvents() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let looks = Looks()
+        let observation = LiveCardObservation(
+            record: record, isOnShare: { _ in true }, usesEvents: false, eventlessPause: .milliseconds(20)
+        ) { event in if !event { looks.count += 1 } }
+        #expect(await waitUntil(timeout: .seconds(10)) { looks.count >= 2 })
+        withExtendedLifetime(observation) {}
+    }
+
+    enum ShareOutage: CaseIterable, Sendable { case short, serverGone, staysUnreadable }
+
+    /// A share often fails for a moment after the Mac wakes. The row may not
+    /// say "Safe to erase" meanwhile, and gets it back only after a good check.
+    /// Plant: in `recheck`, do not call `checkAgain`; for `serverGone`, ignore
+    /// `isShareGone`.
+    @Test(arguments: ShareOutage.allCases)
+    func aShortOutageOfAShareIsNotAChange(outage: ShareOutage) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let id = run.id
+        let record = try #require(run.journal.records.first)
+        run.journal.isUnmounted = { _, _ in false }
+        run.journal.isShareGone = { _ in outage == .serverGone }
+        run.journal.sharePauses = [.milliseconds(200), .milliseconds(200)]
+        // Nothing else asks for a check during this test.
+        run.journal.observations[id] = LiveCardObservation(record: record, isOnShare: { _ in true }) { _ in }
+        let reads = Locked(0)
+        run.journal.liveChecks[id] = LiveCardCheck { _, _ in
+            let read = reads.value + 1
+            reads.set(read)
+            if outage != .short || read < 3 { throw POSIXError(.ETIMEDOUT) }
+            return true
+        }
+        #expect(await run.journal.recheck(id, using: run.app.selectionWorker, background: true) == false)
+        #expect(run.journal.canRecheck(id))
+        #expect(!run.journal.hasLiveCheck(id))
+        #expect(try row(run.app, id).safetyState != .safeToErase)
+        #expect(await waitUntil(timeout: .seconds(20)) { run.journal.pendingChecks[id] == nil })
+        #expect(reads.value == 3)
+        #expect(run.journal.hasLiveCheck(id) == (outage == .short))
+        #expect(run.journal.changedIDs.contains(id) == (outage == .staysUnreadable))
+        #expect(run.journal.notConnectedIDs.contains(id) == (outage == .serverGone))
+        #expect((try row(run.app, id).safetyState == .safeToErase) == (outage == .short))
+    }
+
+    /// Plant: in `shareMount`, take the first mount that matches.
+    @Test func theMountTableTellsAShareFromADrive() {
+        let mounts = ["/": true, "/Volumes/NAS": false, "/Volumes/NAS 2": true, "/Volumes/NAS/disk": true]
+        func share(_ path: String) -> Bool {
+            VolumePresence.isOnShare(URL(fileURLWithPath: path), mounts: mounts)
+        }
+        #expect(share("/Volumes/NAS"))
+        #expect(share("/Volumes/NAS/Day 1/A001"))
+        #expect(!share("/Volumes/NAS 2/Day 1"))
+        #expect(!share("/Volumes/NAS/disk/A001"))
+        #expect(!share("/Users/someone/card"))
+        #expect(!VolumePresence.isOnShare(FileManager.default.temporaryDirectory))
+        // No share is mounted there any more.
+        #expect(VolumePresence.isShareGone([FileManager.default.temporaryDirectory]))
+        // A lost server is not a changed file, but a deleted folder is.
+        #expect(VolumePresence.isConnectionLoss(ENOTCONN))
+        #expect(!VolumePresence.isConnectionLoss(ENOENT))
+        #expect(!VolumePresence.isConnectionLoss(EACCES))
     }
 
     @Test func onlyAMissingMountCountsAsUnplugged() {
@@ -305,14 +517,33 @@ struct VerifiedAtTransferTests {
             .contains("changed or could not be read after this transfer") == changed)
     }
 
+    /// What a paired device has to hear about. An erased card is only in
+    /// `changedIDs`, and is no reason for a warning.
+    enum LaterCheck: CaseIterable, Sendable {
+        case erasedCard, changedCard, unreadableBackup
+
+        @MainActor func happen(to id: UUID, in journal: LocalTransferJournal) async {
+            switch self {
+            case .erasedCard: journal.changedIDs = [id]
+            case .changedCard:
+                journal.changedIDs = [id]
+                journal.changedForGoodIDs = [id]
+            case .unreadableBackup:
+                await journal.noteFailedBackupCheck(id, backup: 0, error: POSIXError(.EIO))
+            }
+        }
+    }
+
     /// The row on this Mac already says to keep a card that changed. A report
     /// sent to a paired device must say it too, in every format.
-    /// Plant: in `RemoteCommandExecutor.export`, leave `cardChanged` out.
-    @Test(arguments: [false, true])
-    func aReportSentToAPairedDeviceSaysWhenTheCardChanged(changed: Bool) async throws {
+    /// Plant: in `RemoteCommandExecutor.export`, leave `cardChanged` out, or
+    /// read `changedIDs` or `changedForGoodIDs` there.
+    @Test(arguments: LaterCheck.allCases)
+    func aReportSentToAPairedDeviceSaysWhenTheCardChanged(check: LaterCheck) async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
-        if changed { run.journal.changedIDs = [run.id] }
+        await check.happen(to: run.id, in: run.journal)
+        let changed = check != .erasedCard
         let verdict = changed ? "Keep the card" : "Safe to erase"
         let safe = changed ? "false" : "true"
         let executor = RemoteCommandExecutor(
@@ -348,6 +579,30 @@ struct VerifiedAtTransferTests {
         // Says why, but only when there is something to say.
         #expect((object["verdictNote"] != nil) == changed)
         #expect(csv.contains("\"verdictNote\"") == changed)
+    }
+
+    /// "Mac transfer history" on a paired iPhone or iPad.
+    /// Plant: in `RemoteCommandExecutor.history`, pass `changed: false`, or
+    /// read `changedIDs` or `changedForGoodIDs` there.
+    @Test(arguments: LaterCheck.allCases)
+    func thePairedHistoryListKnowsAChangedCard(check: LaterCheck) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        await check.happen(to: run.id, in: run.journal)
+        let changed = check != .erasedCard
+        let executor = RemoteCommandExecutor(
+            surface: run.app, host: RemoteHostState(),
+            admission: try RemoteAdmissionStore(fileURL: run.folders.root.appendingPathComponent("admissions.json")),
+            safeToErase: { _, _ in false })
+        let outcome = await executor.execute(RemoteCommand(
+            client: ClientID(), request: RequestID(), session: SessionID(), body: .pageHistory(cursor: nil)))
+        guard case .done(let result) = outcome, let data = result.payload else {
+            Issue.record("No history: \(outcome)")
+            return
+        }
+        let rows = try JSONDecoder().decode([RemoteQueueRow].self, from: data)
+        let row = try #require(rows.first { $0.recordID == run.id })
+        #expect(row.stateLabel == (changed ? "Keep the card" : "Verified at transfer"))
     }
 
     /// The queue and History get their reports from the journal, which knows
@@ -435,11 +690,28 @@ struct VerifiedAtTransferTests {
         #expect((ended.finishedText?.contains("Verified at transfer") == true) == fails)
     }
 
+    /// History, its details and the iPad's Recent transfers.
+    /// Plant: in `rowPresentation` or `historyMessage`, ignore `cardChanged`.
+    @Test func historyTakesBackVerifiedForAChangedCard() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let before = TransferLibraryPresentation.rowPresentation(for: record, in: [record]).stateLabel
+        #expect(before.historyTitle == "Verified at transfer")
+        let after = TransferLibraryPresentation.rowPresentation(for: record, in: [record], cardChanged: true).stateLabel
+        #expect(after.historyTitle == "Keep the card")
+        #expect(after.historyAccessibilityLabel == "Keep the card")
+        #expect(after.tint == .amber)
+        let message = TransferLibraryPresentation.historyMessage(
+            for: record, in: [record], safety: .needsAttention, cardChanged: true)
+        #expect(message == ReportSummary.LaterCopy.changedGuidance)
+    }
+
     @Test func aPairedDeviceIsToldAboutAChangedCard() async throws {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
         let record = try #require(run.journal.records.first)
-        #expect(RemoteSnapshotBuilder.row(record, history: [record]).stateLabel == "Verified at transfer")
+        #expect(RemoteSnapshotBuilder.row(record, history: [record], changed: false).stateLabel == "Verified at transfer")
         let changed = RemoteSnapshotBuilder.row(record, history: [record], changed: true)
         #expect(changed.stateLabel == "Keep the card")
         #expect(changed.summary == "Keep the card. Verify again before erasing.")

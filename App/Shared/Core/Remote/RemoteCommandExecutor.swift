@@ -18,6 +18,7 @@ import BitMatchEngine
 @MainActor
 final class RemoteCommandExecutor {
     static let notSafeToEraseWording = "This card is not safe to erase yet."
+    static let editingWording = "Finish editing the queued card on the Mac first."
     static let unrecordedOutcome = "the outcome could not be recorded; check the Mac"
 
     private let surface: any RemoteSurface
@@ -86,9 +87,7 @@ final class RemoteCommandExecutor {
 
     private func run(_ body: RemoteCommandBody, request: RequestID) async -> RemoteCommandOutcome {
         guard surface.currentMode == .copyAndVerify else { return refused("Choose Copy & Verify on the Mac.") }
-        if body.usesSetupValues, surface.projectStation?.editingSetupTransferID != nil {
-            return refused(Self.editingOnTheMacWording)
-        }
+        if body.usesSetupValues, surface.editingSetupTransferID != nil { return refused(Self.editingWording) }
         // One executor serves every paired controller. Admission has already
         // answered retries of the same request. A different request cannot
         // take credit for a queue another operator started during an await.
@@ -132,6 +131,9 @@ final class RemoteCommandExecutor {
                 guard await coordinator.startRemoteProject() else { return refused(coordinator.queueMessage ?? "Review the project setup on the Mac.") }
                 return done(request)
             }
+            // The Mac's own Start is off here. Going on would add the card
+            // without copying it.
+            guard !surface.hasUnresolvedQueueRecords else { return refused(StartButtonPresentation.pausedCardBlocker) }
             let enqueued: UUID?
             do {
                 enqueued = try await surface.startSetupTransfersPrepared()
@@ -285,8 +287,9 @@ final class RemoteCommandExecutor {
             }
             start = index + 1
         }
+        let journal = surface.transferJournal
         let rows = records.dropFirst(start).prefix(25).map {
-            RemoteSnapshotBuilder.row($0, history: records)
+            RemoteSnapshotBuilder.row($0, history: records, changed: journal.laterCheckFailed($0.id))
         }
         do { return payload(try JSONEncoder().encode(rows), request: request) }
         catch { return refused(error.localizedDescription) }
@@ -296,7 +299,7 @@ final class RemoteCommandExecutor {
         let history = surface.transferJournal.records
         guard let record = history.first(where: { $0.id == id }) else { return refused("Transfer no longer in History.") }
         guard TransferLibraryPresentation.actions(for: record).export else { return refused("The transfer is still in progress.") }
-        let changed = surface.transferJournal.changedIDs.contains(id)
+        let changed = surface.transferJournal.laterCheckFailed(id)
         do {
             let data = try await Task.detached {
                 switch format {
@@ -316,7 +319,6 @@ final class RemoteCommandExecutor {
 
     static let selectionChangedWording = "the selection changed on the Mac"
     static let selectionLockedWording = "selection is locked"
-    static let editingOnTheMacWording = "Finish editing the waiting card on the Mac first."
 
     /// Through the intent the Mac's own Setup screen uses: the staged-card
     /// check, `DestinationSelectionPolicy.evaluateSource` on the drive

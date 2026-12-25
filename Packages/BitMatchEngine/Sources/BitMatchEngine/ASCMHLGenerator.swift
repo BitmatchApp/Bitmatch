@@ -11,6 +11,8 @@ public enum ASCMHLGenerator: Sendable {
     /// FAT histories retain this status file. Check requires its completion
     /// record and verifies it against both ASC files before trusting them.
     static let publicationStatusName = "BITMATCH_HISTORY_STATUS.txt"
+    /// Where a history is prepared next to its place. A crash can leave it there.
+    static let stagingPrefix = ".bitmatch-ascmhl-"
     static let fatManifestPrefix = "0001_BitMatch_FAT_"
     /// Measured network shares (`DirectPublicationFilesystems`) cannot do an
     /// exclusive directory rename either, so their histories are claimed the
@@ -145,12 +147,16 @@ public enum ASCMHLGenerator: Sendable {
             }
         }
 
+        /// Follows "does" or "do" in the saved concern. `SourceFaultLineage`
+        /// looks for it, also in saved records, so it must stay as it is.
+        static let recordMismatch = " not match the card’s earlier ASC MHL record."
+
         /// What this says about the card itself. Every copy can match the card
         /// and this stays true, so it follows the card through later retries.
         public var cardConcern: String? {
             switch self {
             case .differsFromRecord(let path, let count):
-                return "\(count == 1 ? "\(path) does" : "\(count) files, starting with \(path), do") not match the card’s earlier ASC MHL record. The copy matches the card as it is now. Keep the card."
+                return "\(count == 1 ? "\(path) does" : "\(count) files, starting with \(path), do")\(Self.recordMismatch) The copy matches the card as it is now. Keep the card."
             case .missingFromCard(let path, let count):
                 return "The card’s earlier ASC MHL record lists \(count == 1 ? "\(path), which the card no longer has" : "\(count) files the card no longer has, starting with \(path)"). Keep the card."
             default: return nil
@@ -265,7 +271,8 @@ public enum ASCMHLGenerator: Sendable {
             try Task.checkCancellation()
             let path = file.relativePath
             guard let parts = PathContainment.validatedRelativeComponents(path), !path.utf8.contains(0x5C),
-                  !path.unicodeScalars.contains(where: { $0.value < 32 }),
+                  // Finder keeps a folder's own icon in a file named "Icon\r".
+                  !path.unicodeScalars.contains(where: { $0.value < 32 && $0 != "\r" }),
                   parts.allSatisfy({ $0.lowercased() != "ascmhl" }) else {
                 throw GenerationError.invalidPath(path)
             }
@@ -374,7 +381,7 @@ public enum ASCMHLGenerator: Sendable {
             let action = compared.isEmpty ? "original" : "verified"
             if compared.isEmpty { compared = [("md5", digestsAndCount.md5)] }
             let hashes = compared.map { "<\($0.name) action=\"\(action)\" hashdate=\"\(date.string(from: Date()))\">\($0.value)</\($0.name)>" }.joined()
-            entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escape(actualParts.joined(separator: "/")))</path>\(hashes)</hash>")
+            entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escapePath(actualParts.joined(separator: "/")))</path>\(hashes)</hash>")
         }
         comparedAll = true
         if let path = differing.first { throw GenerationError.differsFromRecord(path, count: differing.count) }
@@ -511,7 +518,7 @@ public enum ASCMHLGenerator: Sendable {
             try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
             SharedLogger.transferEvent(.mhlClaimDirectWrite, run: diagnosticRun)
         } else {
-            let stagingName = ".bitmatch-ascmhl-\(UUID().uuidString)"
+            let stagingName = stagingPrefix + UUID().uuidString
             guard mkdirat(rootFD, stagingName, 0o700) == 0 else { throw posixError() }
             let stageFD = openat(rootFD, stagingName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard stageFD >= 0 else { throw posixError() }
@@ -1151,14 +1158,14 @@ public enum ASCMHLGenerator: Sendable {
     /// macOS keeps folders of its own at the top of a card. They change on
     /// their own and are never copied, so a record that lists them is ignored
     /// there and followed for everything else.
-    private static func isVolumeMetadata(_ path: String) -> Bool {
+    static func isVolumeMetadata(_ path: String) -> Bool {
         guard let parts = PathContainment.validatedRelativeComponents(path), parts.count > 1 else { return false }
         return CardSource.skippedVolumeMetadataDirectories.contains(parts[0])
     }
 
     /// Files that Finder, Windows or Linux make for themselves. They come and
     /// go on their own, so they say nothing about the footage.
-    private static func isSystemFile(_ path: String) -> Bool {
+    static func isSystemFile(_ path: String) -> Bool {
         if FolderComparer.isFinderMetadata(path) { return true }
         let parts = path.lowercased().split(separator: "/")
         guard let name = parts.last, let top = parts.first else { return false }
@@ -1344,6 +1351,12 @@ public enum ASCMHLGenerator: Sendable {
             default: UnicodeScalar(0xFFFD)!
             }
         }))
+    }
+
+    /// XML readers turn a bare carriage return into a line feed, which would
+    /// name another file. As a character reference it stays what it is.
+    private static func escapePath(_ path: String) -> String {
+        escape(path).replacingOccurrences(of: "\r", with: "&#13;")
     }
 
     private static func escape(_ string: String) -> String {

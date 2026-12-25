@@ -2,6 +2,8 @@ import AppKit
 
 enum TransferExitGuardPolicy {
     static let title = "Stop this transfer and quit?"
+    /// The queue moved on while the first question was open.
+    static let againTitle = "BitMatch is still working. Stop and quit?"
     static let message = "Files already copied stay on the backups, but this card isn’t fully verified. Do not erase the card."
     static let keepCopyingTitle = "Keep Copying"
     static let stopTransferTitle = "Stop and Quit"
@@ -28,6 +30,21 @@ enum AlertEscapeKey {
     @MainActor
     static func button(for keyCode: UInt16, in buttons: [NSButton]) -> NSButton? {
         keyCode == 53 ? buttons.first : nil
+    }
+}
+
+/// "Cancel this transfer?" from the menu is about one transfer. It closes when
+/// that one ends, so it never stands there about a card it cannot cancel.
+struct TransferCancelPrompt {
+    private(set) var target: UUID?
+
+    mutating func ask(about target: UUID) { self.target = target }
+    mutating func close() { target = nil }
+
+    func isShown(running: UUID?) -> Bool { target != nil && target == running }
+
+    mutating func runningChanged(to running: UUID?) {
+        if !isShown(running: running) { close() }
     }
 }
 
@@ -76,5 +93,13 @@ struct TransferExitGuardStateMachine {
         guard state == .settling else { return .denyExit }
         state = .idle
         return success ? .allowExit : .denyExit
+    }
+
+    /// The answer was about work that has ended, and other work runs now.
+    /// Ask about that instead of dropping the request to quit.
+    mutating func askAgain() -> Bool {
+        guard state == .settling else { return false }
+        state = .prompting
+        return true
     }
 }

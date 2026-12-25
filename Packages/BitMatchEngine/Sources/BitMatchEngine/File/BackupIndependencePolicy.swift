@@ -212,7 +212,7 @@ public enum BackupIndependencePolicy: Sendable {
         assess(destinations: destinations, names: names, provider: SystemPhysicalDiskIdentityProvider())
     }
 
-    private static func joined(_ names: [String]) -> String {
+    static func joined(_ names: [String]) -> String {
         switch names.count {
         case 0: return "Destinations"
         case 1: return names[0]

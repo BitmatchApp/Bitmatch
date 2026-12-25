@@ -121,6 +121,332 @@ struct SourceFaultLineageTests {
             == .priorFaultFound([.init(attemptID: first.id, reasons: [ResultFailureReason.sourceReadFailed.rawValue])]))
     }
 
+    /// Retrying the first attempt again must not step around what its other
+    /// retries found. Plant: return no records from `otherBranches`.
+    @Test func aFaultOnAnotherBranchOfTheRetryTreeCounts() throws {
+        let first = try record(rows: [faultRow(.outOfSpace)], state: .issues)
+        let sibling = try record(retryOf: first.id, rows: [faultRow(.sourceReadFailed)], state: .issues)
+        let again = try record(retryOf: first.id, rows: [successRow()])
+        defer { for item in [first, sibling, again] {
+            try? FileManager.default.removeItem(at: item.source.url.deletingLastPathComponent())
+        } }
+        let fault = SourceFaultLineage.PriorFault(attemptID: sibling.id, reasons: ["sourceReadFailed"])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, sibling, first]) == .priorFaultFound([fault]))
+        // The fault can also sit further down that branch, or below the attempt itself.
+        let clean = try record(retryOf: first.id, rows: [faultRow(.outOfSpace)], state: .issues)
+        let deeper = try record(retryOf: clean.id, rows: [faultRow(.sourceUnstable)], state: .issues)
+        defer { for item in [clean, deeper] {
+            try? FileManager.default.removeItem(at: item.source.url.deletingLastPathComponent())
+        } }
+        let deep = SourceFaultLineage.PriorFault(attemptID: deeper.id, reasons: ["sourceUnstable"])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, deeper, clean, first]) == .priorFaultFound([deep]))
+        #expect(SourceFaultLineage.assess(for: first, in: [again, deeper, clean, first]) == .priorFaultFound([deep]))
+        // Different contents leave the card unproven there too.
+        var differs = sibling
+        differs.results = [faultRow(.existingDestinationContentDiffers)]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, differs, first]) == .lineageIncomplete([]))
+    }
+
+    /// Plant: judge other branches with `predecessorIsUnclassified`.
+    @Test func otherBranchesThatFoundNothingAboutTheCardDoNotHoldARetry() throws {
+        let first = try record(rows: [faultRow(.outOfSpace)], state: .issues)
+        let again = try record(retryOf: first.id, rows: [successRow()])
+        var other = try record(retryOf: first.id)
+        defer { for item in [first, again, other] {
+            try? FileManager.default.removeItem(at: item.source.url.deletingLastPathComponent())
+        } }
+        for state in [LocalTransferState.queued, .running, .cancelled, .interrupted, .completed] {
+            other.state = state
+            #expect(SourceFaultLineage.assess(for: again, in: [again, other, first]) == .noFaultObserved)
+        }
+        other.state = .issues
+        other.results = [faultRow(.destinationUnavailable)]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, other, first]) == .noFaultObserved)
+        // A fault in a different card's history says nothing about this one.
+        let stranger = try record(rows: [faultRow(.sourceReadFailed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: stranger.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: again, in: [again, stranger, first]) == .noFaultObserved)
+    }
+
+    /// Adding a card again after a read fault, instead of pressing Retry.
+    /// Plant: return no faults from `unlinkedFaults`.
+    @Test func addingACardAgainDoesNotHideItsReadFault() throws {
+        let first = try record(rows: [faultRow(.sourceReadFailed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: first, rows: [successRow()])
+        let fault = SourceFaultLineage.PriorFault(attemptID: first.id, reasons: ["sourceReadFailed"])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .priorFaultFound([fault]))
+        // The attempt after that one is no cleaner.
+        let third = attempt(on: first, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: third, in: [third, again, first]) == .priorFaultFound([fault]))
+        // The card failed before any file was read, so there are no rows.
+        var unread = attempt(on: first, rows: [], state: .failed)
+        unread.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+        #expect(SourceFaultLineage.assess(for: again, in: [again, unread]).preventsSafeToEraseClaim)
+        // A card that waited longer can run later than one added after it.
+        var early = again, late = first
+        late.endedAt = Date(timeIntervalSince1970: 1_700_000_100)
+        early.startedAt = Date(timeIntervalSince1970: 1_700_000_200)
+        #expect(SourceFaultLineage.assess(for: early, in: [late, early]) == .priorFaultFound([fault]))
+        early.startedAt = Date(timeIntervalSince1970: 1_700_000_050)
+        #expect(SourceFaultLineage.assess(for: early, in: [late, early]) == .noFaultObserved)
+    }
+
+    /// Plant: count `sourceNotConnected` as a source fault.
+    @Test func aCardThatWentAwayDuringTheCopyCanBecomeSafe() throws {
+        var first = try record(rows: [faultRow(.sourceNotConnected)], state: .interrupted)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        first.failureReason = ResultFailureReason.sourceNotConnected.rawValue
+        let again = attempt(on: first, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .noFaultObserved)
+        let retry = try record(retryOf: first.id, rows: [successRow()])
+        defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+    }
+
+    /// Plant: leave out `stillHolds` or `isSameCard`, or let `stillHolds`
+    /// accept any one file.
+    @Test func aReusedCardIsNotHeldByAnOldReadFault() throws {
+        func row(_ path: String, _ size: Int64, _ reason: ResultFailureReason? = nil) -> ResultRow {
+            ResultRow(path: path, status: (reason == nil ? ResultOutcome.verified : .failed).statusText,
+                      size: size, checksum: reason == nil ? "abc" : nil, destination: "backup",
+                      failureReason: reason?.rawValue)
+        }
+        let old = try record(rows: [row("DCIM/C0001.MP4", 9_000, .sourceUnstable), row("STATUS.BIN", 28, .sourceUnstable)],
+                             state: .issues)
+        defer { try? FileManager.default.removeItem(at: old.source.url.deletingLastPathComponent()) }
+        // Formatted in a camera that kept the volume ID and starts again at C0001.
+        let reused = attempt(on: old, rows: [row("DCIM/C0001.MP4", 7_000), row("STATUS.BIN", 28)])
+        #expect(SourceFaultLineage.assess(for: reused, in: [reused, old]) == .noFaultObserved)
+        // New clips beside the one that could not be read change nothing.
+        let added = attempt(on: old, rows: [row("DCIM/C0001.MP4", 9_000), row("DCIM/C0002.MP4", 7_000)])
+        #expect(SourceFaultLineage.assess(for: added, in: [added, old]).preventsSafeToEraseClaim)
+        // Another card that holds a file with the same name and size.
+        let stranger = try record(rows: [row("DCIM/C0001.MP4", 9_000)])
+        defer { try? FileManager.default.removeItem(at: stranger.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: stranger, in: [stranger, old]) == .noFaultObserved)
+        // A backup problem in an attempt without a link says nothing about the card.
+        let full = attempt(on: old, rows: [row("DCIM/C0001.MP4", 9_000, .outOfSpace)], state: .issues)
+        #expect(SourceFaultLineage.assess(for: added, in: [added, full]) == .noFaultObserved)
+    }
+
+    /// A copy that did not match may mean the card returned other bytes.
+    /// Plant: in `findDoubt`, leave out `rowLeavesCardUnproven`, or let
+    /// `wroteAny` always answer false or true.
+    @Test func addingACardAgainDoesNotHideACopyThatDidNotMatch() throws {
+        func row(_ outcome: ResultOutcome, _ reason: ResultFailureReason? = nil) -> ResultRow {
+            ResultRow(path: "CLIPS/clip.MOV", status: outcome.statusText, size: 4,
+                      checksum: outcome == .verified ? "abc" : nil, destination: "backup",
+                      destinationPath: "/Volumes/BACKUP/CLIPS/clip.MOV", failureReason: reason?.rawValue)
+        }
+        let first = try record(rows: [row(.checksumMismatch)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: first, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .lineageIncomplete([]))
+        // A different file was in the way. It can be another card's, unless
+        // an earlier attempt at this card wrote it.
+        let blocked = attempt(on: first, rows: [row(.failed, .existingDestinationContentDiffers)], state: .issues)
+        let wrote = attempt(on: first, rows: [row(.verified)])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, blocked]) == .noFaultObserved)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, blocked, wrote]) == .lineageIncomplete([]))
+    }
+
+    /// Refused before anything was copied, because the list of left-out `._`
+    /// files was out of date. Plant: in `predecessorIsUnclassified`, drop the
+    /// look at the summary, or accept any summary.
+    @Test(arguments: [LocalTransferState.failed, .interrupted])
+    func aRetryOfACardRefusedForItsMetadataListCanBecomeSafe(state: LocalTransferState) throws {
+        var first = try record(state: state)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let refused = #expect(throws: FileOperationError.self) {
+            _ = try AppleDoubleSelection.excluded(in: [], reviewedPaths: ["._gone.mov"])
+        }
+        // What the app saves. Something else may be added after it.
+        first.summary = try #require(refused?.localizedDescription) + " The reports could not be replaced."
+        let retry = try record(retryOf: first.id, rows: [successRow()])
+        defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+        first.summary = "Something else went wrong."
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .lineageIncomplete([]))
+    }
+
+    /// Every copy matched, but a clip differs from the card's own ASC MHL
+    /// record, and the next run does not compare them. An empty clip is looked
+    /// for in every run, so it does not hold a card it was deleted from.
+    /// Plant: in `findDoubt`, leave out `differsFromCardRecord`, or let it
+    /// accept any concern.
+    @Test func addingACardAgainDoesNotHideAClipThatDiffersFromTheCardsRecord() throws {
+        func row(_ path: String) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.verified.statusText, size: 9_000, checksum: "abc", destination: "backup")
+        }
+        func saying(_ concern: String?, _ record: LocalTransferRecord) throws -> LocalTransferRecord {
+            var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+            json["sourceMediaConcern"] = concern
+            return try JSONDecoder().decode(LocalTransferRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let clean = try record(rows: [row("A001.mov"), row("A002.mov")], state: .issues)
+        defer { try? FileManager.default.removeItem(at: clean.source.url.deletingLastPathComponent()) }
+        let one = ASCMHLGenerator.GenerationError.differsFromRecord("A001.mov", count: 1).cardConcern
+        let two = ASCMHLGenerator.GenerationError.differsFromRecord("A001.mov", count: 2).cardConcern
+        // Saved records hold this text.
+        #expect(one == "A001.mov does not match the card’s earlier ASC MHL record. The copy matches the card as it is now. Keep the card.")
+        let again = attempt(on: clean, rows: [row("A001.mov"), row("A002.mov")])
+        for concern in [one, two] {
+            let first = try saying(concern, clean)
+            #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .lineageIncomplete([]))
+        }
+        let without = attempt(on: clean, rows: [row("A002.mov")])
+        #expect(SourceFaultLineage.assess(for: without, in: [without, try saying(one, clean)]) == .noFaultObserved)
+        let empty = try saying("1 empty recording on the source. Keep the card and check A001.wav.", clean)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, empty]) == .noFaultObserved)
+    }
+
+    /// Something was added to the card during the copy, and it was copied
+    /// again. Plant: in `findDoubt`, ignore `recordedChecksumBeforeFailure`,
+    /// or always count the reason on the record.
+    @Test func aCardThatOnlyChangedDuringTheCopyCanBecomeSafe() throws {
+        func changed(_ path: String, verified: Bool) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.failed.statusText, size: 4, checksum: nil, destination: "backup",
+                      failureReason: ResultFailureReason.sourceUnstable.rawValue,
+                      recordedChecksumBeforeFailure: verified ? "abc" : nil)
+        }
+        let first = try record(rows: [changed("CLIPS/clip.MOV", verified: true)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: first, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .noFaultObserved)
+        // Every file had verified, and the last look at the card found a change.
+        var late = attempt(on: first, rows: [successRow()], state: .failed)
+        late.failureReason = ResultFailureReason.sourceUnstable.rawValue
+        #expect(SourceFaultLineage.assess(for: again, in: [again, late]) == .noFaultObserved)
+        late.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+        #expect(SourceFaultLineage.assess(for: again, in: [again, late]).preventsSafeToEraseClaim)
+        // A file that never verified still counts beside one that did.
+        let mixed = attempt(on: first, rows: [changed("CLIPS/other.MOV", verified: true),
+                                              changed("CLIPS/clip.MOV", verified: false)], state: .issues)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, mixed]).preventsSafeToEraseClaim)
+    }
+
+    /// The same, where no checksum says that the files had been read.
+    /// Plant: in `findDoubt`, ignore the detail or `changedAsAWhole`, or in
+    /// `changedAsAWhole`, leave out the planned count, the detail or the
+    /// number of files.
+    @Test func aCardThatChangedDuringAnOlderOrQuickCopyCanBecomeSafe() throws {
+        func row(_ path: String, _ reason: ResultFailureReason = .sourceUnstable, detail: String? = nil) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.failed.statusText, size: 4, checksum: nil, destination: "backup",
+                      failureReason: reason.rawValue, failureDetail: detail)
+        }
+        let changed = SourceFaultLineage.cardChangedDetail
+        #expect((completionGateError("1 new file", reason: .sourceUnstable).userInfo["BitMatchFailureDetail"] as? String) == changed)
+        let clip = "CLIPS/clip.MOV", other = "CLIPS/other.MOV"
+        // Quick mode, or a backup that was already full.
+        let quick = try record(rows: [row(clip, detail: changed), row(other, detail: changed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: quick.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: quick, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, quick]) == .noFaultObserved)
+        let full = attempt(on: quick, rows: [row(clip, detail: changed), row(clip, .outOfSpace)], state: .issues)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, full]) == .noFaultObserved)
+        // As 0.3.3 saved it: every row the same, and nothing more.
+        var old = attempt(on: quick, rows: [row(clip), row(other)], state: .issues)
+        old.plannedFileCounts = [2]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, old]) == .noFaultObserved)
+        // Part of the plan is not the whole card.
+        old.plannedFileCounts = [3]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, old]).preventsSafeToEraseClaim)
+        // One clip on two backups. It may have read badly.
+        var single = attempt(on: quick, rows: [row(clip), row(clip)], state: .issues)
+        single.plannedFileCounts = [1, 1]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, single]).preventsSafeToEraseClaim)
+        // This version says so when the card itself gave different answers.
+        let note = ResultFailureReason.sourceUnstable.rowNote
+        var misread = attempt(on: quick, rows: [row(clip, detail: note), row(other, detail: note)], state: .issues)
+        misread.plannedFileCounts = [2]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, misread]).preventsSafeToEraseClaim)
+        // One clip could not be read, and then the card changed too.
+        let both = attempt(on: quick, rows: [row(clip, .sourceReadFailed), row(other, detail: changed)], state: .issues)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, both]).preventsSafeToEraseClaim)
+    }
+
+    /// "The card changed during the copy. Run it again." Retry is that, too.
+    /// Plant: in `sourceFaultReasons`, leave out `saysCardChanged` or
+    /// `changedAfterReading`, or let either accept any `sourceUnstable`.
+    @Test func aRetryOfACardThatOnlyChangedCanBecomeSafe() throws {
+        func row(_ path: String, _ reason: ResultFailureReason, detail: String?) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.failed.statusText, size: 4, checksum: nil, destination: "backup",
+                      failureReason: reason.rawValue, failureDetail: detail)
+        }
+        let changed = row("CLIPS/clip.MOV", .sourceUnstable, detail: SourceFaultLineage.cardChangedDetail)
+        var first = try record(rows: [changed], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let retry = try record(retryOf: first.id, rows: [successRow()])
+        defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+        // A retry that found the change, beside another retry.
+        let sibling = try record(retryOf: first.id, rows: [changed], state: .issues)
+        defer { try? FileManager.default.removeItem(at: sibling.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, sibling, first]) == .noFaultObserved)
+        // Everything had verified when the last look found the change.
+        first.state = .interrupted
+        first.results = [successRow()]
+        first.failureReason = ResultFailureReason.sourceUnstable.rawValue
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+        first.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]).preventsSafeToEraseClaim)
+        // A clip that read badly still counts, also in a record from 0.3.3.
+        first.state = .issues
+        first.failureReason = nil
+        for bad in [row("CLIPS/other.MOV", .sourceReadFailed, detail: nil),
+                    row("CLIPS/other.MOV", .sourceUnstable, detail: ResultFailureReason.sourceUnstable.rowNote),
+                    row("CLIPS/other.MOV", .sourceUnstable, detail: nil)] {
+            first.results = [changed, bad]
+            #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]).preventsSafeToEraseClaim)
+        }
+    }
+
+    /// Two clips could not be read, and the larger one was then deleted.
+    /// Plant: in `stillHolds`, ask for at least half of the bytes again.
+    @Test func deletingOneBadClipDoesNotHideAnother() throws {
+        func row(_ path: String, _ size: Int64, _ reason: ResultFailureReason? = nil) -> ResultRow {
+            ResultRow(path: path, status: (reason == nil ? ResultOutcome.verified : .failed).statusText, size: size,
+                      checksum: reason == nil ? "abc" : nil, destination: "backup", failureReason: reason?.rawValue)
+        }
+        let first = try record(rows: [row("DCIM/C0001.MP4", 6_000_000, .sourceReadFailed),
+                                      row("DCIM/C0002.MP4", 1_000_000, .sourceReadFailed),
+                                      row("STATUS.BIN", 28, .sourceReadFailed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: first, rows: [row("DCIM/C0002.MP4", 1_000_000), row("STATUS.BIN", 28)])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]).preventsSafeToEraseClaim)
+        // A small camera file alone does not make it the same footage.
+        let reused = attempt(on: first, rows: [row("DCIM/D0001.MP4", 1_000_000), row("STATUS.BIN", 28)])
+        #expect(SourceFaultLineage.assess(for: reused, in: [reused, first]) == .noFaultObserved)
+    }
+
+    /// History asks on every redraw. The rows change here without a new
+    /// revision, which the journal never does, to show they are not read again.
+    /// Plant: in `doubt`, always call `findDoubt`, or leave out the revision.
+    @Test func finishedAttemptsAreComparedOncePerRevision() throws {
+        var first = try record(rows: [faultRow(.sourceReadFailed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        var again = attempt(on: first, rows: [successRow()])
+        first.revision = 1
+        again.revision = 1
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]).preventsSafeToEraseClaim)
+        first.results = [faultRow(.outOfSpace)]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]).preventsSafeToEraseClaim)
+        first.revision = 2
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .noFaultObserved)
+    }
+
+    /// A new attempt at the same card, without a retry link.
+    private func attempt(on other: LocalTransferRecord, rows: [ResultRow],
+                         state: LocalTransferState = .completed) -> LocalTransferRecord {
+        var record = LocalTransferRecord(
+            id: UUID(), createdAt: other.createdAt, source: other.source, destinations: other.destinations,
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: ReportPrefs(), generateASCMHL: false)
+        record.state = state
+        record.results = rows
+        return record
+    }
+
     @Test func legacyProjectRetryCannotHideAnEarlierReadFailure() throws {
         let first = try record(state: .failed)
         defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }

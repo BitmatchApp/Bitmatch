@@ -19,6 +19,8 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     var currentOperation: FileOperation? { get }
     var queueIsRunning: Bool { get }
     var queueMessage: String? { get }
+    /// The waiting card open for editing in Setup on the Mac.
+    var editingSetupTransferID: UUID? { get }
     /// The refusal of the last retry, which is not why the queue stopped.
     func takeRetryRefusal() -> String?
     func hasLiveCardCheck(_ id: UUID) -> Bool
@@ -26,6 +28,8 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     /// The queue session's run order, including nonwaiting cards.
     var queueSessionRecordOrder: [UUID] { get }
     var queuePausedRecordID: UUID? { get }
+    /// The queue is paused on a problem that nobody has reviewed yet.
+    var hasUnresolvedQueueRecords: Bool { get }
     var reportSettings: ReportPrefs { get set }
     var generateASCMHL: Bool { get set }
     var usesProjectWorkflow: Bool { get }

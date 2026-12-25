@@ -66,6 +66,33 @@ final class DirectFinalPublicationTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    private func permissions(_ url: URL) throws -> mode_t {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        return info.st_mode & 0o7777
+    }
+
+    /// The expected mode comes from a plain file made here, so it follows the
+    /// umask the tests run with.
+    /// Plant: create the clip with 0o600 on either path.
+    func testOtherAccountsCanReadACopiedClip() async throws {
+        try await FileOperationsTestLock.shared.run {
+            try writeSource(Data("clip".utf8))
+            let plain = scratch.appendingPathComponent("plain")
+            let fd = Darwin.open(plain.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            _ = Darwin.close(fd)
+            let expected = try permissions(plain)
+            try XCTSkipIf(expected == 0o600, "The umask already hides new files from other accounts")
+            for direct in [false, true] {
+                let operation = try await perform(hooks: .init(forceDirectFinalPublication: { _ in direct }))
+                XCTAssertEqual(operation.results.first?.verificationResult?.isValid, true)
+                XCTAssertEqual(try permissions(outputRoot.appendingPathComponent("clip.bin")), expected, "direct: \(direct)")
+                try FileManager.default.removeItem(at: outputRoot)
+            }
+        }
+    }
+
     /// Every regular file verified, but the card also held a link BitMatch does
     /// not copy: the marker must keep saying incomplete, never "files verified".
     func testUnsupportedSourceEntryKeepsTheMarkerIncomplete() async throws {

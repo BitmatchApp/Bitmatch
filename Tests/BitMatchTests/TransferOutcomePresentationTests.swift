@@ -95,11 +95,11 @@ struct TransferOutcomePresentationTests {
             hasErrors: false, hasCriticalErrors: false, errorCount: 0, warningCount: 0,
             duration: 5, sourceFileCount: 1, sourceBytes: 100,
             verificationMode: .standard, canRetry: true, canExport: true,
-            completionReason: "An earlier attempt could not read this card reliably. This backup verified, but do not erase the card.",
+            completionReason: "Another attempt could not read this card reliably. This backup verified, but do not erase the card.",
             priorSourceFault: true
         )
         #expect(outcome.safetyState == .needsAttention)
-        #expect(outcome.advisoryLines.contains { $0.contains("earlier attempt") })
+        #expect(outcome.advisoryLines.contains { $0.contains("Another attempt") })
         #expect(!outcome.canEject)
     }
 

@@ -37,7 +37,7 @@ struct QueueSessionPresentationTests {
         #expect(row.copySummary.contains("A001.wav"))
         #expect(!row.showsSafeHero)
         for record in records {
-            let remote = RemoteSnapshotBuilder.row(record, history: records)
+            let remote = RemoteSnapshotBuilder.row(record, history: records, changed: false)
             #expect(remote.summary.contains("Review the source recordings"))
             #expect(!remote.summary.contains("A001.wav"))
             #expect(!remote.summary.contains("Safe to erase"))
@@ -46,16 +46,16 @@ struct QueueSessionPresentationTests {
         unreadable.failureReason = ResultFailureReason.sourceReadFailed.rawValue
         let both = [retry, unreadable]
         let mixed = TransferLibraryPresentation.historyMessage(for: retry, in: both, safety: .needsAttention)
-        #expect(mixed.hasPrefix("An earlier attempt could not read") && mixed.contains(warning))
+        #expect(mixed.hasPrefix("Another attempt could not read") && mixed.contains(warning))
         #expect(QueueSessionPresentation.completedRow(for: retry, in: both)?.cause == mixed)
         var partial = first
         partial.summary = "Review A001.wav"
-        let partialMessage = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+        let partialMessage = RemoteSnapshotBuilder.row(partial, history: [partial], changed: false).summary
         #expect(!partialMessage.contains("A001.wav"))
         #expect(partialMessage.contains("Keep the card"))
         partial.state = .failed
         partial.failureReason = ResultFailureReason.outOfSpace.rawValue
-        let failure = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+        let failure = RemoteSnapshotBuilder.row(partial, history: [partial], changed: false).summary
         #expect(failure.contains("ran out of space") && failure.contains("Keep the card"))
         #expect(!failure.contains("A001.wav"))
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -67,7 +67,7 @@ struct QueueSessionPresentationTests {
         for outcome in [ResultOutcome.checksumMismatch, .failed] {
             partial.results = [ResultRow(path: "A001.wav", status: outcome.statusText, size: 1,
                                          checksum: nil, destination: "Backup")]
-            let summary = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+            let summary = RemoteSnapshotBuilder.row(partial, history: [partial], changed: false).summary
             #expect(summary.contains(outcome == .checksumMismatch ? "Checksum mismatch" : "failed to copy or verify"))
             #expect(summary.contains("Keep the card") && !summary.contains("A001.wav"))
         }
@@ -177,6 +177,20 @@ struct QueueSessionPresentationTests {
         return cal
     }
 
+    /// The engine never reports a backup as fully done here: its fraction
+    /// stops at 0.99. Only one backup may be named, because it is the only one.
+    @Test func verifyingNamesABackupOnlyWhenItIsTheOnlyOne() throws {
+        let fixture = try QueuePresentationFixture()
+        defer { fixture.cleanup() }
+        func meta(_ names: [String], _ fractions: [Double]) throws -> String? {
+            let record = try fixture.record(name: "B_CAM", state: .running, destinationNames: names)
+            let progress = runningProgress(stage: .verifying, speed: nil, perDestination: fractions)
+            return try runningRow(record, progress).runningDetail(progress: progress, timeRemaining: nil)?.metaLine
+        }
+        #expect(try meta(["Shuttle A", "Shuttle B"], [0.99, 0.4]) == "Verifying 2 destinations · 218 GB")
+        #expect(try meta(["Shuttle A"], [0.4]) == "Verifying Shuttle A · 218 GB")
+    }
+
     @Test func runningDetailNamesPhaseBackupFileAndRate() throws {
         let fixture = try QueuePresentationFixture()
         defer { fixture.cleanup() }
@@ -184,7 +198,7 @@ struct QueueSessionPresentationTests {
         let progress = runningProgress(stage: .verifying, speed: 557_000_000, perDestination: [1, 0.4, 0])
         let row = try runningRow(record, progress)
         let detail = try #require(row.runningDetail(progress: progress, timeRemaining: "12 min", rate: "557 MB/s"))
-        #expect(detail.metaLine == "Verifying Shuttle B · 2 of 3 destinations · 218 GB")
+        #expect(detail.metaLine == "Verifying 3 destinations · 218 GB")
         #expect(detail.currentFile == "B007C012.mov")
         #expect(detail.timeAndRate == "About 12 min · 557 MB/s")
     }
@@ -224,7 +238,7 @@ struct QueueSessionPresentationTests {
             try #require(try runningRow(record, p).runningDetail(progress: p, timeRemaining: time, rate: rate))
         }
         #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil), nil).metaLine == "Copying to Shuttle A, Shuttle B · 218 GB")
-        #expect(try detail(runningProgress(stage: .verifying, speed: nil, perDestination: [1, 1]), nil).metaLine == "Verifying Shuttle B · 2 of 2 destinations · 218 GB")
+        #expect(try detail(runningProgress(stage: .verifying, speed: nil, perDestination: [1, 1]), nil).metaLine == "Verifying 2 destinations · 218 GB")
         #expect(try detail(runningProgress(stage: .generating, speed: nil, perDestination: nil), nil).metaLine == "Finishing · 218 GB")
         #expect(try detail(runningProgress(stage: .preparing, speed: nil, perDestination: nil), nil).metaLine == "Preparing")
         #expect(try detail(runningProgress(stage: .copying, speed: nil, perDestination: nil, file: ""), nil).currentFile == nil)
@@ -404,7 +418,7 @@ struct QueueSessionPresentationTests {
         #expect(row.queueLabel == "Selected files verified")
         #expect(row.accessibilityStatus.contains("Keep the card"))
         #expect(QueueAccessoryPresentation.make(queue: queue).detail == "Keep the card.")
-        let remote = RemoteSnapshotBuilder.row(saved, history: [saved])
+        let remote = RemoteSnapshotBuilder.row(saved, history: [saved], changed: false)
         #expect(remote.summary == "Selected files verified. Keep the card.")
         #expect(row.action == nil && row.outcome?.canEject == false)
         #expect(queue.ejectableCardIDs.isEmpty)
@@ -691,7 +705,7 @@ struct QueueSessionPresentationTests {
             #expect(!row.safetyState.canEject)
             #expect(row.outcome?.safetyState == .needsAttention)
             #expect(TransferOutcomePresentation.recordedCompletionReason(for: record).contains("Keep the source"))
-            let remote = RemoteSnapshotBuilder.row(record, history: [record])
+            let remote = RemoteSnapshotBuilder.row(record, history: [record], changed: false)
             #expect(remote.summary.contains("Keep the source"))
             #expect(!remote.summary.contains("Safe to erase"))
         }
@@ -715,7 +729,7 @@ struct QueueSessionPresentationTests {
             #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false)
             #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
             #expect(TransferOutcomePresentation.recordedCompletionReason(for: record).contains("Keep the source"))
-            #expect(RemoteSnapshotBuilder.row(record, history: [record]).summary.contains("Keep the source"))
+            #expect(RemoteSnapshotBuilder.row(record, history: [record], changed: false).summary.contains("Keep the source"))
         }
     }
 

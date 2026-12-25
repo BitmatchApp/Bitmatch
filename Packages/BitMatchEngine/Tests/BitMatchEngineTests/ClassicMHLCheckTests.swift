@@ -499,20 +499,20 @@ struct ClassicMHLCheckTests {
         let checked = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
             inventoryChunkRead: { _, count in _ = await reads.append(count) })
         let discovery = try await checked.discover(under: fixture.media)
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableMedia(target.lastPathComponent)) {
-            _ = try await checked.check(discovery) { progress in
-                if progress.filesProcessed == 0 {
-                    try? FileManager.default.removeItem(at: target)
-                    if kind == "symlink" { try? FileManager.default.createSymbolicLink(at: target, withDestinationURL: outside) }
-                    else if kind == "directory" { try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: false) }
-                    else {
-                        #if canImport(Darwin)
-                        _ = mkfifo(target.path, 0o600)
-                        #endif
-                    }
+        let result = try await checked.check(discovery) { progress in
+            if progress.filesProcessed == 0 {
+                try? FileManager.default.removeItem(at: target)
+                if kind == "symlink" { try? FileManager.default.createSymbolicLink(at: target, withDestinationURL: outside) }
+                else if kind == "directory" { try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: false) }
+                else {
+                    #if canImport(Darwin)
+                    _ = mkfifo(target.path, 0o600)
+                    #endif
                 }
             }
         }
+        #expect(result.unreadablePaths == [target.lastPathComponent])
+        #expect(!result.isIntact)
         #expect(await reads.values().isEmpty)
         #expect(FileManager.default.fileExists(atPath: target.path))
         #expect(try Data(contentsOf: outside) == bytes)
@@ -592,7 +592,10 @@ struct ClassicMHLCheckTests {
         let discovery = try await checker.discover(under: fixture.media)
         #expect(discovery.records.allSatisfy { $0.kind == .bitMatchReport })
         #expect(discovery.classicEvidence.isEmpty)
-        #expect(try await checker.check(discovery) { _ in }.isIntact)
+        let result = try await checker.check(discovery) { _ in }
+        #expect(result.matchingPaths == ["clip.mov"] && !result.hasProblemFiles)
+        // Nobody can tell which files it lists, so it is named.
+        #expect(result.unreadRecords.map(\.lastPathComponent) == [fixture.manifest.lastPathComponent])
         #expect(try fixture.snapshot() == before)
     }
 

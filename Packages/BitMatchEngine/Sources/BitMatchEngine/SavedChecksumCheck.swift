@@ -9,8 +9,10 @@ import Darwin
 #endif
 
 /// Discovers checksum records below a chosen root and checks the files they
-/// describe. BitMatch reports take precedence over ASC MHL, then standalone
-/// classic MHL. Classic inventories must agree on overlapping file records;
+/// describe. A BitMatch report decides for the files it lists, and an ASC or
+/// classic MHL for the rest. Without a report, ASC MHL takes precedence over
+/// standalone classic MHL, and a classic MHL that lists other files is named.
+/// Classic inventories must agree on overlapping file records;
 /// existing report and ASC history selection keeps its newest-record policy.
 public struct SavedChecksumCheck: Sendable {
     public enum Algorithm: String, Codable, Equatable, Sendable {
@@ -96,6 +98,15 @@ public struct SavedChecksumCheck: Sendable {
         // when an ASC or classic inventory was chosen in the absence of reports.
         var reportEvidence: ReportEvidence?
         var listEvidence: ASCInventoryEvidence?
+        /// Records BitMatch found but could not use. They may list files that
+        /// this check does not cover, so the result is never intact.
+        var unreadRecords: [URL] = []
+        /// `ascmhl` folders BitMatch did not finish writing. They are in
+        /// `unreadRecords` too, unless every file they name is checked.
+        var interruptedHistories: [URL] = []
+        /// Every record beside a report that adds nothing to this check, so it
+        /// does not have to stay the same.
+        var recordsSetAside: Set<URL> = []
 
         public init(root: URL, expectedFiles: [String: ExpectedFile], records: [Record], publicationStatuses: [URL] = []) {
             self.root = root
@@ -133,6 +144,9 @@ public struct SavedChecksumCheck: Sendable {
         public let matchingPaths: [String]
         public let changedPaths: [String]
         public let missingPaths: [String]
+        /// Files that are here but could not be read, so nobody knows whether
+        /// they still match.
+        public let unreadablePaths: [String]
         public let newPaths: [String]
         /// Informational only. A moved file still fails its recorded path.
         public let possibleMoves: [String: String]
@@ -142,6 +156,9 @@ public struct SavedChecksumCheck: Sendable {
         /// Algorithms required across the selected inventory. A missing file
         /// still has a recorded algorithm, even though it could not be read.
         public let recordedAlgorithms: [Algorithm]
+        /// Other checksum records here that BitMatch could not read. They may
+        /// list files that this result does not mention.
+        public let unreadRecords: [URL]
 
         public init(
             root: URL,
@@ -152,7 +169,9 @@ public struct SavedChecksumCheck: Sendable {
             possibleMoves: [String: String] = [:],
             records: [Record],
             validatedHistoryDirectories: [URL] = [],
-            recordedAlgorithms: [Algorithm] = []
+            recordedAlgorithms: [Algorithm] = [],
+            unreadRecords: [URL] = [],
+            unreadablePaths: [String] = []
         ) {
             self.root = root
             self.matchingPaths = matchingPaths
@@ -163,11 +182,23 @@ public struct SavedChecksumCheck: Sendable {
             self.records = records
             self.validatedHistoryDirectories = validatedHistoryDirectories
             self.recordedAlgorithms = recordedAlgorithms
+            self.unreadRecords = unreadRecords
+            self.unreadablePaths = unreadablePaths
+        }
+
+        /// `unreadRecords` as paths below the checked folder.
+        public var unreadRecordPaths: [String] {
+            let resolver = RelativePathResolver(base: root)
+            return unreadRecords.map { (try? resolver.resolve($0)) ?? $0.lastPathComponent }
         }
 
         public var hasIncompleteReport: Bool { records.contains(where: \.incompleteReport) }
-        public var isIntact: Bool { !hasIncompleteReport && changedPaths.isEmpty && missingPaths.isEmpty }
-        public var recordedFileCount: Int { matchingPaths.count + changedPaths.count + missingPaths.count }
+        public var isIntact: Bool { !hasIncompleteReport && unreadRecords.isEmpty && !hasProblemFiles }
+        /// A recorded file is changed, missing or unreadable.
+        public var hasProblemFiles: Bool { !(changedPaths.isEmpty && missingPaths.isEmpty && unreadablePaths.isEmpty) }
+        public var recordedFileCount: Int {
+            matchingPaths.count + changedPaths.count + missingPaths.count + unreadablePaths.count
+        }
         public var newestRecordDate: Date { records.map(\.date).max() ?? .distantPast }
     }
 
@@ -221,11 +252,13 @@ public struct SavedChecksumCheck: Sendable {
 
         let files = try await fileAccess.getFileList(from: root)
         try Task.checkCancellation()
-        let statuses = try Self.validPublicationStatuses(in: files, under: canonicalRoot)
+        let publications = try Self.publications(in: files, under: canonicalRoot)
+        let statuses = publications.statuses
         let reports = files.filter { Self.isBitMatchReport($0, under: canonicalRoot) }
         var reportEntries: [ExpectedFile] = []
         var reportEvidence = ReportEvidence()
         var coverage = ReportCoverage()
+        coverage.interruptedHistories = publications.interrupted
         for reportURL in reports {
             try Task.checkCancellation()
             reportEntries.append(contentsOf: try Self.readReport(
@@ -233,14 +266,65 @@ public struct SavedChecksumCheck: Sendable {
             ))
         }
         if !reportEntries.isEmpty {
-            var discovery = Self.makeDiscovery(root: canonicalRoot, entries: reportEntries, publicationStatuses: statuses)
+            var discovery = try Self.discover(reported: reportEntries, files: publications.evidence, under: canonicalRoot,
+                                              publicationStatuses: statuses)
+            discovery.reportEvidence = reportEvidence
+            // After a good retry without ASC MHL the unfinished folder stays
+            // on the drive, but every file it lists can be checked by now.
+            let interrupted = try Self.unfinishedThatMatter(publications.interrupted, files: files,
+                                                            covered: Set(discovery.expectedFiles.keys), root: canonicalRoot)
+            try coverage.includeWarnings(in: &discovery, interrupted: interrupted)
+            return discovery
+        }
+
+        let history = try Self.readHistories(in: publications.evidence, under: canonicalRoot)
+        if history.entries.isEmpty {
+            // Empty/unsupported ASC evidence must not be silently bypassed in
+            // favour of a standalone inventory with a narrower selection.
+            // Records that could not be read are not the same as no records.
+            let nothingUsable = coverage.unusable.isEmpty ? CheckError.notFound : .unreadableEvidence
+            guard !history.wasFound else { throw nothingUsable }
+            var discovery: Discovery
+            do {
+                discovery = try Self.discoverClassic(in: publications.evidence, under: canonicalRoot, publicationStatuses: statuses)
+            } catch CheckError.notFound {
+                throw nothingUsable
+            }
+            // A report without usable entries must not turn an XXH64BE
+            // inventory into an apparently complete substitute for that report.
+            // One set aside is named instead, unless every file it lists is checked.
+            if reports.count > coverage.damaged.count + coverage.withoutChecksums.count, discovery.expectedFiles.values.contains(where: {
+                $0.requiredDigests.contains { $0.algorithm == .xxh64 }
+            }) { throw CheckError.unsupportedEvidence }
             discovery.reportEvidence = reportEvidence
             try coverage.includeWarnings(in: &discovery)
             return discovery
         }
+        var discovery = Self.makeDiscovery(root: canonicalRoot, entries: history.entries, publicationStatuses: statuses)
+        discovery.reportEvidence = reportEvidence
+        // A classic MHL is not read beside ASC MHL, but it can be all that is
+        // left of another card. One the history lists was copied with its card.
+        let checked = Set(discovery.expectedFiles.keys)
+        let resolver = RelativePathResolver(base: canonicalRoot)
+        let classics = try Self.standaloneRecords(in: publications.evidence, under: canonicalRoot)
+            .filter { try !checked.contains(resolver.resolve($0)) }
+        discovery.unreadRecords = try Self.recordsThatMatter(classics, files: files, covered: checked, root: canonicalRoot)
+        try coverage.includeWarnings(in: &discovery)
+        discovery.chainEvidence = history.chains
+        discovery.ascEvidence = history.evidence
+        return discovery
+    }
 
-        let histories = files.filter { Self.isMHLHistory($0, under: canonicalRoot) }
-        let chains = try Self.validateHistoryChains(in: Self.chainCandidates(in: files, under: canonicalRoot))
+    private struct Histories {
+        var entries: [ExpectedFile] = []
+        var chains: [ASCMHLChainValidator.Snapshot] = []
+        var evidence: [ASCInventoryEvidence] = []
+        var wasFound = false
+    }
+
+    private static func readHistories(in files: [URL], under root: URL) throws -> Histories {
+        let histories = files.filter { isMHLHistory($0, under: root) }
+        let chains = try validateHistoryChains(in: chainCandidates(in: files, under: root))
         let ranks = Dictionary(uniqueKeysWithValues: chains.flatMap { chain in
             chain.names.enumerated().map { (chain.directory.appendingPathComponent($0.element), $0.offset + 1) }
         })
@@ -250,26 +334,11 @@ public struct SavedChecksumCheck: Sendable {
             try Task.checkCancellation()
             // macOS may materialize extended attributes as ._manifest.mhl on
             // exFAT. Prove it is metadata; a ._ name alone is not enough.
-            if try Self.isMHLMetadataCompanion(historyURL) { continue }
+            if try isMHLMetadataCompanion(historyURL) { continue }
             let chain = chains.first { $0.directory == historyURL.deletingLastPathComponent() }
-            let inventory = try Self.readMHL(historyURL, root: canonicalRoot, generation: ranks[historyURL], expectedDigest: chain?.evidence[historyURL.lastPathComponent]?.sha256)
+            let inventory = try readMHL(historyURL, root: root, generation: ranks[historyURL], expectedDigest: chain?.evidence[historyURL.lastPathComponent]?.sha256)
             mhlEntries.append(contentsOf: inventory.entries)
             ascEvidence.append(inventory.evidence)
-        }
-        if mhlEntries.isEmpty {
-            // Empty/unsupported ASC evidence must not be silently bypassed in
-            // favour of a standalone inventory with a narrower selection.
-            guard histories.isEmpty, chains.isEmpty else { throw CheckError.notFound }
-            var discovery = try Self.discoverClassic(in: files, under: canonicalRoot,
-                                                     publicationStatuses: statuses)
-            // A report without usable entries must not turn an XXH64BE
-            // inventory into an apparently complete substitute for that report.
-            if !reports.isEmpty, discovery.expectedFiles.values.contains(where: {
-                $0.requiredDigests.contains { $0.algorithm == .xxh64 }
-            }) { throw CheckError.unsupportedEvidence }
-            discovery.reportEvidence = reportEvidence
-            try coverage.includeWarnings(in: &discovery)
-            return discovery
         }
         // A history may add algorithms in later generations, and a nested
         // history may describe the same file as its parent, but two values
@@ -293,12 +362,191 @@ public struct SavedChecksumCheck: Sendable {
                 recordedDigests[entry.relativePath, default: [:]][digest.algorithm.rawValue] = digest.value
             }
         }
-        var discovery = Self.makeDiscovery(root: canonicalRoot, entries: mhlEntries, publicationStatuses: statuses)
-        discovery.reportEvidence = reportEvidence
-        try coverage.includeWarnings(in: &discovery)
-        discovery.chainEvidence = chains
-        discovery.ascEvidence = ascEvidence
+        return Histories(entries: mhlEntries, chains: chains, evidence: ascEvidence,
+                         wasFound: !histories.isEmpty || !chains.isEmpty)
+    }
+
+    /// One `ascmhl` folder or one classic MHL, with the files only it can vouch for.
+    private struct RecordGroup {
+        let urls: [URL]
+        var entries: [ExpectedFile]
+        var history = Histories()
+        var classic: [ClassicMHLReader.Snapshot] = []
+    }
+
+    /// A drive often holds several cards, and a report describes only the ones
+    /// in its own transfer. The report decides for every file it lists. Any
+    /// other file named in an ASC or classic MHL is checked against that.
+    /// Each record is read on its own, so a bad one does not hide the others.
+    /// A record the report lists was copied with its card. The report already
+    /// says what was on that card, so the record adds nothing.
+    private static func discover(reported: [ExpectedFile], files: [URL], under root: URL,
+                                 publicationStatuses: [URL]) throws -> Discovery {
+        let covered = Set(reported.map(\.relativePath))
+        let resolver = RelativePathResolver(base: root)
+        var unread: [URL] = []
+
+        var histories: [RecordGroup] = []
+        let chainFiles = chainCandidates(in: files, under: root)
+        let folders = Dictionary(grouping: chainFiles) { $0.deletingLastPathComponent() }
+        for (_, urls) in folders.sorted(by: { $0.key.path < $1.key.path }) {
+            try Task.checkCancellation()
+            let copied = try Set(urls.filter { try covered.contains(resolver.resolve($0)) })
+            if urls.allSatisfy({ copied.contains($0) || $0.lastPathComponent.hasPrefix("._") }) { continue }
+            do {
+                let history = try readHistories(in: urls, under: root)
+                let entries = try history.entries.filter { entry in
+                    guard !covered.contains(entry.relativePath), !copied.contains(entry.record.url) else { return false }
+                    return try !isSystemEntry(entry, root: root)
+                }
+                if !entries.isEmpty { histories.append(RecordGroup(urls: urls, entries: entries, history: history)) }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                unread += urls
+            }
+        }
+        var disputed = removeDisagreeing(&histories)
+
+        var classics: [RecordGroup] = []
+        let known = covered.union(histories.flatMap(\.entries).map(\.relativePath))
+        var candidates: [URL] = []
+        do {
+            candidates = try classicCandidates(in: files, under: root)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            unread += standaloneRecords(in: files, under: root)
+        }
+        var evidenceBytes: Int64 = 0
+        for url in candidates {
+            try Task.checkCancellation()
+            if covered.contains(try resolver.resolve(url)) { continue }
+            do {
+                let classic = try discoverClassic(in: [url], under: root, publicationStatuses: publicationStatuses)
+                for snapshot in classic.classicEvidence { evidenceBytes += snapshot.identity.size }
+                guard evidenceBytes <= EvidenceReader.maxReportBytes else { throw CheckError.unsupportedEvidence }
+                let entries = try classic.expectedFiles.values.filter { entry in
+                    guard !known.contains(entry.relativePath) else { return false }
+                    return try !isSystemEntry(entry, root: root)
+                }
+                if !entries.isEmpty {
+                    classics.append(RecordGroup(urls: [url], entries: entries, classic: classic.classicEvidence))
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                unread.append(url)
+            }
+        }
+        disputed += removeDisagreeing(&classics)
+
+        let used = histories + classics
+        var discovery = makeDiscovery(root: root, entries: reported + used.flatMap(\.entries),
+                                      publicationStatuses: publicationStatuses)
+        discovery.chainEvidence = histories.flatMap(\.history.chains)
+        discovery.ascEvidence = histories.flatMap(\.history.evidence)
+        discovery.classicEvidence = classics.flatMap(\.classic)
+        let checked = Set(discovery.expectedFiles.keys)
+        discovery.unreadRecords = (try recordsThatMatter(unread, files: files, covered: checked, root: root) + disputed)
+            .sorted { $0.path < $1.path }
+        let records = chainFiles + files.filter { $0.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame }
+        discovery.recordsSetAside = Set(records.map(\.standardizedFileURL))
+            .subtracting(used.flatMap(\.urls).map(\.standardizedFileURL))
         return discovery
+    }
+
+    /// Two records that disagree about a file cannot both be right, and nothing
+    /// says which one is. Takes them out and returns their files.
+    private static func removeDisagreeing(_ groups: inout [RecordGroup]) -> [URL] {
+        var claims: [String: [(group: Int, entry: ExpectedFile)]] = [:]
+        for (index, group) in groups.enumerated() {
+            for entry in group.entries { claims[entry.relativePath, default: []].append((index, entry)) }
+        }
+        var disagreeing = Set<Int>()
+        for claim in claims.values where claim.count > 1 {
+            let sizes = Set(claim.compactMap { $0.entry.expectedSize })
+            let digests = claim.flatMap { $0.entry.requiredDigests }
+            let values = Set(digests.map { $0.algorithm.rawValue + " " + $0.value })
+            // As in `discoverClassic`, one spelling per file.
+            let spellings = Set(claim.filter { $0.entry.record.kind == .classicMHL }.map { Array($0.entry.relativePath.utf8) })
+            if sizes.count > 1 || values.count > Set(digests.map(\.algorithm)).count || spellings.count > 1 {
+                disagreeing.formUnion(claim.map { $0.group })
+            }
+        }
+        let urls = disagreeing.flatMap { groups[$0].urls }.filter { !$0.lastPathComponent.hasPrefix("._") }
+        groups = groups.enumerated().filter { !disagreeing.contains($0.offset) }.map { $0.element }
+        return urls
+    }
+
+    /// Files a computer makes for itself say nothing about the footage when a
+    /// card's record lists them. A `._` file that is still here has to be
+    /// proven one of macOS's own. Any other is ordinary data, and so is one
+    /// whose resource fork holds something.
+    private static func isSystemEntry(_ entry: ExpectedFile, root: URL) throws -> Bool {
+        var folder = entry.record.url.deletingLastPathComponent()
+        if entry.record.kind == .ascMHL { folder = folder.deletingLastPathComponent() }
+        var path = entry.relativePath
+        if let prefix = relativePath(folder.path, root: root) {
+            path = String(decoding: path.utf8.dropFirst(prefix.utf8.count + 1), as: UTF8.self)
+        }
+        return try isSystemEntry(path, at: root.appendingPathComponent(entry.relativePath))
+    }
+
+    /// `path` as the record writes it, and the file it stands for.
+    private static func isSystemEntry(_ path: String, at file: URL) throws -> Bool {
+        if ASCMHLGenerator.isVolumeMetadata(path) { return true }
+        var info = stat()
+        if file.lastPathComponent.hasPrefix("._"), lstat(file.path, &info) == 0 {
+            do { return try isMHLMetadataCompanion(file, allowsResourceFork: false) }
+            catch is CancellationError { throw CancellationError() }
+            catch { return false }
+        }
+        return ASCMHLGenerator.isSystemFile(path)
+    }
+
+    /// A record BitMatch cannot use adds nothing when every file it names is
+    /// `covered`: another record or a report has it. The files on the drive cannot show that: a lost clip is
+    /// not among them. If the names cannot be read either, the result has to
+    /// say that something was not checked.
+    private static func recordsThatMatter(_ records: [URL], files: [URL], covered: Set<String>, root: URL) throws -> [URL] {
+        guard !records.isEmpty else { return [] }
+        let resolver = RelativePathResolver(base: root)
+        // A chain or a parent record names other records, each read on its own.
+        let histories = try Set(files.filter { isMHLHistory($0, under: root) }.map { try resolver.resolve($0) })
+        return try records.filter { url in
+            guard !url.lastPathComponent.hasPrefix("._") else { return false }
+            guard let named = try NamedPaths.read(url) else { return true }
+            var folder = Array(PathContainment.splitComponents(try resolver.resolve(url)).dropLast())
+            if !isChain(url), let index = folder.lastIndex(where: {
+                $0.caseInsensitiveCompare("ascmhl") == .orderedSame || $0.hasPrefix(ASCMHLGenerator.stagingPrefix)
+            }) {
+                folder.removeSubrange(index...)
+            }
+            return try !named.allSatisfy { name in
+                guard safeRecordedPath(name) != nil else { return false }
+                let path = (folder + [name]).joined(separator: "/")
+                if covered.contains(path) || histories.contains(path) { return true }
+                return try isSystemEntry(name, at: root.appendingPathComponent(path))
+            }
+        }
+    }
+
+    /// An `ascmhl` folder BitMatch did not finish matters unless its records
+    /// are there and add nothing.
+    private static func unfinishedThatMatter(_ folders: [URL], files: [URL], covered: Set<String>, root: URL) throws -> [URL] {
+        guard !folders.isEmpty else { return [] }
+        let candidates = chainCandidates(in: files, under: root).filter { !$0.lastPathComponent.hasPrefix("._") }
+        return try folders.filter { folder in
+            let prefix = folder.path + "/"
+            let records = candidates.filter { $0.path.utf8.starts(with: prefix.utf8) }
+            return try records.allSatisfy(isChain)
+                || !recordsThatMatter(records, files: files, covered: covered, root: root).isEmpty
+        }
+    }
+
+    private static func isChain(_ url: URL) -> Bool {
+        url.lastPathComponent.caseInsensitiveCompare("ascmhl_chain.xml") == .orderedSame
     }
 
     /// Re-reads every recorded file, reports ordered progress, and identifies
@@ -317,19 +565,17 @@ public struct SavedChecksumCheck: Sendable {
 
         let files = try await fileAccess.getFileList(from: root)
         try Task.checkCancellation()
-        let statuses = try Self.validPublicationStatuses(in: files, under: root)
-        guard statuses == discovery.publicationStatuses else {
-            throw CheckError.unreadableEvidence
-        }
-        try Self.requireUnchangedReports(discovery, files: files)
-        try Self.requireUnchangedChains(discovery, files: files)
-        try Self.requireUnchangedASCInventories(discovery, files: files)
-        try Self.requireUnchangedClassic(discovery, files: files)
+        try Self.requireUnchangedRecords(discovery, files: files)
         let classicManifestURLs = Set(discovery.classicEvidence.map { $0.url.standardizedFileURL })
         let resolver = RelativePathResolver(base: root)
         var actual: [String: URL] = [:]
         actual.reserveCapacity(files.count)
         var workingEntries = WorkingReportEntry(records: stagingRecords)
+        // Beside a classic MHL alone, a Reports folder is ordinary data.
+        let hidesReservedFolders = discovery.classicEvidence.isEmpty
+            || discovery.records.contains { $0.kind == .bitMatchReport }
+        // An unfinished `ascmhl` folder is BitMatch's own, never new footage.
+        let unfinished = discovery.interruptedHistories.map { $0.path + "/" }
         for file in files {
             try Task.checkCancellation()
             try await PauseGate.waitIfCurrentIsPaused()
@@ -340,8 +586,9 @@ public struct SavedChecksumCheck: Sendable {
             let insideStaging = !recorded && workingEntries.isOwnedStagingDescendant(path: path, root: root)
             let parts = PathContainment.splitComponents(path)
             // Recorded entries always take precedence over extra-file policies.
-            if !recorded && ((discovery.classicEvidence.isEmpty && Self.isReservedEvidence(parts)
+            if !recorded && ((hidesReservedFolders && Self.isReservedEvidence(parts)
                               && !Self.resemblesWorkingEntry(parts))
+                || unfinished.contains { file.path.utf8.starts(with: $0.utf8) }
                 || classicManifestURLs.contains(file.standardizedFileURL)
                 || (FolderComparer.isFinderMetadata(path) && !insideStaging) || working) { continue }
             #if canImport(Darwin)
@@ -360,6 +607,7 @@ public struct SavedChecksumCheck: Sendable {
         var matching: [String] = []
         var changed: [String] = []
         var missing: [String] = []
+        var unreadable: [String] = []
         var checkedMedia: [URL: (identity: ClassicMHLFile.Identity, onChange: CheckError)] = [:]
         // Checking an unexpected file for a possible move can mean hashing
         // a large clip. Reserve completion until that work and the final
@@ -380,30 +628,35 @@ public struct SavedChecksumCheck: Sendable {
                 await report(index + 1, path)
                 continue
             }
-            if entry.record.kind != .bitMatchReport {
-                // The listed file, not the manifest's spelling under root: on a
-                // filesystem that does not fold Unicode forms they can differ.
-                let mediaURL = file
-                let checked: (matches: Bool, identity: ClassicMHLFile.Identity)
-                do { checked = try await checkInventoryFile(mediaURL, entry: entry) }
-                catch is CancellationError { throw CancellationError() }
-                catch CheckError.unreadableEvidence { throw CheckError.changedDuringCheck }
-                catch let error as CheckError { throw error }
-                catch { throw CheckError.unreadableMedia(path) }
-                checkedMedia[mediaURL] = (checked.identity, .changedDuringCheck)
-                if try checked.matches || Self.isExtendedRecord(file, path: path, entry: entry) { matching.append(path) }
-                else { changed.append(path) }
-            } else {
-                let identity = try ClassicMHLFile.currentIdentity(at: file)
-                let actualChecksum = try await checksumForFile(file, algorithm: entry.algorithm)
-                checkedMedia[file] = (identity, .changedDuringCheck)
-                if try (actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame
-                        && (!entry.isExtendedChain || Self.historyIsIntact(chain: file)))
-                    || Self.isExtendedRecord(file, path: path, entry: entry) {
-                    matching.append(path)
+            do {
+                if entry.record.kind != .bitMatchReport {
+                    // The listed file, not the manifest's spelling under root: on a
+                    // filesystem that does not fold Unicode forms they can differ.
+                    let mediaURL = file
+                    let checked: (matches: Bool, identity: ClassicMHLFile.Identity)
+                    do { checked = try await checkInventoryFile(mediaURL, entry: entry) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch CheckError.unreadableEvidence { throw CheckError.changedDuringCheck }
+                    catch let error as CheckError { throw error }
+                    catch { throw CheckError.unreadableMedia(path) }
+                    checkedMedia[mediaURL] = (checked.identity, .changedDuringCheck)
+                    if try checked.matches || Self.isExtendedRecord(file, path: path, entry: entry) { matching.append(path) }
+                    else { changed.append(path) }
                 } else {
-                    changed.append(path)
+                    let (actualChecksum, identity) = try await readReportedFile(file, entry: entry)
+                    checkedMedia[file] = (identity, .changedDuringCheck)
+                    if try (actualChecksum.caseInsensitiveCompare(entry.checksum) == .orderedSame
+                            && (!entry.isExtendedChain || Self.historyIsIntact(chain: file)))
+                        || Self.isExtendedRecord(file, path: path, entry: entry) {
+                        matching.append(path)
+                    } else {
+                        changed.append(path)
+                    }
                 }
+            } catch CheckError.unreadableMedia(_) where Self.isReachable(root) {
+                // One bad file must not hide what the others show. Without the
+                // folder itself, the drive is gone and the check ends.
+                unreadable.append(path)
             }
             await report(index + 1, path)
         }
@@ -416,13 +669,7 @@ public struct SavedChecksumCheck: Sendable {
         let finalFiles = try await fileAccess.getFileList(from: root)
         try Self.validateList(discovery)
         try Task.checkCancellation()
-        guard try Self.validPublicationStatuses(in: finalFiles, under: root) == discovery.publicationStatuses else {
-            throw CheckError.unreadableEvidence
-        }
-        try Self.requireUnchangedReports(discovery, files: finalFiles)
-        try Self.requireUnchangedChains(discovery, files: finalFiles)
-        try Self.requireUnchangedASCInventories(discovery, files: finalFiles)
-        try Self.requireUnchangedClassic(discovery, files: finalFiles)
+        try Self.requireUnchangedRecords(discovery, files: finalFiles)
         for (url, checked) in checkedMedia {
             try Task.checkCancellation()
             let current: ClassicMHLFile.Identity
@@ -431,7 +678,7 @@ public struct SavedChecksumCheck: Sendable {
             } catch CheckError.unreadableEvidence {
                 throw checked.onChange
             }
-            guard current == checked.identity else { throw checked.onChange }
+            guard current.isUnchanged(from: checked.identity) else { throw checked.onChange }
         }
         let stagingEntries = try workingEntries.nonFileStagingEntries(files: files, root: root)
         let newPaths = Set(actual.keys).union(stagingEntries.keys).subtracting(expected.keys).sorted()
@@ -451,17 +698,49 @@ public struct SavedChecksumCheck: Sendable {
                 ? discovery.records.filter { $0.incompleteReport || used.contains($0.url) } : discovery.records,
             validatedHistoryDirectories: discovery.chainEvidence.map(\.directory),
             recordedAlgorithms: Set(expected.values.lazy.flatMap(\.requiredDigests).map(\.algorithm))
-                .sorted { $0.rawValue < $1.rawValue }
+                .sorted { $0.rawValue < $1.rawValue },
+            unreadRecords: discovery.unreadRecords,
+            unreadablePaths: unreadable
         )
     }
 
-    /// Calendar-day wording for the intact verdict.
+    /// False once the drive that holds this folder is gone.
+    static func isReachable(_ folder: URL) -> Bool {
+        var info = stat()
+        return stat(folder.path, &info) == 0 && (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR)
+    }
+
+    /// A clip that cannot be read says nothing about the saved checksums, so
+    /// the error names the clip.
+    private func readReportedFile(_ file: URL, entry: ExpectedFile) async throws
+        -> (checksum: String, identity: ClassicMHLFile.Identity) {
+        let identity: ClassicMHLFile.Identity
+        do { identity = try ClassicMHLFile.currentIdentity(at: file) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw CheckError.unreadableMedia(entry.relativePath) }
+        do {
+            return (try await checksumForFile(file, algorithm: entry.algorithm), identity)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as CheckError {
+            throw error
+        } catch {
+            try Task.checkCancellation()
+            if let current = try? ClassicMHLFile.currentIdentity(at: file), !current.isUnchanged(from: identity) {
+                throw CheckError.changedDuringCheck
+            }
+            throw CheckError.unreadableMedia(entry.relativePath)
+        }
+    }
+
+    /// Calendar-day wording for the intact verdict. It names no "today": a
+    /// result can stay on screen after the day it was checked.
     public static func agePhrase(since copied: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let start = calendar.startOfDay(for: copied)
         let end = calendar.startOfDay(for: now)
         let days = max(0, calendar.dateComponents([.day], from: start, to: end).day ?? 0)
         switch days {
-        case 0: return "copied today"
+        case 0: return "on the day it was copied"
         case 1: return "1 day after copying"
         default: return "\(days) days after copying"
         }
@@ -562,8 +841,28 @@ public struct SavedChecksumCheck: Sendable {
     private struct ReportCoverage {
         var incomplete: [(record: Record, failures: [ReportTarget?])] = []
         var otherVerifications: [Data: Date] = [:]
+        /// Reports cut short, for example by a drive pulled during the write.
+        var damaged: [URL] = []
+        /// Reports from BitMatch 0.1.0 to 0.1.4, with the files they verified.
+        var withoutChecksums: [(url: URL, files: [ReportTarget?])] = []
+        var interruptedHistories: [URL] = []
+        var unusable: [URL] { damaged + interruptedHistories }
 
-        func includeWarnings(in discovery: inout Discovery) throws {
+        /// `interrupted` holds the unfinished histories to name. Without it, all are.
+        func includeWarnings(in discovery: inout Discovery, interrupted: [URL]? = nil) throws {
+            // An old report matters only for a file no other record lists.
+            let older = withoutChecksums.filter { report in
+                report.files.contains { target in
+                    switch target {
+                    case .local(let path): discovery.expectedFiles[path] == nil
+                    case .otherBackup: false
+                    case nil: true
+                    }
+                }
+            }
+            discovery.unreadRecords = (discovery.unreadRecords + damaged + (interrupted ?? interruptedHistories)
+                + older.map(\.url)).sorted { $0.path < $1.path }
+            discovery.interruptedHistories = interruptedHistories
             guard !incomplete.isEmpty else { return }
             let contributing = Set(discovery.records.map(\.url))
             for report in incomplete where !contributing.contains(report.record.url) {
@@ -595,6 +894,12 @@ public struct SavedChecksumCheck: Sendable {
         let data = try boundedEvidenceData(url)
         evidence.reports[url] = Data(SHA256.hash(data: data))
         guard let payload = try? decoder.decode(ReportPayload.self, from: data) else {
+            // A file cut short is not JSON at all. It is named in the result,
+            // and does not stop the check of every other card on the drive.
+            if (try? JSONSerialization.jsonObject(with: data)) == nil {
+                coverage.damaged.append(url)
+                return []
+            }
             throw CheckError.unreadableEvidence
         }
         guard payload.mode == nil || payload.mode == "copy-and-verify" else { return [] }
@@ -612,8 +917,15 @@ public struct SavedChecksumCheck: Sendable {
         }
         let record = Record(url: url, date: payload.timestamp, kind: .bitMatchReport, incompleteReport: !failedPaths.isEmpty)
         if record.incompleteReport { coverage.incomplete.append((record, failedPaths)) }
-        let hasVerifiedFile = payload.results.contains { ResultRow.isVerifiedStatus($0.status) }
-        let manifest = try readAdjacentManifest(for: url, mapping: mapping, hasVerifiedFile: hasVerifiedFile, evidence: &evidence)
+        let verified = payload.results.filter { ResultRow.isVerifiedStatus($0.status) }
+        let manifest = try readAdjacentManifest(for: url, mapping: mapping, hasVerifiedFile: !verified.isEmpty, evidence: &evidence)
+        // BitMatch 0.1.0 to 0.1.4 saved neither a checksum nor a size with any
+        // file, and its checksum list has no folders. Nothing is damaged.
+        if !verified.isEmpty, manifest.isEmpty,
+           verified.allSatisfy({ $0.checksum == nil && $0.byteCount == nil && $0.published == nil }) {
+            coverage.withoutChecksums.append((url, verified.map { $0.target.flatMap(mapping.target) }))
+            return []
+        }
         var paths = Set<String>()
         return try payload.results.compactMap { item in
             guard ResultRow.isVerifiedStatus(item.status) else { return nil }
@@ -688,6 +1000,18 @@ public struct SavedChecksumCheck: Sendable {
         }
     }
 
+    private static func requireUnchangedRecords(_ discovery: Discovery, files: [URL]) throws {
+        let publications = try Self.publications(in: files, under: discovery.root)
+        guard publications.statuses == discovery.publicationStatuses,
+              publications.interrupted == discovery.interruptedHistories else {
+            throw CheckError.unreadableEvidence
+        }
+        try requireUnchangedReports(discovery, files: files)
+        try requireUnchangedChains(discovery, files: publications.evidence)
+        try requireUnchangedASCInventories(discovery, files: publications.evidence)
+        try requireUnchangedClassic(discovery, files: publications.evidence)
+    }
+
     /// Recheck the bytes used at discovery, without decoding potentially
     /// large reports again. The selected inventory and its precedence must
     /// still describe this folder before and after we read its media.
@@ -724,7 +1048,8 @@ public struct SavedChecksumCheck: Sendable {
             let text = decoded.hasPrefix("\u{feff}") ? String(decoded.dropFirst()) : decoded
             var values: [String: (String, Algorithm)] = [:]
             var recordCount = 0
-            for line in text.split(whereSeparator: \.isNewline) {
+            // Other line breaks, such as a lone CR, can be part of a file name.
+            for line in text.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
                 try Task.checkCancellation()
                 let raw = String(line)
                 if raw.hasPrefix("#") || raw.trimmingCharacters(in: .whitespaces).isEmpty { continue }
@@ -781,6 +1106,15 @@ public struct SavedChecksumCheck: Sendable {
     }
 
     // MARK: - Classic MHL content checks
+
+    /// Every `.mhl` outside `ascmhl` and Reports folders, not yet opened.
+    private static func standaloneRecords(in files: [URL], under root: URL) -> [URL] {
+        let resolver = RelativePathResolver(base: root)
+        return files.filter { url in
+            url.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame
+                && (try? resolver.resolve(url)).map { !isReservedEvidence(PathContainment.splitComponents($0)) } ?? true
+        }
+    }
 
     private static func classicCandidates(in files: [URL], under root: URL) throws -> [URL] {
         let resolver = RelativePathResolver(base: root)
@@ -866,7 +1200,7 @@ public struct SavedChecksumCheck: Sendable {
     private static func requireUnchangedClassic(_ discovery: Discovery, files: [URL]) throws {
         guard discovery.records.contains(where: { $0.kind == .classicMHL }) else { return }
         guard !discovery.classicEvidence.isEmpty,
-              try classicCandidates(in: files, under: discovery.root)
+              try classicCandidates(in: files, under: discovery.root).filter({ !discovery.recordsSetAside.contains($0) })
                 == discovery.classicEvidence.map(\.url).sorted(by: { $0.path < $1.path }) else {
             throw CheckError.unreadableEvidence
         }
@@ -967,20 +1301,46 @@ public struct SavedChecksumCheck: Sendable {
         return parts.count >= 2 && parts[parts.count - 2].caseInsensitiveCompare("ascmhl") == .orderedSame
     }
 
-    private static func validPublicationStatuses(in files: [URL], under root: URL) throws -> [URL] {
+    private struct Publications {
+        /// Statuses that vouch for a complete history.
+        let statuses: [URL]
+        /// `ascmhl` folders whose status is missing or does not vouch for them.
+        let interrupted: [URL]
+        /// All files outside those folders.
+        let evidence: [URL]
+    }
+
+    /// An `ascmhl` folder that BitMatch did not finish writing is no evidence.
+    /// It is set aside and named, so the other cards can still be checked.
+    private static func publications(in files: [URL], under root: URL) throws -> Publications {
         let statuses = files.filter { isPublicationStatus($0, under: root) }.sorted { $0.path < $1.path }
         let statusDirectories = Set(statuses.map { $0.deletingLastPathComponent().path })
-        let fatDirectories = Set(files.filter { url in
+        var interrupted: [String: URL] = [:]
+        for url in files.filter({ url in
             let name = url.lastPathComponent.lowercased()
             return (name.hasPrefix(ASCMHLGenerator.fatManifestPrefix.lowercased())
                     || name.hasPrefix(ASCMHLGenerator.directClaimManifestPrefix.lowercased()))
                 && isMHLHistory(url, under: root)
-        }.map { $0.deletingLastPathComponent().path })
-        guard fatDirectories.isSubset(of: statusDirectories) else { throw CheckError.unreadableEvidence }
-        for status in statuses {
-            guard try ASCMHLGenerator.publicationIsComplete(at: status) else { throw CheckError.unreadableEvidence }
+        }) {
+            let directory = url.deletingLastPathComponent()
+            if !statusDirectories.contains(directory.path) { interrupted[directory.path] = directory }
         }
-        return statuses
+        var complete: [URL] = []
+        for status in statuses {
+            if try ASCMHLGenerator.publicationIsComplete(at: status) { complete.append(status) }
+            else {
+                let directory = status.deletingLastPathComponent()
+                interrupted[directory.path] = directory
+            }
+        }
+        let prefixes = interrupted.keys.map { $0 + "/" }
+        return Publications(
+            statuses: complete,
+            interrupted: interrupted.values.sorted { $0.path < $1.path },
+            evidence: prefixes.isEmpty ? files : files.filter { file in
+                !prefixes.contains { file.path.utf8.starts(with: $0.utf8) }
+            }
+        )
     }
 
     private static func chainCandidates(in files: [URL], under root: URL) -> [URL] {
@@ -1015,6 +1375,7 @@ public struct SavedChecksumCheck: Sendable {
         // publication status is still validated separately before reports.
         guard discovery.records.contains(where: { $0.kind == .ascMHL }) else { return }
         let histories = chainCandidates(in: files, under: discovery.root)
+            .filter { !discovery.recordsSetAside.contains($0.standardizedFileURL) }
         guard try validateHistoryChains(in: histories) == discovery.chainEvidence else { throw CheckError.unreadableEvidence }
     }
 
@@ -1025,6 +1386,7 @@ public struct SavedChecksumCheck: Sendable {
         }
         var current = Set<URL>()
         for url in files where isMHLHistory(url, under: discovery.root) {
+            if discovery.recordsSetAside.contains(url.standardizedFileURL) { continue }
             if try isMHLMetadataCompanion(url) { continue }
             current.insert(url.standardizedFileURL.resolvingSymlinksKeepingCase())
         }
@@ -1066,13 +1428,13 @@ public struct SavedChecksumCheck: Sendable {
         return try ASCMHLExtension.isIntact(at: file, relativePath: path, size: size, sha256: entry.checksum)
     }
 
-    private static func isMHLMetadataCompanion(_ url: URL) throws -> Bool {
+    private static func isMHLMetadataCompanion(_ url: URL, allowsResourceFork: Bool = true) throws -> Bool {
         guard url.lastPathComponent.hasPrefix("._") else { return false }
         guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
             throw CheckError.unreadableEvidence
         }
         let entry = FileEntry(url: url, relativePath: url.lastPathComponent, size: Int64(size))
-        return try !AppleDoubleSelection.companions(in: [entry]).isEmpty
+        return try !AppleDoubleSelection.companions(in: [entry], allowsResourceFork: allowsResourceFork).isEmpty
     }
 
     private static func readMHL(_ url: URL, root: URL, generation: Int? = nil, expectedDigest: String? = nil) throws -> (entries: [ExpectedFile], evidence: ASCInventoryEvidence) {
@@ -1261,6 +1623,84 @@ public struct SavedChecksumCheck: Sendable {
         }
     }
 
+    /// The names in a record whose checksums cannot be used. Nothing here
+    /// proves a file: it only shows which files the record is about.
+    private final class NamedPaths: NSObject, XMLParserDelegate {
+        /// Elements that name one file or one other record each.
+        private static let entries: Set<[String]> = [
+            ["hashlist", "hash"], ["hashlist", "hashes", "hash"],
+            ["hashlist", "references", "hashlistreference"], ["ascmhldirectory", "hashlist"],
+        ]
+        private static let containers: Set<[String]> = [
+            ["hashlist"], ["hashlist", "hashes"], ["hashlist", "references"], ["ascmhldirectory"],
+        ]
+        /// Elements that name no file. The last three are BitMatch 0.1.4's.
+        private static let notes: Set<[String]> = [
+            ["hashlist", "creationdate"], ["hashlist", "creatorinfo"], ["hashlist", "processinfo"],
+            ["hashlist", "hedge"], ["hashlist", "metadata"], ["hashlist", "hashes", "directoryhash"],
+            ["hashlist", "source"], ["hashlist", "destination"], ["hashlist", "hashalgorithm"],
+        ]
+        private var names: [String] = []
+        private var isComplete = true
+        private var stack: [String] = []
+        private var name: String?
+        private var text = ""
+
+        /// Nil unless the whole record can be read and every entry has a name.
+        static func read(_ url: URL) throws -> [String]? {
+            let data: Data
+            do { data = try EvidenceReader.boundedData(from: url) }
+            catch is CancellationError { throw CancellationError() }
+            catch { return nil }
+            let delegate = NamedPaths()
+            let parser = XMLParser(data: data)
+            parser.shouldProcessNamespaces = true
+            parser.shouldResolveExternalEntities = false
+            parser.delegate = delegate
+            let parsed = parser.parse()
+            try Task.checkCancellation()
+            return parsed && delegate.isComplete && !delegate.names.isEmpty ? delegate.names : nil
+        }
+
+        private func giveUp(_ parser: XMLParser) {
+            isComplete = false
+            parser.abortParsing()
+        }
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+            if Task.isCancelled { giveUp(parser); return }
+            let parent = stack
+            stack.append(elementName.lowercased())
+            text = ""
+            if Self.entries.contains(stack) { name = nil; return }
+            // An element nobody knows could hold more files.
+            if parent.isEmpty || Self.containers.contains(parent),
+               !Self.containers.contains(stack), !Self.notes.contains(stack) { giveUp(parser) }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+        func parser(_ parser: XMLParser, foundCDATA data: Data) {
+            guard let value = String(data: data, encoding: .utf8) else { giveUp(parser); return }
+            text += value
+        }
+        func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) { giveUp(parser) }
+        func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) {
+            giveUp(parser)
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+            if Self.entries.contains(stack) {
+                guard let name else { giveUp(parser); return }
+                names.append(name)
+            } else if Self.entries.contains(Array(stack.dropLast())), ["path", "file"].contains(stack.last) {
+                guard name == nil else { giveUp(parser); return }
+                name = text // Filename whitespace is data.
+            }
+            stack.removeLast()
+            text = ""
+        }
+    }
+
     // MARK: - Hashing and shared rules
 
     private func checksumForFile(_ url: URL, algorithm: Algorithm) async throws -> String {
@@ -1293,7 +1733,7 @@ public struct SavedChecksumCheck: Sendable {
             }
             var latest: [String: ExpectedFile] = [:]
             for entry in sorted {
-                latest[entry.relativePath] = mergedASCEvidence(entry, over: latest[entry.relativePath])
+                latest[entry.relativePath] = mergedEvidence(entry, over: latest[entry.relativePath])
             }
             selected.append(contentsOf: latest.values)
         }
@@ -1302,7 +1742,7 @@ public struct SavedChecksumCheck: Sendable {
             return $0.record.url.path < $1.record.url.path
         }
         var expected: [String: ExpectedFile] = [:]
-        for entry in sorted { expected[entry.relativePath] = mergedASCEvidence(entry, over: expected[entry.relativePath]) }
+        for entry in sorted { expected[entry.relativePath] = mergedEvidence(entry, over: expected[entry.relativePath]) }
         // Every file in a report/history shares its record URL. Collect each
         // contributing record once, after choosing the newest evidence per file.
         var recordsByURL: [URL: Record] = [:]
@@ -1314,12 +1754,12 @@ public struct SavedChecksumCheck: Sendable {
         return Discovery(root: root, expectedFiles: expected, records: records, publicationStatuses: publicationStatuses)
     }
 
-    /// Later ASC evidence for a path keeps every digest and size earlier
+    /// Later MHL evidence for a path keeps every digest and size earlier
     /// generations or other histories supplied. Discovery already rejected
     /// conflicting values, so an algorithm the later record lacks is still
     /// required: date order must never discard a recorded digest.
-    private static func mergedASCEvidence(_ entry: ExpectedFile, over previous: ExpectedFile?) -> ExpectedFile {
-        guard entry.record.kind == .ascMHL, let previous, previous.record.kind == .ascMHL else { return entry }
+    private static func mergedEvidence(_ entry: ExpectedFile, over previous: ExpectedFile?) -> ExpectedFile {
+        guard entry.record.kind != .bitMatchReport, let previous, previous.record.kind == entry.record.kind else { return entry }
         var digests = entry.requiredDigests
         for digest in previous.requiredDigests where !digests.contains(where: { $0.algorithm == digest.algorithm }) {
             digests.append(digest)
@@ -1526,7 +1966,7 @@ extension SavedChecksumCheck {
         let canonical = root.standardizedFileURL.resolvingSymlinksKeepingCase()
         let (data, snapshot) = try Self.readList(list)
         let files = try await fileAccess.getFileList(from: root)
-        let statuses = try Self.validPublicationStatuses(in: files, under: canonical)
+        let publications = try Self.publications(in: files, under: canonical)
         let record = Record(url: list, date: .distantPast, kind: .checksumList)
         let algorithm: Algorithm
         switch list.pathExtension.lowercased() {
@@ -1571,8 +2011,11 @@ extension SavedChecksumCheck {
         guard !entries.isEmpty else { throw CheckError.invalidList }
         do { try SafetyValidator.validatePortableRelativePaths(Array(entries.keys)) }
         catch { throw CheckError.invalidList }
-        var discovery = Discovery(root: canonical, expectedFiles: entries, records: [record], publicationStatuses: statuses)
+        var discovery = Discovery(root: canonical, expectedFiles: entries, records: [record],
+                                  publicationStatuses: publications.statuses)
         discovery.listEvidence = snapshot
+        discovery.unreadRecords = publications.interrupted
+        discovery.interruptedHistories = publications.interrupted
         return discovery
     }
 

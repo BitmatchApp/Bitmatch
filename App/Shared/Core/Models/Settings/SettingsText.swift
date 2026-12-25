@@ -6,12 +6,9 @@ enum SettingsText {
     // MARK: Notices and sound
 
     static let notifyMe = "Notify me when"
-    #if os(macOS)
-    static let notifyAttention = "A card needs attention"
-    #else
-    // Also a paused queue and background time that is running out.
+    // Also a stopped queue and, on iPhone and iPad, background time that is
+    // running out.
     static let notifyAttention = "A card or the queue needs attention"
-    #endif
     static let notifyFinish = "A copy or queue finishes"
     static let notifyEachCard = "Each card in a queue finishes"
     static let notifyFootnote = "Only when BitMatch isn’t the active app."
@@ -82,7 +79,7 @@ enum SettingsText {
     static let chooseCard = "Choose it as the card to copy"
     static let chooseCardHelp = "Only when no card is chosen and nothing is being copied."
     static let queueCards = "Add it to the queue while copying"
-    static let queueCardsHelp = "Only while a copy or queue is running, except for projects. Cards already connected can be added too."
+    static let queueCardsHelp = "Only cards you plug in while a copy or queue is running, except for projects."
     static let cardsNeedAccess = "BitMatch needs access to your drives to see new cards."
     static let allowAccess = "Allow Access…"
     static let folderName = "Card folder name"

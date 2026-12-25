@@ -73,6 +73,25 @@ enum TransferSelectionPreparation {
         )
     }
 
+    struct CardAlreadyInQueue: LocalizedError {
+        var errorDescription: String? { "This card is already in the queue." }
+    }
+
+    /// The rule for choosing a card in Setup, once more when it is added.
+    /// Cards share names, so two known, different volume IDs outrank the path.
+    /// `adding` are cards that another path is still reading.
+    static func refuseWaitingCard(
+        _ source: LocalTransferResource, waiting: [LocalTransferResource], adding: [URL] = []
+    ) throws {
+        let path = BackupTargetPolicy.canonicalPath(source.url)
+        guard !waiting.contains(where: { other in
+            if let id = source.volumeID, let otherID = other.volumeID, id != otherID { return false }
+            return BackupTargetPolicy.canonicalPath(other.url) == path
+        }), !adding.contains(where: { BackupTargetPolicy.canonicalPath($0) == path }) else {
+            throw CardAlreadyInQueue()
+        }
+    }
+
     /// Revalidates the prepared identities and performs admission checks while
     /// their security scopes remain active. The caller must pass these same
     /// resources to the journal commit after this succeeds.
@@ -80,7 +99,8 @@ enum TransferSelectionPreparation {
         sourceIdentity: LocalTransferResource,
         destinationIdentities: [LocalTransferResource],
         settings: CameraLabelSettings,
-        requireNonempty: Bool
+        requireNonempty: Bool,
+        inUse: CardsInUse = CardsInUse()
     ) throws {
         let source = sourceIdentity.url
         let destinations = destinationIdentities.map(\.url)
@@ -96,7 +116,7 @@ enum TransferSelectionPreparation {
         }
         if let refusal = destinations.lazy.compactMap({
             BackupTargetPolicy.refusal(for: $0, origin: .userChoice, source: source)
-        }).first {
+        }).first ?? inUse.sourceRefusal(source) ?? destinations.lazy.compactMap({ inUse.backupRefusal($0) }).first {
             throw FileOperationError.unsafeOperation(refusal)
         }
         try SafetyValidator.validateResolvedDestinationRoots(

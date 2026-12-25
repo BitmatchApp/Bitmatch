@@ -385,6 +385,79 @@ struct PhotographerJobViewModelTests {
         #expect(warning.message.contains("already"))
     }
 
+    /// Plant: in `duplicateWarning(for:)`, use the "already been ingested"
+    /// message for every state.
+    @Test(arguments: [true, false])
+    func anEarlierCardThatWasNotBackedUpIsNotCalledIngested(started: Bool) throws {
+        let viewModel = preparedViewModel(store: InMemoryPhotographerJobStore())
+        if started { viewModel.beginIngest(destinationCount: 2) }
+        viewModel.cancelIngest()
+        #expect(viewModel.activeCard?.localState == .cancelled)
+        viewModel.resetForNextCard()
+
+        try viewModel.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("preliminary"))
+
+        let message = try #require(viewModel.duplicateWarning?.message)
+        #expect(!message.contains("ingested"))
+        #expect(message.contains("was not confirmed safe"))
+    }
+
+    /// Retrying clears the start time, although the first copy ran.
+    /// Plant: in `duplicateWarning(for:)`, say "that copy did not start" when
+    /// `startedAt` is nil.
+    @Test func aCancelledRetryIsNotSaidToHaveNeverStarted() throws {
+        let model = preparedViewModel(store: InMemoryPhotographerJobStore())
+        let job = try #require(model.activeJob)
+        let card = try #require(model.activeCard)
+        model.beginIngest(destinationCount: 2)
+        model.cancelIngest()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var row = LocalTransferRecord(id: UUID(), createdAt: now, source: try LocalTransferResource(url: root),
+            destinations: [], verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(), projectID: job.id, projectCardID: card.id)
+        row.state = .cancelled
+        let retry = try #require(row.projectRetry(in: [row]))
+        try model.prepareProjectCardForRetry(jobID: job.id, cardID: card.id, retry: retry)
+        model.cancelIngest()
+        #expect(model.activeCard?.startedAt == nil)
+        model.resetForNextCard()
+
+        try model.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("preliminary"))
+
+        let warning = try #require(model.duplicateWarning)
+        #expect(warning.cardIngestID == card.id)
+        #expect(!warning.message.contains("did not start"))
+        #expect(warning.message.contains("was not confirmed safe"))
+    }
+
+    /// Plant: in `duplicateWarning(for:)`, use only `earlier.first`.
+    @Test func aFinishedBackupIsNamedBeforeAFailedAttempt() throws {
+        let store = InMemoryPhotographerJobStore()
+        let safeID = UUID()
+        var job = summaryJob(id: UUID(), cardID: safeID, updatedAt: now)
+        let safe = job.cardIngests[0]
+        job.cardIngests.insert(CardIngest(
+            id: UUID(),
+            provenance: CardProvenance(
+                photographerID: UUID(), photographerName: "Photographer", cameraName: "Camera",
+                cardNumber: 2, preliminaryFingerprint: "fingerprint", confirmedFingerprint: nil
+            ),
+            sourceDisplayName: safe.sourceDisplayName, renderedRelativePath: "Jobs/Failed",
+            localState: .issues, startedAt: eventDate, locallySafeAt: nil,
+            fileCount: safe.fileCount, totalBytes: safe.totalBytes
+        ), at: 0)
+        try store.save(job)
+        let viewModel = makeViewModel(store: store)
+
+        try viewModel.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("fingerprint"))
+
+        let warning = try #require(viewModel.duplicateWarning)
+        #expect(warning.cardIngestID == safeID)
+        #expect(warning.message.contains("already been ingested"))
+    }
+
     @Test func ingestTransitionsCopyingVerifyingLocallySafeAndPersistsEachTransition() throws {
         let store = InMemoryPhotographerJobStore()
         let viewModel = preparedViewModel(store: store)
@@ -1010,6 +1083,27 @@ struct PhotographerJobViewModelTests {
         #expect(!viewModel.isStartEligible(preflightReady: true, sourceURL: source, destinationCount: 2))
     }
 
+    /// Plant: in `setupDuplicateWarning`, return `duplicateWarning` always.
+    @Test func theEarlierCardWarningLeavesWithItsCard() throws {
+        let source = URL(fileURLWithPath: "/Volumes/CARD1")
+        func warned() throws -> PhotographerJobViewModel {
+            let viewModel = preparedViewModel(store: InMemoryPhotographerJobStore())
+            viewModel.resetForNextCard()
+            try viewModel.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", sourceURL: source,
+                                      setupSignature: setupSignature(), analysis: analysis("preliminary"))
+            #expect(viewModel.setupDuplicateWarning != nil)
+            return viewModel
+        }
+
+        let otherCard = try warned()
+        otherCard.sourceDidChange(to: URL(fileURLWithPath: "/Volumes/CARD2"))
+        #expect(otherCard.setupDuplicateWarning == nil)
+
+        let cancelled = try warned()
+        cancelled.cancelIngest()
+        #expect(cancelled.setupDuplicateWarning == nil)
+    }
+
     @Test func everySetupSignatureCategoryInvalidatesPreparation() throws {
         let original = setupSignature()
         let variants = [
@@ -1510,6 +1604,37 @@ struct PhotographerJobViewModelTests {
 
         #expect(viewModel.focusedCardIngestID == earlierID)
         #expect(viewModel.dashboardJob?.cardIngests.contains { $0.id == earlierID } == true)
+    }
+
+    /// Plant: in `createWeddingJob`, delete the `dashboardJobID` line.
+    @Test func aNewProjectIsShownAfterARelaunch() throws {
+        let store = InMemoryPhotographerJobStore()
+        try store.save(summaryJob(id: UUID(), cardID: UUID(), updatedAt: now))
+        let viewModel = makeViewModel(store: store)
+        #expect(viewModel.dashboardJob?.jobName == "Background Job")
+
+        viewModel.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: eventDate)
+
+        #expect(viewModel.dashboardJob?.jobName == "Smith Wedding")
+    }
+
+    /// Plant: in `prepareCard`, delete the `dashboardJobID` line for the
+    /// second check, or in `beginIngest` for the last one.
+    @Test func theCurrentProjectReturnsAfterShowingAnEarlierCard() throws {
+        let store = InMemoryPhotographerJobStore()
+        let earlierID = UUID()
+        try store.save(summaryJob(id: UUID(), cardID: earlierID, updatedAt: now))
+        let viewModel = makeViewModel(store: store)
+        viewModel.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: eventDate)
+
+        viewModel.focusCardIngest(id: earlierID)
+        #expect(viewModel.dashboardJob?.jobName == "Background Job")
+        try viewModel.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("fingerprint"))
+        #expect(viewModel.dashboardJob?.jobName == "Smith Wedding")
+
+        viewModel.focusCardIngest(id: earlierID)
+        #expect(viewModel.beginIngest(destinationCount: 2))
+        #expect(viewModel.dashboardJob?.jobName == "Smith Wedding")
     }
 
     @Test func duplicatePortablePackageRouteIsRejectedWhenCardLayerIsDisabled() throws {

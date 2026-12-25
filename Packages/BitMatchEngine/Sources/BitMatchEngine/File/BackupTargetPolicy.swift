@@ -164,7 +164,9 @@ public enum BackupTargetPolicy: Sendable {
 
     /// Compare the device that actually contains a partition. For a mounted
     /// image this is the image file, not the Mac's disk hosting the test data.
-    private static func deviceIdentity(_ url: URL) -> String? {
+    /// iOS only offers the mounted device's name, so two partitions of one card
+    /// are recognized by their shared disk; no name proves nothing.
+    private static func deviceIdentity(_ url: URL, mountSource: String?) -> String? {
 #if os(macOS)
         guard let storage = SystemPhysicalDiskIdentityProvider.storage(for: url) else { return nil }
         switch storage.location {
@@ -172,8 +174,18 @@ public enum BackupTargetPolicy: Sendable {
         case .image(let file): return "image:" + canonicalPath(file)
         }
 #else
-        return nil
+        return mountSource.flatMap(mountedDisk)
 #endif
+    }
+
+    /// "disk4" for "/dev/disk4s1" or "msdos://disk4s1/CARD"; nil for anything
+    /// that does not name a disk, such as a network share.
+    static func mountedDisk(_ mountSource: String) -> String? {
+        let source = mountSource.lowercased()
+        guard let match = source.range(of: "^(/dev/|[a-z0-9_+.-]+://)?r?disk[0-9]+(?=(s[0-9]+)*(/|$))",
+                                       options: .regularExpression),
+              let disk = source.range(of: "disk", options: .backwards, range: match) else { return nil }
+        return String(source[disk.lowerBound..<match.upperBound])
     }
 
     /// Why `target` may not be added as a backup by `origin`, or nil when
@@ -238,7 +250,9 @@ public enum BackupTargetPolicy: Sendable {
             } else if let sourceFacts, let targetFacts,
                       !sourceFacts.isNetwork, !targetFacts.isNetwork {
                 // Different volume IDs do not establish separate media.
-                let identify = device ?? deviceIdentity
+                let identify = device ?? {
+                    deviceIdentity($0, mountSource: ($0 == source ? sourceFacts : targetFacts).mountSource)
+                }
                 if let disk = identify(source), identify(target) == disk {
                     return "\(name) is another volume on the source drive. Choose a different drive."
                 }
@@ -307,13 +321,13 @@ public enum BackupTargetPolicy: Sendable {
         [canonicalPath(temporaryDirectory), "/private/var/folders", "/private/tmp", "/var/folders", "/tmp"]
     }
 
-    private static func mountDetails(_ path: String) -> (type: String, source: String)? {
+    static func mountDetails(_ path: String) -> (type: String, source: String, root: String)? {
         var info = statfs()
         guard statfs(path, &info) == 0 else { return nil }
         func text<T>(_ field: T) -> String {
             withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         }
-        return (text(info.f_fstypename), text(info.f_mntfromname))
+        return (text(info.f_fstypename), text(info.f_mntfromname), text(info.f_mntonname))
     }
 
     static func isCloudManagedPath(_ path: String) -> Bool {

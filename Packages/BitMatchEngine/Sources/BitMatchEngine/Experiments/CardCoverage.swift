@@ -375,7 +375,7 @@ public enum CardCoverage {
                 _ = try meter.read(file, from: card, at: file.path, expected: stamp, stage: .source, check: check)
                 eligible.insert(key)
             } catch is CancellationError { throw CancellationError() }
-            catch BackupRecoveryError.changed { issues.append(.init(path: file.path, reason: .sourceChanged)) }
+            catch BackupRecoveryError.changed, BackupRecoveryError.touched { issues.append(.init(path: file.path, reason: .sourceChanged)) }
             catch { issues.append(.init(path: file.path, reason: .unreadable)) }
         }
 
@@ -401,7 +401,7 @@ public enum CardCoverage {
                                                   expected: stamp, stage: stage, check: check)
                     active[i].verified.append((file.backupPath, identity))
                 } catch is CancellationError { throw CancellationError() }
-                catch BackupRecoveryError.changed { active[i].differences.append(.init(path: file.path, reason: .changed)) }
+                catch BackupRecoveryError.changed, BackupRecoveryError.touched { active[i].differences.append(.init(path: file.path, reason: .changed)) }
                 catch { active[i].differences.append(.init(path: file.path, reason: .unreadable)) }
             }
         }

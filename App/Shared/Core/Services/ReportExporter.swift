@@ -85,7 +85,8 @@ enum ReportExporter {
         let averageSpeed = duration > 0 ? Double(totalBytesProcessed) / duration / 1_048_576 : 0 // MB/s
         let filesPerSecond = duration > 0 ? Double(fileCount) / duration : 0
         let photographerPayload = photographerContext.flatMap {
-            try? PhotographerReportPayload.make(context: $0, results: results, finishedAt: finished)
+            // The project's own "Locally Safe" line speaks for the whole card too.
+            try? PhotographerReportPayload.make(context: $0, results: results, finishedAt: finished, folderOnly: folderOnly)
         }
 
         var summary = ReportSummary(
@@ -149,9 +150,11 @@ enum ReportExporter {
             pdfData = nil
         }
 
-        let projectCSV = try photographerContext.map { try projectCSVEvidence(context: $0, results: results) }
+        let projectCSV = try photographerContext.map {
+            try projectCSVEvidence(context: $0, results: results, folderOnly: folderOnly)
+        }
         let projectJSON = try photographerContext.map {
-            try PhotographerReportPayload.make(context: $0, results: results, finishedAt: finished)
+            try PhotographerReportPayload.make(context: $0, results: results, finishedAt: finished, folderOnly: folderOnly)
         }
 
         try Task.checkCancellation()
@@ -375,9 +378,11 @@ enum ReportExporter {
     /// The photographer project's CSV columns and summary rows.
     static func projectCSVEvidence(
         context: PhotographerReportContext,
-        results: [ResultRow]
+        results: [ResultRow],
+        folderOnly: Bool = false
     ) throws -> ProjectCSVEvidence {
-        let payload = try PhotographerReportPayload.make(context: context, results: results)
+        let payload = try PhotographerReportPayload.make(context: context, results: results,
+                                                         finishedAt: nil, folderOnly: folderOnly)
         var summaryRows: [[String]] = [
             ["Locally Safe", payload.isLocallySafe ? "Yes" : "No"],
             ["Fully Backed Up", payload.fullyBackedUpAt?.ISO8601Format() ?? "—"],

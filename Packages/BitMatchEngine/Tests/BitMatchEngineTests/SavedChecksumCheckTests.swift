@@ -107,6 +107,139 @@ struct SavedChecksumCheckTests {
         #expect(try Data(contentsOf: report) == saved)
     }
 
+    /// Plant: in `readReport`, drop the `withoutChecksums` branch, or in
+    /// `includeWarnings` leave out `older`.
+    @Test(arguments: ["report", "ascmhl", "classic", "alone"])
+    func aReportFromBeforeChecksumsWereSavedIsNotDamaged(other: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("first.mov", text: "first", under: root)
+        let second = try writeFile("second.mov", text: "second", under: root)
+        let old = root.appendingPathComponent("Reports/BitMatch_Report_2026-08-01T12-00-00Z.json")
+        func writeOldReport(_ files: [URL]) throws {
+            // The fields 0.1.4 wrote for each file, and its list of bare names.
+            let object: [String: Any] = [
+                "reportVersion": "3.0", "timestamp": "2026-08-01T12:00:00Z", "mode": "copy-and-verify",
+                "destinations": [["path": root.path]],
+                "verification": ["method": "checksum", "algorithm": "SHA-256"],
+                "results": files.map { ["path": "/card/" + $0.lastPathComponent, "target": $0.path,
+                                        "status": "✅ Verified", "fileExtension": "MOV"] },
+            ]
+            try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: old)
+            try Data("# BitMatch Checksum Manifest\n\n\(sha256("first"))  first.mov\n".utf8)
+                .write(to: old.deletingPathExtension().appendingPathExtension("sha-256.txt"))
+        }
+        try writeOldReport([first])
+        switch other {
+        case "alone":
+            await #expect(throws: SavedChecksumCheck.CheckError.notFound) {
+                _ = try await makeChecker().discover(under: root)
+            }
+            return
+        case "report": try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 9, 1))
+        default: try writeRecord(other, card: root, path: "first.mov", text: "first")
+        }
+
+        let covered = try await run(root)
+        #expect(covered.matchingPaths == ["first.mov"])
+        #expect(covered.isIntact, "Another record has a checksum for the only file the old report lists")
+
+        try writeOldReport([first, second])
+        let result = try await run(root)
+        #expect(result.matchingPaths == ["first.mov"])
+        #expect(result.unreadRecordPaths == ["Reports/" + old.lastPathComponent])
+        #expect(!result.isIntact, "Nothing here can vouch for the second file")
+    }
+
+    /// Plant: in `readReport`, throw for a report that is cut short, or leave
+    /// it out of `damaged`.
+    @Test(arguments: ["report", "ascmhl", "classic", "alone"], ["", "{\"timestamp\": \"2026-0"])
+    func aReportCutShortIsNamedAndTheRestIsChecked(other: String, contents: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let good = try writeFile("A001/good.mov", text: "good", under: root)
+        let bad = try writeFile("A001/bad.mov", text: "bad", under: root)
+        for (file, text) in [(good, "good"), (bad, "bad")] where other == "report" {
+            try writeReport(root: root.appendingPathComponent("A001"), target: file, checksum: sha256(text),
+                            date: date(2026, 2, 1), suffix: text)
+        }
+        if ["ascmhl", "classic"].contains(other) {
+            try writeRecord(other, card: root.appendingPathComponent("A001"), path: "bad.mov", text: "bad")
+        }
+        try Data("BAD".utf8).write(to: bad)
+        try writeFile("B001/Reports/BitMatch_Report_cut.json", text: contents, under: root)
+
+        if other == "alone" {
+            await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+                _ = try await makeChecker().discover(under: root)
+            }
+            return
+        }
+        let result = try await run(root)
+        #expect(result.changedPaths == ["A001/bad.mov"])
+        #expect(result.matchingPaths == (other == "report" ? ["A001/good.mov"] : []))
+        #expect(result.unreadRecordPaths == ["B001/Reports/BitMatch_Report_cut.json"])
+
+        try Data("bad".utf8).write(to: bad)
+        #expect(try await !run(root).isIntact, "Nobody knows what the cut-short report listed")
+    }
+
+    /// Plant: in `check`, rethrow `unreadableMedia` instead of adding the
+    /// path to `unreadable`.
+    @Test(arguments: ["report", "ascmhl", "classic"])
+    func anUnreadableClipDoesNotHideTheOtherResults(kind: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["a.mov", "b.mov", "c.mov", "d.mov"] { try writeFile(name, text: name, under: root) }
+        if kind == "report" {
+            for name in ["a.mov", "b.mov", "c.mov", "d.mov"] {
+                try writeReport(root: root, target: root.appendingPathComponent(name), checksum: sha256(name),
+                                date: date(2026, 2, 1), suffix: name)
+            }
+        } else {
+            for name in ["a.mov", "b.mov", "c.mov", "d.mov"] {
+                // One record per file, each beside the others.
+                try writeRecord(kind, card: root, path: name, text: name)
+                let written = root.appendingPathComponent(kind == "ascmhl" ? "ascmhl/0001_test.mhl" : "card.mhl")
+                try FileManager.default.moveItem(
+                    at: written, to: written.deletingLastPathComponent().appendingPathComponent(name + ".mhl"))
+            }
+        }
+        let locked = root.appendingPathComponent("a.mov")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: locked.path) }
+        try Data("B.mov".utf8).write(to: root.appendingPathComponent("b.mov"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("c.mov"))
+
+        let result = try await run(root)
+
+        #expect(result.unreadablePaths == ["a.mov"])
+        #expect(result.changedPaths == ["b.mov"])
+        #expect(result.missingPaths == ["c.mov"])
+        #expect(result.matchingPaths == ["d.mov"])
+        #expect(result.recordedFileCount == 4)
+        #expect(!result.isIntact)
+    }
+
+    /// Plant: in `readReportedFile`, let the first `currentIdentity` error through.
+    @Test func aPulledDriveIsNotBlamedOnTheSavedChecksums() async throws {
+        let root = try makeRoot()
+        let gone = root.appendingPathExtension("gone")
+        defer { for url in [root, gone] { try? FileManager.default.removeItem(at: url) } }
+        let file = try writeFile("clip.mov", text: "original", under: root)
+        try writeReport(root: root, target: file, checksum: sha256("original"), date: date(2026, 2, 1))
+        let checker = makeChecker()
+        let discovery = try await checker.discover(under: root)
+        await #expect(throws: SavedChecksumCheck.CheckError.unreadableMedia("clip.mov")) {
+            _ = try await checker.check(discovery) { progress in
+                guard progress.filesProcessed == 0 else { return }
+                do { try FileManager.default.moveItem(at: root, to: gone) }
+                catch { Issue.record("Could not move the folder: \(error)") }
+            }
+        }
+    }
+
     @Test func freshReportDiscoveryAllowsTheOperatorToRetryAfterAChange() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -375,6 +508,25 @@ struct SavedChecksumCheckTests {
         #expect(result.matchingPaths == [file.lastPathComponent])
     }
 
+    /// Plant: in `readAdjacentManifest`, split at every `isNewline` character.
+    @Test(arguments: ["take\u{2028}one.mov", "take\u{2029}one.mov", "take\u{85}one.mov", "take\rone.mov", "take\u{0B}one.mov"])
+    func aLineBreakInAFileNameDoesNotDamageTheList(name: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try writeFile(name, text: "original", under: root)
+        // The report's own digest is wrong, so a match proves the list was read.
+        let report = try writeReport(root: root, target: file, checksum: sha256("other"), date: date(2026, 2, 1))
+        let row = ResultRow(path: "/card/" + name, status: ResultOutcome.verified.statusText, size: 8,
+                            checksum: sha256("original"), destination: "Backup", destinationPath: file.path)
+        let manifest = report.deletingPathExtension().appendingPathExtension("sha-256.txt")
+        try EvidenceWriter.writeRecordedChecksumManifest(results: [row], algorithm: .sha256, to: manifest)
+
+        let result = try await run(root)
+
+        #expect(result.isIntact)
+        #expect(result.matchingPaths == [name])
+    }
+
     /// Plant: use an unbounded read, or reject files exactly at the limit.
     @Test(arguments: [0, 1, 7, 1_048_577])
     func boundedEvidenceReaderHonorsExactLimit(size: Int) throws {
@@ -487,7 +639,393 @@ struct SavedChecksumCheckTests {
         #expect(result.records.allSatisfy { $0.kind == .bitMatchReport })
     }
 
-    @Test func markedIncompleteHistoryBlocksEvenAnAdjacentReport() async throws {
+    /// Plant: in `discover(under:)`, build the discovery from `reportEntries`
+    /// alone, so one report hides every other card on the drive.
+    @Test(arguments: ["ascmhl", "classic"], ["intact", "damaged", "lost"])
+    func aReportForOneCardDoesNotHideAnotherCardsRecord(kind: String, state: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        let second = try writeFile("B001/clip.mov", text: "second", under: root)
+        try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second")
+        if state == "damaged" { try Data("sec0nd".utf8).write(to: second) }
+        if state == "lost" { try FileManager.default.removeItem(at: second) }
+
+        let result = try await run(root)
+
+        #expect(result.isIntact == (state == "intact"))
+        #expect(result.matchingPaths == (state == "intact" ? ["A001/clip.mov", "B001/clip.mov"] : ["A001/clip.mov"]))
+        #expect(result.changedPaths == (state == "damaged" ? ["B001/clip.mov"] : []))
+        #expect(result.missingPaths == (state == "lost" ? ["B001/clip.mov"] : []))
+        #expect(result.newPaths.isEmpty)
+        #expect(result.records.count == 2)
+        #expect(result.unreadRecords.isEmpty)
+    }
+
+    /// Plant: in `discover(reported:files:under:publicationStatuses:)`, drop
+    /// `unread`, or keep it when the report lists every file it names.
+    @Test(arguments: ["ascmhl", "classic"], [false, true])
+    func anUnreadableRecordMattersOnlyForFilesTheReportLacks(kind: String, sameCard: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeFile("B001/clip.mov", text: "second", under: root)
+        let folder = sameCard ? "A001" : "B001"
+        let record = try writeUnsupportedRecord(kind, card: root.appendingPathComponent(folder), paths: ["clip.mov", ".DS_Store"])
+        // BitMatch 0.1.4 wrote this beside its record.
+        if kind == "classic" { try writeFile(folder + "/card.mhl.md5", text: "x", under: root) }
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov"])
+        #expect(result.isIntact == sameCard)
+        #expect(result.unreadRecords.map(\.lastPathComponent) == (sameCard ? [] : [record.lastPathComponent]))
+    }
+
+    /// The report has one card, the other card has its own record, and an
+    /// unusable record names both. Plant: in `discover(reported:…)` or in
+    /// `discover(under:)`, pass only the report's files as `covered`.
+    @Test(arguments: ["ascmhl", "classic", "unfinished"], [false, true])
+    func anUnusableRecordAddsNothingWhenOtherRecordsHaveItsFiles(kind: String, namesMore: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeFile("B001/clip.mov", text: "second", under: root)
+        try writeRecord("ascmhl", card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second")
+        try writeUnsupportedRecord(kind == "classic" ? kind : "ascmhl", card: root,
+                                   paths: ["A001/clip.mov", "B001/clip.mov"] + (namesMore ? ["C001/clip.mov"] : []))
+        if kind == "unfinished" {
+            try writeFile("ascmhl/" + ASCMHLGenerator.publicationStatusName, text: "interrupted", under: root)
+        }
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov", "B001/clip.mov"])
+        #expect(result.unreadRecords.count == (namesMore ? 1 : 0))
+        #expect(result.isIntact == !namesMore)
+    }
+
+    /// Every clip that is left is in the report, so only the record shows
+    /// that another card was here. Plant: in `recordsThatMatter`, judge by the
+    /// files on the drive, or drop a record whose names cannot be read.
+    @Test(arguments: ["ascmhl", "classic"], [true, false])
+    func anUnusableRecordOfALostCardIsNamed(kind: String, namesCanBeRead: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        let record = try writeUnsupportedRecord(kind, card: root, paths: ["A001/clip.mov", "B001/clip.mov"])
+        if !namesCanBeRead {
+            // Cut before the second card, as by a drive that was unplugged.
+            let text = try String(contentsOf: record, encoding: .utf8)
+            let cut = try #require(text.range(of: "B001"))
+            try Data(text[..<cut.lowerBound].utf8).write(to: record)
+        }
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov"])
+        #expect(result.unreadRecords.map(\.lastPathComponent) == [record.lastPathComponent])
+        #expect(!result.isIntact)
+    }
+
+    /// Without a report, a classic MHL is not read beside ASC MHL. Plant: in
+    /// `discover(under:)`, leave `unreadRecords` empty there, or name every
+    /// classic MHL.
+    @Test(arguments: ["same files", "other files", "lost card", "copied"])
+    func aClassicRecordBesideASCHistoryIsNamedForItsOwnFiles(record: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let card = root.appendingPathComponent("A001")
+        var path = "clip.mov", text = "first"
+        try writeFile("A001/clip.mov", text: text, under: root)
+        if record == "copied" {
+            // The history lists the card's older record like a clip.
+            try writeRecord("classic", card: card, path: "gone.mov", text: "gone")
+            path = "card.mhl"
+            text = try String(contentsOf: card.appendingPathComponent(path), encoding: .utf8)
+        }
+        try writeMHL(root: card, path: path, sha256: sha256(text))
+        let hasOtherFiles = record == "other files" || record == "lost card"
+        if record == "same files" { try writeRecord("classic", card: card, path: "clip.mov", text: "first") }
+        if hasOtherFiles {
+            let clip = try writeFile("B001/clip.mov", text: "second", under: root)
+            try writeRecord("classic", card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second")
+            if record == "lost card" { try FileManager.default.removeItem(at: clip) }
+        }
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/" + path])
+        #expect(result.records.allSatisfy { $0.kind == .ascMHL })
+        #expect(result.unreadRecordPaths == (hasOtherFiles ? ["B001/card.mhl"] : []))
+        #expect(result.isIntact == !hasOtherFiles)
+    }
+
+    /// BitMatch was stopped just before it put the record in its place.
+    /// Plant: in `recordsThatMatter`, leave out `stagingPrefix`, or drop every
+    /// record in such a folder.
+    @Test(arguments: [false, true])
+    func aRecordLeftInItsWorkingFolderMattersOnlyForALostClip(isLost: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        let card = root.appendingPathComponent("A001")
+        try writeMHL(root: card, path: isLost ? "lost.mov" : "clip.mov", sha256: sha256("first"))
+        try FileManager.default.moveItem(at: card.appendingPathComponent("ascmhl"),
+                                         to: card.appendingPathComponent(ASCMHLGenerator.stagingPrefix + UUID().uuidString))
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov"])
+        #expect(result.unreadRecords.map(\.lastPathComponent) == (isLost ? ["0001_test.mhl"] : []))
+        #expect(result.isIntact == !isLost)
+    }
+
+    /// A chain names records, not clips. Plant: in `recordsThatMatter`, leave
+    /// out `histories`, or accept every chain.
+    @Test(arguments: [false, true])
+    func aChainMattersOnlyWhenARecordItNamesIsGone(isGone: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeUnsupportedRecord("ascmhl", card: root, paths: ["A001/clip.mov"])
+        let names = ["0001_card.mhl"] + (isGone ? ["0002_card.mhl"] : [])
+        let lists = names.map { "<hashlist><path>\($0)</path><c4>unknown</c4></hashlist>" }.joined()
+        try writeFile("ascmhl/ascmhl_chain.xml", text: "<ascmhldirectory>\(lists)</ascmhldirectory>", under: root)
+
+        let result = try await run(root)
+
+        #expect(result.unreadRecordPaths == (isGone ? ["ascmhl/ascmhl_chain.xml"] : []))
+        #expect(result.isIntact == !isGone)
+    }
+
+    /// The card's own record can list files that are never copied.
+    @Test func systemFilesInAnotherRecordAreNotMissing() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        for path in [".DS_Store", "._clip.mov", ".Spotlight-V100/store.db"] {
+            try writeMHL(root: root.appendingPathComponent("A001"), path: path, sha256: sha256("gone"))
+            let result = try await run(root)
+            #expect(result.isIntact, "\(path): \(result.missingPaths)")
+        }
+    }
+
+    /// The card's own record can be older than the copy, or write its paths in
+    /// a way BitMatch can't match. The report lists the record like a clip.
+    /// Plant: in `discover(reported:files:under:publicationStatuses:)`, read
+    /// the records that `covered` contains too.
+    @Test(arguments: ["ascmhl", "classic"], ["gone.mov", #"DCIM\clip.mov"#])
+    func aRecordCopiedWithItsCardAddsNothing(kind: String, path: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/DCIM/clip.mov", text: "first", under: root)
+        let card = root.appendingPathComponent("A001")
+        try writeRecord(kind, card: card, path: path, text: "gone")
+        let record = card.appendingPathComponent(kind == "ascmhl" ? "ascmhl/0001_test.mhl" : "card.mhl")
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeReport(root: root, target: record, checksum: sha256(String(contentsOf: record, encoding: .utf8)),
+                        date: date(2026, 2, 1), suffix: "two")
+
+        let result = try await run(root)
+
+        #expect(result.isIntact, "\(result.missingPaths) \(result.unreadRecords)")
+        #expect(result.matchingPaths.count == 2)
+    }
+
+    /// Plant: in `discover(reported:files:under:publicationStatuses:)`, read
+    /// all records of a kind together, so the first bad one stops the rest.
+    @Test(arguments: ["ascmhl", "classic"], ["intact", "damaged", "lost"])
+    func aBadRecordDoesNotHideAGoodOne(kind: String, state: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeUnsupportedRecord(kind, card: root.appendingPathComponent("A001"), paths: ["clip.mov"])
+        let second = try writeFile("B001/clip.mov", text: "second", under: root)
+        try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second")
+        if state == "damaged" { try Data("sec0nd".utf8).write(to: second) }
+        if state == "lost" { try FileManager.default.removeItem(at: second) }
+
+        let result = try await run(root)
+
+        #expect(result.isIntact == (state == "intact"))
+        #expect(result.changedPaths == (state == "damaged" ? ["B001/clip.mov"] : []))
+        #expect(result.missingPaths == (state == "lost" ? ["B001/clip.mov"] : []))
+        #expect(result.unreadRecords.isEmpty)
+    }
+
+    /// Plant: as above. The record at the top of the drive is the only trace
+    /// of a lost clip, and the report lists every file that is left.
+    @Test(arguments: ["ascmhl", "classic"])
+    func aLossInAGoodRecordShowsBesideABadOne(kind: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeFile(kind == "ascmhl" ? "A001/ascmhl/0001_card.mhl" : "A001/card.mhl", text: "not XML", under: root)
+        try writeRecord(kind, card: root, path: "lost.mov", text: "lost")
+
+        let result = try await run(root)
+
+        #expect(result.missingPaths == ["lost.mov"])
+        #expect(!result.isIntact)
+    }
+
+    /// Plant: in `removeDisagreeing`, return an empty list at once.
+    @Test(arguments: ["ascmhl", "classic"])
+    func recordsThatDisagreeAreNamedAndTheOthersStillCount(kind: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for card in ["A001", "B001", "C001"] { try writeFile(card + "/clip.mov", text: "clip", under: root) }
+        try writeReport(root: root, target: root.appendingPathComponent("A001/clip.mov"), checksum: sha256("clip"), date: date(2026, 2, 1))
+        try writeRecord(kind, card: root, path: "B001/clip.mov", text: "cl1p")
+        try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "clip.mov", text: "clip")
+        try writeRecord(kind, card: root.appendingPathComponent("C001"), path: "clip.mov", text: "clip")
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov", "C001/clip.mov"])
+        #expect(result.changedPaths.isEmpty)
+        #expect(result.unreadRecords.count == 2)
+        #expect(!result.isIntact)
+    }
+
+    /// Plant: in `isSystemEntry`, leave out every `._` name, or allow every
+    /// resource fork.
+    @Test(arguments: ["ascmhl", "classic"])
+    func onlyMacOSsOwnCompanionsAreLeftOutOfAnotherRecord(kind: String) async throws {
+        let companions: [(data: Data, isMacOSsOwn: Bool)] = [
+            (Data("changed".utf8), false),
+            (FinderMetadataFixtures.appleDouble(), true),
+            (FinderMetadataFixtures.appleDouble(forkData: []), true),
+            (FinderMetadataFixtures.appleDouble(forkData: [0, 0, 0, 2, 7, 7]), false),
+        ]
+        for (data, isMacOSsOwn) in companions {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+            try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+            try writeFile("B001/clip.mov", text: "second", under: root)
+            try data.write(to: root.appendingPathComponent("B001/._clip.mov"))
+            try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "._clip.mov", text: "as recorded")
+
+            let result = try await run(root)
+
+            #expect(result.changedPaths == (isMacOSsOwn ? [] : ["B001/._clip.mov"]))
+        }
+    }
+
+    /// Well-formed, but in a version BitMatch does not know.
+    @discardableResult
+    private func writeUnsupportedRecord(_ kind: String, card: URL, paths: [String]) throws -> URL {
+        let isASC = kind == "ascmhl"
+        let tag = isASC ? "path" : "file"
+        let entries = paths.map { "<hash><\(tag)>\($0)</\(tag)><new>1</new></hash>" }.joined()
+        let text = isASC ? #"<hashlist xmlns="urn:ASC:MHL:v9.0" version="9.0"><hashes>"# + entries + "</hashes></hashlist>"
+            : #"<hashlist version="9.0">"# + entries + "</hashlist>"
+        return try writeFile(isASC ? "ascmhl/0001_card.mhl" : "card.mhl", text: text, under: card)
+    }
+
+    private func writeRecord(_ kind: String, card: URL, path: String, text: String) throws {
+        guard kind == "classic" else { return try writeMHL(root: card, path: path, sha256: sha256(text)) }
+        let md5 = Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <hashlist version="1.1"><creatorinfo><name>Test</name><username>test</username>
+            <hostname>host</hostname><tool>test data</tool><startdate>2026-10-20T00:00:00Z</startdate>
+            <finishdate>2026-10-20T00:00:00Z</finishdate></creatorinfo>
+            <hash><file>\(path)</file><size>\(text.utf8.count)</size><lastmodificationdate>2026-10-20T00:00:00Z</lastmodificationdate><md5>\(md5)</md5><hashdate>2026-10-20T00:00:00Z</hashdate></hash>
+            </hashlist>
+            """.utf8).write(to: card.appendingPathComponent("card.mhl"))
+    }
+
+    /// Plant: in `publications`, throw for an interrupted folder, or in
+    /// `includeWarnings` leave out `interruptedHistories`, or in `check` drop
+    /// `unfinished`, so the folder's own files are listed as new.
+    @Test(arguments: ["ascmhl", "classic", "list", "alone"], [false, true])
+    func anInterruptedHistoryBlocksOnlyItsOwnFolder(other: String, withStatus: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeFile("A001/clip.mov", text: "first", under: root)
+        let clip = try writeFile("B001/clip.mov", text: "second", under: root)
+        try writeFile("A001/ascmhl/0001_BitMatch_FAT_2026-10-17_120000Z.mhl", text: "partial", under: root)
+        if withStatus {
+            try writeFile("A001/ascmhl/" + ASCMHLGenerator.publicationStatusName, text: "interrupted", under: root)
+        }
+        if other == "alone" {
+            await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+                _ = try await makeChecker().discover(under: root)
+            }
+            return
+        }
+        let list = root.appendingPathComponent("crew.sha256")
+        if other == "list" { try Data("\(sha256("second"))  B001/clip.mov\n".utf8).write(to: list) }
+        else { try writeRecord(other, card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second") }
+
+        for text in ["second", "sec0nd"] {
+            try Data(text.utf8).write(to: clip)
+            let checker = makeChecker()
+            let discovery = try await (other == "list" ? checker.discoverList(list, under: root)
+                : checker.discover(under: root))
+            let result = try await checker.check(discovery) { _ in }
+            #expect(result.matchingPaths == (text == "second" ? ["B001/clip.mov"] : []))
+            #expect(result.changedPaths == (text == "second" ? [] : ["B001/clip.mov"]))
+            #expect(result.unreadRecordPaths == ["A001/ascmhl"])
+            #expect(result.newPaths == ["A001/clip.mov"])
+            #expect(!result.isIntact)
+        }
+    }
+
+    private func expectOnlyTheReportCounts(_ root: URL, notUsed: [String]) async throws {
+        let result = try await run(root)
+        #expect(result.matchingPaths == ["clip.mov"])
+        #expect(result.records.allSatisfy { $0.kind == .bitMatchReport })
+        #expect(result.unreadRecordPaths == notUsed)
+        #expect(!result.isIntact)
+    }
+
+    /// The advised retry without ASC MHL leaves the unfinished folder behind.
+    /// Plant: in `discover(under:)`, call `includeWarnings` without
+    /// `interrupted`, or pass it an empty list, or in `unfinishedThatMatter`
+    /// judge by the files on the drive.
+    @Test(arguments: ["same", "lost", "cut", "chain", "none"])
+    func anInterruptedHistoryMattersUnlessTheReportListsItsFiles(record: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/DCIM/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        let card = root.appendingPathComponent("A001")
+        if record != "none" {
+            try writeMHL(root: card, path: record == "lost" ? "DCIM/lost.mov" : "DCIM/clip.mov", sha256: sha256("first"))
+            let written = card.appendingPathComponent("ascmhl/0001_test.mhl")
+            if record == "cut" { try Data(Data(contentsOf: written).dropLast(20)).write(to: written) }
+            try FileManager.default.moveItem(
+                at: written, to: card.appendingPathComponent("ascmhl/0001_BitMatch_FAT_2026-10-17_120000Z.mhl"))
+        }
+        if record == "chain" {
+            // A good record beside a chain cut while it was written: what
+            // else the chain named is unknown.
+            try writeFile("A001/ascmhl/ascmhl_chain.xml", text: "<?xml version=\"1.0\"?><ascmhldirectory", under: root)
+        }
+        try writeFile("A001/ascmhl/" + ASCMHLGenerator.publicationStatusName, text: "interrupted", under: root)
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/DCIM/clip.mov"])
+        #expect(result.newPaths.isEmpty)
+        #expect(result.unreadRecordPaths == (record == "same" ? [] : ["A001/ascmhl"]))
+        #expect(result.isIntact == (record == "same"))
+    }
+
+    @Test func markedIncompleteHistoryIsNamedBesideAReport() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = try writeFile("clip.mov", text: "original", under: root)
@@ -495,12 +1033,10 @@ struct SavedChecksumCheckTests {
         let history = root.appendingPathComponent("ascmhl", isDirectory: true)
         try FileManager.default.createDirectory(at: history, withIntermediateDirectories: false)
         try Data("interrupted".utf8).write(to: history.appendingPathComponent(ASCMHLGenerator.publicationStatusName))
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
-            _ = try await makeChecker().discover(under: root)
-        }
+        try await expectOnlyTheReportCounts(root, notUsed: ["ascmhl"])
     }
 
-    @Test func malformedFATCompletionNameCannotEscapeHistoryOrUseAdjacentReport() async throws {
+    @Test func malformedFATCompletionNameCannotEscapeHistory() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = try writeFile("clip.mov", text: "original", under: root)
@@ -522,9 +1058,7 @@ struct SavedChecksumCheckTests {
                 + ASCMHLGenerator.publicationCompletion(name: invalidName, manifest: manifest, chain: chain)
             try bytes.write(to: status)
             #expect(try !ASCMHLGenerator.publicationIsComplete(at: status))
-            await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
-                _ = try await makeChecker().discover(under: root)
-            }
+            try await expectOnlyTheReportCounts(root, notUsed: ["ascmhl", "outside.mhl"])
         }
     }
 
@@ -543,7 +1077,7 @@ struct SavedChecksumCheckTests {
         }
     }
 
-    @Test func caseChangedFATManifestWithoutStatusBlocksAdjacentReport() async throws {
+    @Test func caseChangedFATManifestWithoutStatusIsNamedBesideAReport() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = try writeFile("clip.mov", text: "original", under: root)
@@ -551,9 +1085,7 @@ struct SavedChecksumCheckTests {
         let history = root.appendingPathComponent("ascmhl", isDirectory: true)
         try FileManager.default.createDirectory(at: history, withIntermediateDirectories: false)
         try Data("partial history".utf8).write(to: history.appendingPathComponent("0001_BITMATCH_FAT_2026-10-17.MHL"))
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
-            _ = try await makeChecker().discover(under: root)
-        }
+        try await expectOnlyTheReportCounts(root, notUsed: ["ascmhl"])
     }
 
     @Test func statusAppearingAfterCheckBeginsStopsIntactVerdict() async throws {
@@ -725,10 +1257,10 @@ struct SavedChecksumCheckTests {
         // Even if another card takes the old name, Check must use the selected one.
         try writeFile("DCIM/A.mov", text: "A", under: original)
         let result = try await run(moved)
-        #expect(result.records.map(\.kind) == [.bitMatchReport])
+        #expect(Set(result.records.map(\.kind)) == [.bitMatchReport, .ascMHL])
         #expect(result.isIntact == !missing)
         #expect(result.missingPaths == (missing ? ["DCIM/A.mov"] : []))
-        #expect(result.matchingPaths == (missing ? [] : ["DCIM/A.mov"]))
+        #expect(result.matchingPaths == (missing ? ["B.mov"] : ["B.mov", "DCIM/A.mov"]))
     }
 
     @Test(arguments: ["absent", "recovered", "wrongFolder", "badDigest"])
@@ -838,7 +1370,7 @@ struct SavedChecksumCheckTests {
     @Test func daysSinceCopyingUsesNaturalWording() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        #expect(SavedChecksumCheck.agePhrase(since: date(2026, 2, 1), now: date(2026, 2, 1), calendar: calendar) == "copied today")
+        #expect(SavedChecksumCheck.agePhrase(since: date(2026, 2, 1), now: date(2026, 2, 1), calendar: calendar) == "on the day it was copied")
         #expect(SavedChecksumCheck.agePhrase(since: date(2026, 2, 1), now: date(2026, 2, 2), calendar: calendar) == "1 day after copying")
         #expect(SavedChecksumCheck.agePhrase(since: date(2026, 2, 1), now: date(2026, 2, 3), calendar: calendar) == "2 days after copying")
     }

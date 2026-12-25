@@ -524,6 +524,8 @@ public enum TransferCompletion: Sendable {
     /// any write failures. When there is any issue, the list starts with the
     /// backups that did get a history ("ASC MHL saved on B"), so a partial
     /// handoff is never read as none; with no issue the list stays empty.
+    /// `changedCopy` names each verified copy that no longer matches when it is
+    /// read again here; the caller must fail that row.
     /// Blocking file I/O; run it off the main actor.
     public static func writeASCMHL(
         _ jobs: [ASCMHLJob],
@@ -532,7 +534,8 @@ public enum TransferCompletion: Sendable {
         source: URL,
         toolVersion: String, progress: ASCMHLGenerator.ProgressHandler? = nil, diagnosticRun: UUID? = nil,
         operatorName: String = "", notes: String = "",
-        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil, cardConcern: ((String) -> Void)? = nil
+        chainExtended: ((ASCMHLChainExtension) -> Void)? = nil, cardConcern: ((String) -> Void)? = nil,
+        changedCopy: ((URL) -> Void)? = nil
     ) throws -> [String] {
         var failures = planIssues
         let totalBytes = jobs.flatMap(\.listedFiles).reduce(Int64(0)) { $0 + max(0, $1.size) }
@@ -566,6 +569,18 @@ public enum TransferCompletion: Sendable {
                 SharedLogger.transferError(error, run: diagnosticRun)
                 failures.append("\(job.label): ASC MHL — \(error.localizedDescription)")
                 if let concern = (error as? ASCMHLGenerator.GenerationError)?.cardConcern { cardConcern?(concern) }
+                // The same error can also name the backup folder itself.
+                if case ASCMHLGenerator.GenerationError.changedFile(let path) = error,
+                   job.files.contains(where: { $0.relativePath == path }) {
+                    changedCopy?(job.root.appendingPathComponent(path))
+                    #if canImport(Darwin)
+                    do {
+                        try TransferStatusMarker.withdrawVerified(in: job.root, copiedPaths: job.files.map(\.relativePath))
+                    } catch {
+                        failures.append("\(job.label): \(error.localizedDescription)")
+                    }
+                    #endif
+                }
             }
             let last = observed.withLock { $0 }
             precedingBytes += last.bytes
@@ -802,7 +817,7 @@ public enum TransferCompletion: Sendable {
                 : (mode == .quick && actualIssueCount == 0 && selectedCoverage.isExact
                     ? "Selected files copied without verification; \(excludedDescription). Keep the source"
                     : (onlyUnsupportedFailed
-                        ? "\(excludedDescription); the card holds \(Set(selectedFailures.map(\.path)).count == 1 ? "an item" : "items") BitMatch does not copy (a link, pipe, socket or device). Keep the card"
+                        ? "\(excludedDescription); the card holds \(Set(selectedFailures.map(\.path)).count == 1 ? "an item" : "items") BitMatch does not copy (a link, pipe, socket, device or resource fork). Keep the card"
                         : "\(excludedDescription); selected file results need review. Keep the source"))
         } else {
             var failedMessage = issueCount == 1 ? "1 file failed" : "\(issueCount) files failed"
@@ -824,7 +839,7 @@ public enum TransferCompletion: Sendable {
                     failedMessage += "; a backup was refused before copying started"
                 case .unsupportedSourceEntry:
                     let distinctItems = Set(rows.filter(\.isUnsupportedSourceEntry).map(\.path)).count
-                    failedMessage += "; the card holds \(distinctItems == 1 ? "an item" : "items") BitMatch does not copy (a link, pipe, socket or device). Keep the card"
+                    failedMessage += "; the card holds \(distinctItems == 1 ? "an item" : "items") BitMatch does not copy (a link, pipe, socket, device or resource fork). Keep the card"
                 case .destinationChangedAfterCheck:
                     failedMessage += "; a backup's copy changed after BitMatch checked it (something else wrote to it, for example Finder). Keep the source"
                 case .destinationMissingAfterCheck:

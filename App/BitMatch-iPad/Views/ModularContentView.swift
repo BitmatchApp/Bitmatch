@@ -115,8 +115,7 @@ extension ModularContentView {
                 && !coordinator.showsOutcomeSummary && attentionCount > 0 {
                 TransferAttentionBanner(needsAttentionCount: attentionCount) { showingTransfers = true }
                     .padding(.horizontal)
-            } else if !coordinator.isOperationInProgress && !coordinator.queueIsRunning
-                && !coordinator.showsOutcomeSummary {
+            } else {
                 NotificationPermissionBanner(coordinator: coordinator)
                     .padding(.top, 8)
                 ServerUploadNoticeBanner(coordinator: coordinator)
@@ -233,7 +232,8 @@ private struct RecentTransfersSection: View {
                         .accessibilityLabel("Show all transfers")
                 }
                 ForEach(records) { record in
-                    TransferRecordRow(record: record, history: journal.records) { EmptyView() }
+                    TransferRecordRow(record: record, history: journal.records,
+                                      cardChanged: journal.laterCheckFailed(record.id)) { EmptyView() }
                 }
             }
             .padding(12)

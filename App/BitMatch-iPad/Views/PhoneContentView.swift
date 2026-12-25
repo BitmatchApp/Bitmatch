@@ -30,8 +30,7 @@ struct PhoneContentView: View {
                                     && !coordinator.showsOutcomeSummary && attentionCount > 0 {
                                     TransferAttentionBanner(needsAttentionCount: attentionCount) { showingTransfers = true }
                                         .padding(.horizontal)
-                                } else if !coordinator.isOperationInProgress && !coordinator.queueIsRunning
-                                    && !coordinator.showsOutcomeSummary {
+                                } else {
                                     NotificationPermissionBanner(coordinator: coordinator)
                                     ServerUploadNoticeBanner(coordinator: coordinator)
                                 }

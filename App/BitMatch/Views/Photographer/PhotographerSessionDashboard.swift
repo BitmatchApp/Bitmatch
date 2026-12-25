@@ -23,7 +23,7 @@ struct PhotographerSessionDashboard: View {
         if !presentation.rows.isEmpty {
             VStack(alignment: .leading, spacing: DesignSystem.Spacing.sm) {
                 HStack {
-                    Text("Project media")
+                    Text(presentation.heading)
                         .font(DesignSystem.Typography.heading)
                         .foregroundColor(DesignSystem.Colors.textPrimary)
                     Spacer()

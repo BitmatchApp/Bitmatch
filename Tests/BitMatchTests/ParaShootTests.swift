@@ -291,4 +291,39 @@ struct ParaShootTests {
         #expect(coordinator.transferJournal.changedIDs.contains(record.id))
         heard.expectOne(safe: false)
     }
+
+    /// A drive with backups on it can look like a card. The run itself is
+    /// fine, but ParaShoot would erase those backups.
+    /// Plant: in `ParaShootHandoff.finish`, drop the `usedAsBackup` guard.
+    @Test func aDriveUsedAsABackupIsNotHandedOff() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: folders.defaults)
+        let source = try folders.physicalCardRoot()
+        let volumeID = try #require(LocalTransferResource(url: source).volumeID)
+        let card = ParaShootHandoff.Card(url: source, name: "Test", capacity: 1_000, available: 500,
+            type: .cameraCard, cameraInfo: "Test", devicePath: "mock", volumeUUID: volumeID)
+        var sent: [URL] = []
+        coordinator.paraShoot = ParaShootHandoff(cards: { [card] }) { _, url in return { sent.append(url) } }
+        coordinator.generalSettings.verifiedCardAction = .paraShoot
+
+        try await folders.runCard(in: coordinator, .direct)
+        let id = try #require(journal.records.first?.id)
+        try #require(sent == [source])
+
+        // An earlier card was backed up to this same volume.
+        let other = folders.root.appendingPathComponent("other-card")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: other.appendingPathComponent("C.ARW"))
+        let earlier = try journal.enqueue(sourceURL: other, destinationURLs: [folders.secondary],
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: .init())
+        try journal.markRunning(id: earlier)
+        try journal.interrupt(id: earlier, summary: "Stopped", reason: nil)
+        let message = await coordinator.paraShoot?.finish(id, original: card, coordinator: coordinator)
+        #expect(message == ParaShootPipe.Failure.usedAsBackup.message)
+        #expect(sent == [source])
+    }
 }

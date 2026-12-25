@@ -4,10 +4,10 @@ import Testing
 /// The words of Settings, one row at a time. Change one here first.
 struct SettingsTextTests {
     @Test(arguments: [
-        (SettingsText.notifyAttention, "A card needs attention"),
+        (SettingsText.notifyAttention, "A card or the queue needs attention"),
         (SettingsText.notifyFinish, "A copy or queue finishes"),
         (SettingsText.notifyEachCard, "Each card in a queue finishes"),
-        (SettingsText.spokenNotify(SettingsText.notifyAttention), "Notify me when a card needs attention"),
+        (SettingsText.spokenNotify(SettingsText.notifyAttention), "Notify me when a card or the queue needs attention"),
         (SettingsText.spokenNotify(SettingsText.notifyEachCard), "Notify me when each card in a queue finishes"),
         (SettingsText.notifyFootnote, "Only when BitMatch isn’t the active app."),
         (SettingsText.notifyNeedsPermission, "BitMatch needs your permission to notify you."),
@@ -51,7 +51,7 @@ struct SettingsTextTests {
         (SettingsText.chooseCard, "Choose it as the card to copy"),
         (SettingsText.chooseCardHelp, "Only when no card is chosen and nothing is being copied."),
         (SettingsText.queueCards, "Add it to the queue while copying"),
-        (SettingsText.queueCardsHelp, "Only while a copy or queue is running, except for projects. Cards already connected can be added too."),
+        (SettingsText.queueCardsHelp, "Only cards you plug in while a copy or queue is running, except for projects."),
         (SettingsText.folderNameHelp,
          "A-Cam is the camera label you give a card. A001 is the card’s name. If the folder already exists, BitMatch adds a number. Projects use their own folder names."),
         (SettingsText.cardsNeedAccess, "BitMatch needs access to your drives to see new cards."),

@@ -15,12 +15,16 @@ extension RemoteCommandBody {
         }
     }
 
-    /// Reads or changes the values Setup shows. While a waiting card is edited
-    /// on the Mac those belong to that card. A start would save the unfinished
-    /// edit; another card or project would end it.
+    /// Reads or changes what Setup on the Mac shows. While a waiting card is
+    /// edited there, that is this card, not the next one. A start would save
+    /// the unfinished edit; another card or project would end it.
     var usesSetupValues: Bool {
         switch self {
-        case .start, .enqueue, .setSettings, .setVerificationMode, .selectSource, .setDestinations, .project: true
+        case .project, .selectSource, .setDestinations, .setVerificationMode, .start, .enqueue: true
+        case .setSettings(let patch):
+            patch.generateASCMHL != nil || patch.reportSettingsJSON != nil
+                || patch.appleDoubleEnabled != nil || patch.cameraLabel != nil
+                || patch.skipFinderViewFiles != nil
         default: false
         }
     }
@@ -40,6 +44,14 @@ enum RemoteStartConfirmation: Equatable {
         case .accepted, .refused: nil
         }
     }
+}
+
+/// The Mac's current verdict on one card, always with that card's name.
+struct RemoteCardVerdict: Equatable {
+    let recordID: UUID
+    let text: String
+    /// Set only while the card is safe to erase.
+    let ejectTitle: String?
 }
 
 /// The client's mirror of a Mac's coordinator: what the installed snapshot
@@ -142,6 +154,14 @@ final class RemoteCoordinatorView: ObservableObject {
 
     func currentSafetyClaim(at now: Date) -> RemoteSafetyClaim? {
         lease.currentClaim(at: now)
+    }
+
+    /// Nil for every card except the selected one the claim is about.
+    func cardVerdict(for card: RemoteCardSummary, at now: Date) -> RemoteCardVerdict? {
+        guard card.id == snapshot?.selectedCardID, let claim = currentSafetyClaim(at: now),
+              claim.media == card.media else { return nil }
+        return RemoteCardVerdict(recordID: claim.recordID, text: card.name + ": " + claim.wording,
+                                 ejectTitle: claim.isSafeToErase ? "Eject " + card.name : nil)
     }
 
     // MARK: - Incoming

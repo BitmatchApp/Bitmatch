@@ -26,10 +26,10 @@ struct NoticeWithdrawalTests {
         .init(title: "\(title): keep the card", body: "", kind: .attention, cards: [id])
     }
 
-    /// Clearing a card must not take a warning about it away.
-    /// Plant: in `withdraw`, ignore `onlySafeClaims`.
+    /// A warning about the card must not go too.
+    /// Plant: in `withdrawSafeNotices`, ignore `saysSafeToErase`.
     @Test(arguments: [true, false])
-    func onlyNoticesThatSaySafeGoWhenAskedFor(listed: Bool) async throws {
+    func onlyNoticesThatSaySafeGo(listed: Bool) async throws {
         try await withNotifier { notifier, center in
             let a1 = UUID(), a2 = UUID(), b1 = UUID(), b2 = UUID()
             center.listsNotices = listed
@@ -40,10 +40,8 @@ struct NoticeWithdrawalTests {
             // The warning took the place of this card's "safe to erase".
             notifier.post(safe("B002", b2))
             notifier.post(keep("B002", b2))
-            await notifier.withdraw(cards: [a1, a2, b1, b2], onlySafeClaims: true).value
+            await notifier.withdrawSafeNotices(for: [a1, a2, b1, b2]).value
             #expect(Set(center.titles) == ["A002: keep the card", "Problems: ", "B002: keep the card"])
-            await notifier.withdraw(cards: [a2, b2]).value
-            #expect(center.titles.isEmpty)
         }
     }
 
@@ -60,34 +58,34 @@ struct NoticeWithdrawalTests {
                 content.userInfo = info
                 try? await center.add(UNNotificationRequest(identifier: name, content: content, trigger: nil))
             }
-            await notifier.withdraw(cards: [id], onlySafeClaims: true).value
+            await notifier.withdrawSafeNotices(for: [id]).value
             #expect(center.titles == ["0.3.3"])
         }
     }
 
     /// Plant: remove only the notice named after the card.
-    @Test func everyNoticeAboutTheCardGoesAndTheOthersStay() async throws {
+    @Test func everySafeNoticeAboutTheCardGoesAndTheOthersStay() async throws {
         try await withNotifier { notifier, center in
             let a1 = UUID(), a2 = UUID(), b1 = UUID()
             notifier.post(safe("A001", a1))
             notifier.post(.queueFinished(title: "Queue", tally: "2 safe to erase", cards: [a2, a1], saysSafeToErase: true))
             notifier.post(safe("B001", b1))
-            await notifier.withdraw(cards: []).value
+            await notifier.withdrawSafeNotices(for: []).value
             #expect(center.names.count == 3)
-            await notifier.withdraw(cards: [a1]).value
+            await notifier.withdrawSafeNotices(for: [a1]).value
             #expect(center.titles == ["B001 is safe to erase"])
         }
     }
 
     /// A queue's notice is named after its first card only.
-    /// Plant: in `withdraw`, use only what `delivered` lists.
+    /// Plant: in `withdrawSafeNotices`, use only what `delivered` lists.
     @Test func aNoticeTheSystemDoesNotListYetGoesToo() async throws {
         try await withNotifier { notifier, center in
             let a1 = UUID(), a2 = UUID(), b1 = UUID()
             center.listsNotices = false
             notifier.post(.queueFinished(title: "Queue", tally: "2 safe to erase", cards: [a1, a2], saysSafeToErase: true))
             notifier.post(safe("B001", b1))
-            await notifier.withdraw(cards: [a2]).value
+            await notifier.withdrawSafeNotices(for: [a2]).value
             #expect(center.titles == ["B001 is safe to erase"])
         }
     }
@@ -100,7 +98,7 @@ struct NoticeWithdrawalTests {
             notifier.post(.init(title: "A001: keep the card", body: "", kind: .attention, cards: [id]))
             notifier.post(.queuePausedInBackground)
             notifier.post(.queuePausedInBackground)
-            await notifier.withdraw(cards: []).value
+            await notifier.withdrawSafeNotices(for: []).value
             #expect(center.titles.filter { $0.hasPrefix("A001") } == ["A001: keep the card"])
             #expect(center.names.count == 3)
         }
@@ -112,10 +110,10 @@ struct NoticeWithdrawalTests {
         try await withNotifier { notifier, center in
             let id = UUID()
             notifier.post(safe("A001", id))
-            let taken = notifier.withdraw(cards: [id])
+            let taken = notifier.withdrawSafeNotices(for: [id])
             notifier.post(.init(title: "A001: keep the card", body: "", kind: .attention, cards: [id]))
             await taken.value
-            await notifier.withdraw(cards: []).value
+            await notifier.withdrawSafeNotices(for: []).value
             #expect(center.titles == ["A001: keep the card"])
         }
     }

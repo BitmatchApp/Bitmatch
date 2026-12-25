@@ -193,7 +193,7 @@ struct PhotographerJobPresentationTests {
         #expect(PhotographerSessionPresentation.make(job: job).rows.first { $0.id == safe.id }?.statusTitle == "Locally Safe")
     }
 
-    /// Plant: in `changedCards(projectID:)`, drop the `changedForGoodIDs` check.
+    /// Plant: in `changedCards(projectID:)`, drop the `laterCheckFailed` check.
     @MainActor
     @Test func onlyTheChangedCardsOfThisProjectAreNamed() throws {
         let folders = try CoordinatorFolders()
@@ -227,6 +227,7 @@ struct PhotographerJobPresentationTests {
 
         let session = PhotographerSessionPresentation.make(job: job)
 
+        #expect(session.heading == "Project media: Smith Wedding")
         #expect(session.requiredCopyTitle == "2 verified local copies required")
         #expect(session.rows.first?.verifiedCopyTitle == "3 of 2 verified")
     }

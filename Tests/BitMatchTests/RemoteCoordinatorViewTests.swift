@@ -77,6 +77,18 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         #expect(expired.paused && expired.fraction == nil && expired.title == "Paused")
     }
 
+    /// The operation is already gone, but the Mac still has the transfer.
+    @Test func aCancelledTransferIsStoppingUntilItEnds() {
+        var current = snapshot()
+        current.operationID = nil
+        current.cancellationTargetID = UUID()
+        current.controls = RemoteTransferControlsState(paused: false, runningQueue: false,
+            pausedCard: nil, message: nil, selectedSourceName: nil)
+        #expect(RemoteCartDisplay(snapshot: current, sample: nil).title == "Preparing")
+        current.controls?.stopping = true
+        #expect(RemoteCartDisplay(snapshot: current, sample: nil).title == "Stopping")
+    }
+
     /// Plant: use a live heartbeat as proof that the last speed sample is fresh.
     @Test func cartHidesOldOperationsStaleProgressAndDisconnectedState() {
         let view = RemoteCoordinatorView(leaseLength: 10)
@@ -129,6 +141,30 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
 
         #expect(view.currentSafetyClaim(at: now.addingTimeInterval(1)) == nil)
         #expect(view.connection == .disconnected)
+    }
+
+    /// Plant: in `cardVerdict`, return `claim.wording` without the card's name.
+    @Test func aVerdictNamesItsCardAndBelongsToNoOther() {
+        let view = RemoteCoordinatorView()
+        let safe = claim(revision: 20)
+        view.receive(.snapshot(snapshot(claim: safe)), at: now)
+        let card = RemoteCardSummary(id: "card-1", name: "A001", capacityBytes: nil, detectedCamera: nil,
+                                     hasAccess: true, media: media)
+        #expect(view.cardVerdict(for: card, at: now)
+            == RemoteCardVerdict(recordID: safe.recordID, text: "A001: Safe to erase", ejectTitle: "Eject A001"))
+
+        let other = RemoteCardSummary(id: "card-2", name: "B002", capacityBytes: nil, detectedCamera: nil,
+                                      hasAccess: true, media: MediaIncarnation(volumeIdentity: "vol-b002", mountGeneration: 1))
+        #expect(view.cardVerdict(for: other, at: now) == nil)
+
+        let keep = RemoteSafetyClaim(recordID: safe.recordID, media: media, isSafeToErase: false,
+                                     wording: "Keep the card", revision: 21)
+        view.receive(.snapshot(snapshot(state: 21, claim: keep)), at: now)
+        #expect(view.cardVerdict(for: card, at: now)
+            == RemoteCardVerdict(recordID: safe.recordID, text: "A001: Keep the card", ejectTitle: nil))
+
+        view.noteDisconnected()
+        #expect(view.cardVerdict(for: card, at: now) == nil)
     }
 
     @Test func aRevisionGapHidesTheClaimUntilAFreshSnapshot() {

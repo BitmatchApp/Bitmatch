@@ -13,6 +13,41 @@ enum SetupStartPolicy {
     }
 }
 
+/// Each waiting card can fit on a backup alone while together they do not.
+/// Then the last one fails, often hours later. A warning only: sizes are
+/// measured when a card is added, and drives can change before it runs.
+enum WaitingCardsSpace {
+    struct Card: Equatable {
+        /// Nil when not measured, or when some files may be on the backup already.
+        let bytes: Int64?
+        /// The drive of each of its backup folders. Two folders on one drive
+        /// need the space twice.
+        let drives: [String]
+    }
+
+    struct Drive: Equatable {
+        let id: String
+        let name: String
+        let availableBytes: Int64
+    }
+
+    static func note(cards: [Card], drives: [Drive]) -> String? {
+        var checked: Set<String> = []
+        let tooSmall = drives.filter { drive in
+            guard checked.insert(drive.id).inserted else { return false }
+            let folders = cards.map { card in card.drives.filter { $0 == drive.id }.count }
+            // One card alone is checked before it is added.
+            guard folders.filter({ $0 > 0 }).count > 1 else { return false }
+            let needed = zip(cards, folders).reduce(Double(TransferReadiness.requiredHeadroomBytes)) {
+                $0 + Double(max(0, $1.0.bytes ?? 0)) * Double($1.1)
+            }
+            return Double(drive.availableBytes) <= needed
+        }
+        guard !tooSmall.isEmpty else { return nil }
+        return "There may not be enough space for all cards on " + tooSmall.map(\.name).joined(separator: ", ") + "."
+    }
+}
+
 /// The Start button on Setup, on every platform (UI plan step 4.8): its
 /// title, whether it can be pressed, and the one line under it.
 ///
@@ -39,6 +74,8 @@ struct StartButtonPresentation: Equatable, Sendable {
         case addBackup
         case prepareCard
     }
+
+    static let pausedCardBlocker = "Review, skip, or remove the paused card first."
 
     let title: String
     let symbol: String
@@ -82,6 +119,7 @@ struct StartButtonPresentation: Equatable, Sendable {
         sourceBytes: Int64?,
         destinationCount: Int,
         physicalSeparationNote: String? = nil,
+        spaceNote: String? = nil,
         sharesStorage: Bool = false
     ) -> Self {
         let countsFolders = sharesStorage || (destinationCount > 1 && physicalSeparationNote != nil)
@@ -95,9 +133,11 @@ struct StartButtonPresentation: Equatable, Sendable {
         // A staged card stores its destinations but has no saved physical-disk
         // assessment until its run starts. Keep the quiet uncertainty note in
         // the batch caption even after the composer source is cleared.
-        let separationNote = (hasComposerCard ? physicalSeparationNote : nil)
+        let storageUncertainty = (hasComposerCard ? physicalSeparationNote : nil)
             ?? (stagedDestinationNames.contains { $0.count > 1 }
                 ? BackupIndependenceAssessment.unconfirmedStorageNote : nil)
+        // Shown with it, because both belong beside Start on every platform.
+        let separationNote = spaceNote.map { withSeparationNote($0, storageUncertainty) } ?? storageUncertainty
 
         // A queued card open in the composer is saved or left by its own
         // Update and Cancel buttons. Start and Add wait for that.
@@ -146,7 +186,7 @@ struct StartButtonPresentation: Equatable, Sendable {
                 action: .start,
                 startsProject: isProject,
                 nextStep: nil,
-                blocker: "Review, skip, or remove the paused card first.",
+                blocker: pausedCardBlocker,
                 readyLine: nil,
                 accessibilityHint: "Review, skip, or remove the paused card first"
             )
@@ -432,6 +472,7 @@ struct SetupPresentation: Equatable {
         destinationCount: Int,
         hasProjectEvidence: Bool,
         physicalSeparationNote: String? = nil,
+        spaceNote: String? = nil,
         sharesStorage: Bool = false,
         informationalLines: [String] = [],
         projectName: String? = nil,
@@ -460,6 +501,7 @@ struct SetupPresentation: Equatable {
                 sourceBytes: sourceBytes,
                 destinationCount: destinationCount,
                 physicalSeparationNote: physicalSeparationNote,
+                spaceNote: spaceNote,
                 sharesStorage: sharesStorage
             ),
             workflow: isProject ? .project : .quick,

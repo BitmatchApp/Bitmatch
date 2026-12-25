@@ -672,12 +672,12 @@ struct FanOutTests {
                     }
                 })
             // Opening fails for both destinations. The final scan also sees
-            // the changed entry type and records the card as unstable.
+            // the changed entry type, and must not hide why the clip failed.
             #expect(readFailures.withLock { $0 } == 2)
             #expect(operation.results.count == 2)
             #expect(operation.results.allSatisfy { !$0.success })
             #expect(operation.results.compactMap { $0.failureReason } ==
-                    Array(repeating: ResultFailureReason.sourceUnstable.rawValue, count: 2))
+                    Array(repeating: ResultFailureReason.sourceReadFailed.rawValue, count: 2))
             #expect(!fixture.verdict(for: operation, settings: CameraLabelSettings()).success)
         }
     }
@@ -1638,6 +1638,107 @@ struct FanOutTests {
             #expect(!operation.results.isEmpty)
             #expect(operation.results.allSatisfy { !$0.success && $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue })
             #expect(!fixture.verdict(for: operation, settings: CameraLabelSettings()).success)
+        }
+    }
+
+    /// One clip could not be read, and then a file was added to the card.
+    /// Plant: let the final scan replace rows that already failed.
+    @Test(arguments: [VerificationMode.quick, .standard])
+    func aCardThatChangedDoesNotHideAReadFault(mode: VerificationMode) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "read-fault-then-change")
+            defer { fixture.cleanup() }
+            for name in ["bad.bin", "good.bin"] { try fixture.write(Data(repeating: 0x2a, count: 4097), to: name) }
+            let added = fixture.source.appendingPathComponent("new.bin")
+            let hooks = DestinationWriter.FanOutHooks(beforeSourceOpen: { url in
+                guard url.lastPathComponent == "bad.bin" else { return }
+                try Data([1]).write(to: added)
+                throw POSIXError(.EIO)
+            })
+            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: mode,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            let bad = operation.results.filter { $0.sourceURL.lastPathComponent == "bad.bin" }
+            let good = operation.results.filter { $0.sourceURL.lastPathComponent == "good.bin" }
+            #expect(bad.map(\.failureReason) == ["sourceReadFailed", "sourceReadFailed"])
+            #expect(good.map(\.failureReason) == ["sourceUnstable", "sourceUnstable"])
+            #expect(good.allSatisfy { $0.failureDetail == SourceFaultLineage.cardChangedDetail })
+        }
+    }
+
+    /// The reader's cable slipped. Every read fails, a moment before the system
+    /// lists the card as gone. Plant: look only once, or drop `explaining` at
+    /// one of these stages.
+    @Test(arguments: ["copy", "verify", "verify after copy", "final scan"])
+    func aCardThatWentAwayIsNotCalledUnreadable(stage: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "card-went-away")
+            let source = fixture.source
+            defer {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: source.path)
+                fixture.cleanup()
+            }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "clip.bin")
+            let looks = Mutex(0)
+            var hooks = DestinationWriter.FanOutHooks(
+                beforeSourceOpen: { _ in if stage == "copy" { throw POSIXError(.ENXIO) } },
+                transformVerificationSourceRead: { _, data in
+                    guard stage.hasPrefix("verify") else { return data }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENXIO), userInfo: [
+                        ResultFailureReason.userInfoKey: ResultFailureReason.sourceReadFailed.rawValue])
+                })
+            hooks.sourceIsGone = { looks.withLock { $0 += 1; return $0 } > 1 }
+            var thrown: NSError?
+            do {
+                let pipeline = TransferPipeline(
+                    fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
+                    pipelinedVerification: stage != "verify after copy", fanOutHooks: hooks)
+                let operation = try await pipeline.performFileOperation(
+                    sourceURL: source, destinationURLs: [fixture.destinations[0]], verificationMode: .thorough,
+                    settings: CameraLabelSettings(), progressCallback: { _ in },
+                    onFileResult: { row in
+                        guard stage == "final scan", row.verificationResult?.isValid == true else { return }
+                        try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: source.path)
+                    })
+                #expect(stage != "final scan")
+                #expect(operation.results.map(\.failureReason) == [ResultFailureReason.sourceNotConnected.rawValue])
+                #expect(!fixture.verdict(for: operation, settings: CameraLabelSettings()).success)
+            } catch { thrown = error as NSError }
+            if stage == "final scan" {
+                #expect(thrown?.userInfo[ResultFailureReason.userInfoKey] as? String == ResultFailureReason.sourceNotConnected.rawValue)
+            }
+            #expect(looks.withLock { $0 } == 2)
+        }
+    }
+
+    /// The cable slipped after a clip's last read, so only the look at the
+    /// file fails. A clip that read differently stays a fault of the card.
+    /// Plant: in `sourceIdentity(at:)`, leave out `sourceLookupFailure`, or in
+    /// `explaining`, ask `isGone` for every `sourceUnstable`.
+    @Test(arguments: ["lookup, gone", "lookup, still there", "other bytes, gone"])
+    func aFailedLookAtTheCardAsksWhetherItIsStillThere(scenario: String) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "card-lookup")
+            defer { fixture.cleanup() }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "clip.bin")
+            let clip = fixture.source.appendingPathComponent("clip.bin")
+            let isLookup = scenario.hasPrefix("lookup"), isGone = scenario.hasSuffix("gone")
+            var hooks = DestinationWriter.FanOutHooks(transformVerificationSourceRead: { _, data in
+                isLookup ? data : Data(repeating: 0x2b, count: data.count)
+            })
+            hooks.recordedCardIdentityBeforeVerify = { _, copied in
+                if isLookup { try? FileManager.default.removeItem(at: clip) }
+                return copied
+            }
+            hooks.sourceIsGone = { isGone }
+            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: [fixture.destinations[0]],
+                verificationMode: isLookup ? .standard : .thorough,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            let row = try #require(operation.results.first)
+            #expect(operation.results.count == 1 && !row.success)
+            let expected = isLookup && isGone ? ResultFailureReason.sourceNotConnected : .sourceUnstable
+            #expect(row.failureReason == expected.rawValue)
         }
     }
 

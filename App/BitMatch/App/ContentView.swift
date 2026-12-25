@@ -77,6 +77,7 @@ struct ContentView: View {
 
 struct MacMainView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
+    @EnvironmentObject private var volumeAccess: MacVolumeAccessModel
     @State private var showingTransfers = false
     @State private var isEditingText = false
     @State private var transferToReviewID: UUID?
@@ -107,14 +108,13 @@ struct MacMainView: View {
     @State private var dropRejectionTask: Task<Void, Never>?
     @Namespace private var queueTransition
     /// Cancel asks once (thesis decision), from the button or ⌘.
-    @State private var confirmingTransferCancel = false
-    @State private var menuCancelTarget: UUID?
+    @State private var cancelPrompt = TransferCancelPrompt()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     @State private var showingExperiments = false
     private var canInvite: Bool {
-        !showingTransfers && !isEditingText && !confirmingTransferCancel
+        !showingTransfers && !isEditingText && cancelPrompt.target == nil
             && coordinator.canOfferExperiments
     }
     #endif
@@ -168,22 +168,26 @@ struct MacMainView: View {
                 guard mode != .copyAndVerify else { return }
                 cancelQueueFlight()
             }
+            .onChange(of: coordinator.cancellationTargetID) { _, running in
+                cancelPrompt.runningChanged(to: running)
+            }
             .confirmationDialog(
                 TransferProgressPresentation.cancelConfirmationTitle,
-                isPresented: $confirmingTransferCancel,
-                titleVisibility: .visible
-            ) {
+                isPresented: Binding(
+                    get: { cancelPrompt.isShown(running: coordinator.cancellationTargetID) },
+                    set: { if !$0 { cancelPrompt.close() } }
+                ),
+                titleVisibility: .visible,
+                presenting: cancelPrompt.target
+            ) { target in
                 Button(TransferProgressPresentation.cancelConfirmationAction, role: .destructive) {
-                    confirmingTransferCancel = false
-                    if let target = menuCancelTarget {
-                        coordinator.cancelOperation(ifCurrentTargetID: target, origin: .menu)
-                    }
-                    menuCancelTarget = nil
+                    cancelPrompt.close()
+                    coordinator.cancelOperation(ifCurrentTargetID: target, origin: .menu)
                 }
                 Button(TransferProgressPresentation.cancelKeepAction, role: .cancel) {
-                    confirmingTransferCancel = false
+                    cancelPrompt.close()
                 }
-            } message: {
+            } message: { _ in
                 Text(TransferProgressPresentation.cancelConfirmationMessage)
             }
     }
@@ -508,7 +512,31 @@ struct MacMainView: View {
 
     @ViewBuilder
     private var noticeRow: some View {
-        if coordinator.currentMode == .copyAndVerify,
+        if let failure = volumeAccess.shownAutoQueueFailure {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+                Text(failure.message)
+                    .font(.callout)
+                    .lineLimit(2)
+                    .help(failure.message)
+                Spacer(minLength: 8)
+                Button { volumeAccess.dismissAutoQueueFailure() } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss queue notice")
+                .help("Dismiss")
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 2)
+            .frame(minHeight: 36)
+            .background(.regularMaterial)
+            .overlay(alignment: .bottom) { Divider() }
+        } else if coordinator.currentMode == .copyAndVerify,
            !coordinator.showsOutcomeSummary,
            let notice = activeAttentionNotice {
             HStack(spacing: 8) {
@@ -541,8 +569,7 @@ struct MacMainView: View {
             .frame(height: 36)
             .background(.regularMaterial)
             .overlay(alignment: .bottom) { Divider() }
-        } else if !coordinator.isOperationInProgress && !coordinator.queueIsRunning
-            && !coordinator.showsOutcomeSummary && coordinator.showsNotificationPermissionPrompt {
+        } else if coordinator.showsNotificationOffer {
             HStack(spacing: 8) {
                 Image(systemName: "bell.badge").accessibilityHidden(true)
                 Text(NotificationPermissionPromptPresentation.question)
@@ -558,6 +585,7 @@ struct MacMainView: View {
                 }
                 .controlSize(.small)
             }
+            .onAppear { coordinator.notificationOfferAppeared() }
             .padding(.horizontal, 20)
             .frame(height: 36)
             .background(.regularMaterial)
@@ -989,8 +1017,7 @@ struct MacMainView: View {
                 guard coordinator.isOperationInProgress else { return }
                 if coordinator.currentMode == .copyAndVerify {
                     guard let target = coordinator.cancellationTargetID else { return }
-                    menuCancelTarget = target
-                    confirmingTransferCancel = true
+                    cancelPrompt.ask(about: target)
                 } else {
                     coordinator.cancelOperation(origin: .menu)
                 }

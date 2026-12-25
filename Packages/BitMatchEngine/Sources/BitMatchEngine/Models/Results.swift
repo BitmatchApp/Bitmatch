@@ -44,13 +44,15 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
     case companionConflict
     case sourceUnstable
     case sourceReadFailed
-    /// The attempt never read the card: it was not connected when the
-    /// queue reached it.
+    /// The card was not connected when the queue reached it, or it went away
+    /// during the copy, for example because a reader cable slipped. That says
+    /// nothing against the card.
     case sourceNotConnected
     /// The attempt never started: a backup was refused by policy.
     case backupRefused
     /// The card holds an entry BitMatch does not copy: a symbolic link,
-    /// named pipe, socket, device or whiteout. Never opened or followed.
+    /// named pipe, socket, device or whiteout, or a file's resource fork.
+    /// Never opened or followed.
     case unsupportedSourceEntry
     /// The backup's file had a different identity (inode, size,
     /// modification or change time) at the end of the run than when BitMatch checked it: something
@@ -91,7 +93,7 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         case .sourceReadFailed: "the card could not be read"
         case .sourceNotConnected: "the card was not connected"
         case .backupRefused: "a backup was refused before copying started"
-        case .unsupportedSourceEntry: "the card holds an item BitMatch does not copy (a link, pipe, socket or device)"
+        case .unsupportedSourceEntry: "the card holds an item BitMatch does not copy (a link, pipe, socket, device or resource fork)"
         case .destinationChangedAfterCheck: "the backup's copy changed after BitMatch checked it; something else wrote to it, for example Finder"
         case .destinationMissingAfterCheck: "the backup's copy was gone when BitMatch checked it again"
         case .destinationSizeChangedAfterCheck: "the backup's copy changed size after BitMatch checked it"
@@ -118,6 +120,57 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         var info = original.userInfo
         info[userInfoKey] = (tooLarge ? Self.fileTooLargeForBackup : reason).rawValue
         return NSError(domain: original.domain, code: original.code, userInfo: info)
+    }
+
+    /// As above, for a step before copying starts or after every file was
+    /// checked. It also explains a backup folder that is gone or was replaced,
+    /// and a location BitMatch refused (`refusal`). The message stays the same.
+    static func explainingBackupFault(_ error: any Error, refusal: Self) -> any Error {
+        let reason: Self
+        switch error {
+        case LocalTransferJournalError.unavailable, LocalTransferJournalError.unverifiableIdentity:
+            reason = .destinationUnavailable
+        case FileOperationError.unsafeOperation:
+            reason = refusal
+        default:
+            return taggingBackupFault(error)
+        }
+        let original = error as NSError
+        return NSError(domain: original.domain, code: original.code, userInfo: [
+            NSLocalizedDescriptionKey: error.localizedDescription, userInfoKey: reason.rawValue
+        ])
+    }
+
+    /// Tag an error raised while the card was read after every file was
+    /// checked. Stopping, or the wrong view of an ARRI card, is no fault of it.
+    static func explainingCardFault(_ error: any Error) -> any Error {
+        let original = error as NSError
+        guard !(error is CancellationError), !(error is HDEVolumeError), original.userInfo[userInfoKey] == nil else { return error }
+        var info = original.userInfo
+        info[NSLocalizedDescriptionKey] = error.localizedDescription
+        info[userInfoKey] = Self.sourceReadFailed.rawValue
+        return NSError(domain: original.domain, code: original.code, userInfo: info)
+    }
+
+    /// A backup could not be checked, and the card was seen to have changed.
+    /// The card's reason is the one a later retry needs. `cardDiffers`: more
+    /// than files that are gone from it.
+    static func explainingCardChange(besides backupError: any Error, cardDiffers: Bool) -> any Error {
+        let original = backupError as NSError
+        return NSError(domain: original.domain, code: original.code, userInfo: [
+            NSLocalizedDescriptionKey: "The card changed after verification. Keep it and verify again. "
+                + backupError.localizedDescription,
+            userInfoKey: Self.sourceUnstable.rawValue,
+            cardDiffersKey: cardDiffers
+        ])
+    }
+
+    private static let cardDiffersKey = "BitMatchCardDiffers"
+
+    /// A check could not reach a backup, but it did see that the card is no
+    /// longer what was verified.
+    public static func sawChangedCard(_ error: any Error) -> Bool {
+        (error as NSError).userInfo[cardDiffersKey] as? Bool == true
     }
 
     /// Whether an error was tagged as a fault of the card where it was read.
