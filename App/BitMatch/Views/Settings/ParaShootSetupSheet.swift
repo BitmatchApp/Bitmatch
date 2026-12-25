@@ -52,10 +52,11 @@ struct ParaShootStatusAnnouncement {
     mutating func ask() { wasAsked = true }
     mutating func forget() { wasAsked = false }
 
-    /// Nil when nobody asked.
+    /// Nil when nobody asked. While ParaShoot is still opening there is no
+    /// result yet, so the one that follows is read aloud too.
     mutating func text(for status: ParaShootReceiverStatus.Status) -> String? {
         guard wasAsked else { return nil }
-        wasAsked = false
+        wasAsked = status == .starting
         return status.rawValue
     }
 }

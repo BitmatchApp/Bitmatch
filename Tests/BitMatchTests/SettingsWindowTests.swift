@@ -55,6 +55,19 @@ struct SettingsWindowTests {
         #expect(later == nil)
     }
 
+    /// Plant: set `wasAsked = false` for every status in
+    /// `ParaShootStatusAnnouncement.text`.
+    @Test func paraShootStillOpeningIsNotTheLastWord() {
+        var announcement = ParaShootStatusAnnouncement()
+        announcement.ask()
+        let opening = announcement.text(for: .starting)
+        let result = announcement.text(for: .channel)
+        let later = announcement.text(for: .stopped)
+        #expect(opening == "Waiting for ParaShoot to finish opening")
+        #expect(result == "ParaShoot is running and its request channel is present")
+        #expect(later == nil)
+    }
+
     private func show<V: View>(_ view: V, height: CGFloat = 720) async throws -> NSWindow {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: SettingsWindowSize.width, height: height),
                               styleMask: [.titled], backing: .buffered, defer: false)
