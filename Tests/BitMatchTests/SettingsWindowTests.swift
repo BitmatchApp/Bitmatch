@@ -42,6 +42,19 @@ struct SettingsWindowTests {
         #expect(!updater.transferIsRunning)
     }
 
+    /// Plant: leave `wasAsked` out of the guard in
+    /// `ParaShootStatusAnnouncement.text`.
+    @Test func paraShootIsAnnouncedOnlyAfterCheckAgain() {
+        var announcement = ParaShootStatusAnnouncement()
+        let byItself = announcement.text(for: .stopped)
+        announcement.ask()
+        let asked = announcement.text(for: .stopped)
+        let later = announcement.text(for: .channel)
+        #expect(byItself == nil)
+        #expect(asked == "ParaShoot isn’t running. Open it before you copy.")
+        #expect(later == nil)
+    }
+
     private func show<V: View>(_ view: V, height: CGFloat = 720) async throws -> NSWindow {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: SettingsWindowSize.width, height: height),
                               styleMask: [.titled], backing: .buffered, defer: false)

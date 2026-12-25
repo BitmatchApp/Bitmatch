@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 
 struct ParaShootSettingsButton: View {
@@ -43,15 +44,32 @@ struct ParaShootSetupSheet: View {
     }
 }
 
+/// VoiceOver hears a result only after somebody asked for it. The status also
+/// refreshes by itself, and that stays silent.
+struct ParaShootStatusAnnouncement {
+    private var wasAsked = false
+
+    mutating func ask() { wasAsked = true }
+    mutating func forget() { wasAsked = false }
+
+    /// Nil when nobody asked.
+    mutating func text(for status: ParaShootReceiverStatus.Status) -> String? {
+        guard wasAsked else { return nil }
+        wasAsked = false
+        return status.rawValue
+    }
+}
+
 struct ParaShootReceiverStatus: View {
     let isVisible: Bool
     @Environment(\.scenePhase) private var phase
     @State private var refreshID = UUID()
     @State private var status: Status = .checking
+    @State private var announcement = ParaShootStatusAnnouncement()
 
     enum Status: String, Sendable {
         case checking = "Checking ParaShoot…"
-        case stopped = "ParaShoot is not running"
+        case stopped = "ParaShoot isn’t running. Open it before you copy."
         case starting = "Waiting for ParaShoot to finish opening"
         case channel = "ParaShoot is running and its request channel is present"
         case unavailable = "Request channel unavailable. Reopen ParaShoot and check again."
@@ -63,9 +81,12 @@ struct ParaShootReceiverStatus: View {
             Label(status.rawValue, systemImage: status == .channel ? "link" : "info.circle")
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("paraShootReceiverStatus")
-            Button("Check Again") { refreshID = UUID() }
-                .disabled(status == .checking)
-                .help("Check the running app and request channel without sending a card.")
+            Button("Check Again") {
+                announcement.ask()
+                refreshID = UUID()
+            }
+            .disabled(status == .checking)
+            .help("Check the running app and request channel without sending a card.")
         }
         .onChange(of: phase) { _, newValue in
             if newValue == .active { refreshID = UUID() }
@@ -75,23 +96,29 @@ struct ParaShootReceiverStatus: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification),
                    perform: receiverChanged)
         .task(id: isVisible ? refreshID : nil) {
-            guard isVisible else { return }
+            guard isVisible else { announcement.forget(); return }
             status = .checking
-            let running = NSRunningApplication.runningApplications(withBundleIdentifier: ParaShootPipe.bundleID)
-            guard let app = running.first, !app.isTerminated else { status = .stopped; return }
-            guard running.count == 1, app.processIdentifier > 0 else { status = .untrusted; return }
-            let pid = app.processIdentifier
-            guard app.isFinishedLaunching else { status = .starting; return }
-            let result = await Task.detached(priority: .utility) { () -> Status in
-                do { try ParaShootPipe.verifyReceiver(pid: pid) }
-                catch { return .untrusted }
-                do { try ParaShootPipe.inspectEndpoint(at: ParaShootPipe.endpoint()) }
-                catch { return .unavailable }
-                return .channel
-            }.value
+            let found = await Self.look()
             guard !Task.isCancelled else { return }
-            status = app.isTerminated ? .stopped : result
+            status = found
+            if let text = announcement.text(for: found) { AccessibilityNotification.Announcement(text).post() }
         }
+    }
+
+    private static func look() async -> Status {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: ParaShootPipe.bundleID)
+        guard let app = running.first, !app.isTerminated else { return .stopped }
+        guard running.count == 1, app.processIdentifier > 0 else { return .untrusted }
+        let pid = app.processIdentifier
+        guard app.isFinishedLaunching else { return .starting }
+        let result = await Task.detached(priority: .utility) { () -> Status in
+            do { try ParaShootPipe.verifyReceiver(pid: pid) }
+            catch { return .untrusted }
+            do { try ParaShootPipe.inspectEndpoint(at: ParaShootPipe.endpoint()) }
+            catch { return .unavailable }
+            return .channel
+        }.value
+        return app.isTerminated ? .stopped : result
     }
 
     private func receiverChanged(_ notification: Notification) {

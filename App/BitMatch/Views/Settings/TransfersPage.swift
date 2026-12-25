@@ -30,25 +30,29 @@ struct TransfersPage: View {
 
     private var afterSafe: some View {
         Section(SettingsText.afterSafe) {
-            Picker(SettingsText.then, selection: $generalSettings.verifiedCardAction.onlyChanges) {
-                Text(SettingsText.leaveConnected).tag(GeneralSettings.VerifiedCardAction.none)
-                Text(SettingsText.ejectIt).tag(GeneralSettings.VerifiedCardAction.eject)
-                Text(SettingsText.sendToParaShoot).tag(GeneralSettings.VerifiedCardAction.paraShoot)
+            VStack(alignment: .leading, spacing: 6) {
+                action
+                if let reason = coordinator.settingsLock(.afterSafe) { note(reason) }
+                switch generalSettings.verifiedCardAction {
+                case .none: EmptyView()
+                case .eject: note(SettingsText.ejectHelp)
+                case .paraShoot: note(SettingsText.paraShootHelp)
+                }
             }
-            .pickerStyle(.menu)
-            .accessibilityLabel(SettingsText.afterSafe)
-            .disabled(coordinator.settingsLock(.afterSafe) != nil)
-            if let reason = coordinator.settingsLock(.afterSafe) { note(reason) }
-            switch generalSettings.verifiedCardAction {
-            case .none: EmptyView()
-            case .eject: note(SettingsText.ejectHelp)
-            case .paraShoot:
-                ParaShootReceiverStatus(isVisible: isVisible)
-                note(SettingsText.paraShootHelp)
-            }
+            if generalSettings.verifiedCardAction == .paraShoot { ParaShootReceiverStatus(isVisible: isVisible) }
             Button("Set Up ParaShoot…") { openSheet(.paraShoot) }
-                .buttonStyle(.link)
         }
+    }
+
+    private var action: some View {
+        Picker(SettingsText.then, selection: $generalSettings.verifiedCardAction.onlyChanges) {
+            Text(SettingsText.leaveConnected).tag(GeneralSettings.VerifiedCardAction.none)
+            Text(SettingsText.ejectIt).tag(GeneralSettings.VerifiedCardAction.eject)
+            Text(SettingsText.sendToParaShoot).tag(GeneralSettings.VerifiedCardAction.paraShoot)
+        }
+        .pickerStyle(.menu)
+        .accessibilityLabel(SettingsText.afterSafe)
+        .disabled(coordinator.settingsLock(.afterSafe) != nil)
     }
 
     private func note(_ text: String) -> some View {
