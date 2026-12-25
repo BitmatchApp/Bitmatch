@@ -69,14 +69,20 @@ enum SettingsText {
 
     static let pluggedIn = "When a card is plugged in"
     static let chooseCard = "Choose it as the card to copy"
-    static let chooseCardHelp = "Only when no card is chosen yet."
+    static let chooseCardHelp = "Only when no card is chosen and nothing is being copied."
     static let queueCards = "Add it to the queue while copying"
-    static let queueCardsHelp = "Only while a copy or queue is running."
+    static let queueCardsHelp = "Only while a copy or queue is running, except for projects. Cards already connected can be added too."
     static let cardsNeedAccess = "BitMatch needs access to your drives to see new cards."
     static let allowAccess = "Allow Access…"
     static let folderName = "Card folder name"
     static let joinWith = "Join with"
-    static let folderNameHelp = "Example names. Projects use their own folder names. If a folder already exists, BitMatch adds a number."
+    private static let folderNameMeaning = "A-Cam is the camera label you give a card. A001 is the card’s name. If the folder already exists, BitMatch adds a number."
+    #if os(macOS)
+    static let folderNameHelp = folderNameMeaning + " Projects use their own folder names."
+    #else
+    // Projects run on the Mac.
+    static let folderNameHelp = folderNameMeaning
+    #endif
 
     // MARK: Checking
 

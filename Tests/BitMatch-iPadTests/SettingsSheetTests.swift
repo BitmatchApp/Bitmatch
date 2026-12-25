@@ -32,6 +32,13 @@ struct SettingsSheetTests {
         #expect(SettingsText.filesChecked == "Files checked at once")
     }
 
+    /// Projects run on the Mac.
+    /// Plant: show the Mac's sentence here too.
+    @Test func hereFolderNamesDoNotMentionProjects() {
+        #expect(SettingsText.folderNameHelp
+            == "A-Cam is the camera label you give a card. A001 is the card’s name. If the folder already exists, BitMatch adds a number.")
+    }
+
     /// Looking at Settings saves nothing.
     /// Plant: `.onAppear { generalSettings.notifyForEachCardInQueue = true }`
     /// on one page. It also proves that the page appears here.
