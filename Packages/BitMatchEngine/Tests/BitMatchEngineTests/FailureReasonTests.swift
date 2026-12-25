@@ -64,10 +64,12 @@ import Testing
     }
 
     /// The same way out as Settings gives. Leaving the files out would never
-    /// make the card safe to erase, so the message may not suggest it.
+    /// make the card safe to erase, so the message may not suggest it. The switch
+    /// is usually off already here, so the words must be true either way.
+    /// Plant: say "turn off Leave out" again.
     @Test func summaryNamesCompanionConflictWhenEveryFailureSharesIt() {
         let text = summary(["companionConflict"])
-        #expect(text.contains("Keep the card. To get it called safe to erase, turn off Leave out “._” companion files in Settings and use APFS or Mac OS Extended backups"))
+        #expect(text.contains("Keep the card. To get it called safe to erase, copy it to APFS or Mac OS Extended backups with Leave out “._” companion files turned off in Settings"))
         #expect(!text.contains("Turn on"))
     }
 
