@@ -100,8 +100,8 @@ public struct SavedChecksumCheck: Sendable {
         /// Records BitMatch found but could not use. They may list files that
         /// this check does not cover, so the result is never intact.
         var unreadRecords: [URL] = []
-        /// `ascmhl` folders BitMatch did not finish writing. All of them are
-        /// in `unreadRecords` too.
+        /// `ascmhl` folders BitMatch did not finish writing. They are in
+        /// `unreadRecords` too, unless the report lists every file they could.
         var interruptedHistories: [URL] = []
         /// Every record beside a report that adds nothing to this check, so it
         /// does not have to stay the same.
@@ -268,7 +268,11 @@ public struct SavedChecksumCheck: Sendable {
             var discovery = try Self.discover(reported: reportEntries, files: publications.evidence, under: canonicalRoot,
                                               publicationStatuses: statuses)
             discovery.reportEvidence = reportEvidence
-            try coverage.includeWarnings(in: &discovery)
+            // After a good retry without ASC MHL the unfinished folder stays
+            // on the drive, but the new report covers the whole card.
+            let interrupted = try Self.recordsThatMatter(publications.interrupted, files: publications.evidence,
+                                                         covered: Set(reportEntries.map(\.relativePath)), root: canonicalRoot)
+            try coverage.includeWarnings(in: &discovery, interrupted: interrupted)
             return discovery
         }
 
@@ -819,7 +823,8 @@ public struct SavedChecksumCheck: Sendable {
         var interruptedHistories: [URL] = []
         var unusable: [URL] { damaged + interruptedHistories }
 
-        func includeWarnings(in discovery: inout Discovery) throws {
+        /// `interrupted` holds the unfinished histories to name. Without it, all are.
+        func includeWarnings(in discovery: inout Discovery, interrupted: [URL]? = nil) throws {
             // An old report matters only for a file no other record lists.
             let older = withoutChecksums.filter { report in
                 report.files.contains { target in
@@ -830,7 +835,8 @@ public struct SavedChecksumCheck: Sendable {
                     }
                 }
             }
-            discovery.unreadRecords = (discovery.unreadRecords + unusable + older.map(\.url)).sorted { $0.path < $1.path }
+            discovery.unreadRecords = (discovery.unreadRecords + damaged + (interrupted ?? interruptedHistories)
+                + older.map(\.url)).sorted { $0.path < $1.path }
             discovery.interruptedHistories = interruptedHistories
             guard !incomplete.isEmpty else { return }
             let contributing = Set(discovery.records.map(\.url))

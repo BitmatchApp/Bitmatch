@@ -848,11 +848,32 @@ struct SavedChecksumCheckTests {
         let result = try await run(root)
         #expect(result.matchingPaths == ["clip.mov"])
         #expect(result.records.allSatisfy { $0.kind == .bitMatchReport })
-        #expect(result.unreadRecordPaths == ["ascmhl"])
-        #expect(!result.isIntact)
+        #expect(result.unreadRecordPaths.isEmpty)
+        #expect(result.isIntact)
     }
 
-    @Test func markedIncompleteHistoryIsNamedBesideAReport() async throws {
+    /// The advised retry without ASC MHL leaves the unfinished folder behind.
+    /// Plant: in `discover(under:)`, call `includeWarnings` without
+    /// `interrupted`, or pass it an empty list.
+    @Test(arguments: [false, true])
+    func anInterruptedHistoryMattersOnlyForFilesTheReportLacks(extraClip: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/DCIM/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeFile("A001/ascmhl/0001_BitMatch_FAT_2026-10-17_120000Z.mhl", text: "partial", under: root)
+        try writeFile("A001/ascmhl/" + ASCMHLGenerator.publicationStatusName, text: "interrupted", under: root)
+        if extraClip { try writeFile("A001/DCIM/other.mov", text: "other", under: root) }
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/DCIM/clip.mov"])
+        #expect(result.newPaths == (extraClip ? ["A001/DCIM/other.mov"] : []))
+        #expect(result.unreadRecordPaths == (extraClip ? ["A001/ascmhl"] : []))
+        #expect(result.isIntact == !extraClip)
+    }
+
+    @Test func markedIncompleteHistoryAddsNothingBesideAFullReport() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = try writeFile("clip.mov", text: "original", under: root)
@@ -904,7 +925,7 @@ struct SavedChecksumCheckTests {
         }
     }
 
-    @Test func caseChangedFATManifestWithoutStatusIsNamedBesideAReport() async throws {
+    @Test func caseChangedFATManifestWithoutStatusAddsNothingBesideAFullReport() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = try writeFile("clip.mov", text: "original", under: root)
