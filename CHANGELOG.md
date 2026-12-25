@@ -79,6 +79,7 @@ All notable changes to this project will be documented in this file.
 - Switching to Check just after you choose Start on a project card no longer hides the copy. Quit did not ask first, no notice came when the card was done, and **Pause** did nothing. The tabs are now locked as soon as you choose Start, as they were during a copy.
 - iPhone and iPad: Closing Transfers right after **Add card** no longer drops the card. If the card can't be added, the list says why the next time you open it.
 - A check can no longer start while a queued card is being prepared. The queue then stood still, and the check could not be stopped.
+- Mac: **Stop and Quit** asks again if the queue went on to the next card while the question was open. It did nothing.
 
 ## [0.3.3] - 2026-12-20
 

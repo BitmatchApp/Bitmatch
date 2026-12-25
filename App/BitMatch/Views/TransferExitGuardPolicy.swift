@@ -1,5 +1,7 @@
 enum TransferExitGuardPolicy {
     static let title = "Stop this transfer and quit?"
+    /// The queue moved on while the first question was open.
+    static let againTitle = "BitMatch is still working. Stop and quit?"
     static let message = "Files already copied stay on the backups, but this card isn’t fully verified. Do not erase the card."
     static let keepCopyingTitle = "Keep Copying"
     static let stopTransferTitle = "Stop and Quit"
@@ -64,5 +66,13 @@ struct TransferExitGuardStateMachine {
         guard state == .settling else { return .denyExit }
         state = .idle
         return success ? .allowExit : .denyExit
+    }
+
+    /// The answer was about work that has ended, and other work runs now.
+    /// Ask about that instead of dropping the request to quit.
+    mutating func askAgain() -> Bool {
+        guard state == .settling else { return false }
+        state = .prompting
+        return true
     }
 }
