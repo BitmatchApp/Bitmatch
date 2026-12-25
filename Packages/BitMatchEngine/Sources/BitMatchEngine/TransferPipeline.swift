@@ -1034,6 +1034,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         let workMeter = TransferWorkMeter(files: sourceManifest, destinationCount: destinationCount,
                                           mode: operation.verificationMode)
         let progressEmission = Mutex<RunLedger.Snapshot?>(nil)
+        // An empty card folder each backup could not make, by destination.
+        let missingEmptyFolders = Mutex<[Int: String]>([:])
         let emitProgress: @Sendable (ProgressStage, String?, RunLedger.Snapshot?, Date, Double?) -> Void = {
             stage, file, incoming, now, _ in
             // Serialize callbacks, not merely counter updates: independent
@@ -1432,6 +1434,9 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 },
                 onPublished: { destIndex, relativePath, file in
                     await publishedFiles.record(file, destinationIndex: destIndex, relativePath: relativePath)
+                },
+                onEmptyFolderFailure: { destIndex, folder in
+                    missingEmptyFolders.withLock { $0[destIndex] = folder }
                 },
                 onProgress: { destIndex, relativePath, fileSize, wasReused in
                     if wasReused { await reusedFileKeys.record(destinationIndex: destIndex, relativePath: relativePath) }
@@ -1971,6 +1976,31 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     destination: destIndex
                 )
                 await onFileResult?(failure)
+            }
+        }
+
+        // An empty folder has no file row to fail, but the backup is not the
+        // whole card without it.
+        for (destIndex, folder) in missingEmptyFolders.withLock({ $0 }) {
+            guard let pinned = pinnedDestinations[destIndex] else { continue }
+            let error = completionGateError(
+                "The empty folder \(folder) could not be made on \(operation.destinationURLs[destIndex].lastPathComponent). Keep the source.",
+                reason: .destinationCheckFailed
+            )
+            for entry in sourceManifest {
+                if await ledger.alreadyFailed(relativePath: entry.relativePath, destination: destIndex) { continue }
+                var row = FileOperationResult(
+                    sourceURL: entry.url,
+                    destinationURL: pinned.logicalRootURL.appendingPathComponent(entry.relativePath),
+                    success: false,
+                    error: error,
+                    fileSize: entry.size,
+                    verificationResult: nil,
+                    processingTime: 0
+                )
+                row.recordedChecksumBeforeFailure = await ledger.result(relativePath: entry.relativePath, destination: destIndex)?.verifiedChecksum
+                await ledger.record(row, relativePath: entry.relativePath, destination: destIndex)
+                await onFileResult?(row)
             }
         }
 

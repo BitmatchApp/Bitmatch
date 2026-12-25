@@ -26,7 +26,7 @@ All notable changes to this project will be documented in this file.
 - A card added while a queued card is copying follows "Skip Finder view files". With the setting off, its `.DS_Store` files were still left out.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
-- When a folder can't be made on one backup, only the files in it fail there. Until now the whole transfer was discarded, including the backups that were fine.
+- When a folder can't be made on one backup, only the files in it fail there. If the folder is empty, that backup is not called complete. Until now the whole transfer was discarded, including the backups that were fine.
 - On APFS and HFS+ backups, BitMatch asks the drive to save the last file name before it says a card is safe to erase. Unplugging at that moment could lose the name.
 - Two backup folders on the same drive must now fit there together. Each was checked on its own, so the drive could fill up during the copy. This includes separate volumes that share one drive's free space.
 - When making the ASC MHL record finds a copy that changed, that file now shows as failed on that backup. Until now it still showed as verified, though the card was never called safe to erase.

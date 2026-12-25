@@ -1166,6 +1166,7 @@ public final class DestinationWriter {
         onIOBytes: IOByteCallback? = nil,
         onSourceReadEvidence: @escaping @Sendable (String, SourceReadEvidence) async -> Void = { _, _ in },
         onPublished: @escaping @Sendable (Int, String, PublishedFile) async -> Void = { _, _, _ in },
+        onEmptyFolderFailure: @escaping @Sendable (Int, String) async -> Void = { _, _ in },
         onProgress: @escaping @Sendable (Int, String, Int64, Bool) async -> Void,
         onError: @escaping @Sendable (Int, String, Error) async -> Void
     ) async throws {
@@ -1198,7 +1199,14 @@ public final class DestinationWriter {
         }
         for destination in prepared {
             try Task.checkCancellation()
-            try createDirectoryTreeSafely(from: src, in: destination.root)
+            let failedFolders = try createDirectoryTreeSafely(from: src, in: destination.root)
+            // No file below it can fail, so the folder has to be named itself.
+            // One is enough to keep this backup from counting as complete.
+            if let empty = failedFolders.first(where: { folder in
+                !sourcePaths.contains { $0.hasPrefix(folder + "/") }
+            }) {
+                await onEmptyFolderFailure(destination.index, empty)
+            }
         }
         #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
         if let hooks, hooks.cascadeLab {
@@ -2277,11 +2285,12 @@ public final class DestinationWriter {
     #if canImport(Darwin)
     /// A folder that cannot be made gets no result row: rows are files, and
     /// the saved plan counts files. Each file below it tries to make the
-    /// folder again and fails as its own row.
+    /// folder again and fails as its own row. Returns the folders that failed.
     private static func createDirectoryTreeSafely(
         from sourceRoot: URL,
         in pinnedRoot: PinnedDestinationDirectory
-    ) throws {
+    ) throws -> [String] {
+        var failed: [String] = []
         let entries: [CardSource.TreeEntry]
         do { entries = try CardSource.enumerateTree(base: sourceRoot) }
         catch is CancellationError { throw CancellationError() }
@@ -2290,6 +2299,7 @@ public final class DestinationWriter {
             try Task.checkCancellation()
             guard let components = safeRelativeComponents(entry.relativePath) else {
                 SharedLogger.warning("Skipped an unsafe folder path: \(entry.relativePath)", category: .transfer)
+                failed.append(entry.relativePath)
                 continue
             }
             do {
@@ -2297,8 +2307,10 @@ public final class DestinationWriter {
                 _ = Darwin.close(fd)
             } catch {
                 SharedLogger.warning("Could not make folder \(entry.relativePath): \(error.localizedDescription)", category: .transfer)
+                failed.append(entry.relativePath)
             }
         }
+        return failed
     }
     #endif
 
