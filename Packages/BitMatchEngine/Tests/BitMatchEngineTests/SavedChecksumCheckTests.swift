@@ -508,6 +508,25 @@ struct SavedChecksumCheckTests {
         #expect(result.matchingPaths == [file.lastPathComponent])
     }
 
+    /// Plant: in `readAdjacentManifest`, split at every `isNewline` character.
+    @Test(arguments: ["take\u{2028}one.mov", "take\u{2029}one.mov", "take\u{85}one.mov", "take\rone.mov", "take\u{0B}one.mov"])
+    func aLineBreakInAFileNameDoesNotDamageTheList(name: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try writeFile(name, text: "original", under: root)
+        // The report's own digest is wrong, so a match proves the list was read.
+        let report = try writeReport(root: root, target: file, checksum: sha256("other"), date: date(2026, 2, 1))
+        let row = ResultRow(path: "/card/" + name, status: ResultOutcome.verified.statusText, size: 8,
+                            checksum: sha256("original"), destination: "Backup", destinationPath: file.path)
+        let manifest = report.deletingPathExtension().appendingPathExtension("sha-256.txt")
+        try EvidenceWriter.writeRecordedChecksumManifest(results: [row], algorithm: .sha256, to: manifest)
+
+        let result = try await run(root)
+
+        #expect(result.isIntact)
+        #expect(result.matchingPaths == [name])
+    }
+
     /// Plant: use an unbounded read, or reject files exactly at the limit.
     @Test(arguments: [0, 1, 7, 1_048_577])
     func boundedEvidenceReaderHonorsExactLimit(size: Int) throws {

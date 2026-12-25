@@ -1017,7 +1017,8 @@ public struct SavedChecksumCheck: Sendable {
             let text = decoded.hasPrefix("\u{feff}") ? String(decoded.dropFirst()) : decoded
             var values: [String: (String, Algorithm)] = [:]
             var recordCount = 0
-            for line in text.split(whereSeparator: \.isNewline) {
+            // Other line breaks, such as a lone CR, can be part of a file name.
+            for line in text.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
                 try Task.checkCancellation()
                 let raw = String(line)
                 if raw.hasPrefix("#") || raw.trimmingCharacters(in: .whitespaces).isEmpty { continue }
