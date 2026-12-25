@@ -187,7 +187,7 @@ struct VerifiedAtTransferTests {
         #expect(csv.contains("\"savedSafeToErase\",\"false\""))
     }
 
-    enum BackupCheckEnd: CaseIterable, Sendable { case changedClip, missingClip, unreadableClip, touchedClip, driveLeft }
+    enum BackupCheckEnd: CaseIterable, Sendable { case changedClip, missingClip, unreadableClip, touchedClip, changedMetadata, driveLeft }
 
     /// "Check a backup" in History. Its row was cleared, so no live check of
     /// the card can notice the damage first.
@@ -206,18 +206,20 @@ struct VerifiedAtTransferTests {
         switch end {
         case .missingClip: try FileManager.default.removeItem(at: clip)
         case .unreadableClip: try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: clip.path)
-        case .changedClip, .touchedClip, .driveLeft: try Data("diff".utf8).write(to: clip)
+        case .changedClip, .touchedClip, .changedMetadata, .driveLeft: try Data("diff".utf8).write(to: clip)
         }
         var failure: (any Error)?
         do { try plan.check() } catch { failure = error }
         // A touch cannot be timed here. The engine's own tests cover it.
         if end == .touchedClip { failure = BackupRecoveryError.touched("A.ARW") }
+        // Finder rewrites this file next to a clip that somebody tags.
+        if end == .changedMetadata { failure = BackupRecoveryError.changed("DCIM/._A.ARW") }
         let found = try #require(failure)
         if end == .driveLeft { try FileManager.default.removeItem(at: run.folders.primary) }
 
         await run.journal.noteFailedBackupCheck(run.id, backup: 0, error: found)
 
-        let kept = end != .driveLeft && end != .touchedClip
+        let kept = ![.driveLeft, .touchedClip, .changedMetadata].contains(end)
         #expect(run.journal.changedIDs.contains(run.id) == kept)
         #expect(run.journal.loadChangedCards().contains(run.id) == (kept && end != .unreadableClip))
         #expect((run.app.alreadyBackedUpLine == nil) == kept)
@@ -228,14 +230,14 @@ struct VerifiedAtTransferTests {
     /// Why a verified card stops being safe to erase.
     enum Cause: CaseIterable, Sendable {
         case newClip, reusedCard, changedBackup, missingBackupClip
-        case deletedClip, unreadableCard, transferOntoTheCard
+        case touchedBackup, deletedClip, unreadableCard, transferOntoTheCard
 
         /// Later reports keep saying it only after a check saw a difference.
         /// Deleting the clips of a safe card is what it is safe for.
         var isKept: Bool {
             switch self {
             case .newClip, .reusedCard, .changedBackup, .missingBackupClip: true
-            case .deletedClip, .unreadableCard, .transferOntoTheCard: false
+            case .touchedBackup, .deletedClip, .unreadableCard, .transferOntoTheCard: false
             }
         }
     }
@@ -260,6 +262,9 @@ struct VerifiedAtTransferTests {
             try FileManager.default.removeItem(at: clip)
         case .changedBackup:
             try Data("diff".utf8).write(to: backup)
+        case .touchedBackup:
+            // Like a tag set in Finder.
+            try #require(setxattr(backup.path, "com.bitmatch.test", "1", 1, 0, 0) == 0)
         case .missingBackupClip:
             try FileManager.default.removeItem(at: backup)
         case .deletedClip:

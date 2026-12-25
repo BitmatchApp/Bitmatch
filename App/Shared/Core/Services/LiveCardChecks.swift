@@ -233,14 +233,14 @@ extension LocalTransferJournal {
                 self.canRecheck(id) && self.pendingChecks[id] == ticket
             }
             guard finding == .unchanged else {
-                markChanged(id, forGood: finding != .cardFilesRemoved)
+                markChanged(id, forGood: finding != .cardFilesRemoved && finding != .backupTouched)
                 return false
             }
             return !Task.isCancelled && liveChecks[id] != nil
                 && records.first(where: { $0.id == id })?.revision == record.revision
         } catch is CancellationError {
             return false
-        } catch where ResultFailureReason.sawChangedCard(error) {
+        } catch let error where ResultFailureReason.sawChangedCard(error) {
             // A backup that is gone as well must not hide it.
             markChanged(id, forGood: true)
             return false
@@ -306,7 +306,7 @@ extension LocalTransferJournal {
 
     /// `forGood` marks every later report too, even after the row was cleared.
     /// Only a difference that a check saw may do that. A read error, a later
-    /// transfer onto the same drive, or clips deleted from a card that was
+    /// transfer onto the same drive, a file that was only touched, or clips deleted from a card that was
     /// safe to erase say nothing against the transfer.
     private func markChanged(_ id: UUID, forGood: Bool = false) {
         guard liveChecks[id] != nil || notConnectedIDs.contains(id) else { return }
@@ -323,8 +323,9 @@ extension LocalTransferJournal {
         let forGood: Bool
         switch error {
         case BackupRecoveryError.changed(let path):
-            // Finder rewrites this one when somebody opens the folder.
-            guard (path as NSString).lastPathComponent != ".DS_Store" else { return }
+            // Finder rewrites these when somebody opens or tags something.
+            let name = (path as NSString).lastPathComponent
+            guard name != ".DS_Store", !name.hasPrefix("._") else { return }
             forGood = true
         case is BackupRecoveryError, is LocalTransferJournalError, is CancellationError:
             // These say nothing against a file.

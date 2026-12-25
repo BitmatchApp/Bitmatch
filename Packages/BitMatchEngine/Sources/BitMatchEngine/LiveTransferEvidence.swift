@@ -69,6 +69,9 @@ public struct LiveTransferEvidence: Sendable {
         /// Files are gone from the card. All that is left on it, and every
         /// backup, is still what was verified.
         case cardFilesRemoved
+        /// Something used a file on a backup, for example Finder to set a tag.
+        /// It is still the same file, with the same size and date.
+        case backupTouched
         /// A backup is not what was verified. No difference was seen on the
         /// card, but it may have been unplugged.
         case backupChanged
@@ -81,7 +84,7 @@ public struct LiveTransferEvidence: Sendable {
             switch self {
             case .unchanged: nil
             case .cardFilesRemoved, .changed: .sourceUnstable
-            case .backupChanged: .destinationChangedAfterCheck
+            case .backupTouched, .backupChanged: .destinationChangedAfterCheck
             }
         }
     }
@@ -90,8 +93,8 @@ public struct LiveTransferEvidence: Sendable {
     /// selections and walk relative to pinned roots without creating anything.
     public func check(source: LocalTransferResource, destinations: [LocalTransferResource],
                       checkCancellation: @Sendable () throws -> Void) throws -> Finding {
-        let backups: Result<Bool, any Error> = Result {
-            try backupsAreUnchanged(destinations, checkCancellation: checkCancellation)
+        let backups: Result<Finding, any Error> = Result {
+            try backupFinding(destinations, checkCancellation: checkCancellation)
         }
         if case .failure(let error) = backups, error is CancellationError { throw error }
         // Look at the card whatever the backups say. A backup's reason clears
@@ -101,9 +104,12 @@ public struct LiveTransferEvidence: Sendable {
         }
         if case .failure(let error) = card, error is CancellationError { throw error }
         switch backups {
-        case .success(true):
+        case .success(.unchanged):
             return try card.get()
-        case .success(false):
+        case .success(.backupTouched):
+            let finding = try card.get()
+            return finding == .unchanged ? .backupTouched : finding
+        case .success:
             switch card {
             case .success(.unchanged): return .backupChanged
             case .success: return .changed
@@ -139,9 +145,11 @@ public struct LiveTransferEvidence: Sendable {
         try check(source: source, destinations: destinations, checkCancellation: checkCancellation) == .unchanged
     }
 
-    private func backupsAreUnchanged(_ destinations: [LocalTransferResource],
-                                     checkCancellation: @Sendable () throws -> Void) throws -> Bool {
-        guard destinations.count == roots.count else { return false }
+    /// Never blames the card.
+    private func backupFinding(_ destinations: [LocalTransferResource],
+                               checkCancellation: @Sendable () throws -> Void) throws -> Finding {
+        guard destinations.count == roots.count else { return .backupChanged }
+        var finding = Finding.unchanged
         for (index, destination) in destinations.enumerated() {
             do {
                 try checkCancellation()
@@ -155,22 +163,27 @@ public struct LiveTransferEvidence: Sendable {
                     // no contents that could differ from what was verified.
                     let current = try directory.currentRegularFileIdentity(at: path)
                     guard current == expected || current.map(expected.isSameEmptyFile(as:)) == true else {
+                        if let current, expected.wasOnlyTouched(current) {
+                            // Another file may still have really changed.
+                            finding = .backupTouched
+                            continue
+                        }
                         // A drive that left during this check takes its files with
                         // it. Nothing changed then, so fail instead of saying so.
                         try destination.validateIdentity(at: access.url)
-                        return false
+                        return .backupChanged
                     }
                 }
                 guard directory.logicalRootStillMatchesPinnedDirectory() else {
                     try destination.validateIdentity(at: access.url)
-                    return false
+                    return .backupChanged
                 }
             } catch {
                 // Name the backup, or no later retry could call the card safe.
                 throw ResultFailureReason.explainingBackupFault(error, refusal: .destinationCheckFailed)
             }
         }
-        return true
+        return finding
     }
 
     private func checkCard(at card: URL, checkCancellation: @Sendable () throws -> Void) throws -> Finding {

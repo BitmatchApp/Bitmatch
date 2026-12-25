@@ -103,6 +103,24 @@ struct EmptyFileNumberTests {
         #expect(try laterCheck(streamed: 9, card: { moved($0) }) == .changed)
     }
 
+    private func touched(_ old: VerifiedFileIdentity) -> VerifiedFileIdentity {
+        identity(device: old.device, inode: old.inode, size: old.size,
+                 modified: old.modificationSeconds, modifiedNano: old.modificationNanoseconds,
+                 changed: old.changeSeconds - 1, changedNano: old.changeNanoseconds)
+    }
+
+    /// Finder set a tag on a clip of a backup. A run that ends with it still
+    /// says that the backup changed.
+    /// Plant: answer `.backupChanged`, or `.backupTouched` for a card file.
+    @Test(arguments: ["clip.mov", "EMPTY.BIN"])
+    func aTouchedBackupFileIsNotAChangedOne(name: String) throws {
+        let finding = try laterCheck(backup: { touched($0) }, of: name)
+        #expect(finding == .backupTouched)
+        #expect(finding.failureReason == .destinationChangedAfterCheck)
+        #expect(try laterCheck(card: { touched($0) }, of: name) == .changed)
+        #expect(try laterCheck(card: { touched($0) }, backup: { touched($0) }, of: name) == .changed)
+    }
+
     /// A real run over one clip and one empty file. Only an identity recorded
     /// during the run is altered, through `hooks`.
     private func run(_ mode: VerificationMode, hooks: DestinationWriter.FanOutHooks) async throws -> [String: FileOperationResult] {

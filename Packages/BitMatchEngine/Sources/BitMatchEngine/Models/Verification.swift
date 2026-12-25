@@ -88,6 +88,15 @@ public struct VerifiedFileIdentity: Codable, Equatable, Sendable {
             && modificationNanoseconds == other.modificationNanoseconds
             && changeSeconds == other.changeSeconds && changeNanoseconds == other.changeNanoseconds
     }
+
+    /// The same file with the same size and modification date. Only its change
+    /// time moved, as it does when Finder tags or opens a file.
+    func wasOnlyTouched(_ current: VerifiedFileIdentity) -> Bool {
+        device == current.device && inode == current.inode && size == current.size
+            && modificationSeconds == current.modificationSeconds
+            && modificationNanoseconds == current.modificationNanoseconds
+            && (changeSeconds != current.changeSeconds || changeNanoseconds != current.changeNanoseconds)
+    }
 }
 
 #if canImport(Darwin)
