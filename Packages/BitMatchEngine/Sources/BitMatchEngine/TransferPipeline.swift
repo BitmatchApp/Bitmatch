@@ -1755,7 +1755,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 !skippedPaths.contains($0.relativePath) && !newFinderPaths.contains($0.relativePath)
             }
         if let reason = sourceChangeReason(initial: comparedInitial, current: comparedCurrent)
-            ?? (unsupportedChanged ? "The source's links, pipes or devices changed during the transfer" : nil) {
+            ?? (unsupportedChanged ? "The source's links, pipes, devices or resource forks changed during the transfer" : nil) {
             let error = completionGateError(reason, reason: .sourceUnstable)
             for (destIndex, destinationURL) in operation.destinationURLs.enumerated() {
                 let root = pinnedDestinations[destIndex]?.logicalRootURL

@@ -817,7 +817,7 @@ public enum TransferCompletion: Sendable {
                 : (mode == .quick && actualIssueCount == 0 && selectedCoverage.isExact
                     ? "Selected files copied without verification; \(excludedDescription). Keep the source"
                     : (onlyUnsupportedFailed
-                        ? "\(excludedDescription); the card holds \(Set(selectedFailures.map(\.path)).count == 1 ? "an item" : "items") BitMatch does not copy (a link, pipe, socket or device). Keep the card"
+                        ? "\(excludedDescription); the card holds \(Set(selectedFailures.map(\.path)).count == 1 ? "an item" : "items") BitMatch does not copy (a link, pipe, socket, device or resource fork). Keep the card"
                         : "\(excludedDescription); selected file results need review. Keep the source"))
         } else {
             var failedMessage = issueCount == 1 ? "1 file failed" : "\(issueCount) files failed"
@@ -839,7 +839,7 @@ public enum TransferCompletion: Sendable {
                     failedMessage += "; a backup was refused before copying started"
                 case .unsupportedSourceEntry:
                     let distinctItems = Set(rows.filter(\.isUnsupportedSourceEntry).map(\.path)).count
-                    failedMessage += "; the card holds \(distinctItems == 1 ? "an item" : "items") BitMatch does not copy (a link, pipe, socket or device). Keep the card"
+                    failedMessage += "; the card holds \(distinctItems == 1 ? "an item" : "items") BitMatch does not copy (a link, pipe, socket, device or resource fork). Keep the card"
                 case .destinationChangedAfterCheck:
                     failedMessage += "; a backup's copy changed after BitMatch checked it (something else wrote to it, for example Finder). Keep the source"
                 case .destinationMissingAfterCheck:

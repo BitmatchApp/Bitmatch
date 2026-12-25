@@ -432,7 +432,7 @@ extension ResultFailureReason {
         case .sourceReadFailed: return "The card could not be read"
         case .sourceNotConnected: return "The card was not connected"
         case .backupRefused: return "A backup was refused before copying started"
-        case .unsupportedSourceEntry: return "The card holds items BitMatch does not copy (a link, pipe, socket or device)"
+        case .unsupportedSourceEntry: return "The card holds items BitMatch does not copy (a link, pipe, socket, device or resource fork)"
         case .destinationChangedAfterCheck: return "Something wrote to \(name) after BitMatch checked its copies"
         case .destinationMissingAfterCheck: return "Copies went missing from \(name) after BitMatch checked them"
         case .destinationSizeChangedAfterCheck: return "Copies changed size on \(name) after BitMatch checked them"

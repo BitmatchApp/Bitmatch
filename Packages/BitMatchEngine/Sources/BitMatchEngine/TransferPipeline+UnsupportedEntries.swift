@@ -13,8 +13,11 @@ extension TransferPipeline {
     /// The row's error carries the canonical reason token; the text names
     /// the kind so History and reports can say what was on the card.
     static func unsupportedEntryError(_ kind: CardSource.UnsupportedEntryKind) -> NSError {
-        NSError(domain: "BitMatch.CardSource", code: NSFileReadUnsupportedSchemeError, userInfo: [
-            NSLocalizedDescriptionKey: "This \(kind.noun) was not copied. BitMatch copies regular files only; keep the source.",
+        let text = kind == .resourceFork
+            ? "This file has a resource fork, which BitMatch does not copy. Keep the source."
+            : "This \(kind.noun) was not copied. BitMatch copies regular files only; keep the source."
+        return NSError(domain: "BitMatch.CardSource", code: NSFileReadUnsupportedSchemeError, userInfo: [
+            NSLocalizedDescriptionKey: text,
             ResultFailureReason.userInfoKey: ResultFailureReason.unsupportedSourceEntry.rawValue,
         ])
     }

@@ -157,6 +157,9 @@ public enum CardSource: Sendable {
         case characterDevice
         case blockDevice
         case whiteout
+        /// A second stream of bytes that belongs to a regular file. The file
+        /// itself is copied; this part is not.
+        case resourceFork
         case other
 
         public var noun: String {
@@ -167,6 +170,7 @@ public enum CardSource: Sendable {
             case .characterDevice: "character device"
             case .blockDevice: "block device"
             case .whiteout: "whiteout"
+            case .resourceFork: "resource fork"
             case .other: "item of an unknown kind"
             }
         }
@@ -316,12 +320,50 @@ public enum CardSource: Sendable {
         }
         let volume = mount.map { $0(base).map { HDEVolume.Mount(type: $0.type, path: $0.path) } }
             ?? HDEVolume.mount(of: base)
+        // FAT and exFAT keep a fork in a "._" file, which the walk lists itself.
+        if let type = volume?.type.lowercased(), type == "apfs" || type == "hfs" {
+            for file in entries {
+                try checkCancellation()
+                guard try hasResourceFork(file.url) else { continue }
+                // Its own name, so it never stands for the file, which is copied.
+                let name = file.relativePath + " (resource fork)"
+                unsupported.append(UnsupportedEntry(url: URL(fileURLWithPath: file.url.path + " (resource fork)"),
+                                                    relativePath: name, kind: .resourceFork))
+            }
+        }
         if HDEVolume.matches(entries, mount: volume) {
             guard let copiesHDE, let root = copiesHDE.volumeRoot ?? volume.map({ URL(fileURLWithPath: $0.path) }) else { throw HDEVolumeError() }
             entries = try HDEVolume.prepared(entries, volumeRoot: root)
         }
         try checkCancellation()
         return SourceEnumeration(files: entries, unsupported: unsupported)
+    }
+
+    /// Whether a file has a resource fork that holds something. Finder tags,
+    /// comments and flags are other attributes and never count. Nor do an
+    /// empty fork, or the "Icon\r" file that only draws a folder's icon.
+    static func hasResourceFork(_ file: URL) throws -> Bool {
+#if canImport(Darwin)
+        guard file.lastPathComponent != "Icon\r" else { return false }
+        let name = "com.apple.ResourceFork"
+        let size = getxattr(file.path, name, nil, 0, 0, XATTR_NOFOLLOW)
+        guard size >= 0 else {
+            let code = errno
+            // No fork, or a file the copy itself will report.
+            if [ENOATTR, ENOTSUP, EPERM, EACCES, ENOENT].contains(code) { return false }
+            throw posixError("Could not inspect \(file.lastPathComponent)", code: code)
+        }
+        guard size > 0 else { return false }
+        // Some apps leave a fork with a header and an index but no resources:
+        // its data length, bytes 8 to 11, is zero.
+        var header = [UInt8](repeating: 0, count: 16)
+        guard getxattr(file.path, name, &header, header.count, 0, XATTR_NOFOLLOW) == header.count else { return true }
+        func number(_ offset: Int) -> Int { header[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) } }
+        let mapLength = number(12)
+        return !(number(8) == 0 && mapLength >= 28 && number(4) + mapLength <= size)
+#else
+        return false
+#endif
     }
 
     /// Enumerates through directory descriptors because Foundation hides every
