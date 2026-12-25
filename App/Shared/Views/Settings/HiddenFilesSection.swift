@@ -13,7 +13,7 @@ struct HiddenFilesSection: View {
         } header: {
             Text(SettingsText.hiddenFiles)
         } footer: {
-            if let lock { Text(lock) }
+            if let lock { Text(lock).font(.settingsHelp) }
         }
     }
 }

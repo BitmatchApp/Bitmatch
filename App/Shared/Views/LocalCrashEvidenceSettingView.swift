@@ -20,7 +20,7 @@ struct LocalCrashEvidenceSettingView: View {
         ))
         .onAppear { refreshStatus() }
         if deletionFailed {
-            WarningLabel(text: SettingsText.crashDetailsNotDeleted).font(.footnote)
+            WarningLabel(text: SettingsText.crashDetailsNotDeleted).font(.settingsHelp)
             Button("Try Again") {
                 if settings.collectLocalCrashEvidence {
                     LocalCrashEvidenceStore.shared.clear()
@@ -33,7 +33,7 @@ struct LocalCrashEvidenceSettingView: View {
         }
         if settings.collectLocalCrashEvidence {
             if !collectionAvailable {
-                WarningLabel(text: SettingsText.crashDetailsUnavailable).font(.footnote)
+                WarningLabel(text: SettingsText.crashDetailsUnavailable).font(.settingsHelp)
             }
             Button(SettingsText.clearCrashDetails) {
                 LocalCrashEvidenceStore.shared.clear()

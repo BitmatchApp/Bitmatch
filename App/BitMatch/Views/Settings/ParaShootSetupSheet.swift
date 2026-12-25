@@ -29,7 +29,7 @@ struct ParaShootSetupSheet: View {
                       systemImage: "4.circle")
             }
             Text("A paired iPad or iPhone can’t turn this on. If a request fails, review the card manually.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.settingsHelp).foregroundStyle(.secondary)
             HStack {
                 Link("Get ParaShoot", destination: URL(string: "https://ottomatic.io/o/parashoot/")!)
                 Spacer()

@@ -61,7 +61,7 @@ struct PairDeviceSheet: View {
 
     @ViewBuilder private var status: some View {
         if !station.status.isEmpty {
-            Text(station.status).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(station.status).font(.settingsHelp).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -6,6 +6,11 @@ import BitMatchEngine
 struct ReportSections: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @State private var asksToClear = false
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// At large type the value stands under its title, so both start at the left.
+    private var valueAlignment: TextAlignment { typeSize.isAccessibilitySize ? .leading : .trailing }
+    #endif
 
     var body: some View {
         if let text = coordinator.reportsEditNote { Section { note(text) } }
@@ -45,7 +50,7 @@ struct ReportSections: View {
         } header: {
             Text(SettingsText.thisJob)
         } footer: {
-            if let text = coordinator.jobDetailsNote { Text(text) }
+            if let text = coordinator.jobDetailsNote { Text(text).font(.settingsHelp) }
         }
     }
 
@@ -56,7 +61,7 @@ struct ReportSections: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.settingsHelp).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func field(_ title: String, _ text: Binding<String>, prompt: String = SettingsText.optional) -> some View {
@@ -66,7 +71,7 @@ struct ReportSections: View {
             #else
             TextField("", text: text.onlyChanges, prompt: Text(prompt))
                 .accessibilityLabel(title)
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(valueAlignment)
             #endif
         }
     }
@@ -94,7 +99,7 @@ struct ReportSections: View {
         #else
         TextField("", text: text, prompt: Text(SettingsText.optional), axis: .vertical)
             .lineLimit(1...6)
-            .multilineTextAlignment(.trailing)
+            .multilineTextAlignment(valueAlignment)
             .accessibilityLabel(SettingsText.notes)
         #endif
     }

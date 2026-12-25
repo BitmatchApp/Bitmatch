@@ -34,7 +34,7 @@ struct GeneralPage: View {
                         .disabled(!updater.canCheckForUpdates)
                 }
                 if updater.transferIsRunning {
-                    Text(SettingsText.checkNowLock).font(.footnote).foregroundStyle(.secondary)
+                    Text(SettingsText.checkNowLock).font(.settingsHelp).foregroundStyle(.secondary)
                 }
             }
             TransferSettingsSection(coordinator: coordinator)

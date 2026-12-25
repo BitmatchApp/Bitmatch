@@ -34,11 +34,12 @@ struct CheckingSection: View {
             Text(SettingsText.checking)
         } footer: {
             Text(coordinator.editingSetupTransferID == nil ? SettingsText.checkingHelp : SettingsText.choicesDuringEdit)
+                .font(.settingsHelp)
         }
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.settingsHelp).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func drawing(_ picture: VerificationPicture) -> some View {
@@ -49,7 +50,7 @@ struct CheckingSection: View {
                 side("externaldrive.fill", SettingsText.eachBackup, picture.backup)
             }
             if picture.isWarning {
-                WarningLabel(text: picture.caption).font(.footnote)
+                WarningLabel(text: picture.caption).font(.settingsHelp)
             } else {
                 note(picture.caption)
             }
@@ -64,7 +65,7 @@ struct CheckingSection: View {
         VStack(spacing: 4) {
             Image(systemName: symbol).font(.title).foregroundStyle(.tint).frame(height: symbolHeight)
             Text(title).font(.callout.weight(.medium))
-            Text(reads).font(.footnote).foregroundStyle(.secondary)
+            Text(reads).font(.settingsHelp).foregroundStyle(.secondary)
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity)

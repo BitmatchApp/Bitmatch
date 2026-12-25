@@ -24,7 +24,7 @@ struct SpeedSection: View {
                     Text(SettingsText.customSpeed).tag(true)
                 }
                 .pickerStyle(.menu)
-                Text(SettingsText.speedHelp).font(.footnote).foregroundStyle(.secondary)
+                Text(SettingsText.speedHelp).font(.settingsHelp).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if showsCustom || settings.usesCustomSpeed {

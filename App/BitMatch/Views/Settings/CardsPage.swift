@@ -33,7 +33,7 @@ struct CardsPage: View {
             SettingsToggle(title: SettingsText.chooseCard, helper: SettingsText.chooseCardHelp, isLocked: lock != nil,
                            isOn: Binding(get: { coordinator.reportSettings.choosesPluggedInCard },
                                          set: { cameraAutoSource.setChoosesPluggedInCard($0) }))
-            if let lock { Text(lock).font(.footnote).foregroundStyle(.secondary) }
+            if let lock { Text(lock).font(.settingsHelp).foregroundStyle(.secondary) }
             SettingsToggle(title: SettingsText.queueCards, helper: SettingsText.queueCardsHelp,
                            isOn: $generalSettings.queueNewCardsAutomatically.onlyChanges)
             if Self.asksForAccess(needsDriveAccess: volumeAccess.needsDriveAccess,
@@ -45,7 +45,7 @@ struct CardsPage: View {
                         accessRefusal = nil
                         volumeAccess.requestVolumeAccess(explain: { accessRefusal = $0 })
                     }
-                    if let accessRefusal { Text(accessRefusal).font(.footnote).foregroundStyle(.secondary) }
+                    if let accessRefusal { Text(accessRefusal).font(.settingsHelp).foregroundStyle(.secondary) }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }

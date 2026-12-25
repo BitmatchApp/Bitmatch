@@ -24,11 +24,11 @@ struct FolderNameSection: View {
             }
             .disabled(lock != nil)
             Text(FolderNameExample.withoutLabel(naming.folderNameStyle))
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.settingsHelp).foregroundStyle(.secondary)
         } header: {
             Text(SettingsText.folderName)
         } footer: {
-            Text(lock ?? SettingsText.folderNameHelp)
+            Text(lock ?? SettingsText.folderNameHelp).font(.settingsHelp)
         }
     }
 
@@ -53,7 +53,7 @@ struct FolderNameSection: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(FolderNameExample.text(style, separator: naming.separator)).foregroundStyle(.primary)
-                        Text(style.title).font(.footnote).foregroundStyle(.secondary)
+                        Text(style.title).font(.settingsHelp).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if style == naming.folderNameStyle {
@@ -75,7 +75,7 @@ struct FolderNameSection: View {
             Image(systemName: "folder.fill").font(.title2).foregroundStyle(isChosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             Text(FolderNameExample.text(style, separator: naming.separator))
                 .font(.callout.weight(.medium))
-            Text(style.title).font(.footnote).foregroundStyle(.secondary)
+            Text(style.title).font(.settingsHelp).foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
@@ -92,6 +92,8 @@ struct FolderNameSection: View {
 private extension View {
     func choice(_ style: FolderNameStyle, _ naming: CameraLabelSettings) -> some View {
         accessibilityLabel(FolderNameExample.spoken(style, separator: naming.separator))
+            // Voice Control listens for the words on screen.
+            .accessibilityInputLabels([style.title, FolderNameExample.text(style, separator: naming.separator)])
             .accessibilityAddTraits(style == naming.folderNameStyle ? .isSelected : [])
     }
 }

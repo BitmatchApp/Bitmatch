@@ -52,10 +52,11 @@ struct TransfersPage: View {
         }
         .pickerStyle(.menu)
         .accessibilityLabel(SettingsText.afterSafe)
+        .accessibilityInputLabels([SettingsText.then, SettingsText.afterSafe])
         .disabled(coordinator.settingsLock(.afterSafe) != nil)
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.settingsHelp).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }

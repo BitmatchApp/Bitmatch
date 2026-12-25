@@ -32,7 +32,7 @@ struct TransferSettingsSection: View {
         } header: {
             Text(SettingsText.moveSettings)
         } footer: {
-            Text(coordinator.settingsLock(.moveSettings) ?? SettingsText.moveSettingsHelp)
+            Text(coordinator.settingsLock(.moveSettings) ?? SettingsText.moveSettingsHelp).font(.settingsHelp)
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json]) { result in
             switch result {
@@ -225,7 +225,7 @@ struct TransferSettingsReviewView: View {
 
     private var preservationNote: some View {
         Text(review.note)
-            .font(.footnote).foregroundStyle(.secondary)
+            .font(.settingsHelp).foregroundStyle(.secondary)
     }
 }
 

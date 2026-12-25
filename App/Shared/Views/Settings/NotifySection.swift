@@ -23,7 +23,7 @@ struct NotifySection: View {
         } header: {
             Text(SettingsText.notifyMe)
         } footer: {
-            Text(SettingsText.notifyFootnote)
+            Text(SettingsText.notifyFootnote).font(.settingsHelp)
         }
     }
 

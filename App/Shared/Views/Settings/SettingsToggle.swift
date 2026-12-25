@@ -1,5 +1,16 @@
 import SwiftUI
 
+extension Font {
+    /// The explanations in Settings. The Mac's footnote is too small to read.
+    static var settingsHelp: Font {
+        #if os(macOS)
+        .subheadline
+        #else
+        .footnote
+        #endif
+    }
+}
+
 /// One switch with its short explanation and, where it matters, its
 /// consequence. VoiceOver reads all of it as one label: people can turn hints
 /// off, and a consequence must not get lost.
@@ -23,10 +34,12 @@ struct SettingsToggle: View {
                 if let helper {
                     // A toggle greys its second line by itself. Asking for
                     // .secondary too made it too pale to read.
-                    Text(helper).font(.footnote)
+                    Text(helper).font(.settingsHelp)
                 }
             }
             .accessibilityLabel(Self.spoken(title: spokenTitle ?? title, helper: helper, consequence: consequence))
+            // Voice Control listens for the words on screen.
+            .accessibilityInputLabels([title])
             .disabled(isLocked)
             if let consequence {
                 Group {
@@ -36,7 +49,7 @@ struct SettingsToggle: View {
                         Text(consequence).foregroundStyle(.secondary)
                     }
                 }
-                .font(.footnote)
+                .font(.settingsHelp)
                 .accessibilityHidden(true)
             }
         }
