@@ -881,6 +881,7 @@ class SharedAppCoordinator: ObservableObject {
     /// Mount events invalidate hints immediately. Reconciliation reads the
     /// latest journal only after its @Published change has finished.
     func refreshSourceAvailability() {
+        recheckCheckedFolders()
         transferJournal.refreshLiveChecks(using: driveAccessWorker)
         sourceAvailability.invalidate()
         scheduleSourceAvailability()
@@ -1244,8 +1245,10 @@ class SharedAppCoordinator: ObservableObject {
     }
     @Published private(set) var savedChecksumAvailability: SavedChecksumAvailability = .notFound
     @Published private(set) var lastSavedChecksumResult: SavedChecksumCheck.Result?
-    /// When that check finished, for its report.
-    private(set) var lastSavedChecksumCheckedAt: Date?
+    /// When the last check of either kind finished.
+    @Published private(set) var lastCheckedAt: Date?
+    var lastSavedChecksumCheckedAt: Date? { lastSavedChecksumResult == nil ? nil : lastCheckedAt }
+    private var checkedFolders: [CheckedFolder] = []
     private var savedChecksumDiscovery: SavedChecksumCheck.Discovery?
     private var savedChecksumDiscoveryTask: Task<Void, Never>?
     /// True when the most recent operation was a compare, so the shared
@@ -1255,8 +1258,45 @@ class SharedAppCoordinator: ObservableObject {
     private func clearCompareOutcome() {
         lastCompareStats = nil
         lastSavedChecksumResult = nil
-        lastSavedChecksumCheckedAt = nil
+        lastCheckedAt = nil
+        checkedFolders = []
         lastCompareEnd = nil
+    }
+
+    private func identifyCheckedFolders(_ urls: [URL]) async -> [CheckedFolder] {
+        let found = try? await driveAccessWorker.perform(
+            mountKeys: Set(urls.map { DriveAccessWorker.mountKey(for: $0) }), jobKey: "check.identify"
+        ) { urls.map { CheckedFolder(url: $0) } }
+        return found ?? urls.map { CheckedFolder(url: $0, readsIdentity: false) }
+    }
+
+    /// A result is about the folders that were read. Drop it when one is gone
+    /// or another card has taken its place.
+    private func recheckCheckedFolders() {
+        guard let checkedAt = lastCheckedAt, !checkedFolders.isEmpty else { return }
+        let folders = checkedFolders
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let gone = try? await self.driveAccessWorker.perform(
+                    mountKeys: Set(folders.map { DriveAccessWorker.mountKey(for: $0.url) }), jobKey: "check.recheck",
+                    operation: { folders.filter { !$0.isStillThere }.map(\.url) }),
+                  !gone.isEmpty, self.lastCheckedAt == checkedAt else { return }
+            self.clearCompareOutcome()
+            // Choosing a folder again reads what is there now.
+            if let left = self.leftURL, gone.contains(left) { self.leftURL = left }
+            if let right = self.rightURL, gone.contains(right) { self.rightURL = right }
+        }
+    }
+
+    /// A transfer is about to write to these folders.
+    private func dropCheckResult(writingTo destinations: [URL]) {
+        guard checkedFolders.contains(where: { folder in
+            destinations.contains {
+                PathContainment.isWithin($0.path, root: folder.url.path)
+                    || PathContainment.isWithin(folder.url.path, root: $0.path)
+            }
+        }) else { return }
+        clearCompareOutcome()
     }
 
     @Published private(set) var checksumSource: ComparisonCoordinator.ChecksumSource = .automatic
@@ -1527,6 +1567,7 @@ class SharedAppCoordinator: ObservableObject {
     /// Clips can be added to a chosen card while the person is in another app.
     /// Counting it again also hides "Backed up before" until the scan ends.
     func appCameToFront() {
+        recheckCheckedFolders()
         guard let url = sourceURL, !isOperationInProgress, !isPreparingTransferStart, !isCommittingSelection else { return }
         #if os(macOS)
         // People switch apps on a Mac all the time, and Start waits for the
@@ -3326,6 +3367,7 @@ class SharedAppCoordinator: ObservableObject {
         let originalCard = handoff?.card(at: sourceURL)
         #endif
         let destinationURLs = initialContext.destinationURLs
+        dropCheckResult(writingTo: destinationURLs)
         let preparedSource = selectedSourceIdentity
         let preparedDestinations = destinationURLs.compactMap { selectedDestinationIdentities[$0] }
         runDestinationNames = Dictionary(uniqueKeysWithValues: destinationURLs.map { url in
@@ -4919,6 +4961,7 @@ class SharedAppCoordinator: ObservableObject {
                     }
                 )
             }
+            let folders = await identifyCheckedFolders([left, right])
             if Task.isCancelled || comparisonCoordinator.isCancellationRequested {
                 throw CancellationError()
             }
@@ -4930,6 +4973,8 @@ class SharedAppCoordinator: ObservableObject {
                 return
             }
             self.lastCompareStats = stats
+            checkedFolders = folders
+            lastCheckedAt = Date()
             lastCompareEnd = .completed
             isOperationInProgress = false
             // Only a content match over at least one file is verified.
@@ -5004,6 +5049,7 @@ class SharedAppCoordinator: ObservableObject {
                 discovery: discovery,
                 onProgress: { [weak self] in self?.progress = $0 }
             )
+            let folders = await identifyCheckedFolders([root])
             if Task.isCancelled || comparisonCoordinator.isCancellationRequested { throw CancellationError() }
             guard leftURL == root, checkAgainst == .savedChecksums else {
                 isOperationInProgress = false
@@ -5012,7 +5058,8 @@ class SharedAppCoordinator: ObservableObject {
                 progress = nil
                 return
             }
-            lastSavedChecksumCheckedAt = Date()
+            checkedFolders = folders
+            lastCheckedAt = Date()
             lastSavedChecksumResult = result
             lastCompareEnd = .completed
             isOperationInProgress = false

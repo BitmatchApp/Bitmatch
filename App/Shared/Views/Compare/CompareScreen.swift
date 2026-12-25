@@ -115,6 +115,9 @@ struct CompareScreen: View {
     private var results: some View {
         VStack(alignment: .leading, spacing: Spacing.row) {
             context
+            if let line = presentation.checkedLine() {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+            }
             phaseContent
             if showsInlineAction { inlineAction }
         }

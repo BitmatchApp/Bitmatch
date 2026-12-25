@@ -503,6 +503,16 @@ struct ComparePresentation: Equatable, Sendable {
     let stats: CompareStats?
     /// When the saved-checksum check finished, for its report.
     let savedCheckedAt: Date?
+    /// When the check on screen finished, of either kind.
+    var checkedAt: Date? = nil
+
+    /// The folders can change after a check, so its result says when it was.
+    func checkedLine(now: Date = Date(), calendar: Calendar = .current) -> String? {
+        guard isFinished, let checkedAt else { return nil }
+        let time = checkedAt.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(checkedAt, inSameDayAs: now) { return "Checked at \(time)" }
+        return "Checked \(checkedAt.formatted(date: .abbreviated, time: .omitted)) at \(time)"
+    }
 
     /// Shown under a saved-checksum result with changed, missing or unreadable files.
     static func keepOriginals(for result: SavedChecksumCheck.Result) -> String? {
@@ -614,6 +624,7 @@ struct ComparePresentation: Equatable, Sendable {
         stats: CompareStats?,
         savedResult: SavedChecksumCheck.Result? = nil,
         savedCheckedAt: Date? = nil,
+        checkedAt: Date? = nil,
         end: CompareRunEnd?
     ) -> Self {
         let readiness = CompareReadiness.resolve(
@@ -642,7 +653,8 @@ struct ComparePresentation: Equatable, Sendable {
             readiness: readiness,
             phase: phase,
             stats: stats,
-            savedCheckedAt: savedCheckedAt
+            savedCheckedAt: savedCheckedAt,
+            checkedAt: checkedAt
         )
     }
 }
@@ -677,6 +689,7 @@ extension ComparePresentation {
             stats: coordinator.lastCompareStats,
             savedResult: coordinator.lastSavedChecksumResult,
             savedCheckedAt: coordinator.lastSavedChecksumCheckedAt,
+            checkedAt: coordinator.lastCheckedAt,
             end: coordinator.lastCompareEnd
         )
     }

@@ -42,6 +42,35 @@ struct LiveCardCheck: Sendable {
     }
 }
 
+/// A folder as Check read it, to notice another card at the same path.
+struct CheckedFolder: Sendable {
+    let url: URL
+    /// Nil where the system cannot name the folder, as on some shares.
+    private let identity: LocalTransferResource?
+
+    init(url: URL, readsIdentity: Bool = true) {
+        self.url = url
+        if readsIdentity, let resource = try? LocalTransferResource(url: url), Self.matches(resource, url) {
+            identity = resource
+        } else {
+            identity = nil
+        }
+    }
+
+    var isStillThere: Bool {
+        if let identity { return Self.matches(identity, url) }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private static func matches(_ resource: LocalTransferResource, _ url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return (try? resource.validateIdentity(at: url)) != nil
+    }
+}
+
 /// Asks the system's mount table, which does not touch a local drive.
 enum VolumePresence {
     static func isUnmounted(_ url: URL, resource: LocalTransferResource? = nil, mountPoints: Set<String>? = nil) -> Bool {

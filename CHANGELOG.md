@@ -40,6 +40,7 @@ All notable changes to this project will be documented in this file.
 - Adding a card again after BitMatch could not read it also says to keep the card, as Retry does. It could say "Safe to erase" and hide the failed attempt. A card that was formatted and used again is not held back.
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
+- Check shows when it was done. Its result goes away when a checked card or drive is removed or swapped, or when a transfer copies to it. "Folders match" could stay on screen for another card with the same name. An iPhone or iPad looks for this when you come back to BitMatch.
 - Setup counts a chosen card again when you come back to BitMatch, so "Backed up before" goes away if clips were added. On a Mac it does this when that line is showing.
 - Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.
 - A result in Check keeps the age it had when the folder was checked. Left open for days, it could say "4 days after copying" for a check done on the first day.
