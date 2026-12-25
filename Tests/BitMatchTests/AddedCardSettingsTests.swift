@@ -4,7 +4,8 @@ import BitMatchEngine
 @testable import BitMatch
 
 /// The real copy, held until the test lets it go on.
-private final class HeldPipeline: FileOperationsService, @unchecked Sendable {
+/// Real copies that wait until the test releases them.
+final class HeldPipeline: FileOperationsService, @unchecked Sendable {
     let gate = RecordingOperationsGate(blocked: true)
     private let pipeline = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
 

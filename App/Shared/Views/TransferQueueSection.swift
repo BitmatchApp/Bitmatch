@@ -282,17 +282,17 @@ struct TransferQueueSection: View {
         }
         if !coordinator.queueIsRunning,
            QueueCommandPolicy.showsResume(
-            hasSessionStarted: coordinator.queueSessionStarted,
+            hasSessionStarted: coordinator.canResumeQueue,
             waitingCount: presentation.rows.filter(\.isEditable).count,
             pausedRecordID: coordinator.queuePausedRecordID,
             reviewedIDs: coordinator.reviewedQueueAttentionIDs
            ) {
             #if os(macOS)
-            Button("Resume queue") { coordinator.startQueue() }
+            Button("Resume queue") { coordinator.resumeQueue() }
                 .controlSize(.small)
                 .disabled(!coordinator.queueRunCommandEnabled)
             #else
-            Button("Resume queue") { coordinator.startQueue() }
+            Button("Resume queue") { coordinator.resumeQueue() }
                 .controlSize(.large)
                 .disabled(!coordinator.queueRunCommandEnabled)
             #endif

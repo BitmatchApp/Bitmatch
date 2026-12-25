@@ -427,8 +427,12 @@ class SharedAppCoordinator: ObservableObject {
     }
     private(set) var queueSessionRecordOrder: [UUID] = []
     /// Retries the queue runs without going on to the waiting cards, because
-    /// nobody started those. Empty when the whole queue runs.
+    /// nobody started those. Cards added during such a run join it. Empty when
+    /// the whole queue runs.
     private var retriesRunAlone: Set<UUID> = []
+    /// Such a run copied all its cards. `queueSessionEnded` stays false then,
+    /// because other cards still wait.
+    private var retryRunEnded = false
     private var isProcessingQueue = false {
         didSet { updateTransferKeepAwake() }
     }
@@ -973,6 +977,7 @@ class SharedAppCoordinator: ObservableObject {
         defer { isCommittingSelection = false }
         let generation = selectionGeneration
         let joinsRun = isOperationInProgress || queueIsRunning
+        let joinsRetries = queueIsRunning && !retriesRunAlone.isEmpty
         let prepared = try await preparedComposer()
         await waitForReadiness(ofSelection: generation)
         try Task.checkCancellation()
@@ -1038,7 +1043,8 @@ class SharedAppCoordinator: ObservableObject {
                 addQueueSessionRecord(running.id)
                 if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
             }
-            runEndedMeanwhile = joinsRun && queueSessionEnded && operationState != .cancelled
+            runEndedMeanwhile = joinsRun && (queueSessionEnded || joinsRetries && retryRunEnded)
+                && operationState != .cancelled
             queueSessionEnded = false
             addQueueSessionRecord(id)
             if let volumeID = source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
@@ -1050,7 +1056,9 @@ class SharedAppCoordinator: ObservableObject {
            editingSetupTransferID == editingID {
             settleComposerAfterCommit()
         }
-        if !Task.isCancelled && start?.cancelled != true && (isOperationInProgress || queueIsRunning || runEndedMeanwhile) { startQueue() }
+        if !Task.isCancelled && start?.cancelled != true && (isOperationInProgress || queueIsRunning || runEndedMeanwhile) {
+            goOnWithQueue(id, joinsRetries: joinsRetries, wasWaiting: editingID != nil)
+        }
         return id
     }
 
@@ -1744,8 +1752,9 @@ class SharedAppCoordinator: ObservableObject {
     private func notifyIfTransferEnded(record: LocalTransferRecord) {
         guard currentMode == .copyAndVerify else { return }
         // Decided now, because the queue can end while the notice waits.
-        // No queue summary follows a retry that runs on its own.
-        let isQueued = !retriesRunAlone.contains(record.id)
+        // No queue summary follows a run of retries on their own, so every
+        // card that ends during one gets its own notice.
+        let isQueued = retriesRunAlone.isEmpty
         let kind = TransferNotificationDecision.kind(
             record: record,
             in: transferJournal.records,
@@ -2335,13 +2344,14 @@ class SharedAppCoordinator: ObservableObject {
         guard let record = queueTemplateRecord else {
             throw FileOperationError.unsafeOperation("A one-time queue must be running to add the card.")
         }
-        _ = try await enqueuePreparedSnapshot(source: source, destinations: record.destinations.map(\.url),
+        let joinsRetries = queueIsRunning && !retriesRunAlone.isEmpty
+        let added = try await enqueuePreparedSnapshot(source: source, destinations: record.destinations.map(\.url),
             originalDestinations: record.destinations, mode: record.verificationMode,
             settings: record.cameraSettings, reports: record.reportSettings, mhl: record.generateASCMHL)
         addQueueSessionRecord(record.id)
         if let volumeID = record.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
         persistQueueSession()
-        startQueue()
+        goOnWithQueue(added.id, joinsRetries: joinsRetries)
     }
 
     func addInlineCard(source: URL, destinations: [URL], verificationMode: VerificationMode, generateASCMHL: Bool) {
@@ -2371,6 +2381,7 @@ class SharedAppCoordinator: ObservableObject {
             queueSessionRecordIDs.contains($0.id) && $0.projectID == nil
         }
         let joinsRun = isOperationInProgress || queueIsRunning
+        let joinsRetries = queueIsRunning && !retriesRunAlone.isEmpty
         let runningAtStart = runningOneTimeTransfer
         let added = try await enqueuePreparedSnapshot(source: source, destinations: destinations,
             mode: verificationMode, settings: template?.cameraSettings ?? cameraLabelSettings,
@@ -2383,7 +2394,7 @@ class SharedAppCoordinator: ObservableObject {
                 $0.id == running.id && !$0.state.showsInQueue
                     && !QueueCommandPolicy.needsReview($0, in: transferJournal.records)
             }
-        } ?? added.queueHadEnded
+        } ?? (added.queueHadEnded || joinsRetries && retryRunEnded)
         let runEndedMeanwhile = joinsRun && !isOperationInProgress && !queueIsRunning
             && operationState != .cancelled && endedWell
         if let running = runningOneTimeTransfer ?? (runEndedMeanwhile ? ranAlone : nil) {
@@ -2391,7 +2402,9 @@ class SharedAppCoordinator: ObservableObject {
             if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
             persistQueueSession()
         }
-        if isOperationInProgress || queueIsRunning || runEndedMeanwhile { startQueue() }
+        if isOperationInProgress || queueIsRunning || runEndedMeanwhile {
+            goOnWithQueue(added.id, joinsRetries: joinsRetries)
+        }
     }
 
     var runningOneTimeTransfer: LocalTransferRecord? {
@@ -2508,9 +2521,32 @@ class SharedAppCoordinator: ObservableObject {
         startQueue()
     }
 
-    func startQueue() { startQueue(onlyRetry: nil) }
+    func startQueue() { startQueue(only: nil) }
 
-    private func startQueue(onlyRetry retryID: UUID?) {
+    /// Goes on with a card that was just added or edited. While retries run on
+    /// their own, an added card joins them and the other cards keep waiting.
+    private func goOnWithQueue(_ id: UUID, joinsRetries: Bool, wasWaiting: Bool = false) {
+        guard !retriesRunAlone.isEmpty, queueIsRunning || joinsRetries else { return startQueue() }
+        guard !wasWaiting || retriesRunAlone.contains(id) else { return }
+        startQueue(only: id)
+    }
+
+    private var waitingRetryRunAlone: UUID? {
+        waitingTransferOrder.first(where: retriesRunAlone.contains)
+    }
+
+    var canResumeQueue: Bool { queueSessionStarted || waitingRetryRunAlone != nil }
+
+    /// Nobody started the other cards when only a retry was asked for.
+    func resumeQueue() { startQueue(only: queueSessionStarted ? nil : waitingRetryRunAlone) }
+
+    private func startQueue(only id: UUID?) {
+        if let id {
+            // Earlier retries that still run or wait stay in this run. Kept
+            // also when the start is refused below, so Resume finds them.
+            if !queueIsRunning && !isProcessingQueue { retriesRunAlone.formIntersection(waitingTransferOrder) }
+            retriesRunAlone.insert(id)
+        }
         guard !inspectingBackup else { queueMessage = Self.backupCheckBlocksQueue; return }
         guard pendingStart == nil else {
             queueMessage = "Wait for transfer setup to finish before starting the queue."
@@ -2551,11 +2587,8 @@ class SharedAppCoordinator: ObservableObject {
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         returningCardCheck.stop()
         #endif
-        if let retryID {
-            // Earlier retries that still run or wait in this run stay in it.
-            if !queueIsRunning && !isProcessingQueue { retriesRunAlone = [] }
-            retriesRunAlone.insert(retryID)
-        } else {
+        retryRunEnded = false
+        if id == nil {
             retriesRunAlone = []
             queueSessionStarted = true
         }
@@ -2965,7 +2998,7 @@ class SharedAppCoordinator: ObservableObject {
         reviewedQueueRecordID = nil
         queueMessage = nil
         persistQueueSession()
-        startQueue(onlyRetry: runsAlone ? retryID : nil)
+        startQueue(only: runsAlone ? retryID : nil)
     }
 
     /// Indexes into `[source] + destinations` whose access expired. Empty means
@@ -3064,6 +3097,7 @@ class SharedAppCoordinator: ObservableObject {
                 && (retriesRunAlone.isEmpty || retriesRunAlone.contains($0.id))
         }) else {
             if !retriesRunAlone.isEmpty && hasWaitingQueueSessionRecord {
+                retryRunEnded = true
                 queueIsRunning = false
             } else {
                 endQueueSession()
@@ -4394,6 +4428,7 @@ class SharedAppCoordinator: ObservableObject {
         queueSessionRecordIDs.removeAll()
         queueSessionRecordOrder.removeAll()
         retriesRunAlone.removeAll()
+        retryRunEnded = false
         reviewedQueueAttentionIDs.removeAll()
         skippedQueueAttentionIDs.removeAll()
         ejectedQueueSourceIDs.removeAll()
