@@ -369,6 +369,49 @@ struct PhotographerJobViewModelTests {
         #expect(warning.message.contains("already"))
     }
 
+    /// Plant: in `duplicateWarning(for:)`, use the "already been ingested"
+    /// message for every state.
+    @Test(arguments: [true, false])
+    func anEarlierCardThatWasNotBackedUpIsNotCalledIngested(started: Bool) throws {
+        let viewModel = preparedViewModel(store: InMemoryPhotographerJobStore())
+        if started { viewModel.beginIngest(destinationCount: 2) }
+        viewModel.cancelIngest()
+        #expect(viewModel.activeCard?.localState == .cancelled)
+        viewModel.resetForNextCard()
+
+        try viewModel.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("preliminary"))
+
+        let message = try #require(viewModel.duplicateWarning?.message)
+        #expect(!message.contains("ingested"))
+        #expect(message.contains(started ? "was not confirmed safe" : "did not start"))
+    }
+
+    /// Plant: in `duplicateWarning(for:)`, use only `earlier.first`.
+    @Test func aFinishedBackupIsNamedBeforeAFailedAttempt() throws {
+        let store = InMemoryPhotographerJobStore()
+        let safeID = UUID()
+        var job = summaryJob(id: UUID(), cardID: safeID, updatedAt: now)
+        let safe = job.cardIngests[0]
+        job.cardIngests.insert(CardIngest(
+            id: UUID(),
+            provenance: CardProvenance(
+                photographerID: UUID(), photographerName: "Photographer", cameraName: "Camera",
+                cardNumber: 2, preliminaryFingerprint: "fingerprint", confirmedFingerprint: nil
+            ),
+            sourceDisplayName: safe.sourceDisplayName, renderedRelativePath: "Jobs/Failed",
+            localState: .issues, startedAt: eventDate, locallySafeAt: nil,
+            fileCount: safe.fileCount, totalBytes: safe.totalBytes
+        ), at: 0)
+        try store.save(job)
+        let viewModel = makeViewModel(store: store)
+
+        try viewModel.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("fingerprint"))
+
+        let warning = try #require(viewModel.duplicateWarning)
+        #expect(warning.cardIngestID == safeID)
+        #expect(warning.message.contains("already been ingested"))
+    }
+
     @Test func ingestTransitionsCopyingVerifyingLocallySafeAndPersistsEachTransition() throws {
         let store = InMemoryPhotographerJobStore()
         let viewModel = preparedViewModel(store: store)

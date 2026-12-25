@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 - Mac: When "Queue new cards automatically" cannot add a card you plug in, BitMatch now says so in the window and in a notification. If drive checks are busy, it first tries again for a few seconds.
 - Mac: A card already waiting in the queue is no longer chosen again when it reconnects. Start could copy it twice.
 - A camera name that BitMatch guessed no longer replaces a camera label you typed when that camera's next card is chosen.
+- Project setup no longer says a card "appears to have already been ingested" when the earlier attempt failed, was cancelled or never started. It says what happened, and so does the report.
 
 ## [0.3.3] - 2026-12-20
 

@@ -1469,21 +1469,34 @@ final class PhotographerJobViewModel: ObservableObject {
         let allJobs = jobs.map { storedJob in
             storedJob.id == currentJobID ? (activeJob ?? storedJob) : storedJob
         }
-        for job in allJobs {
-            if let card = job.cardIngests.first(where: {
+        let earlier = allJobs.flatMap { job in
+            job.cardIngests.filter {
                 $0.id != excludingCardID
                     && ($0.provenance.preliminaryFingerprint == fingerprint
                         || $0.provenance.confirmedFingerprint == fingerprint)
-            }) {
-                return DuplicateCardWarning(
-                    jobID: job.id,
-                    cardIngestID: card.id,
-                    fingerprint: fingerprint,
-                    message: "This card appears to have already been ingested for \(job.jobName)."
-                )
-            }
+            }.map { (job: job, card: $0) }
         }
-        return nil
+        // A finished backup says the most about this card, then a started one.
+        func isSafe(_ card: CardIngest) -> Bool {
+            card.localState == .locallySafe && card.historySettled != false
+        }
+        guard let match = earlier.first(where: { isSafe($0.card) })
+            ?? earlier.first(where: { $0.card.startedAt != nil })
+            ?? earlier.first else { return nil }
+        let message: String
+        if isSafe(match.card) {
+            message = "This card appears to have already been ingested for \(match.job.jobName)."
+        } else if match.card.startedAt == nil {
+            message = "This card appears to have been set up already for \(match.job.jobName), but that copy did not start."
+        } else {
+            message = "An earlier copy of this card for \(match.job.jobName) was not confirmed safe."
+        }
+        return DuplicateCardWarning(
+            jobID: match.job.id,
+            cardIngestID: match.card.id,
+            fingerprint: fingerprint,
+            message: message
+        )
     }
 
     private func finalizationResult(
