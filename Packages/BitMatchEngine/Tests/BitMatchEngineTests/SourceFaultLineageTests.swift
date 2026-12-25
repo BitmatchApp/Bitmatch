@@ -239,6 +239,37 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: again, in: [again, blocked, wrote]) == .lineageIncomplete([]))
     }
 
+    /// Every copy matched, but a clip differs from the card's own ASC MHL
+    /// record, and the next run does not compare them. An empty clip is looked
+    /// for in every run, so it does not hold a card it was deleted from.
+    /// Plant: in `findDoubt`, leave out `differsFromCardRecord`, or let it
+    /// accept any concern.
+    @Test func addingACardAgainDoesNotHideAClipThatDiffersFromTheCardsRecord() throws {
+        func row(_ path: String) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.verified.statusText, size: 9_000, checksum: "abc", destination: "backup")
+        }
+        func saying(_ concern: String?, _ record: LocalTransferRecord) throws -> LocalTransferRecord {
+            var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+            json["sourceMediaConcern"] = concern
+            return try JSONDecoder().decode(LocalTransferRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let clean = try record(rows: [row("A001.mov"), row("A002.mov")], state: .issues)
+        defer { try? FileManager.default.removeItem(at: clean.source.url.deletingLastPathComponent()) }
+        let one = ASCMHLGenerator.GenerationError.differsFromRecord("A001.mov", count: 1).cardConcern
+        let two = ASCMHLGenerator.GenerationError.differsFromRecord("A001.mov", count: 2).cardConcern
+        // Saved records hold this text.
+        #expect(one == "A001.mov does not match the card’s earlier ASC MHL record. The copy matches the card as it is now. Keep the card.")
+        let again = attempt(on: clean, rows: [row("A001.mov"), row("A002.mov")])
+        for concern in [one, two] {
+            let first = try saying(concern, clean)
+            #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .lineageIncomplete([]))
+        }
+        let without = attempt(on: clean, rows: [row("A002.mov")])
+        #expect(SourceFaultLineage.assess(for: without, in: [without, try saying(one, clean)]) == .noFaultObserved)
+        let empty = try saying("1 empty recording on the source. Keep the card and check A001.wav.", clean)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, empty]) == .noFaultObserved)
+    }
+
     /// Something was added to the card during the copy, and it was copied
     /// again. Plant: in `findDoubt`, ignore `recordedChecksumBeforeFailure`,
     /// or always count the reason on the record.

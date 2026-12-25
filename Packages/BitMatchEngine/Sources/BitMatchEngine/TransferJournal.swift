@@ -2303,7 +2303,13 @@ public final class TransferJournal: Sendable {
             guard record.state == .running, record.operationID == operationID else {
                 throw LocalTransferJournalError.invalidState
             }
-            record.sourceMediaConcern = record.sourceMediaConcern ?? concern
+            // A clip that differs from the card's own record is only seen in a
+            // run that compares them, so an earlier concern must not hide it.
+            if let known = record.sourceMediaConcern {
+                if !known.contains(concern) { record.sourceMediaConcern = known + " " + concern }
+            } else {
+                record.sourceMediaConcern = concern
+            }
             record.summary = record.sourceMediaConcern ?? concern
         }
     }

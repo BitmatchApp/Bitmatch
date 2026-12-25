@@ -342,6 +342,7 @@ public enum SourceFaultLineage {
     }
 
     private static func findDoubt(from earlier: LocalTransferRecord, about record: LocalTransferRecord) -> Doubt? {
+        let differsFromRecord = differsFromCardRecord(earlier, about: record)
         // A card that only changed after its files were verified, say because
         // a clip was added, has to be copied again. It read fine.
         func isSourceFault(_ row: ResultRow) -> Bool {
@@ -357,14 +358,27 @@ public enum SourceFaultLineage {
             if !readFine { reasons.insert(reason.rawValue) }
         }
         guard !rows.isEmpty || !reasons.isEmpty,
-              stillHolds(rows.isEmpty ? earlier.results : rows, of: earlier, in: record) else { return nil }
+              stillHolds(rows.isEmpty ? earlier.results : rows, of: earlier, in: record) else {
+            return differsFromRecord ? Doubt(reasons: [], contentsDiffered: true, occupiedPaths: []) : nil
+        }
         let unproven = rows.filter(rowLeavesCardUnproven)
         let occupied = unproven.filter {
             $0.failureReason == ResultFailureReason.existingDestinationContentDiffers.rawValue
                 && $0.recopyOutcome == nil && ResultOutcome(statusText: $0.status) != .checksumMismatch
         }
-        return Doubt(reasons: reasons.sorted(), contentsDiffered: occupied.count < unproven.count,
+        return Doubt(reasons: reasons.sorted(), contentsDiffered: differsFromRecord || occupied.count < unproven.count,
                      occupiedPaths: Set(occupied.compactMap(\.destinationPath)))
+    }
+
+    /// A clip did not match the card's own ASC MHL record. Only a run that adds
+    /// to that record compares them, so a later one may not notice. Every run
+    /// looks again for the other concerns, such as an empty clip.
+    private static func differsFromCardRecord(_ earlier: LocalTransferRecord, about record: LocalTransferRecord) -> Bool {
+        let mismatch = ASCMHLGenerator.GenerationError.recordMismatch
+        guard let concern = earlier.sourceMediaConcern, concern.contains(mismatch) else { return false }
+        // The text names the clip when there is only one. It may be gone now.
+        let named = earlier.results.filter { concern.contains(cardFile($0, of: earlier).path + " does" + mismatch) }
+        return stillHolds(named.isEmpty ? earlier.results : named, of: earlier, in: record)
     }
 
     /// A formatted card normally gets a new volume ID.

@@ -147,12 +147,16 @@ public enum ASCMHLGenerator: Sendable {
             }
         }
 
+        /// Follows "does" or "do" in the saved concern. `SourceFaultLineage`
+        /// looks for it, also in saved records, so it must stay as it is.
+        static let recordMismatch = " not match the card’s earlier ASC MHL record."
+
         /// What this says about the card itself. Every copy can match the card
         /// and this stays true, so it follows the card through later retries.
         public var cardConcern: String? {
             switch self {
             case .differsFromRecord(let path, let count):
-                return "\(count == 1 ? "\(path) does" : "\(count) files, starting with \(path), do") not match the card’s earlier ASC MHL record. The copy matches the card as it is now. Keep the card."
+                return "\(count == 1 ? "\(path) does" : "\(count) files, starting with \(path), do")\(Self.recordMismatch) The copy matches the card as it is now. Keep the card."
             case .missingFromCard(let path, let count):
                 return "The card’s earlier ASC MHL record lists \(count == 1 ? "\(path), which the card no longer has" : "\(count) files the card no longer has, starting with \(path)"). Keep the card."
             default: return nil
