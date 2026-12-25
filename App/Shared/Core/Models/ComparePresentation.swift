@@ -238,10 +238,11 @@ struct CompareVerdictPresentation: Equatable, Sendable {
     ) -> Self {
         let plan = CompareCheckPlan.make(for: mode)
         let hidden = stats.flatMap { hiddenNote($0, leftName: leftName, rightName: rightName) }
+        let compared = stats?.hiddenDifferPaths.isEmpty == false ? "All other files" : "All shared files"
         switch outcome {
         case .match:
             return Self(
-                title: hidden == nil ? "Folders match" : "All shared files match",
+                title: hidden == nil ? "Folders match" : "\(compared) match",
                 detail: (hidden ?? "Every file in \(leftName) matches \(rightName).") + " Checked with: \(plan.summary).",
                 symbol: "checkmark.seal.fill",
                 tone: .verified
@@ -249,7 +250,7 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         case .sizesMatchNotVerified:
             return Self(
                 title: "Sizes match, not verified",
-                detail: (hidden.map { "Shared files have the same size. " + $0 }
+                detail: (hidden.map { "\(compared) have the same size. \($0)" }
                     ?? "Every file in \(leftName) has the same size in \(rightName).") + " Quick mode does not read file contents, so a damaged copy of the same size would not be caught.",
                 symbol: "exclamationmark.shield.fill",
                 tone: .notVerified
@@ -304,14 +305,16 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         }
     }
 
-    /// Names the folder that has hidden files the other lacks. They are not a
-    /// difference, but "every file" would not be true.
+    /// Names the folder that has hidden files the other lacks, and counts those
+    /// that differ. They are not a difference, but "every file" would not be true.
     private static func hiddenNote(_ stats: CompareStats, leftName: String, rightName: String) -> String? {
-        let parts = [(leftName, stats.hiddenOnlyInLeftPaths.count), (rightName, stats.hiddenOnlyInRightPaths.count)]
+        var parts = [(leftName, stats.hiddenOnlyInLeftPaths.count), (rightName, stats.hiddenOnlyInRightPaths.count)]
             .filter { $0.1 > 0 }
             .map { name, count in
                 "Only in \(name): \(count) hidden Mac \(count == 1 ? "file or checksum record" : "files or checksum records")."
             }
+        let differ = stats.hiddenDifferPaths.count
+        if differ > 0 { parts.append("\(differ) hidden Mac \(differ == 1 ? "file differs" : "files differ").") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 

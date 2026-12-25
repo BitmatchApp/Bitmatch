@@ -73,6 +73,7 @@ public struct FolderComparer: Sendable {
         let notCompared = original.notCompared
 
         var mismatched: Set<String> = []
+        var hiddenDiffer: Set<String> = []
         // One plan for engine and screen: Paranoid is byte-by-byte plus SHA-256.
         let plan = CompareCheckPlan.make(for: verificationMode)
         let totalCommon = common.count
@@ -92,13 +93,21 @@ public struct FolderComparer: Sendable {
             try Task.checkCancellation()
             guard let src = sourceMap[key], let dst = destMap[key] else { throw FoldersChanged() }
 
+            let matches: Bool
             if src.size != dst.size, ASCMHLExtension.isChain(key),
                try src.size < dst.size ? Self.isExtendedRecord(src, dst) : Self.isExtendedRecord(dst, src) {
                 // One side is the card's record with BitMatch's entry added.
+                matches = true
             } else if src.size != dst.size {
-                mismatched.insert(key)
-            } else if !(try await contentsMatch(src.url, dst.url, plan: plan)) {
-                mismatched.insert(key)
+                matches = false
+            } else {
+                matches = try await contentsMatch(src.url, dst.url, plan: plan)
+            }
+            if !matches {
+                // macOS rewrites its own `._` files, so a changed one is named
+                // but is not a difference. Any other `._` file is ordinary data.
+                if try Self.isMacMetadata(src) && Self.isMacMetadata(dst) { hiddenDiffer.insert(key) }
+                else { mismatched.insert(key) }
             }
             try Task.checkCancellation()
 
@@ -130,7 +139,7 @@ public struct FolderComparer: Sendable {
             overallProgress: 1, currentFile: lastFile, filesProcessed: processedCommon,
             totalFiles: totalCommon, currentStage: .verifying, speed: nil))
 
-        let matched = common.subtracting(mismatched)
+        let matched = common.subtracting(mismatched).subtracting(hiddenDiffer)
         try Task.checkCancellation()
 
         SharedLogger.info("Comparison complete", category: .transfer)
@@ -147,7 +156,8 @@ public struct FolderComparer: Sendable {
             notComparedPaths: notCompared.sorted(),
             matchingPaths: matched.sorted(),
             hiddenOnlyInLeftPaths: original.hiddenOnlyInSource.sorted(),
-            hiddenOnlyInRightPaths: original.hiddenOnlyInDest.sorted()
+            hiddenOnlyInRightPaths: original.hiddenOnlyInDest.sorted(),
+            hiddenDifferPaths: hiddenDiffer.sorted()
         )
     }
 
@@ -195,11 +205,15 @@ public struct FolderComparer: Sendable {
         return name == ".DS_Store" || name == "Icon\r" || name.hasPrefix("._")
     }
 
+    private static func isAppleDoubleName(_ relativePath: String) -> Bool {
+        (relativePath as NSString).lastPathComponent.hasPrefix("._")
+    }
+
     /// A Finder view file, or a `._` file proven to hold only what macOS keeps
     /// about the file beside it. Any other `._` file is ordinary data.
     private static func isMacMetadata(_ file: FileEntry) throws -> Bool {
         guard isFinderMetadata(file.relativePath) else { return false }
-        guard (file.relativePath as NSString).lastPathComponent.hasPrefix("._") else { return true }
+        guard isAppleDoubleName(file.relativePath) else { return true }
         do { return try !AppleDoubleSelection.companions(in: [file]).isEmpty }
         catch is CancellationError { throw CancellationError() }
         catch { return false }
@@ -287,7 +301,8 @@ public struct FolderComparer: Sendable {
                                                             workingEntries: &workingEntries)
         let (onlyInDest, hiddenOnlyInDest) = try extras(in: destMap, root: right, notIn: sourceSet, otherRoot: left,
                                                         workingEntries: &workingEntries)
-        let common = sourceSet.intersection(destSet).filter { !Self.isFinderMetadata($0) }
+        // Finder's view settings say nothing about the footage.
+        let common = sourceSet.intersection(destSet).filter { !Self.isFinderMetadata($0) || Self.isAppleDoubleName($0) }
 
         return Inventory(source: sourceMap, destination: destMap, common: common,
                          onlyInSource: onlyInSource, onlyInDest: onlyInDest, notCompared: notCompared,

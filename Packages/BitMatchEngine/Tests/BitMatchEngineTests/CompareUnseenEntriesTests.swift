@@ -236,4 +236,28 @@ final class CompareUnseenEntriesTests: XCTestCase {
             XCTAssertEqual(found.hidden, [])
         }
     }
+
+    /// Plant: in `FolderComparer.inventory`, leave every `._` name out of
+    /// `common` again, or in `compareContents` drop `hiddenDiffer`.
+    func testCompanionsInBothFoldersAreCompared() async throws {
+        for mode in [VerificationMode.quick, .standard, .paranoid] {
+            let folders = try makeFolders()
+            defer { try? FileManager.default.removeItem(at: folders.root) }
+            for (index, side) in [folders.left, folders.right].enumerated() {
+                func write(_ name: String, _ data: Data) throws { try data.write(to: side.appendingPathComponent(name)) }
+                for name in ["same.mov", "changed.mov", "camera.mov", "edited.mov"] { try write(name, Data("clip".utf8)) }
+                try write("._same.mov", FinderMetadataFixtures.appleDouble())
+                try write("._edited.mov", FinderMetadataFixtures.appleDouble(tail: UInt8(index)))
+                // Trailing bytes give the two different sizes, for Quick.
+                try write("._changed.mov", FinderMetadataFixtures.appleDouble() + Data(repeating: 1, count: index))
+                try write("._camera.mov", Data(repeating: 1, count: 5 + index))
+            }
+            let stats = try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                .compare(left: folders.left, right: folders.right, verificationMode: mode, progress: { _ in })
+            XCTAssertEqual(stats.matchingPaths, (mode == .quick ? ["._edited.mov"] : [])
+                + ["._same.mov", "camera.mov", "changed.mov", "edited.mov", "same.mov"], "\(mode)")
+            XCTAssertEqual(stats.hiddenDifferPaths, mode == .quick ? ["._changed.mov"] : ["._changed.mov", "._edited.mov"], "\(mode)")
+            XCTAssertEqual(stats.mismatchedPaths, ["._camera.mov"], "Not macOS metadata, so it is ordinary data: \(mode)")
+        }
+    }
 }

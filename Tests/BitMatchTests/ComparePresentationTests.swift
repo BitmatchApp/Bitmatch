@@ -719,7 +719,12 @@ struct ComparePresentationTests {
         #expect(match.title == "All shared files match")
         #expect(match.detail.hasPrefix("Only in card: 2 hidden Mac files or checksum records. Checked with"))
         let quick = CompareVerdictPresentation.make(.sizesMatchNotVerified, leftName: "backup", rightName: "card", mode: .quick, stats: stats)
-        #expect(quick.detail.hasPrefix("Shared files have the same size. Only in card: 2 hidden"))
+        #expect(quick.detail.hasPrefix("All shared files have the same size. Only in card: 2 hidden"))
+        let changed = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 2, mismatchedCount: 0,
+                                   hiddenDifferPaths: ["._A.MOV"])
+        let differ = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: changed)
+        #expect(differ.title == "All other files match")
+        #expect(differ.detail.hasPrefix("1 hidden Mac file differs. Checked with"))
         let plain = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: Self.cleanStats)
         #expect(plain.title == "Folders match")
     }

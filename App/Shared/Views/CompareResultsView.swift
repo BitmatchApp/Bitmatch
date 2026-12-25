@@ -73,6 +73,11 @@ struct CompareResultsView: View {
                 systemImage: "eye.slash",
                 paths: stats.hiddenOnlyInRightPaths
             )
+            CheckPathGroup(
+                title: "Hidden Mac files that differ",
+                systemImage: "eye.slash",
+                paths: stats.hiddenDifferPaths
+            )
             if !stats.comparedNothing {
                 CheckExportMenu(filename: "BitMatch-compare") { asCSV in
                     try CompareReportDocument(
@@ -215,6 +220,7 @@ struct CompareReportDocument: FileDocument {
                 ("not-compared", stats.notComparedPaths),
                 ("hidden file or record only in \(leftName)", stats.hiddenOnlyInLeftPaths),
                 ("hidden file or record only in \(rightName)", stats.hiddenOnlyInRightPaths),
+                ("hidden file differs", stats.hiddenDifferPaths),
                 (quick ? "same-size-not-verified" : "matches", stats.matchingPaths)
             ])
         } else {
@@ -239,6 +245,7 @@ struct CompareReportDocument: FileDocument {
                 /// Left out when there are none.
                 let hiddenOnlyInLeft: [String]?
                 let hiddenOnlyInRight: [String]?
+                let hiddenDiffer: [String]?
             }
             data = try Self.json(Report(
                 left: leftName,
@@ -258,7 +265,8 @@ struct CompareReportDocument: FileDocument {
                 matching: quick ? nil : stats.matchingPaths,
                 sameSizeNotVerified: quick ? stats.matchingPaths : nil,
                 hiddenOnlyInLeft: stats.hiddenOnlyInLeftPaths.isEmpty ? nil : stats.hiddenOnlyInLeftPaths,
-                hiddenOnlyInRight: stats.hiddenOnlyInRightPaths.isEmpty ? nil : stats.hiddenOnlyInRightPaths
+                hiddenOnlyInRight: stats.hiddenOnlyInRightPaths.isEmpty ? nil : stats.hiddenOnlyInRightPaths,
+                hiddenDiffer: stats.hiddenDifferPaths.isEmpty ? nil : stats.hiddenDifferPaths
             ))
         }
     }
