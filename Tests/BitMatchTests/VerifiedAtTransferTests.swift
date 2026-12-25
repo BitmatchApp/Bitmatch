@@ -165,11 +165,11 @@ struct VerifiedAtTransferTests {
         #expect(csv.contains("\"savedSafeToErase\",\"false\""))
     }
 
-    enum BackupCheckEnd: CaseIterable, Sendable { case changedClip, missingClip, driveLeft }
+    enum BackupCheckEnd: CaseIterable, Sendable { case changedClip, missingClip, unreadableClip, touchedClip, driveLeft }
 
     /// "Check a backup" in History. Its row was cleared, so no live check of
     /// the card can notice the damage first.
-    /// Plant: in `noteFailedBackupCheck`, return at once.
+    /// Plant: in `noteFailedBackupCheck`, return at once, or return in `default`.
     @Test(arguments: BackupCheckEnd.allCases)
     func aFailedBackupCheckIsRemembered(end: BackupCheckEnd) async throws {
         let run = try await verifiedRun()
@@ -181,21 +181,23 @@ struct VerifiedAtTransferTests {
         let record = try #require(run.journal.records.first { $0.id == run.id })
         let plan = try BackupRecoveryPlan(record: record, index: 0)
         let clip = URL(fileURLWithPath: try #require(record.results.first?.destinationPath))
-        if end == .missingClip {
-            try FileManager.default.removeItem(at: clip)
-        } else {
-            try Data("diff".utf8).write(to: clip)
+        switch end {
+        case .missingClip: try FileManager.default.removeItem(at: clip)
+        case .unreadableClip: try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: clip.path)
+        case .changedClip, .touchedClip, .driveLeft: try Data("diff".utf8).write(to: clip)
         }
         var failure: (any Error)?
         do { try plan.check() } catch { failure = error }
+        // A touch cannot be timed here. The engine's own tests cover it.
+        if end == .touchedClip { failure = BackupRecoveryError.touched("A.ARW") }
         let found = try #require(failure)
         if end == .driveLeft { try FileManager.default.removeItem(at: run.folders.primary) }
 
         await run.journal.noteFailedBackupCheck(run.id, backup: 0, error: found)
 
-        let kept = end != .driveLeft
+        let kept = end != .driveLeft && end != .touchedClip
         #expect(run.journal.changedIDs.contains(run.id) == kept)
-        #expect(run.journal.loadChangedCards().contains(run.id) == kept)
+        #expect(run.journal.loadChangedCards().contains(run.id) == (kept && end != .unreadableClip))
         #expect((run.app.alreadyBackedUpLine == nil) == kept)
         let csv = String(decoding: try run.journal.historyDocument(for: record, asCSV: true).data, as: UTF8.self)
         #expect(csv.contains("\"savedSafeToErase\",\"false\"") == kept)
