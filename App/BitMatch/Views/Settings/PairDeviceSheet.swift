@@ -8,10 +8,13 @@ struct PairDeviceSheet: View {
     @EnvironmentObject private var station: MacRemoteStation
     @Environment(\.dismiss) private var dismiss
 
+    private var step: PairingSheetStep {
+        .make(code: station.invitation?.code, requestedName: station.requestedName, problem: station.invitationMessage)
+    }
+
     var body: some View {
         VStack(spacing: 16) {
-            switch PairingSheetStep.make(code: station.invitation?.code, requestedName: station.requestedName,
-                                         problem: station.invitationMessage) {
+            switch step {
             case .code(let code, let problem):
                 Text(SettingsText.pairDeviceTitle).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 if let image = Self.qr(code) {
@@ -49,6 +52,9 @@ struct PairDeviceSheet: View {
         .onExitCommand { dismiss() }
         .onChange(of: station.requestedName) { _, name in
             if let name { AccessibilityNotification.Announcement(SettingsText.allowQuestion(name)).post() }
+        }
+        .onChange(of: step.problem) { _, problem in
+            if let problem { AccessibilityNotification.Announcement(problem).post() }
         }
         .onDisappear { station.endInvitation() }
     }

@@ -14,4 +14,12 @@ struct PairingSheetStepTests {
         #expect(PairingSheetStep.make(code: "ABCD", requestedName: nil, problem: "No network.")
             == .code("ABCD", problem: "No network."))
     }
+
+    /// The sheet announces this. Plant: always return nil for `problem`.
+    @Test func onlyAShownProblemIsReadOut() {
+        #expect(PairingSheetStep.make(code: "ABCD", requestedName: nil, problem: "No network.").problem == "No network.")
+        #expect(PairingSheetStep.make(code: "ABCD", requestedName: nil, problem: nil).problem == nil)
+        #expect(PairingSheetStep.make(code: "ABCD", requestedName: "Cart iPad", problem: "No network.").problem == nil)
+        #expect(PairingSheetStep.make(code: nil, requestedName: nil, problem: "No network.").problem == nil)
+    }
 }
