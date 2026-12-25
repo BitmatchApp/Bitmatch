@@ -46,6 +46,8 @@ struct SettingsSheetView: View {
                     .toolbar { done }
             }
         }
+        // Blue, because green means that a card is safe to erase.
+        .toggleStyle(SwitchToggleStyle(tint: .accentColor))
         .task { await notifier.refreshAuthorizationStatus() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
