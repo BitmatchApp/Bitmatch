@@ -189,6 +189,7 @@ struct PhotographerJobPresentationTests {
 
         let session = PhotographerSessionPresentation.make(job: job)
 
+        #expect(session.heading == "Project media: Smith Wedding")
         #expect(session.requiredCopyTitle == "2 verified local copies required")
         #expect(session.rows.first?.verifiedCopyTitle == "3 of 2 verified")
     }

@@ -1560,6 +1560,37 @@ struct PhotographerJobViewModelTests {
         #expect(viewModel.dashboardJob?.cardIngests.contains { $0.id == earlierID } == true)
     }
 
+    /// Plant: in `createWeddingJob`, delete the `dashboardJobID` line.
+    @Test func aNewProjectIsShownAfterARelaunch() throws {
+        let store = InMemoryPhotographerJobStore()
+        try store.save(summaryJob(id: UUID(), cardID: UUID(), updatedAt: now))
+        let viewModel = makeViewModel(store: store)
+        #expect(viewModel.dashboardJob?.jobName == "Background Job")
+
+        viewModel.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: eventDate)
+
+        #expect(viewModel.dashboardJob?.jobName == "Smith Wedding")
+    }
+
+    /// Plant: in `prepareCard`, delete the `dashboardJobID` line for the
+    /// second check, or in `beginIngest` for the last one.
+    @Test func theCurrentProjectReturnsAfterShowingAnEarlierCard() throws {
+        let store = InMemoryPhotographerJobStore()
+        let earlierID = UUID()
+        try store.save(summaryJob(id: UUID(), cardID: earlierID, updatedAt: now))
+        let viewModel = makeViewModel(store: store)
+        viewModel.createWeddingJob(clientName: "Smith", jobName: "Smith Wedding", eventDate: eventDate)
+
+        viewModel.focusCardIngest(id: earlierID)
+        #expect(viewModel.dashboardJob?.jobName == "Background Job")
+        try viewModel.prepareCard(photographerName: "Mike", cameraName: "Sony A7 IV", analysis: analysis("fingerprint"))
+        #expect(viewModel.dashboardJob?.jobName == "Smith Wedding")
+
+        viewModel.focusCardIngest(id: earlierID)
+        #expect(viewModel.beginIngest(destinationCount: 2))
+        #expect(viewModel.dashboardJob?.jobName == "Smith Wedding")
+    }
+
     @Test func duplicatePortablePackageRouteIsRejectedWhenCardLayerIsDisabled() throws {
         let viewModel = makeViewModel(store: InMemoryPhotographerJobStore())
         let cardLayerID = try #require(

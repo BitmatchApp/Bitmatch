@@ -164,6 +164,7 @@ final class PhotographerJobViewModel: ObservableObject {
         )
         do {
             try persistThrowing(job)
+            dashboardJobID = job.id
             clearCardPreparation()
         } catch {
             lastError = error.localizedDescription
@@ -318,6 +319,7 @@ final class PhotographerJobViewModel: ObservableObject {
             job.cardIngests.append(card)
         }
         try persistThrowing(job)
+        dashboardJobID = job.id
         selectedPhotographerID = photographer.id
         self.cameraName = cameraName
         if pendingCard == nil { pendingProjectRetry = nil }
@@ -580,6 +582,8 @@ final class PhotographerJobViewModel: ObservableObject {
             lastError = presentation.blocker
             return false
         }
+        // "Show earlier ingest" may have opened another project's cards.
+        dashboardJobID = activeJob?.id
         transitionActiveCard(to: .copying) { card in
             if card.startedAt == nil { card.startedAt = self.now() }
             card.locallySafeAt = nil
