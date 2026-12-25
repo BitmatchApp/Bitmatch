@@ -3724,6 +3724,8 @@ class SharedAppCoordinator: ObservableObject {
         backgroundTaskService.beginOperation(estimatedFiles: config.estimatedFiles)
         var backgroundEnd = BackgroundCopyEnd.notFinished
         defer { backgroundTaskService.endOperation(backgroundEnd) }
+        // A run that ended without a live check has nothing left to watch.
+        defer { if transferJournal.liveChecks[recordID] == nil { transferJournal.stopWatchingFiles(recordID) } }
         do {
             currentOperation = try await copyVerifyExecutor.execute(config: config, callbacks: callbacks)
             let belongsToQueueSession = runBelongsToQueueSession
@@ -3774,8 +3776,9 @@ class SharedAppCoordinator: ObservableObject {
                 // a terminal success or committing a project card.
                 let liveCheck = currentOperation?.liveEvidence.map(LiveCardCheck.init)
                 if publicationFailure == nil, info.success || info.expectedExclusionQueueQualification != nil, let liveCheck {
-                    guard let running = transferJournal.storedRecord(id: recordID),
-                          try await liveCheck.validate(running, using: driveAccessWorker,
+                    let running = transferJournal.storedRecord(id: recordID)
+                    if info.success, let running { transferJournal.watchFiles(of: running, using: driveAccessWorker) }
+                    guard let running, try await liveCheck.validate(running, using: driveAccessWorker,
                               jobKey: driveJobNamespace + ".settle.\(recordID)",
                               stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested }) == .unchanged else {
                         throw FileOperationError.unsafeOperation(
@@ -3840,7 +3843,7 @@ class SharedAppCoordinator: ObservableObject {
                 if let saved = transferJournal.storedRecord(id: recordID) {
                     backgroundEnd = BackgroundCopyEnd.savedResult(saved, history: transferJournal.records)
                 }
-                // Start observing before the first suspension after commit.
+                // Hand over before the first suspension after commit.
                 transferJournal.observeVerifiedFiles(recordID, using: driveAccessWorker)
                 // An optional portable inventory must never precede the durable
                 // verdict, change its meaning, or delay work until after eject.

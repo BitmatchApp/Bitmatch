@@ -257,12 +257,36 @@ extension LocalTransferJournal {
         return false
     }
 
+    /// Call once the verdict is saved, before the first suspension.
     func observeVerifiedFiles(_ id: UUID, using worker: DriveAccessWorker) {
         guard liveChecks[id] != nil, let record = records.first(where: { $0.id == id }),
-              TransferLibraryPresentation.safetyState(for: record, in: records) == .safeToErase else { return }
+              TransferLibraryPresentation.safetyState(for: record, in: records) == .safeToErase else {
+            stopWatchingFiles(id)
+            return
+        }
+        if observations[id] == nil { watchFiles(of: record, using: worker) }
+        if changedBeforeVerdictIDs.remove(id) != nil {
+            refreshLiveChecks(for: record.source.url, using: worker)
+        }
+    }
+
+    func stopWatchingFiles(_ id: UUID) {
+        observations[id] = nil
+        changedBeforeVerdictIDs.remove(id)
+    }
+
+    /// Call before the last check of a run. A change during that check, or
+    /// before the verdict is saved, then still asks for another one.
+    func watchFiles(of record: LocalTransferRecord, using worker: DriveAccessWorker) {
+        let id = record.id
         let source = record.source.url
+        changedBeforeVerdictIDs.remove(id)
         observations[id] = LiveCardObservation(record: record) { [weak self, weak worker] event in
-            guard let self, let worker, self.liveChecks[id] != nil else { return }
+            guard let self, let worker, self.observations[id] != nil else { return }
+            guard self.liveChecks[id] != nil else {
+                if event { self.changedBeforeVerdictIDs.insert(id) }
+                return
+            }
             if event {
                 self.refreshLiveChecks(for: source, using: worker)
             } else if self.pendingChecks[id] == nil {

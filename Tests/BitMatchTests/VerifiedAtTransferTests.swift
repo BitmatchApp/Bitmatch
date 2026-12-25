@@ -224,6 +224,40 @@ struct VerifiedAtTransferTests {
         #expect(run.journal.loadChangedCards().contains(run.id) == cause.isKept)
     }
 
+    /// The verdict is being saved: the last check has ended.
+    /// Plant: in `startOperation`, drop the call of `watchFiles`.
+    @Test func aChangeWhileTheVerdictIsSavedIsNoticed() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let newClip = try folders.physicalCardRoot().appendingPathComponent("B.ARW")
+        let journal = LocalTransferJournal(fileURL: folders.journalURL, beforeFinish: { _ in
+            try Data("new".utf8).write(to: newClip)
+            // Long enough that watching from here on would miss it.
+            Thread.sleep(forTimeInterval: 1.5)
+        })
+        let app = app(folders, journal)
+        try await folders.runCard(in: app, .direct)
+        let id = try #require(journal.records.first?.id)
+        #expect(await waitUntil(timeout: .seconds(15)) { journal.changedIDs.contains(id) })
+        #expect(try row(app, id).safetyState != .safeToErase)
+    }
+
+    /// The last check is still running and has passed the file already.
+    /// Plant: in `watchFiles`, do not remember an early event.
+    @Test func aChangeDuringTheLastCheckIsNoticed() async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let record = try #require(run.journal.records.first)
+        let check = try #require(run.journal.liveChecks.removeValue(forKey: run.id))
+        run.journal.stopWatchingFiles(run.id)
+        run.journal.watchFiles(of: record, using: run.app.selectionWorker)
+        try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))
+        try await Task.sleep(for: .milliseconds(1_500))
+        run.journal.liveChecks[run.id] = check
+        run.journal.observeVerifiedFiles(run.id, using: run.app.selectionWorker)
+        #expect(await waitUntil(timeout: .seconds(15)) { run.journal.changedIDs.contains(run.id) })
+    }
+
     @MainActor private final class Looks { var count = 0 }
 
     /// Another computer can change a file on a share, and this Mac gets no

@@ -88,6 +88,9 @@ final class LocalTransferJournal: ObservableObject {
     var isUnmounted: @Sendable (URL, LocalTransferResource) -> Bool = { VolumePresence.isUnmounted($0, resource: $1) }
     var pendingChecks: [UUID: UUID] = [:]
     var observations: [UUID: LiveCardObservation] = [:]
+    /// Runs whose files changed after watching began and before their verdict
+    /// was saved. The last check may have passed those files already.
+    var changedBeforeVerdictIDs: Set<UUID> = []
 
     private static func sourcesOnBusyVolumes(in records: [LocalTransferRecord]) -> Set<UUID> {
         var volumes = Set<String>()
