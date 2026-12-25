@@ -165,7 +165,7 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    // Plant: make sameEmptyMetadata ignore any one of these fields.
+    // Plant: make isSameEmptyFile ignore any one of these fields.
     func testAdditionalMetadataChangesRemainFailuresWithoutReading() async throws {
         let changes = [identity(previous, device: current.device &+ 1), identity(previous, size: 1),
             identity(previous, msec: current.modificationSeconds + 1),

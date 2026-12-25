@@ -358,7 +358,7 @@ private func safeMultiply(_ a: Int64, _ b: Int64) -> Int64 {
     return overflow ? Int64.max : result
 }
 
-private func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> String? {
+func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> String? {
     // Filesystem traversal produces one entry per relative path. Keep this
     // comparison non-trapping even if an unusual filesystem exposes two names
     // that Swift considers canonically equivalent.
@@ -369,10 +369,16 @@ private func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> S
     }
     let added = after.keys.filter { before[$0] == nil }.sorted()
     let removed = before.keys.filter { after[$0] == nil }.sorted()
+    // An HDE clip also announces no bytes, but it is not an empty file.
+    func sameFile(_ old: FileEntry, _ new: FileEntry) -> Bool {
+        if old.identity == new.identity { return true }
+        guard old.plannedStreamSize == nil, let before = old.identity, let after = new.identity else { return false }
+        return before.isSameEmptyFile(as: after)
+    }
     let changed = before.keys.filter { path in
         guard let old = before[path], let new = after[path] else { return false }
         return old.size != new.size || old.plannedStreamSize != new.plannedStreamSize || old.modificationDate != new.modificationDate
-            || old.identity != new.identity || !old.relativePath.utf8.elementsEqual(new.relativePath.utf8)
+            || !sameFile(old, new) || !old.relativePath.utf8.elementsEqual(new.relativePath.utf8)
     }.sorted()
     guard !added.isEmpty || !removed.isEmpty || !changed.isEmpty else { return nil }
 

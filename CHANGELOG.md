@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 - When making the ASC MHL record finds a copy that changed, that file now shows as failed on that backup. Until now it still showed as verified, though the card was never called safe to erase.
 - A file with a resource fork (extra contents some old Mac apps and custom file icons use) on an APFS or Mac OS Extended drive now keeps the source from being called safe to erase, because BitMatch doesn't copy that part. Finder tags, comments and folder icons are not copied either, and don't affect the result.
 - Reports can be saved when the first backup is a network (SMB) share. Such a share can refuse the kind of rename BitMatch uses to put a report in place, and the card then never became safe to erase. BitMatch now writes the report to a new name instead, and still never replaces a file.
+- An empty file on an exFAT card whose file number changes on its own no longer makes BitMatch say the card changed. Its size, dates and drive must still be the same.
 
 ## [0.3.3] - 2026-12-20
 

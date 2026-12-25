@@ -79,6 +79,15 @@ public struct VerifiedFileIdentity: Codable, Equatable, Sendable {
         self.changeSeconds = changeSeconds
         self.changeNanoseconds = changeNanoseconds
     }
+
+    /// Both are empty and differ in nothing but, perhaps, the file number. An
+    /// empty file on exFAT can get another number while nobody touches it.
+    func isSameEmptyFile(as other: VerifiedFileIdentity) -> Bool {
+        size == 0 && other.size == 0 && device == other.device
+            && modificationSeconds == other.modificationSeconds
+            && modificationNanoseconds == other.modificationNanoseconds
+            && changeSeconds == other.changeSeconds && changeNanoseconds == other.changeNanoseconds
+    }
 }
 
 #if canImport(Darwin)

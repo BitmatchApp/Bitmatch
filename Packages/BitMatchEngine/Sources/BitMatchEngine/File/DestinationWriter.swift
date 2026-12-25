@@ -2806,7 +2806,7 @@ public final class DestinationWriter {
               previous.checksumType == .sha256,
               let before = previous.destinationReadIdentity, let currentIdentity,
               before.inode != currentIdentity.inode,
-              sameEmptyMetadata(before, currentIdentity),
+              before.isSameEmptyFile(as: currentIdentity),
               validHex(previous.sourceChecksum, count: 64),
               previous.destinationChecksum.lowercased() == previous.sourceChecksum.lowercased(),
               previous.sourceDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
@@ -2876,13 +2876,6 @@ public final class DestinationWriter {
 
     private static func validHex(_ value: String, count: Int) -> Bool {
         value.count == count && value.allSatisfy { $0.isASCII && $0.isHexDigit }
-    }
-
-    private static func sameEmptyMetadata(_ a: VerifiedFileIdentity, _ b: VerifiedFileIdentity) -> Bool {
-        a.size == 0 && b.size == 0 && a.device == b.device
-            && a.modificationSeconds == b.modificationSeconds
-            && a.modificationNanoseconds == b.modificationNanoseconds
-            && a.changeSeconds == b.changeSeconds && a.changeNanoseconds == b.changeNanoseconds
     }
 
     private static func pinnedDestinationDigests(
