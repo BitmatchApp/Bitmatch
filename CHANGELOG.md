@@ -39,6 +39,7 @@ All notable changes to this project will be documented in this file.
 - Mac: A change to the card or a backup in the last moment of a transfer, while BitMatch checks it once more and saves the result, is noticed.
 - Connecting or ejecting another drive just after you choose Start no longer stops the start with "The selection changed". If a project card cannot start because the selection did change, BitMatch says so.
 - Stop always stops the transfer. Pressed in the first moment, it could be missed and the whole card was copied.
+- A waiting card that the saved queue lost, for example in a crash, is back in the queue when you reopen BitMatch. It was hidden, and could block **Retry** and **Eject** for other cards.
 
 ## [0.3.3] - 2026-12-20
 

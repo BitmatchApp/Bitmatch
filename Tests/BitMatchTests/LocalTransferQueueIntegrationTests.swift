@@ -3138,10 +3138,58 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         )
         XCTAssertNil(coordinator.queuePausedRecordID)
         XCTAssertFalse(coordinator.hasUnresolvedQueueRecords)
-        XCTAssertTrue(coordinator.queueSessionRecordIDs.isEmpty)
+        XCTAssertEqual(coordinator.queueSessionRecordIDs, [waitingID])
+        XCTAssertFalse(coordinator.queueIsRunning)
         XCTAssertEqual(journal.records.first(where: { $0.id == interruptedID })?.state, .interrupted)
         XCTAssertNotNil(journal.records.first(where: { $0.id == interruptedID })?.endedAt)
         XCTAssertEqual(journal.records.first(where: { $0.id == waitingID })?.state, .queued)
+    }
+
+    /// Plant: in `restoredQueueSession`, return `saved?.restored(against:)`.
+    func testRelaunchShowsAWaitingCardTheQueueFileLost() throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        func enqueue(project: UUID? = nil) throws -> UUID {
+            try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+                                cameraSettings: .init(), reportSettings: .init(), projectID: project)
+        }
+        let kept = try enqueue(), lostFirst = try enqueue(), lostSecond = try enqueue()
+        let project = try enqueue(project: UUID())
+        // The queue ended with `kept`, and the last two saves never landed.
+        try journal.fail(id: kept, summary: "Card failed")
+        try journal.saveQueueSession(PersistedQueueSession(
+            recordIDs: [kept], skippedRecordIDs: [kept], pausedRecordID: nil, ended: true, started: true))
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
+            transferJournal: journal, defaults: f.defaults)
+
+        XCTAssertEqual(coordinator.queueSessionRecordOrder, [kept, lostFirst, lostSecond])
+        XCTAssertEqual(coordinator.stagedSetupTransfers.map(\.id), [lostFirst, lostSecond])
+        XCTAssertFalse(coordinator.queueSessionEnded)
+        XCTAssertFalse(coordinator.queueIsRunning)
+        // It can be removed again, and a project card stays out.
+        try coordinator.removeQueuedTransfer(lostFirst)
+        XCTAssertFalse(journal.records.contains { $0.id == lostFirst })
+        XCTAssertFalse(coordinator.queueSessionRecordIDs.contains(project))
+    }
+
+    func testRelaunchPutsALostRetryInPlaceOfItsFirstAttempt() throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let failed = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+                                         cameraSettings: .init(), reportSettings: .init())
+        try journal.fail(id: failed, summary: "Card failed")
+        let retry = try journal.requeue(id: failed)
+        try journal.saveQueueSession(PersistedQueueSession(
+            recordIDs: [failed], skippedRecordIDs: [], pausedRecordID: failed, ended: false, started: true))
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: QueueRecordingOperations()),
+            transferJournal: journal, defaults: f.defaults)
+        XCTAssertEqual(coordinator.queueSessionRecordOrder, [retry])
+        XCTAssertNil(coordinator.queuePausedRecordID)
+        XCTAssertTrue(coordinator.queueRunCommandEnabled)
     }
 
     func testOldInterruptedCardNeedsNoRemovalAndKeepsHistoryEvidence() throws {

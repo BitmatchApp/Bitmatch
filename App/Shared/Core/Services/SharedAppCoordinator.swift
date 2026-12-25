@@ -1401,8 +1401,9 @@ class SharedAppCoordinator: ObservableObject {
         self.cameraLabels = CameraLabelModel(defaults: defaults)
         let selectedJournal = transferJournal ?? LocalTransferJournal(fileURL: testJournalURL)
         self.transferJournal = selectedJournal
-        // A journal alone cannot establish membership of the current queue.
-        let restoredSession = selectedJournal.loadQueueSession()?.restored(against: selectedJournal.records)
+        // A journal alone cannot say which finished cards the current queue
+        // shows. A card that still waits always belongs to it.
+        let restoredSession = selectedJournal.restoredQueueSession()
         let recoveredOrder = restoredSession?.recordIDs ?? []
         let recoveredSessionIDs = Set(recoveredOrder)
         let skippedIDs = restoredSession?.skippedRecordIDs ?? []

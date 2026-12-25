@@ -304,6 +304,29 @@ final class LocalTransferJournal: ObservableObject {
         return try? JSONDecoder().decode(PersistedQueueSession.self, from: data)
     }
 
+    /// The saved queue, plus any waiting card that is in History but was lost
+    /// from the queue's own file, for example after a crash or a full disk.
+    /// Hidden, such a card could not be removed and still blocked others.
+    /// Project cards never wait in this queue.
+    func restoredQueueSession() -> PersistedQueueSession? {
+        let saved = loadQueueSession()
+        let known = Set(saved?.recordIDs ?? [])
+        let lost = records.reversed().filter {
+            $0.state == .queued && $0.projectID == nil && !known.contains($0.id)
+        }
+        guard !lost.isEmpty else { return saved?.restored(against: records) }
+        var session = saved ?? PersistedQueueSession(recordIDs: [], skippedRecordIDs: [], pausedRecordID: nil, ended: false)
+        for record in lost {
+            // A retry takes the place of the attempt it repeats.
+            if let index = session.recordIDs.firstIndex(where: { $0 == record.retryOf }) {
+                session.recordIDs[index] = record.id
+            } else {
+                session.recordIDs.append(record.id)
+            }
+        }
+        return session.restored(against: records)
+    }
+
     func saveQueueSession(_ session: PersistedQueueSession) throws {
         try FileManager.default.createDirectory(
             at: queueSessionFileURL.deletingLastPathComponent(), withIntermediateDirectories: true
