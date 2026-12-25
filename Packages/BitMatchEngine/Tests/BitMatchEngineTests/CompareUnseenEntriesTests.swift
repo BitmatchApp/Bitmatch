@@ -395,6 +395,25 @@ final class CompareUnseenEntriesTests: XCTestCase {
         }
     }
 
+    /// Another tool finishes and writes its record while the clips are read.
+    /// Plant: in `rewrittenMetadata`, want the same one-sided paths as before,
+    /// or in `compareContents` report those of `original`.
+    func testAnotherToolsNewRecordDoesNotEndTheComparison() async throws {
+        let own = "ascmhl/0001_BitMatch_2026-12-24_120000Z.mhl"
+        for before in [nil, "card.mhl", own] {
+            let stats = try await compareWhileChangingFiles(extraOnRight: before) { _, right, _ in
+                let folder = right.appendingPathComponent("ascmhl")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try Data("record".utf8).write(to: folder.appendingPathComponent("0002_tool.mhl"))
+            }
+            XCTAssertEqual(stats.onlyInRightPaths, ["ascmhl/0002_tool.mhl"] + (before == "card.mhl" ? ["card.mhl"] : []))
+            XCTAssertEqual(stats.onlyInRightCount, stats.onlyInRightPaths.count)
+            XCTAssertEqual(stats.hiddenOnlyInRightPaths, before == own ? [own] : [])
+            XCTAssertEqual(stats.matchingPaths, ["A.mov", "B.mov"])
+            XCTAssertFalse(stats.isClean)
+        }
+    }
+
     /// "All other files match" needs the same last look as "Folders match".
     /// Plant: in `compareContents`, take the last look only for equal paths.
     func testAChangedClipIsNoticedBesideAnotherToolsRecord() async throws {

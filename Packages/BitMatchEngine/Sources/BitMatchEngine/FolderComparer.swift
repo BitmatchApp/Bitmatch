@@ -68,8 +68,6 @@ public struct FolderComparer: Sendable {
         let common = original.common
         let sourceMap = original.source
         let destMap = original.destination
-        let onlyInSource = original.onlyInSource
-        let onlyInDest = original.onlyInDest
         let notCompared = original.notCompared
 
         var mismatched: Set<String> = []
@@ -141,12 +139,17 @@ public struct FolderComparer: Sendable {
         // A second clip may take minutes to read. A match for the first clip
         // is stale if either copy changed or a new clip arrived meanwhile.
         // Beside another tool's records the screen says all other files match.
+        // That tool may add its record meanwhile, so the last look counts.
+        var latest = original
         if mismatched.isEmpty, original.differsOnlyInRecords {
             let current = try await inventory(left: left, right: right, run: nil)
             guard let rewritten = try current.rewrittenMetadata(since: original) else { throw FoldersChanged() }
             // Nobody knows whether these still match, so they are named.
             hiddenDiffer.formUnion(rewritten.subtracting(unreadable))
+            latest = current
         }
+        let onlyInSource = latest.onlyInSource
+        let onlyInDest = latest.onlyInDest
         try Task.checkCancellation()
         await progress(OperationProgress(
             overallProgress: 1, currentFile: lastFile, filesProcessed: processedCommon,
@@ -168,8 +171,8 @@ public struct FolderComparer: Sendable {
             mismatchedPaths: mismatched.sorted(),
             notComparedPaths: notCompared.sorted(),
             matchingPaths: matched.sorted(),
-            hiddenOnlyInLeftPaths: original.hiddenOnlyInSource.sorted(),
-            hiddenOnlyInRightPaths: original.hiddenOnlyInDest.sorted(),
+            hiddenOnlyInLeftPaths: latest.hiddenOnlyInSource.subtracting(common).sorted(),
+            hiddenOnlyInRightPaths: latest.hiddenOnlyInDest.subtracting(common).sorted(),
             hiddenDifferPaths: hiddenDiffer.sorted(),
             unreadablePaths: unreadable.sorted()
         )
@@ -298,12 +301,12 @@ public struct FolderComparer: Sendable {
             notCompared.isEmpty && onlyInSource.union(onlyInDest).allSatisfy(FolderComparer.isRootChecksumRecord)
         }
 
-        /// Nil if anything changed since `earlier`, except macOS's own `._`
-        /// files. macOS may rewrite, add or remove those at any time, so the
-        /// compared ones that changed are returned instead.
+        /// Nil if anything changed since `earlier`, which differed only in
+        /// records. Another tool may add or remove one at the top of a folder.
+        /// macOS may also rewrite, add or remove its own `._` files at any time,
+        /// so the compared ones that changed are returned instead.
         func rewrittenMetadata(since earlier: Self) throws -> Set<String>? {
-            guard onlyInSource == earlier.onlyInSource, onlyInDest == earlier.onlyInDest,
-                  notCompared == earlier.notCompared else { return nil }
+            guard differsOnlyInRecords else { return nil }
             var rewritten = Set<String>()
             for path in common.union(earlier.common) {
                 try Task.checkCancellation()
