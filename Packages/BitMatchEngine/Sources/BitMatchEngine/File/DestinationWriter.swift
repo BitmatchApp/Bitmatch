@@ -1183,9 +1183,7 @@ public final class DestinationWriter {
         }
         for destination in prepared {
             try Task.checkCancellation()
-            try await createDirectoryTreeSafely(from: src, in: destination.root) { path, error in
-                await onError(destination.index, path, error)
-            }
+            try createDirectoryTreeSafely(from: src, in: destination.root)
         }
         #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
         if let hooks, hooks.cascadeLab {
@@ -2262,31 +2260,28 @@ public final class DestinationWriter {
     #endif
 
     #if canImport(Darwin)
+    /// A folder that cannot be made gets no result row: rows are files, and
+    /// the saved plan counts files. Each file below it tries to make the
+    /// folder again and fails as its own row.
     private static func createDirectoryTreeSafely(
         from sourceRoot: URL,
-        in pinnedRoot: PinnedDestinationDirectory,
-        onError: @escaping @Sendable (String, Error) async -> Void
-    ) async throws {
+        in pinnedRoot: PinnedDestinationDirectory
+    ) throws {
         let entries: [CardSource.TreeEntry]
         do { entries = try CardSource.enumerateTree(base: sourceRoot) }
         catch is CancellationError { throw CancellationError() }
         catch { throw sourceReadError(error) }
         for entry in entries where entry.kind == .directory {
             try Task.checkCancellation()
-            let relative = entry.relativePath
-            guard let components = safeRelativeComponents(relative) else {
-                await onError(relative, NSError(
-                    domain: "DestinationWriter",
-                    code: NSFileWriteNoPermissionError,
-                    userInfo: [NSLocalizedDescriptionKey: "Directory path contains traversal component"]
-                ))
+            guard let components = safeRelativeComponents(entry.relativePath) else {
+                SharedLogger.warning("Skipped an unsafe folder path: \(entry.relativePath)", category: .transfer)
                 continue
             }
             do {
                 let fd = try pinnedRoot.openOrCreateDirectory(at: components)
                 _ = Darwin.close(fd)
             } catch {
-                await onError(relative, ResultFailureReason.taggingBackupFault(error))
+                SharedLogger.warning("Could not make folder \(entry.relativePath): \(error.localizedDescription)", category: .transfer)
             }
         }
     }
