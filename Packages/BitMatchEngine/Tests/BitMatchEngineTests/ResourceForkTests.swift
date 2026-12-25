@@ -71,7 +71,7 @@ struct ResourceForkTests {
             #expect(try CardSource.enumerateSource(base: card).unsupported.isEmpty)
             let operation = try await copy(card, to: backups)
             #expect(operation.results.count == 4)
-            #expect(operation.results.allSatisfy(\.success))
+            #expect(operation.results.allSatisfy { $0.success })
             #expect(operation.liveEvidence != nil)
         }
     }
