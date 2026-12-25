@@ -136,6 +136,7 @@ struct SetupLocationSelection {
         let stagedSources = coordinator.stagedSetupTransfers
             .filter { $0.id != editingID }
             .map(\.source.url)
+        let inUse = coordinator.cardsInUse(except: editingID)
         let mounts = Set(([url] + expectedDestinations + stagedSources).map(DriveAccessWorker.mountKey(for:)))
         let reason = try await worker.perform(
             mountKeys: mounts,
@@ -146,6 +147,7 @@ struct SetupLocationSelection {
                 return "This card is already in the queue."
             }
             return DestinationSelectionPolicy.evaluateSource(url, backups: expectedDestinations).reason
+                ?? inUse.sourceRefusal(url)
         }
         try Task.checkCancellation()
         if let reason { return [reason] }
@@ -162,6 +164,7 @@ struct SetupLocationSelection {
         guard !urls.isEmpty else { return [] }
         let source = coordinator.sourceURL
         let current = coordinator.destinationURLs
+        let inUse = coordinator.cardsInUse(except: coordinator.editingSetupTransferID)
         let mounts = Set((urls + current + [source].compactMap { $0 }).map(DriveAccessWorker.mountKey(for:)))
         let result = try await worker.perform(
             mountKeys: mounts,
@@ -173,7 +176,7 @@ struct SetupLocationSelection {
             for url in urls {
                 if let reason = DestinationSelectionPolicy.evaluateBackup(
                     url, source: source, existing: candidate
-                ).reason {
+                ).reason ?? inUse.backupRefusal(url) {
                     refusals.append(reason)
                 } else {
                     candidate.append(url)
@@ -200,6 +203,7 @@ struct SetupLocationSelection {
         let source = coordinator.sourceURL
         let current = coordinator.destinationURLs
         let old = current[index]
+        let inUse = coordinator.cardsInUse(except: coordinator.editingSetupTransferID)
         let mounts = Set(([url, old] + current + [source].compactMap { $0 }).map(DriveAccessWorker.mountKey(for:)))
         let result = try await worker.perform(
             mountKeys: mounts,
@@ -208,8 +212,8 @@ struct SetupLocationSelection {
             let decision = DestinationSelectionPolicy.evaluateBackup(
                 url, source: source, existing: current, replacing: index
             )
-            guard decision.reason == nil else {
-                return PreparedBackupReplacement(candidate: current, refusal: decision.reason, isNoOp: false)
+            if let refusal = decision.reason ?? inUse.backupRefusal(url) {
+                return PreparedBackupReplacement(candidate: current, refusal: refusal, isNoOp: false)
             }
             guard BackupTargetPolicy.canonicalPath(old) != BackupTargetPolicy.canonicalPath(url) else {
                 return PreparedBackupReplacement(candidate: current, refusal: nil, isNoOp: true)

@@ -80,7 +80,8 @@ enum TransferSelectionPreparation {
         sourceIdentity: LocalTransferResource,
         destinationIdentities: [LocalTransferResource],
         settings: CameraLabelSettings,
-        requireNonempty: Bool
+        requireNonempty: Bool,
+        inUse: CardsInUse = CardsInUse()
     ) throws {
         let source = sourceIdentity.url
         let destinations = destinationIdentities.map(\.url)
@@ -96,7 +97,7 @@ enum TransferSelectionPreparation {
         }
         if let refusal = destinations.lazy.compactMap({
             BackupTargetPolicy.refusal(for: $0, origin: .userChoice, source: source)
-        }).first {
+        }).first ?? inUse.sourceRefusal(source) ?? destinations.lazy.compactMap({ inUse.backupRefusal($0) }).first {
             throw FileOperationError.unsafeOperation(refusal)
         }
         try SafetyValidator.validateResolvedDestinationRoots(

@@ -842,8 +842,13 @@ class SharedAppCoordinator: ObservableObject {
                     throw LocalTransferJournalError.unavailable(url.lastPathComponent)
                 }
                 return resource
-            }, settings: cameraLabelSettings, requireNonempty: false
+            }, settings: cameraLabelSettings, requireNonempty: false,
+            inUse: cardsInUse(except: editingSetupTransferID)
         )
+    }
+
+    func cardsInUse(except id: UUID? = nil) -> CardsInUse {
+        CardsInUse(records: transferJournal.records, except: id)
     }
 
     var selectionWorker: DriveAccessWorker { driveAccessWorker }
@@ -973,13 +978,14 @@ class SharedAppCoordinator: ObservableObject {
         let mhl = generateASCMHL
         let editingID = editingSetupTransferID
         let bytes = sourceFolderInfo?.totalSize
+        let inUse = cardsInUse(except: editingID)
         try await driveAccessWorker.perform(
             mountKeys: Set(([source.url] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: driveJobNamespace + ".admission"
         ) {
             try Task.checkCancellation()
             try TransferSelectionPreparation.validate(sourceIdentity: source,
                 destinationIdentities: prepared.orderedDestinationIdentities,
-                settings: settings, requireNonempty: true)
+                settings: settings, requireNonempty: true, inUse: inUse)
         }
         try Task.checkCancellation()
         if start?.cancelled == true { throw CancellationError() }
@@ -2154,6 +2160,7 @@ class SharedAppCoordinator: ObservableObject {
     ) async throws -> UUID {
         let key = driveJobNamespace + ".snapshot." + UUID().uuidString
         let originals = try TransferSelectionPreparation.indexDestinations(originalDestinations)
+        let inUse = cardsInUse()
         let prepared = try await driveAccessWorker.perform(
             mountKeys: Set(([source] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: key
         ) {
@@ -2163,7 +2170,7 @@ class SharedAppCoordinator: ObservableObject {
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
             try TransferSelectionPreparation.validate(sourceIdentity: identity,
                 destinationIdentities: prepared.orderedDestinationIdentities,
-                settings: settings, requireNonempty: true)
+                settings: settings, requireNonempty: true, inUse: inUse)
             return prepared
         }
         try Task.checkCancellation()
@@ -2904,12 +2911,14 @@ class SharedAppCoordinator: ObservableObject {
             // since a record can predate it.
             let destinationURLs = access.destinationURLs
             let queuedSource = access.sourceURL
+            let inUse = cardsInUse(except: record.id)
             try await withQueueDriveSlot(invocationID) {
                 try await driveAccessWorker.perform(mountKeys: Set(([queuedSource] + destinationURLs).map { DriveAccessWorker.mountKey(for: $0) }),
                                                     jobKey: driveJobNamespace + ".replay-policy.\(invocationID)") {
                     for destination in destinationURLs {
                         try Task.checkCancellation()
-                        if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: queuedSource) {
+                        if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: queuedSource)
+                            ?? inUse.backupRefusal(destination) {
                             // Tagged at the source so the failure handler below
                             // never has to guess which step refused.
                             throw Self.queuePreparationError(refusal, reason: .backupRefused)
@@ -3179,12 +3188,13 @@ class SharedAppCoordinator: ObservableObject {
             let prepared = try await preparedComposer()
             guard !preparation.cancelled else { return }
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
+            let inUse = cardsInUse()
             try await driveAccessWorker.perform(mountKeys: Set(([sourceURL] + selectedDestinations).map { DriveAccessWorker.mountKey(for: $0) }),
                                                 jobKey: driveJobNamespace + ".start-validate") {
                 try Task.checkCancellation()
                 try TransferSelectionPreparation.validate(sourceIdentity: identity,
                     destinationIdentities: prepared.orderedDestinationIdentities,
-                    settings: validationSettings, requireNonempty: true)
+                    settings: validationSettings, requireNonempty: true, inUse: inUse)
             }
             try Task.checkCancellation()
             guard !preparation.cancelled else { return }
