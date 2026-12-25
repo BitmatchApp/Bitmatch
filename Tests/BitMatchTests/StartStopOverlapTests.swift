@@ -115,4 +115,79 @@ struct StartStopOverlapTests {
         await check.value
         #expect(coordinator.lastCompareEnd == .cancelled)
     }
+
+    private func realCopies(_ folders: CoordinatorFolders, _ journal: LocalTransferJournal) -> SharedAppCoordinator {
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks())
+        coordinator.reportSettings.makeReport = false
+        return coordinator
+    }
+
+    private func card(_ name: String, in folders: CoordinatorFolders) throws -> URL {
+        let url = folders.root.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try Data(name.utf8).write(to: url.appendingPathComponent("\(name).ARW"))
+        return url
+    }
+
+    /// Plant: in `runRetry`, always call `startQueue()`; the waiting card is
+    /// copied too, and before the retry.
+    @Test func aRetryFromHistoryLeavesCardsNobodyStarted() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let old = try journal.enqueue(
+            sourceURL: folders.source, destinationURLs: [folders.primary], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(makeReport: false), generateASCMHL: false)
+        try journal.fail(id: old, summary: "Backup disconnected", reason: .destinationUnavailable)
+        let coordinator = realCopies(folders, journal)
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        try #require(!coordinator.queueSessionRecordIDs.contains(old))
+        let waiting = try coordinator.enqueue(source: card("next", in: folders), destinations: [folders.primary],
+                                              verificationMode: .standard, generateASCMHL: false)
+
+        let retry = try #require(await coordinator.retryTransferPrepared(old))
+        #expect(coordinator.stagedSetupTransfers.map(\.id) == [retry, waiting])
+        #expect(await waitUntil(timeout: .seconds(30)) {
+            journal.records.first { $0.id == retry }?.state == .completed
+                && !coordinator.queueIsRunning && !coordinator.isOperationInProgress
+        })
+        #expect(journal.records.first { $0.id == waiting }?.state == .queued)
+        #expect(!coordinator.queueSessionStarted)
+        #expect(await waitUntil(timeout: .seconds(20)) { notices.map(\.kind) == [.standaloneFinish] })
+
+        coordinator.startQueue()
+        #expect(await waitUntil(timeout: .seconds(30)) {
+            journal.records.first { $0.id == waiting }?.state == .completed && !coordinator.isOperationInProgress
+        })
+    }
+
+    /// Plant: in `runRetry`, set `isOnItsOwn` to true.
+    @Test func aRetryInAStartedQueueStillGoesOnToTheNextCard() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let coordinator = realCopies(folders, journal)
+        let first = try coordinator.enqueue(source: folders.source, destinations: [folders.primary],
+                                            verificationMode: .standard, generateASCMHL: false)
+        let second = try coordinator.enqueue(source: card("next", in: folders), destinations: [folders.primary],
+                                             verificationMode: .standard, generateASCMHL: false)
+        let away = folders.root.appendingPathComponent("unplugged", isDirectory: true)
+        try FileManager.default.moveItem(at: folders.source, to: away)
+        coordinator.startQueue()
+        try #require(await waitUntil(timeout: .seconds(20)) {
+            coordinator.queuePausedRecordID == first && !coordinator.queueIsRunning
+        })
+        try FileManager.default.moveItem(at: away, to: folders.source)
+
+        _ = try #require(await coordinator.retryTransferPrepared(first))
+        #expect(await waitUntil(timeout: .seconds(30)) {
+            journal.records.first { $0.id == second }?.state == .completed && !coordinator.isOperationInProgress
+        })
+    }
 }

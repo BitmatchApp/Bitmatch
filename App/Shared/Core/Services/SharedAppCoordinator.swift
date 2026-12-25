@@ -426,6 +426,9 @@ class SharedAppCoordinator: ObservableObject {
             : "These details are for the queued card you are editing."
     }
     private(set) var queueSessionRecordOrder: [UUID] = []
+    /// Retries the queue runs without going on to the waiting cards, because
+    /// nobody started those. Empty when the whole queue runs.
+    private var retriesRunAlone: Set<UUID> = []
     private var isProcessingQueue = false {
         didSet { updateTransferKeepAwake() }
     }
@@ -1741,11 +1744,13 @@ class SharedAppCoordinator: ObservableObject {
     private func notifyIfTransferEnded(record: LocalTransferRecord) {
         guard currentMode == .copyAndVerify else { return }
         // Decided now, because the queue can end while the notice waits.
+        // No queue summary follows a retry that runs on its own.
+        let isQueued = !retriesRunAlone.contains(record.id)
         let kind = TransferNotificationDecision.kind(
             record: record,
             in: transferJournal.records,
-            queueIsRunning: queueIsRunning,
-            isReplayingQueuedTransfer: isReplayingQueuedTransfer,
+            queueIsRunning: queueIsRunning && isQueued,
+            isReplayingQueuedTransfer: isReplayingQueuedTransfer && isQueued,
             notifyAttention: generalSettings.notifyWhenCardNeedsAttention,
             notifyFinish: generalSettings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
@@ -2503,7 +2508,9 @@ class SharedAppCoordinator: ObservableObject {
         startQueue()
     }
 
-    func startQueue() {
+    func startQueue() { startQueue(onlyRetry: nil) }
+
+    private func startQueue(onlyRetry retryID: UUID?) {
         guard !inspectingBackup else { queueMessage = Self.backupCheckBlocksQueue; return }
         guard pendingStart == nil else {
             queueMessage = "Wait for transfer setup to finish before starting the queue."
@@ -2544,8 +2551,15 @@ class SharedAppCoordinator: ObservableObject {
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         returningCardCheck.stop()
         #endif
+        if let retryID {
+            // Earlier retries that still run or wait in this run stay in it.
+            if !queueIsRunning && !isProcessingQueue { retriesRunAlone = [] }
+            retriesRunAlone.insert(retryID)
+        } else {
+            retriesRunAlone = []
+            queueSessionStarted = true
+        }
         queueIsRunning = true
-        queueSessionStarted = true
         persistQueueSession()
         Task { await processNextQueuedTransfer() }
     }
@@ -2925,20 +2939,33 @@ class SharedAppCoordinator: ObservableObject {
             }
             standaloneAttentionRecordIDsSinceLaunch.remove(id)
             let retryID = try transferJournal.requeue(id: id, generateASCMHL: generateASCMHL)
-            queueSessionRecordIDs.remove(id)
-            queueSessionRecordIDs.insert(retryID)
-            if let index = queueSessionRecordOrder.firstIndex(of: id) {
-                queueSessionRecordOrder[index] = retryID
-            } else {
-                queueSessionRecordOrder.append(retryID)
-            }
-            skippedQueueAttentionIDs.remove(id)
-            if queuePausedRecordID == id { queuePausedRecordID = nil }
-            reviewedQueueRecordID = nil
-            queueMessage = nil
-            persistQueueSession()
-            startQueue()
+            runRetry(retryID, of: id)
         } catch { queueMessage = error.localizedDescription }
+    }
+
+    /// Retrying a card of a queue that was started goes on with that queue. A
+    /// retry from History, or beside cards nobody started, runs on its own.
+    private func runRetry(_ retryID: UUID, of id: UUID) {
+        let isOnItsOwn = queueIsRunning
+            ? !retriesRunAlone.isEmpty
+            : !queueSessionStarted || !queueSessionRecordIDs.contains(id) || retriesRunAlone.contains(id)
+        let runsAlone = isOnItsOwn && hasWaitingQueueSessionRecord
+        queueSessionRecordIDs.remove(id)
+        queueSessionRecordIDs.insert(retryID)
+        if let index = queueSessionRecordOrder.firstIndex(of: id) {
+            queueSessionRecordOrder[index] = retryID
+        } else if runsAlone, let next = waitingTransferOrder.first(where: { !retriesRunAlone.contains($0) }),
+                  let index = queueSessionRecordOrder.firstIndex(of: next) {
+            queueSessionRecordOrder.insert(retryID, at: index)
+        } else {
+            queueSessionRecordOrder.append(retryID)
+        }
+        skippedQueueAttentionIDs.remove(id)
+        if queuePausedRecordID == id { queuePausedRecordID = nil }
+        reviewedQueueRecordID = nil
+        queueMessage = nil
+        persistQueueSession()
+        startQueue(onlyRetry: runsAlone ? retryID : nil)
     }
 
     /// Indexes into `[source] + destinations` whose access expired. Empty means
@@ -3020,16 +3047,7 @@ class SharedAppCoordinator: ObservableObject {
             let retryID = try await transferJournal.requeue(id: id, generateASCMHL: generateASCMHL,
                 using: driveAccessWorker, jobKey: driveJobNamespace + ".retry.\(id)")
             standaloneAttentionRecordIDsSinceLaunch.remove(id)
-            queueSessionRecordIDs.remove(id)
-            queueSessionRecordIDs.insert(retryID)
-            if let index = queueSessionRecordOrder.firstIndex(of: id) { queueSessionRecordOrder[index] = retryID }
-            else { queueSessionRecordOrder.append(retryID) }
-            skippedQueueAttentionIDs.remove(id)
-            if queuePausedRecordID == id { queuePausedRecordID = nil }
-            reviewedQueueRecordID = nil
-            queueMessage = nil
-            persistQueueSession()
-            startQueue()
+            runRetry(retryID, of: id)
             return retryID
         } catch is CancellationError {
             // Nothing was admitted; a later durable save reports its actual
@@ -3043,8 +3061,13 @@ class SharedAppCoordinator: ObservableObject {
         let recordsByID = Dictionary(uniqueKeysWithValues: transferJournal.records.map { ($0.id, $0) })
         guard let record = queueSessionRecordOrder.lazy.compactMap({ recordsByID[$0] }).first(where: {
             $0.state == .queued && $0.projectID == nil
+                && (retriesRunAlone.isEmpty || retriesRunAlone.contains($0.id))
         }) else {
-            endQueueSession()
+            if !retriesRunAlone.isEmpty && hasWaitingQueueSessionRecord {
+                queueIsRunning = false
+            } else {
+                endQueueSession()
+            }
             return
         }
         #if os(iOS)
@@ -4370,6 +4393,7 @@ class SharedAppCoordinator: ObservableObject {
         for id in queueSessionRecordIDs { transferJournal.retireCheck(id) }
         queueSessionRecordIDs.removeAll()
         queueSessionRecordOrder.removeAll()
+        retriesRunAlone.removeAll()
         reviewedQueueAttentionIDs.removeAll()
         skippedQueueAttentionIDs.removeAll()
         ejectedQueueSourceIDs.removeAll()

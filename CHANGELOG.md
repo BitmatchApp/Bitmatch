@@ -81,6 +81,7 @@ All notable changes to this project will be documented in this file.
 - A check can no longer start while a queued card is being prepared. The queue then stood still, and the check could not be stopped.
 - Mac: **Stop and Quit** asks again if the queue went on to the next card while the question was open. It did nothing.
 - Mac: The question "Cancel this transfer?" from the menu closes when that card ends. It stayed open over the next card, and its button did nothing.
+- **Retry** in History copies only that card. It also started every waiting card that nobody had started, and the retried card came last. A retry in a queue you started still goes on with the queue.
 
 ## [0.3.3] - 2026-12-20
 
