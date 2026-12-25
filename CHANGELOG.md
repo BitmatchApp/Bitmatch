@@ -87,6 +87,7 @@ All notable changes to this project will be documented in this file.
 - While BitMatch verifies several backups, the card's row says how many. It always named the first one, so someone could unplug another that was still in use.
 - If no file could be copied to one of the backups, its line says "Problem" while the others go on. It said "Verifying" with a full file count.
 - After you cancel a transfer, BitMatch says "Stopping" until it has ended, also on a paired iPhone or iPad. It still showed "Copying" with the old speed and time left, and the paired device said "Preparing".
+- While a waiting card is being edited on the Mac, a paired iPhone or iPad can no longer change its card, backups, project or options, or start it. It says to finish the edit on the Mac first.
 
 ## [0.3.3] - 2026-12-20
 

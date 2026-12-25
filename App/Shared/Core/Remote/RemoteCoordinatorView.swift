@@ -14,6 +14,18 @@ extension RemoteCommandBody {
         default: false
         }
     }
+
+    /// Reads or changes what Setup on the Mac shows. During an edit that is
+    /// the waiting card, not the next one.
+    var usesSetupValues: Bool {
+        switch self {
+        case .project, .selectSource, .setDestinations, .setVerificationMode, .start, .enqueue: true
+        case .setSettings(let patch):
+            patch.generateASCMHL != nil || patch.reportSettingsJSON != nil
+                || patch.appleDoubleEnabled != nil || patch.cameraLabel != nil
+        default: false
+        }
+    }
 }
 
 /// Both Start buttons share one request. A receipt confirms admission only.
