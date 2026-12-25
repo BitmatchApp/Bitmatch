@@ -151,6 +151,17 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
 
+    /// A backup could not be checked, and the card was seen to have changed.
+    /// The card's reason is the one a later retry needs.
+    static func explainingCardChange(besides backupError: any Error) -> any Error {
+        let original = backupError as NSError
+        return NSError(domain: original.domain, code: original.code, userInfo: [
+            NSLocalizedDescriptionKey: "The card changed after verification. Keep it and verify again. "
+                + backupError.localizedDescription,
+            userInfoKey: Self.sourceUnstable.rawValue
+        ])
+    }
+
     /// Whether an error was tagged as a fault of the card where it was read.
     static func isCardFault(_ error: any Error) -> Bool {
         ((error as NSError).userInfo[userInfoKey] as? String).flatMap(Self.init(rawValue:))?.isSourceFault == true

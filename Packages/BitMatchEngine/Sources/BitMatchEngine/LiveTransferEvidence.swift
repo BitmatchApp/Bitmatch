@@ -69,9 +69,10 @@ public struct LiveTransferEvidence: Sendable {
         /// Files are gone from the card. All that is left on it, and every
         /// backup, is still what was verified.
         case cardFilesRemoved
-        /// A backup is not what was verified. The card was not looked at.
+        /// A backup is not what was verified. No difference was seen on the
+        /// card, but it may have been unplugged.
         case backupChanged
-        /// The card is not what was verified.
+        /// The card is not what was verified. A backup may differ too.
         case changed
 
         /// What a run that ends with this finding saves as its reason. Later
@@ -89,7 +90,35 @@ public struct LiveTransferEvidence: Sendable {
     /// selections and walk relative to pinned roots without creating anything.
     public func check(source: LocalTransferResource, destinations: [LocalTransferResource],
                       checkCancellation: @Sendable () throws -> Void) throws -> Finding {
-        guard try backupsAreUnchanged(destinations, checkCancellation: checkCancellation) else { return .backupChanged }
+        let backups: Result<Bool, any Error> = Result {
+            try backupsAreUnchanged(destinations, checkCancellation: checkCancellation)
+        }
+        if case .failure(let error) = backups, error is CancellationError { throw error }
+        // Look at the card whatever the backups say. A backup's reason clears
+        // the card for a later retry, so it must not hide a card that changed.
+        let card: Result<Finding, any Error> = Result {
+            try cardFinding(source, checkCancellation: checkCancellation)
+        }
+        if case .failure(let error) = card, error is CancellationError { throw error }
+        switch backups {
+        case .success(true):
+            return try card.get()
+        case .success(false):
+            switch card {
+            case .success(.unchanged): return .backupChanged
+            case .success: return .changed
+            case .failure(let error): return ResultFailureReason.isCardFault(error) ? .changed : .backupChanged
+            }
+        case .failure(let error):
+            // A pulled hub takes the card along, so a card that can't be read
+            // at this moment is not blamed. A difference seen on it counts.
+            guard case .success(let finding) = card, finding != .unchanged else { throw error }
+            throw ResultFailureReason.explainingCardChange(besides: error)
+        }
+    }
+
+    private func cardFinding(_ source: LocalTransferResource,
+                             checkCancellation: @Sendable () throws -> Void) throws -> Finding {
         try checkCancellation()
         let access = try source.beginReadAccess()
         defer { access.release() }
@@ -137,8 +166,7 @@ public struct LiveTransferEvidence: Sendable {
                     return false
                 }
             } catch {
-                // The card was not looked at here. Name the backup, or no
-                // later retry could call the card safe.
+                // Name the backup, or no later retry could call the card safe.
                 throw ResultFailureReason.explainingBackupFault(error, refusal: .destinationCheckFailed)
             }
         }

@@ -175,4 +175,57 @@ struct LateUnsupportedEntryTests {
             }
         }
     }
+
+    enum BackupTrouble: CaseIterable, Sendable { case copyDeleted, gone }
+    enum CardState: CaseIterable, Sendable { case fine, clipDeleted, unreadable, gone }
+
+    /// A backup problem clears the card for a later retry, so it must not hide
+    /// a card that changed as well. A card that is gone too is not blamed, nor
+    /// is one that can't be read just as the backup leaves.
+    /// Plant: in `LiveTransferEvidence.check`, answer for the backup without
+    /// looking at the card.
+    @Test(arguments: BackupTrouble.allCases, CardState.allCases)
+    func aBackupProblemDoesNotHideTheCard(_ trouble: BackupTrouble, _ state: CardState) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let (root, card, backups) = try folders()
+            let folder = card.appendingPathComponent("DCIM", isDirectory: true)
+            defer {
+                chmod(folder.path, 0o700)
+                try? FileManager.default.removeItem(at: root)
+            }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("photo".utf8).write(to: folder.appendingPathComponent("a.jpg"))
+            let operation = try await copy(card, to: backups)
+            let evidence = try #require(operation.liveEvidence)
+            let source = try LocalTransferResource(url: card)
+            let destinations = try backups.map { try LocalTransferResource(url: $0) }
+            try #require(try evidence.unchanged(source: source, destinations: destinations, checkCancellation: {}))
+
+            switch trouble {
+            case .copyDeleted: try FileManager.default.removeItem(at: #require(operation.results.first?.destinationURL))
+            case .gone: try FileManager.default.removeItem(at: backups[0])
+            }
+            switch state {
+            case .fine: break
+            case .clipDeleted: try FileManager.default.removeItem(at: card.appendingPathComponent("clip.mov"))
+            case .unreadable: try #require(chmod(folder.path, 0) == 0)
+            case .gone: try FileManager.default.removeItem(at: card)
+            }
+            var saved: String?
+            do {
+                let finding = try evidence.check(source: source, destinations: destinations, checkCancellation: {})
+                #expect(trouble == .copyDeleted)
+                saved = finding.failureReason?.rawValue
+            } catch {
+                #expect(trouble == .gone)
+                saved = (error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String
+            }
+            let expected: ResultFailureReason = switch (trouble, state) {
+            case (_, .clipDeleted), (.copyDeleted, .unreadable): .sourceUnstable
+            case (.copyDeleted, _): .destinationChangedAfterCheck
+            case (.gone, _): .destinationUnavailable
+            }
+            #expect(saved == expected.rawValue)
+        }
+    }
 }
