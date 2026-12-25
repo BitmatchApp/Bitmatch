@@ -18,6 +18,36 @@ struct TransferRunResultsTests {
         #expect(store.rows.map(\.status) == ["verified", "copied"])
     }
 
+    /// Plant: in `savePlan`, return once any save was tried.
+    @Test func aFailedPlanSaveIsTriedAgainButNotOnEveryProgress() {
+        let store = TransferRunResults()
+        let start = Date(timeIntervalSince1970: 1_000)
+        var fails = true
+        var saved: [[Int]] = []
+        var tries = 0
+        func progress(after seconds: TimeInterval, counts: [Int]?, force: Bool = false) {
+            store.savePlan(counts: counts, sourceBytes: 4, force: force, now: start.addingTimeInterval(seconds)) { counts, _ in
+                tries += 1
+                if fails { throw CocoaError(.fileWriteOutOfSpace) }
+                saved.append(counts)
+            }
+        }
+        progress(after: 0, counts: nil)
+        #expect(tries == 0)
+        progress(after: 0, counts: [2, 2])
+        progress(after: 1, counts: [2, 2])
+        #expect(tries == 1)
+        #expect(store.planSaveError != nil)
+        progress(after: 2, counts: nil, force: true)
+        #expect(tries == 2)
+        fails = false
+        progress(after: 40, counts: [9, 9])
+        #expect(saved == [[2, 2]])
+        #expect(store.planSaveError == nil)
+        progress(after: 80, counts: [2, 2], force: true)
+        #expect(tries == 3)
+    }
+
     @Test func destinationsAreExactKeysIncludingNilEmptyAndCase() {
         let store = TransferRunResults()
         for destination in [nil, "", "/Backup/clip.bin", "/backup/clip.bin", "/Second/clip.bin"] as [String?] {

@@ -108,8 +108,26 @@ final class TransferRunResults {
         let destinationPath: String?
     }
     private var indexByKey: [Key: Int] = [:]
-    var attemptedPlanSave = false
-    var planSaveError: Error?
+    private var plan: (counts: [Int], sourceBytes: Int64?)?
+    private var lastPlanSave: Date?
+    private(set) var planSaveError: Error?
+
+    /// Saves the first plan the run reports. A failed save, such as a full
+    /// disk, is tried again now and then, and once more at the end (`force`).
+    func savePlan(counts: [Int]? = nil, sourceBytes: Int64? = nil, force: Bool = false, now: Date = Date(),
+                  _ save: ([Int], Int64?) throws -> Void) {
+        if plan == nil, let counts { plan = (counts, sourceBytes) }
+        guard let plan, lastPlanSave == nil || planSaveError != nil else { return }
+        if !force, let lastPlanSave, now.timeIntervalSince(lastPlanSave) < 30 { return }
+        lastPlanSave = now
+        do {
+            try save(plan.counts, plan.sourceBytes)
+            planSaveError = nil
+        } catch {
+            planSaveError = error
+            SharedLogger.warning("Could not save transfer plan: \(error)", category: .transfer)
+        }
+    }
 
     func upsert(_ row: ResultRow) {
         let key = Key(path: row.path, destinationPath: row.destinationPath)
@@ -3558,13 +3576,8 @@ class SharedAppCoordinator: ObservableObject {
                       self.activeStartID == startID,
                       !self.startCancellationRequested else { return }
                 self.progress = progressUpdate
-                if !runResults.attemptedPlanSave, let counts = progressUpdate.perDestinationTotals {
-                    runResults.attemptedPlanSave = true
-                    do { try self.transferJournal.recordPlan(id: recordID, fileCounts: counts, selectedSourceBytes: progressUpdate.totalBytes) }
-                    catch {
-                        runResults.planSaveError = error
-                        SharedLogger.warning("Could not save transfer plan: \(error)", category: .transfer)
-                    }
+                runResults.savePlan(counts: progressUpdate.perDestinationTotals, sourceBytes: progressUpdate.totalBytes) {
+                    try self.transferJournal.recordPlan(id: recordID, fileCounts: $0, selectedSourceBytes: $1)
                 }
                 if let projectIdentity {
                     self.photographerJobViewModel.updateProgressStage(
@@ -3610,6 +3623,9 @@ class SharedAppCoordinator: ObservableObject {
                 // This callback runs before MHL, the project finalizer, and
                 // automatic reports. A failed plan write must stop all three
                 // from presenting incomplete selected-file evidence as safe.
+                runResults.savePlan(force: true) {
+                    try self.transferJournal.recordPlan(id: recordID, fileCounts: $0, selectedSourceBytes: $1)
+                }
                 do {
                     try SavedTransferPlanGate.requireSavedPlan(
                         self.transferJournal.records.first(where: { $0.id == recordID }),

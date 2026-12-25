@@ -965,6 +965,36 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertNotEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
     }
 
+    /// The disk was full for a moment when the plan was saved.
+    /// Plant: remove the `savePlan(force: true)` call in the coordinator.
+    func testAPlanThatCouldNotBeSavedAtFirstIsSavedLater() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        var saves = 0
+        let journal = LocalTransferJournal(fileURL: f.journalURL, beforeRecordPlan: { _ in
+            saves += 1
+            if saves == 1 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
+        })
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination],
+            verificationMode: .standard, cameraSettings: CameraLabelSettings(),
+            reportSettings: ReportPrefs(makeReport: false), generateASCMHL: false)
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults)
+
+        coordinator.startQueue()
+        let ended = await waitUntil(timeout: .seconds(15)) {
+            journal.records.first?.endedAt != nil && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(ended)
+        let record = try XCTUnwrap(journal.records.first { $0.id == id })
+        XCTAssertEqual(saves, 2)
+        XCTAssertEqual(record.plannedFileCounts, [1])
+        XCTAssertEqual(record.state, .completed, record.summary)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: record, in: [record]), .safeToErase)
+    }
+
     /// The backup matches the card, but the card no longer matches its own
     /// record. Turning ASC MHL off and trying again does not settle that.
     func testCardThatDisagreesWithItsOwnRecordIsNeverSafeToEraseLater() async throws {

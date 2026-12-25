@@ -42,6 +42,7 @@ All notable changes to this project will be documented in this file.
 - A waiting card that the saved queue lost, for example in a crash, is back in the queue when you reopen BitMatch. It was hidden, and could block **Retry** and **Eject** for other cards.
 - When a transfer could not start because of a backup, a later retry that verifies every file can say "Safe to erase". It always said to keep the card.
 - When a backup disconnected at the very end of a transfer, after every file was verified, a later retry that verifies every file can say "Safe to erase".
+- If BitMatch cannot save its list of planned files at the start of a transfer, for example because the Mac is full, it tries again during the copy. One failed save no longer ends a verified transfer with "Keep the card".
 
 ## [0.3.3] - 2026-12-20
 
