@@ -102,7 +102,7 @@ Copying a new file and checking it are separate jobs. In the verified modes, Bit
 - **Thorough** also reads the source again, using SHA-256 and MD5 to check for changes during the transfer.
 - **Paranoid** adds a byte-by-byte comparison with the source as well as SHA-256.
 
-Choose the mode on the main screen or in **Settings → Transfers**. It is one setting, and Check uses it too. A small picture in Settings shows what the chosen mode reads on the card and on each backup.
+Choose the mode on the main screen or in **Settings → Transfers**. It is one setting, and Check uses it too when it compares two folders. Standard is right for most people. A small picture in Settings shows what the chosen mode reads on the card and on each backup.
 
 For new copies, Standard verifies the backup against the bytes obtained during the copy read. If that read returns wrong bytes consistently to the copy and hash, its destination readback can still match. The three small pieces are a sample, so a bad read elsewhere in the file goes unseen. Thorough's separate source read and Paranoid's byte comparison can reveal differing reads; neither can prove what the camera originally wrote or rule out a fault that returns the same wrong bytes every time. A verified backup and a healthy source card are separate questions.
 

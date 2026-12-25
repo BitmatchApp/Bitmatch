@@ -31,7 +31,7 @@ struct SettingsTextTests {
         (SettingsText.crashDetailsHelp, "Never uploaded. Added when you export diagnostics. Turning this off deletes them."),
         (SettingsText.crashDetailsUnavailable, "Crash details couldn’t be turned on for this device. Nothing is being saved."),
         (SettingsText.crashDetailsNotDeleted, "BitMatch couldn’t delete the saved crash details. Try again."),
-        (SettingsText.checkingHelp, "Verification is the same setting as on the main screen. Check uses it too."),
+        (SettingsText.checkingHelp, "Verification is the same setting as on the main screen. Check uses it too when it compares two folders."),
         (SettingsText.choicesDuringEdit, "These choices are for the queued card you are editing."),
         (SettingsText.ascMHL, "ASC MHL handoff record"),
         (SettingsText.ascMHLHelp,

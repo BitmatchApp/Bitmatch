@@ -85,7 +85,7 @@ enum SettingsText {
     static let eachBackup = "Each backup"
     static let verification = "Verification"
     static let technicalDetails = "Technical details"
-    static let checkingHelp = "Verification is the same setting as on the main screen. Check uses it too."
+    static let checkingHelp = "Verification is the same setting as on the main screen. Check uses it too when it compares two folders."
     /// On the checking and reports pages.
     static let choicesDuringEdit = "These choices are for the queued card you are editing."
     /// A warning in Setup names this switch, so the name stays.

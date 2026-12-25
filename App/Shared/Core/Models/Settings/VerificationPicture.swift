@@ -15,7 +15,14 @@ struct VerificationPicture: Equatable, Sendable {
 
     /// The menu as VoiceOver reads it.
     static func spokenChoice(_ mode: VerificationMode) -> String {
-        "\(mode.rawValue). " + (make(for: mode).line ?? "Checks file sizes only. Never marks a card safe to erase.")
+        spokenChoice(mode, line: make(for: mode).line)
+    }
+
+    /// Quick says what it can't do because it is Quick, never because a line
+    /// is missing.
+    static func spokenChoice(_ mode: VerificationMode, line: String?) -> String {
+        let quick = mode == .quick ? "Checks file sizes only. Never marks a card safe to erase." : nil
+        return ["\(mode.rawValue).", quick, line].compactMap { $0 }.joined(separator: " ")
     }
 
     static func make(for mode: VerificationMode) -> Self {
@@ -26,7 +33,7 @@ struct VerificationPicture: Equatable, Sendable {
                   caption: "Quick never calls a card safe to erase.", line: nil, isWarning: true)
         case .standard:
             .init(card: "Read once, plus spot checks", backup: "Read back in full", caption: matches,
-                  line: "Reads every backup back and checks it against what came off the card.", isWarning: false)
+                  line: "Right for most people.", isWarning: false)
         case .thorough:
             .init(card: "Read twice", backup: "Read back in full", caption: matches,
                   line: "Also reads the card a second time. Takes longer.", isWarning: false)

@@ -37,6 +37,16 @@ struct VerificationPictureTests {
         #expect(VerificationPicture.spokenChoice(.thorough) == "Thorough. Also reads the card a second time. Takes longer.")
     }
 
+    /// Without a line VoiceOver reads only the name, not the text for Quick.
+    /// Plant: in `spokenChoice`, use the text for Quick when `line` is nil.
+    @Test func onlyQuickIsReadAsQuick() {
+        for mode in VerificationMode.allCases {
+            #expect(VerificationPicture.spokenChoice(mode, line: nil).contains("Never marks") == (mode == .quick))
+        }
+        #expect(VerificationPicture.spokenChoice(.standard, line: nil) == "Standard.")
+        #expect(VerificationPicture.spokenChoice(.standard) == "Standard. Right for most people.")
+    }
+
     /// Plant: leave the caption out of `spoken`.
     @Test func thePictureIsOneSentenceForVoiceOver() {
         #expect(VerificationPicture.make(for: .standard).spoken
