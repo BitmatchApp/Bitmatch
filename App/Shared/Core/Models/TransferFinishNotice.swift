@@ -93,6 +93,12 @@ struct TransferFinishNotice: Equatable, Sendable {
         title: "Queue paused", body: "Open BitMatch to continue with the next card.", kind: .attention
     )
 
+    /// The Mac queues plugged-in cards by itself; this one it could not.
+    static func cardNotQueued(_ name: String) -> TransferFinishNotice {
+        .init(title: "\(name) was not added to the queue",
+              body: "Open BitMatch to add it. Do not erase the card.", kind: .attention)
+    }
+
     static func queueFinished(title: String, tally: String) -> TransferFinishNotice {
         .init(title: "\(title): \(tally)", body: "", kind: .queueFinished)
     }

@@ -79,6 +79,7 @@ struct ContentView: View {
 struct MacMainView: View {
     @ObservedObject var coordinator: SharedAppCoordinator
     @ObservedObject var remoteBackups: MacRemoteBackupController
+    @EnvironmentObject private var volumeAccess: MacVolumeAccessModel
     @State private var showingTransfers = false
     @State private var isEditingText = false
     @State private var transferToReviewID: UUID?
@@ -518,7 +519,31 @@ struct MacMainView: View {
 
     @ViewBuilder
     private var noticeRow: some View {
-        if coordinator.currentMode == .copyAndVerify,
+        if let failure = volumeAccess.shownAutoQueueFailure {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+                Text(failure.message)
+                    .font(.callout)
+                    .lineLimit(2)
+                    .help(failure.message)
+                Spacer(minLength: 8)
+                Button { volumeAccess.dismissAutoQueueFailure() } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss queue notice")
+                .help("Dismiss")
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 2)
+            .frame(minHeight: 36)
+            .background(.regularMaterial)
+            .overlay(alignment: .bottom) { Divider() }
+        } else if coordinator.currentMode == .copyAndVerify,
            !coordinator.showsOutcomeSummary,
            let notice = activeAttentionNotice {
             HStack(spacing: 8) {

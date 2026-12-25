@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 - Mac: Notifications now arrive when the BitMatch window is closed or minimized during a copy.
 - The offer to turn on notifications now appears beside the first result. It was hidden until you set up another card. BitMatch asks once.
+- Mac: When "Queue new cards automatically" cannot add a card you plug in, BitMatch now says so in the window and in a notification. If drive checks are busy, it first tries again for a few seconds.
 
 ## [0.3.3] - 2026-12-20
 
