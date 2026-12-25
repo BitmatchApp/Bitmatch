@@ -27,6 +27,7 @@ All notable changes to this project will be documented in this file.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 - When a folder can't be made on one backup, only the files in it fail there. Until now the whole transfer was discarded, including the backups that were fine.
+- On APFS and HFS+ backups, BitMatch asks the drive to save the last file name before it says a card is safe to erase. Unplugging at that moment could lose the name.
 
 ## [0.3.3] - 2026-12-20
 

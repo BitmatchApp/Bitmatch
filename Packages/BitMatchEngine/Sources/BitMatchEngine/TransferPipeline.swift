@@ -1974,6 +1974,35 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             }
         }
 
+        // Unplugging right after "Safe to erase" must not lose the last name.
+        for (destIndex, destinationURL) in operation.destinationURLs.enumerated() {
+            guard let pinned = pinnedDestinations[destIndex], !pinned.usesDirectFinalPublication else { continue }
+            do {
+                try fanOutHooks?.beforeFinalNameFlush?(destIndex)
+                try pinned.flushPublishedNames()
+            } catch {
+                let failure = completionGateError(
+                    "\(destinationURL.lastPathComponent)'s last files could not be saved on the drive: \(error.localizedDescription). Keep the source.",
+                    reason: .destinationCheckFailed
+                )
+                for entry in sourceManifest {
+                    if await ledger.alreadyFailed(relativePath: entry.relativePath, destination: destIndex) { continue }
+                    var row = FileOperationResult(
+                        sourceURL: entry.url,
+                        destinationURL: pinned.logicalRootURL.appendingPathComponent(entry.relativePath),
+                        success: false,
+                        error: failure,
+                        fileSize: entry.size,
+                        verificationResult: nil,
+                        processingTime: 0
+                    )
+                    row.recordedChecksumBeforeFailure = await ledger.result(relativePath: entry.relativePath, destination: destIndex)?.verifiedChecksum
+                    await ledger.record(row, relativePath: entry.relativePath, destination: destIndex)
+                    await onFileResult?(row)
+                }
+            }
+        }
+
         // A directly publishing destination (FAT, SMB) may expose a partial final-name file while
         // it is being written. Only the current attempt's validated marker may
         // advance from incomplete, and only after the ordinary independent

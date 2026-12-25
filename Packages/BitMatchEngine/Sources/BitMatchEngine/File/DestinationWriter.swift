@@ -213,6 +213,19 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         }
     }
 
+    /// A linked file's bytes are fully flushed before it gets its final name;
+    /// the name itself only reaches the drive's cache. The next file's flush
+    /// takes it along, but nothing follows the last one. A full flush covers
+    /// the volume, so one is enough. Direct publication flushes its status
+    /// file last instead.
+    func flushPublishedNames() throws {
+        guard !usesDirectFinalPublication, fcntl(directoryFD, F_FULLFSYNC) == -1 else { return }
+        // Some filesystems offer the full flush for files only.
+        guard [ENOTSUP, EOPNOTSUPP, EINVAL, ENOTTY].contains(errno), fsync(directoryFD) == 0 else {
+            throw Self.posixError("Unable to flush the file names to the drive")
+        }
+    }
+
     /// Confirms that the folder path shown to the user still names this pinned
     /// directory. Verification may still succeed through the descriptor after
     /// a rename, but that orphaned location is not a safe completed backup.
@@ -905,6 +918,8 @@ public final class DestinationWriter {
         /// all source/destination digests are untouched. This permits a real
         /// mounted-filesystem retry to exercise otherwise nondeterministic drift.
         var recordedIdentityBeforeFinalCoverage: (@Sendable (Int, String, VerifiedFileIdentity) -> VerifiedFileIdentity)? = nil
+        /// Runs just before a link-publishing backup's last full flush.
+        var beforeFinalNameFlush: (@Sendable (Int) throws -> Void)? = nil
 
         public init(
             beforeSourceOpen: (@Sendable (URL) throws -> Void)? = nil,
