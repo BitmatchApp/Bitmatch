@@ -65,6 +65,9 @@ final class MasterReportModel: ObservableObject {
     /// True for a transfer whose card or backup this device found changed
     /// after its report was written.
     var hasChanged: @MainActor (UUID) -> Bool = { _ in false }
+    /// Kept here, not on the screen, so a report that History covers for a
+    /// while still hears of a change.
+    private var historyWatch: AnyCancellable?
 
     private let calendar: Calendar
     private let scanner: ScanFunction
@@ -173,6 +176,12 @@ final class MasterReportModel: ObservableObject {
         }
         scanTask = task
         return task
+    }
+
+    /// Asks this device's History now, and again whenever it changes.
+    func follow(_ platform: MasterReportPlatform) {
+        hasChanged = platform.hasChanged
+        historyWatch = platform.historyChanges?.sink { [weak self] _ in self?.withholdChangedCards() }
     }
 
     /// The report file still says verified; this device knows better.

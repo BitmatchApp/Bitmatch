@@ -103,6 +103,28 @@ struct MasterReportModelTests {
         #expect(platform.hasChanged(id))
     }
 
+    /// A finished scan stays on screen. Its green "Verified" must go as soon
+    /// as a check finds the card changed, without a new scan or a report.
+    /// Plants: in `MasterReportModel.follow`, drop the `historyWatch` line; in
+    /// the Mac's `MasterReportView.platform`, leave out `historyChanges`.
+    @Test func anOpenReportStopsSayingVerifiedWhenACardIsFoundChanged() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = LocalTransferJournal(fileURL: folder.appendingPathComponent("history.json"))
+        let id = UUID()
+        var found = card(camera: "FX6", roll: "A001")
+        found.jobID = id
+        let model = await scannedModel([found, card(camera: "FX6", roll: "A002")])
+        model.follow(MasterReportView.platform(journal: journal))
+        #expect(model.selectedTotals.verifiedText == "2 of 2")
+
+        // What `LocalTransferJournal.markChanged` does.
+        journal.changedForGoodIDs.insert(id)
+        journal.objectWillChange.send()
+        #expect(model.selectedTotals.verifiedText == "1 of 2")
+        #expect(model.cards.first.map { MasterReportPresentation.statusText(for: $0) } == "Keep the card")
+    }
+
     // MARK: - Grouping
 
     @Test func zeroByteMasterReportTotalsUseEmptyWording() {
