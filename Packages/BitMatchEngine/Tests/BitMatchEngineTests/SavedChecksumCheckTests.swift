@@ -487,6 +487,75 @@ struct SavedChecksumCheckTests {
         #expect(result.records.allSatisfy { $0.kind == .bitMatchReport })
     }
 
+    /// Plant: in `discover(under:)`, build the discovery from `reportEntries`
+    /// alone, so one report hides every other card on the drive.
+    @Test(arguments: ["ascmhl", "classic"], ["intact", "damaged", "lost"])
+    func aReportForOneCardDoesNotHideAnotherCardsRecord(kind: String, state: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        let second = try writeFile("B001/clip.mov", text: "second", under: root)
+        try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second")
+        if state == "damaged" { try Data("sec0nd".utf8).write(to: second) }
+        if state == "lost" { try FileManager.default.removeItem(at: second) }
+
+        let result = try await run(root)
+
+        #expect(result.isIntact == (state == "intact"))
+        #expect(result.matchingPaths == (state == "intact" ? ["A001/clip.mov", "B001/clip.mov"] : ["A001/clip.mov"]))
+        #expect(result.changedPaths == (state == "damaged" ? ["B001/clip.mov"] : []))
+        #expect(result.missingPaths == (state == "lost" ? ["B001/clip.mov"] : []))
+        #expect(result.newPaths.isEmpty)
+        #expect(result.records.count == 2)
+        #expect(result.unreadRecords.isEmpty)
+    }
+
+    /// Plant: in `discover(reported:files:under:publicationStatuses:)`, drop
+    /// `unread`, or keep it when the report lists the whole folder.
+    @Test(arguments: ["ascmhl", "classic"], [false, true])
+    func anUnreadableRecordMattersOnlyForFilesTheReportLacks(kind: String, sameCard: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeFile("B001/clip.mov", text: "second", under: root)
+        let folder = sameCard ? "A001" : "B001"
+        let record = try writeFile(folder + (kind == "ascmhl" ? "/ascmhl/0001_card.mhl" : "/card.mhl"), text: "not XML", under: root)
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov"])
+        #expect(result.isIntact == sameCard)
+        #expect(result.unreadRecords.map(\.lastPathComponent) == (sameCard ? [] : [record.lastPathComponent]))
+    }
+
+    /// The card's own record can list files that are never copied.
+    @Test func systemFilesInAnotherRecordAreNotMissing() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        for path in [".DS_Store", "._clip.mov", ".Spotlight-V100/store.db"] {
+            try writeMHL(root: root.appendingPathComponent("A001"), path: path, sha256: sha256("gone"))
+            let result = try await run(root)
+            #expect(result.isIntact, "\(path): \(result.missingPaths)")
+        }
+    }
+
+    private func writeRecord(_ kind: String, card: URL, path: String, text: String) throws {
+        guard kind == "classic" else { return try writeMHL(root: card, path: path, sha256: sha256(text)) }
+        let md5 = Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <hashlist version="1.1"><creatorinfo><name>Test</name><username>test</username>
+            <hostname>host</hostname><tool>test data</tool><startdate>2026-10-20T00:00:00Z</startdate>
+            <finishdate>2026-10-20T00:00:00Z</finishdate></creatorinfo>
+            <hash><file>\(path)</file><size>\(text.utf8.count)</size><lastmodificationdate>2026-10-20T00:00:00Z</lastmodificationdate><md5>\(md5)</md5><hashdate>2026-10-20T00:00:00Z</hashdate></hash>
+            </hashlist>
+            """.utf8).write(to: card.appendingPathComponent("card.mhl"))
+    }
+
     @Test func markedIncompleteHistoryBlocksEvenAnAdjacentReport() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

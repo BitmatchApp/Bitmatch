@@ -281,6 +281,7 @@ struct CompareReportDocument: FileDocument {
             var rows = [["category", "path", "old-path"]]
             // A record with gaps cannot vouch for the whole folder.
             rows += result.records.filter(\.incompleteReport).map { ["record-incomplete", $0.url.lastPathComponent, ""] }
+            rows += result.unreadRecords.map { ["record-not-read", $0.lastPathComponent, ""] }
             rows += result.changedPaths.map { ["changed", $0, ""] }
             rows += result.missingPaths.map { ["missing", $0, ""] }
             rows += result.newPaths.compactMap { path in oldPaths[path].map { ["possible-move", path, $0] } }
@@ -300,6 +301,8 @@ struct CompareReportDocument: FileDocument {
                 let missing: [String]
                 let new: [String]
                 let possibleMoves: [String: String]
+                /// Left out when there are none.
+                let recordsNotRead: [String]?
             }
             data = try Self.json(Report(
                 folder: result.root.lastPathComponent,
@@ -312,7 +315,8 @@ struct CompareReportDocument: FileDocument {
                 changed: result.changedPaths,
                 missing: result.missingPaths,
                 new: result.newPaths,
-                possibleMoves: result.possibleMoves
+                possibleMoves: result.possibleMoves,
+                recordsNotRead: result.unreadRecords.isEmpty ? nil : result.unreadRecords.map(\.lastPathComponent)
             ))
         }
     }

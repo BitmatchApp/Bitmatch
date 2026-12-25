@@ -1151,14 +1151,14 @@ public enum ASCMHLGenerator: Sendable {
     /// macOS keeps folders of its own at the top of a card. They change on
     /// their own and are never copied, so a record that lists them is ignored
     /// there and followed for everything else.
-    private static func isVolumeMetadata(_ path: String) -> Bool {
+    static func isVolumeMetadata(_ path: String) -> Bool {
         guard let parts = PathContainment.validatedRelativeComponents(path), parts.count > 1 else { return false }
         return CardSource.skippedVolumeMetadataDirectories.contains(parts[0])
     }
 
     /// Files that Finder, Windows or Linux make for themselves. They come and
     /// go on their own, so they say nothing about the footage.
-    private static func isSystemFile(_ path: String) -> Bool {
+    static func isSystemFile(_ path: String) -> Bool {
         if FolderComparer.isFinderMetadata(path) { return true }
         let parts = path.lowercased().split(separator: "/")
         guard let name = parts.last, let top = parts.first else { return false }

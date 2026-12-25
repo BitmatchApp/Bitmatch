@@ -127,6 +127,18 @@ struct ComparePresentationTests {
         #expect(verdict.detail.contains("Keep the source"))
     }
 
+    /// Plant: remove `unreadRecords` from `SavedChecksumCheck.Result.isIntact`
+    /// and from `makeSaved`.
+    @Test func anUnreadRecordCannotProduceAnIntactVerdict() {
+        let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["a.mov"], changedPaths: [], missingPaths: [],
+            newPaths: [], records: [], unreadRecords: [Self.card.appendingPathComponent("B001/card.mhl")])
+        #expect(!result.isIntact)
+        let verdict = CompareVerdictPresentation.makeSaved(result)
+        #expect(verdict.tone == .notVerified)
+        #expect(verdict.title == "1 file matched, some not checked")
+        #expect(verdict.detail.contains("couldn’t be read"))
+    }
+
     /// Plant: let classic results use the copy-age title, or omit their
     /// content-only scope. A manifest timestamp is not a recorded copy time.
     @Test(arguments: [0, 1, 2])

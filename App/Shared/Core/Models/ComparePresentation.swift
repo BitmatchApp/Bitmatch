@@ -361,6 +361,14 @@ struct CompareVerdictPresentation: Equatable, Sendable {
             }
             scope = " " + warning + scope
         }
+        if !result.unreadRecords.isEmpty {
+            let note = "Some other checksum records here couldn’t be read. Files listed only there were not checked."
+            if result.changedPaths.isEmpty && result.missingPaths.isEmpty {
+                return Self(title: "\(fileCount) \(fileWord) matched, some not checked", detail: note + scope,
+                            symbol: "exclamationmark.triangle.fill", tone: .notVerified)
+            }
+            scope = " " + note + scope
+        }
         if result.isIntact {
             let newFiles = result.newPaths.isEmpty
                 ? ""
