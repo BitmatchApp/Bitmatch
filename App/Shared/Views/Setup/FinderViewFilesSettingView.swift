@@ -11,7 +11,7 @@ struct FinderViewFilesSettingView: View {
         SettingsToggle(
             title: SettingsText.finderFiles, helper: SettingsText.finderFilesHelp,
             consequence: settings.skipFinderViewFiles ? nil : SettingsText.finderFilesOff,
-            isLocked: isLocked, isOn: $settings.skipFinderViewFiles
+            warns: true, isLocked: isLocked, isOn: $settings.skipFinderViewFiles
         )
     }
 }

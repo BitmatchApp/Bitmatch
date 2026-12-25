@@ -10,9 +10,9 @@ struct SettingsToggle: View {
     var helper: String? = nil
     /// Stays readable while the switch is locked.
     var consequence: String? = nil
-    /// False where the consequence is not about the chosen card. It then
-    /// reads as ordinary helper text.
-    var warns = true
+    /// Draws the consequence with a warning sign. Off unless asked for, so
+    /// that no switch carries a permanent warning by accident.
+    var warns = false
     var isLocked = false
     @Binding var isOn: Bool
 
