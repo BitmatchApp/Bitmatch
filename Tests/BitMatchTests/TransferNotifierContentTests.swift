@@ -47,8 +47,8 @@ struct TransferNotifierContentTests {
         #expect(TransferNotifier.mainWindow === window)
     }
 
-    /// Plant: complete `willPresent` with no options; the notice is dropped
-    /// while the active app has no window on screen.
+    /// Plant: return `[]` from `optionsWhileActive`. That `willPresent` passes
+    /// the options on needs a check by hand: a test cannot make its notification.
     @Test func aPostedNoticeIsShownWhileTheAppIsActive() {
         #expect(NotificationDelegate.optionsWhileActive == [.banner, .list, .sound])
     }
