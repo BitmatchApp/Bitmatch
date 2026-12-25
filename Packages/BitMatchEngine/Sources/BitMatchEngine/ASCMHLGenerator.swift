@@ -11,6 +11,8 @@ public enum ASCMHLGenerator: Sendable {
     /// FAT histories retain this status file. Check requires its completion
     /// record and verifies it against both ASC files before trusting them.
     static let publicationStatusName = "BITMATCH_HISTORY_STATUS.txt"
+    /// Where a history is prepared next to its place. A crash can leave it there.
+    static let stagingPrefix = ".bitmatch-ascmhl-"
     static let fatManifestPrefix = "0001_BitMatch_FAT_"
     /// Measured network shares (`DirectPublicationFilesystems`) cannot do an
     /// exclusive directory rename either, so their histories are claimed the
@@ -512,7 +514,7 @@ public enum ASCMHLGenerator: Sendable {
             try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
             SharedLogger.transferEvent(.mhlClaimDirectWrite, run: diagnosticRun)
         } else {
-            let stagingName = ".bitmatch-ascmhl-\(UUID().uuidString)"
+            let stagingName = stagingPrefix + UUID().uuidString
             guard mkdirat(rootFD, stagingName, 0o700) == 0 else { throw posixError() }
             let stageFD = openat(rootFD, stagingName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard stageFD >= 0 else { throw posixError() }

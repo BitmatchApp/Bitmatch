@@ -732,6 +732,27 @@ struct SavedChecksumCheckTests {
         #expect(!result.isIntact)
     }
 
+    /// BitMatch was stopped just before it put the record in its place.
+    /// Plant: in `recordsThatMatter`, leave out `stagingPrefix`, or drop every
+    /// record in such a folder.
+    @Test(arguments: [false, true])
+    func aRecordLeftInItsWorkingFolderMattersOnlyForALostClip(isLost: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        let card = root.appendingPathComponent("A001")
+        try writeMHL(root: card, path: isLost ? "lost.mov" : "clip.mov", sha256: sha256("first"))
+        try FileManager.default.moveItem(at: card.appendingPathComponent("ascmhl"),
+                                         to: card.appendingPathComponent(ASCMHLGenerator.stagingPrefix + UUID().uuidString))
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov"])
+        #expect(result.unreadRecords.map(\.lastPathComponent) == (isLost ? ["0001_test.mhl"] : []))
+        #expect(result.isIntact == !isLost)
+    }
+
     /// A chain names records, not clips. Plant: in `recordsThatMatter`, leave
     /// out `histories`, or accept every chain.
     @Test(arguments: [false, true])

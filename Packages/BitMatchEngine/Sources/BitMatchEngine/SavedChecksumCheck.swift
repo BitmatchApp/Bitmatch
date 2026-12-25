@@ -514,7 +514,9 @@ public struct SavedChecksumCheck: Sendable {
             guard !url.lastPathComponent.hasPrefix("._") else { return false }
             guard let named = try NamedPaths.read(url) else { return true }
             var folder = Array(PathContainment.splitComponents(try resolver.resolve(url)).dropLast())
-            if !isChain(url), let index = folder.lastIndex(where: { $0.caseInsensitiveCompare("ascmhl") == .orderedSame }) {
+            if !isChain(url), let index = folder.lastIndex(where: {
+                $0.caseInsensitiveCompare("ascmhl") == .orderedSame || $0.hasPrefix(ASCMHLGenerator.stagingPrefix)
+            }) {
                 folder.removeSubrange(index...)
             }
             return try !named.allSatisfy { name in
