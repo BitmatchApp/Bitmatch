@@ -272,7 +272,7 @@ public struct SavedChecksumCheck: Sendable {
             // After a good retry without ASC MHL the unfinished folder stays
             // on the drive, but every file it lists can be checked by now.
             let interrupted = try Self.unfinishedThatMatter(publications.interrupted, files: files,
-                                                            expected: discovery.expectedFiles, root: canonicalRoot)
+                                                            covered: Set(discovery.expectedFiles.keys), root: canonicalRoot)
             try coverage.includeWarnings(in: &discovery, interrupted: interrupted)
             return discovery
         }
@@ -533,20 +533,12 @@ public struct SavedChecksumCheck: Sendable {
     }
 
     /// An `ascmhl` folder BitMatch did not finish matters unless its records
-    /// are there and add nothing. One whose files the report lists was copied
-    /// with its card, so like any other copied record it adds nothing.
-    private static func unfinishedThatMatter(_ folders: [URL], files: [URL], expected: [String: ExpectedFile], root: URL) throws -> [URL] {
+    /// are there and add nothing.
+    private static func unfinishedThatMatter(_ folders: [URL], files: [URL], covered: Set<String>, root: URL) throws -> [URL] {
         guard !folders.isEmpty else { return [] }
-        let resolver = RelativePathResolver(base: root)
-        let covered = Set(expected.keys)
         let candidates = chainCandidates(in: files, under: root).filter { !$0.lastPathComponent.hasPrefix("._") }
         return try folders.filter { folder in
             let prefix = folder.path + "/"
-            let contents = files.filter {
-                $0.path.utf8.starts(with: prefix.utf8) && !FolderComparer.isFinderMetadata($0.lastPathComponent)
-            }
-            let wasCopied = try contents.allSatisfy { expected[try resolver.resolve($0)]?.record.kind == .bitMatchReport }
-            if wasCopied, !contents.isEmpty { return false }
             let records = candidates.filter { $0.path.utf8.starts(with: prefix.utf8) }
             return try records.allSatisfy(isChain)
                 || !recordsThatMatter(records, files: files, covered: covered, root: root).isEmpty
