@@ -109,14 +109,13 @@ struct MacMainView: View {
     @State private var dropRejectionTask: Task<Void, Never>?
     @Namespace private var queueTransition
     /// Cancel asks once (thesis decision), from the button or ⌘.
-    @State private var confirmingTransferCancel = false
-    @State private var menuCancelTarget: UUID?
+    @State private var cancelPrompt = TransferCancelPrompt()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     @State private var showingExperiments = false
     private var canInvite: Bool {
-        !showingTransfers && !isEditingText && !confirmingTransferCancel
+        !showingTransfers && !isEditingText && cancelPrompt.target == nil
             && remoteBackups.hostTrustPrompt == nil && coordinator.canOfferExperiments
     }
     #endif
@@ -170,22 +169,26 @@ struct MacMainView: View {
                 guard mode != .copyAndVerify else { return }
                 cancelQueueFlight()
             }
+            .onChange(of: coordinator.cancellationTargetID) { _, running in
+                cancelPrompt.runningChanged(to: running)
+            }
             .confirmationDialog(
                 TransferProgressPresentation.cancelConfirmationTitle,
-                isPresented: $confirmingTransferCancel,
-                titleVisibility: .visible
-            ) {
+                isPresented: Binding(
+                    get: { cancelPrompt.isShown(running: coordinator.cancellationTargetID) },
+                    set: { if !$0 { cancelPrompt.close() } }
+                ),
+                titleVisibility: .visible,
+                presenting: cancelPrompt.target
+            ) { target in
                 Button(TransferProgressPresentation.cancelConfirmationAction, role: .destructive) {
-                    confirmingTransferCancel = false
-                    if let target = menuCancelTarget {
-                        coordinator.cancelOperation(ifCurrentTargetID: target, origin: .menu)
-                    }
-                    menuCancelTarget = nil
+                    cancelPrompt.close()
+                    coordinator.cancelOperation(ifCurrentTargetID: target, origin: .menu)
                 }
                 Button(TransferProgressPresentation.cancelKeepAction, role: .cancel) {
-                    confirmingTransferCancel = false
+                    cancelPrompt.close()
                 }
-            } message: {
+            } message: { _ in
                 Text(TransferProgressPresentation.cancelConfirmationMessage)
             }
             .alert("Confirm SFTP Host Key", isPresented: Binding(get: { remoteBackups.hostTrustPrompt != nil }, set: { if !$0 { remoteBackups.confirmHostTrust(false) } })) {
@@ -983,8 +986,7 @@ struct MacMainView: View {
                 guard coordinator.isOperationInProgress else { return }
                 if coordinator.currentMode == .copyAndVerify {
                     guard let target = coordinator.cancellationTargetID else { return }
-                    menuCancelTarget = target
-                    confirmingTransferCancel = true
+                    cancelPrompt.ask(about: target)
                 } else {
                     coordinator.cancelOperation(origin: .menu)
                 }

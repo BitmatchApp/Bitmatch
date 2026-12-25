@@ -1,3 +1,5 @@
+import Foundation
+
 enum TransferExitGuardPolicy {
     static let title = "Stop this transfer and quit?"
     /// The queue moved on while the first question was open.
@@ -18,6 +20,21 @@ enum TransferExitGuardPolicy {
             && isCopyAndVerifyMode
             && !lastOperationWasCompare
         )
+    }
+}
+
+/// "Cancel this transfer?" from the menu is about one transfer. It closes when
+/// that one ends, so it never stands there about a card it cannot cancel.
+struct TransferCancelPrompt {
+    private(set) var target: UUID?
+
+    mutating func ask(about target: UUID) { self.target = target }
+    mutating func close() { target = nil }
+
+    func isShown(running: UUID?) -> Bool { target != nil && target == running }
+
+    mutating func runningChanged(to running: UUID?) {
+        if !isShown(running: running) { close() }
     }
 }
 

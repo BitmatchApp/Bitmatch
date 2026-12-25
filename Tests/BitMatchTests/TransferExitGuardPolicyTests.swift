@@ -116,6 +116,25 @@ struct TransferExitGuardPolicyTests {
         #expect(delegate.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: false))
     }
 
+    /// The question from the menu closes when its card ends. It stayed open
+    /// over the next card, and its button did nothing.
+    /// Plant: in `isShown`, compare only `target != nil`.
+    @Test func theMenuCancelQuestionClosesWhenItsCardEnds() {
+        let first = UUID(), next = UUID()
+        var prompt = TransferCancelPrompt()
+        #expect(!prompt.isShown(running: nil))
+        prompt.ask(about: first)
+        #expect(prompt.isShown(running: first))
+        prompt.runningChanged(to: first)
+        #expect(prompt.target == first)
+
+        #expect(!prompt.isShown(running: next))
+        #expect(!prompt.isShown(running: nil))
+        prompt.runningChanged(to: next)
+        #expect(prompt.target == nil)
+        #expect(!prompt.isShown(running: first))
+    }
+
     /// The queue starts the next card while the question about the last one is
     /// open. "Stop and Quit" then did nothing.
     /// Plant: in `cancelAndSettle`, drop `askAgain`.
