@@ -36,29 +36,43 @@ import BackgroundTasks
 #endif
 
 /// Several windows and a local copy can request the same global setting.
-/// Only the last owner restores the value observed by the first owner.
+/// Only the last owner restores the value observed by the first owner. While
+/// the person's switch is off the requests wait, so turning it on during a
+/// copy keeps the screen awake at once.
 @MainActor
 final class DisplayWakeRequests {
     static let shared = DisplayWakeRequests(
         read: { UIApplication.shared.isIdleTimerDisabled },
-        write: { UIApplication.shared.isIdleTimerDisabled = $0 }
+        write: { UIApplication.shared.isIdleTimerDisabled = $0 },
+        isAllowed: { IOSBackgroundTaskService.isKeepAwakeEnabled() }
     )
     private let read: () -> Bool
     private let write: (Bool) -> Void
+    private let isAllowed: () -> Bool
     private var original = false
+    private var isAwake = false
     private var owners = Set<UUID>()
 
-    init(read: @escaping () -> Bool, write: @escaping (Bool) -> Void) {
+    init(read: @escaping () -> Bool, write: @escaping (Bool) -> Void, isAllowed: @escaping () -> Bool = { true }) {
         self.read = read
         self.write = write
+        self.isAllowed = isAllowed
     }
 
     func set(_ awake: Bool, for owner: UUID) {
-        if awake {
-            guard owners.insert(owner).inserted, owners.count == 1 else { return }
+        if awake { owners.insert(owner) } else { owners.remove(owner) }
+        refresh()
+    }
+
+    /// Also called when the person changes the switch.
+    func refresh() {
+        let keepsAwake = !owners.isEmpty && isAllowed()
+        guard keepsAwake != isAwake else { return }
+        isAwake = keepsAwake
+        if keepsAwake {
             original = read()
             write(true)
-        } else if owners.remove(owner) != nil && owners.isEmpty {
+        } else {
             write(original)
         }
     }
@@ -84,6 +98,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     // MARK: - Private State
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     private let displayOwner = UUID()
+    private var isCopying = false
     private var previousBrightness: CGFloat?
     private var warnedLowBackgroundTime = false
     private var backgroundTimer: Timer?
@@ -130,7 +145,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     }
 
     @inline(__always)
-    private func isDimScreenEnabled() -> Bool {
+    private static func isDimScreenEnabled() -> Bool {
         // Off unless chosen: a screen that goes dark when a copy starts
         // reads as something having gone wrong.
         if let obj = UserDefaults.standard.object(forKey: "DimScreenWhileAwake") {
@@ -143,10 +158,9 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     /// Call when starting a long-running operation
     func beginOperation(estimatedFiles: Int) {
-        if Self.isKeepAwakeEnabled() {
-            DisplayWakeRequests.shared.set(true, for: displayOwner)
-            maybeDimScreen(true)
-        }
+        isCopying = true
+        DisplayWakeRequests.shared.set(true, for: displayOwner)
+        updateDimming()
         beginBackgroundTask()
         beginContinuedProcessing(estimatedFiles: estimatedFiles)
 
@@ -163,7 +177,8 @@ final class IOSBackgroundTaskService: ObservableObject {
     func endOperation(_ end: BackgroundCopyEnd = .notFinished) {
         lastOperationEnd = end
         endBackgroundTask()
-        maybeDimScreen(false)
+        isCopying = false
+        updateDimming()
         DisplayWakeRequests.shared.set(false, for: displayOwner)
 
         #if canImport(ActivityKit)
@@ -173,6 +188,12 @@ final class IOSBackgroundTaskService: ObservableObject {
         #endif
 
         endContinuedProcessingSoon()
+    }
+
+    /// Call when the person changes a screen switch, so it works at once.
+    func screenChoicesChanged() {
+        DisplayWakeRequests.shared.refresh()
+        updateDimming()
     }
 
     /// Update Live Activity with current progress
@@ -474,12 +495,15 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     // MARK: - Screen Management
 
-    private func maybeDimScreen(_ enable: Bool) {
-        if enable {
-            guard isDimScreenEnabled() else { return }
-            if previousBrightness == nil {
-                previousBrightness = UIScreen.main.brightness
-            }
+    /// Only a copy dims the screen, and only one that is kept awake.
+    static func dimsScreen(isCopying: Bool, keepsAwake: Bool, dims: Bool) -> Bool {
+        isCopying && keepsAwake && dims
+    }
+
+    private func updateDimming() {
+        if Self.dimsScreen(isCopying: isCopying, keepsAwake: Self.isKeepAwakeEnabled(), dims: Self.isDimScreenEnabled()) {
+            guard previousBrightness == nil else { return }
+            previousBrightness = UIScreen.main.brightness
             UIScreen.main.brightness = max(0.05, min(0.2, UIScreen.main.brightness))
         } else if let prev = previousBrightness {
             UIScreen.main.brightness = prev

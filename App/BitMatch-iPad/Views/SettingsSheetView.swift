@@ -139,6 +139,7 @@ struct ScreenSection: View {
             SettingsToggle(title: SettingsText.dimIt, isLocked: !staysAwake, isOn: $dims)
                 .padding(.leading, 20)
         }
+        .onChange(of: [staysAwake, dims]) { _, _ in IOSBackgroundTaskService.shared.screenChoicesChanged() }
     }
 }
 

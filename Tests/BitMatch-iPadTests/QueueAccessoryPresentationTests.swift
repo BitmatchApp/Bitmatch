@@ -21,6 +21,38 @@ struct QueueAccessoryPresentationTests {
         }
     }
 
+    /// The switch changes while a copy runs, in both directions.
+    /// Plant: leave out `refresh()` below, or in `refresh` ignore `isAllowed`.
+    @MainActor @Test(arguments: [true, false])
+    func theAwakeSwitchWorksDuringACopy(original: Bool) {
+        let copy = UUID()
+        var disabled = original, allowed = false
+        let wake = DisplayWakeRequests(read: { disabled }, write: { disabled = $0 }, isAllowed: { allowed })
+        wake.set(true, for: copy)
+        #expect(disabled == original)
+        allowed = true
+        wake.refresh()
+        #expect(disabled)
+        allowed = false
+        wake.refresh()
+        #expect(disabled == original)
+        allowed = true
+        wake.refresh()
+        wake.set(false, for: copy)
+        #expect(disabled == original)
+        // With nothing running, the switch changes nothing.
+        wake.refresh()
+        #expect(disabled == original)
+    }
+
+    /// Plant: leave `isCopying` out of `dimsScreen`.
+    @MainActor @Test func onlyACopyThatStaysAwakeIsDimmed() {
+        #expect(IOSBackgroundTaskService.dimsScreen(isCopying: true, keepsAwake: true, dims: true))
+        #expect(!IOSBackgroundTaskService.dimsScreen(isCopying: false, keepsAwake: true, dims: true))
+        #expect(!IOSBackgroundTaskService.dimsScreen(isCopying: true, keepsAwake: false, dims: true))
+        #expect(!IOSBackgroundTaskService.dimsScreen(isCopying: true, keepsAwake: true, dims: false))
+    }
+
     @MainActor @Test func presentingTransfersDoesNotReopenAnEmptyQueue() {
         let state = MobileQueueState()
         let active = row("Roll 01", state: .copying(progress: 30), progress: 0.3)

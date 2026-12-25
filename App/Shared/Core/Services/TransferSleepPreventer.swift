@@ -58,9 +58,7 @@ final class CheckKeepAwake {
 #endif
     init(reason: String) {
 #if os(iOS)
-        if IOSBackgroundTaskService.isKeepAwakeEnabled() {
-            DisplayWakeRequests.shared.set(true, for: owner)
-        }
+        DisplayWakeRequests.shared.set(true, for: owner)
 #else
         activity = TransferKeepAwake(preventer: ProcessInfoSleepPreventer(), reason: reason)
 #endif
