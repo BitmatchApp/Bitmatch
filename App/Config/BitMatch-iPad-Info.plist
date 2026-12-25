@@ -19,8 +19,8 @@
 	<array>
 		<string>processing</string>
 	</array>
-	<!-- One window. Each window would build its own coordinator, and two of
-	     them disagree about history, the queue and which cards changed.
+	<!-- One window. The screens, pickers and notices expect one, and two
+	     windows would act on the same copy.
 	     Do not turn on Xcode's generated scene manifest: it allows several. -->
 	<key>UIApplicationSceneManifest</key>
 	<dict>

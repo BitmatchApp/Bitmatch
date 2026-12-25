@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 - iPad: BitMatch now uses one window. A second window showed no history or queue, and cancelling a check there could stop a copy in the first. Split View beside other apps works as before.
+- iPhone and iPad: If iOS closes BitMatch's window in the background during a copy, the copy, queue and history are still there when you return.
 
 ## [0.3.3] - 2026-12-20
 
