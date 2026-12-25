@@ -99,7 +99,10 @@ struct QueuedEditComposerTests {
     /// Settings shows some of the values that Setup holds. An edit fills them
     /// with the queued card's values and then puts the earlier ones back, so a
     /// change made there meanwhile would be lost. Those controls are off.
-    /// Plant: in `settingsLockState`, let `isEditingQueuedCard` always be false.
+    /// The switch for Finder view files is off too: the queued card keeps its
+    /// own choice, so a change there would not reach it.
+    /// Plant: in `settingsLockState`, let `isEditingQueuedCard` always be
+    /// false, or in `.hiddenFiles` leave out the edit.
     @Test(arguments: [true, false])
     func settingsThatAnEditPutsBackAreOffUntilItEnds(saved: Bool) async throws {
         let (fixture, id, _) = try await fixtureWithChosenCard()
@@ -108,11 +111,10 @@ struct QueuedEditComposerTests {
         #expect(coordinator.settingsLock(.folderName) == nil)
 
         try await beginEdit(coordinator, id: id, backup: fixture.folders.secondary)
-        for control in [SettingsControl.companionFiles, .folderName, .clipPictures, .pluggedInCard] {
+        for control in [SettingsControl.hiddenFiles, .folderName, .clipPictures, .pluggedInCard] {
             #expect(coordinator.settingsLock(control) == "Finish editing the queued card to change this.")
         }
         #expect(coordinator.settingsLock(.clearJobDetails) == "Finish editing the queued card to clear these.")
-        #expect(coordinator.settingsLock(.finderFiles) == nil)
 
         if saved {
             _ = try await coordinator.enqueueSelectionPrepared()

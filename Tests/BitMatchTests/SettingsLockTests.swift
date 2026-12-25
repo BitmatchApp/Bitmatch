@@ -7,7 +7,7 @@ import BitMatchEngine
 @Suite(.serialized)
 struct SettingsLockTests {
     /// All 128 combinations against the conditions that stood in the views.
-    /// Plant: drop `|| state.queuedCardIsRunning` from `.finderFiles`.
+    /// Plant: drop `|| state.queuedCardIsRunning` from `.hiddenFiles`.
     @Test func everyControlIsOffExactlyWhenItWas() {
         for bits in 0..<128 {
             func on(_ bit: Int) -> Bool { bits & (1 << bit) != 0 }
@@ -15,8 +15,7 @@ struct SettingsLockTests {
                                           isPreparing: on(3), isEditingQueuedCard: on(4), canMoveSettings: on(5),
                                           moreCardsWait: on(6))
             func isOff(_ control: SettingsControl) -> Bool { SettingsLock.reason(for: control, state) != nil }
-            #expect(isOff(.companionFiles) == (on(0) || on(1) || on(4)))
-            #expect(isOff(.finderFiles) == (on(0) || on(1)))
+            #expect(isOff(.hiddenFiles) == (on(0) || on(1) || on(4)))
             #expect(isOff(.afterSafe) == (on(0) || on(2) || on(3)))
             for control in [SettingsControl.folderName, .clipPictures, .clearJobDetails, .pluggedInCard] {
                 #expect(isOff(control) == on(4))
@@ -25,13 +24,13 @@ struct SettingsLockTests {
         }
     }
 
-    /// Plant: ask about the edit first in `.companionFiles`, or drop
+    /// Plant: ask about the edit first in `.hiddenFiles`, or drop
     /// `&& state.moreCardsWait`.
     @Test func theReasonIsTheOneThatEndsFirst() {
         let copying = "Available when the current copy or check finishes."
-        #expect(SettingsLock.reason(for: .companionFiles, .init(copyIsRunning: true, isEditingQueuedCard: true)) == copying)
+        #expect(SettingsLock.reason(for: .hiddenFiles, .init(copyIsRunning: true, isEditingQueuedCard: true)) == copying)
         #expect(SettingsLock.reason(for: .afterSafe, .init(copyIsRunning: true, queueIsRunning: true)) == copying)
-        for control in [SettingsControl.companionFiles, .finderFiles, .afterSafe] {
+        for control in [SettingsControl.hiddenFiles, .afterSafe] {
             #expect(SettingsLock.reason(for: control, .init(copyIsRunning: true, queueIsRunning: true, moreCardsWait: true))
                 == "Available when the queue finishes.")
         }
@@ -50,7 +49,7 @@ struct SettingsLockTests {
         #expect(await waitUntil(timeout: .seconds(10)) { await fixture.operations.starts.count == 1 })
         #expect(coordinator.settingsLockState.copyIsRunning)
         #expect(!coordinator.settingsLockState.moreCardsWait)
-        for control in [SettingsControl.companionFiles, .finderFiles, .afterSafe] {
+        for control in [SettingsControl.hiddenFiles, .afterSafe] {
             #expect(coordinator.settingsLock(control) == "Available when the current copy or check finishes.")
         }
         #expect(coordinator.settingsLock(.moveSettings) != nil)
