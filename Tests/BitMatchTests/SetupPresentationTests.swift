@@ -247,12 +247,21 @@ struct SetupPresentationTests {
         #expect(coordinator.alreadyBackedUpLine?.hasPrefix("Backed up before to \(destinationTitle) on ") == true)
 
         // A new clip, added from another app while the card stays chosen.
-        // Plant: do not scan again in `appCameToFront`.
+        // Its `._` file joins the list of files to leave out, or Start is refused.
+        // Plants, each in `appCameToFront`: do not scan again; do not refresh
+        // `appleDoubleSelection`.
+        #expect(await waitUntil(timeout: .seconds(5)) { coordinator.appleDoubleSelection.paths == [] })
         let count = try #require(coordinator.sourceFolderInfo?.fileCount)
         try Data("new clip".utf8).write(to: folders.source.appendingPathComponent("B.ARW"))
+        // AppleDouble version 2 with one empty resource fork entry.
+        var companion: [UInt8] = [0, 5, 0x16, 7, 0, 2, 0, 0]
+        companion.append(contentsOf: [UInt8](repeating: 0, count: 16))
+        companion.append(contentsOf: [0, 1, 0, 0, 0, 2, 0, 0, 0, 38, 0, 0, 0, 0])
+        try Data(companion).write(to: folders.source.appendingPathComponent("._B.ARW"))
         coordinator.appCameToFront()
-        #expect(await waitUntil(timeout: .seconds(5)) { coordinator.sourceFolderInfo?.fileCount == count + 1 })
+        #expect(await waitUntil(timeout: .seconds(5)) { coordinator.sourceFolderInfo?.fileCount == count + 2 })
         #expect(coordinator.alreadyBackedUpLine == nil)
+        #expect(await waitUntil(timeout: .seconds(5)) { coordinator.appleDoubleSelection.paths == ["._B.ARW"] })
     }
 
     /// The next card is already chosen while another one copies.

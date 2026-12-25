@@ -1656,6 +1656,9 @@ class SharedAppCoordinator: ObservableObject {
         // scan. So only a card that Setup calls backed up is worth another look.
         guard alreadyBackedUpLine != nil else { return }
         #endif
+        // A new clip can bring its own `._` file. With the old list, the copy
+        // would be refused.
+        appleDoubleSelection.refresh(source: url)
         Task { @MainActor [weak self] in
             guard let self, self.sourceURL == url else { return }
             await self.folderInfoService.updateSource(url)

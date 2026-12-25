@@ -42,7 +42,7 @@ All notable changes to this project will be documented in this file.
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
 - Check shows when it was done. Its result goes away when a checked card or drive is removed or swapped, or when a transfer copies to it. "Folders match" could stay on screen for another card with the same name. An iPhone or iPad looks for this when you come back to BitMatch. If a card or drive leaves just as the check ends, Check says so and gives no result.
-- Setup counts a chosen card again when you come back to BitMatch, so "Backed up before" goes away if clips were added. On a Mac it does this when that line is showing.
+- Setup counts a chosen card again when you come back to BitMatch, so "Backed up before" goes away if clips were added. It also lists the `._` files to leave out again, so a new one does not stop the copy at the start. On a Mac it does this when that line is showing.
 - Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.
 - A result in Check keeps the age it had when the folder was checked. Left open for days, it could say "4 days after copying" for a check done on the first day.
 - Mac: A camera card or camera SSD of 1 TB or more is listed as a card, not as a backup drive, when the camera's own folders or clips, and no other folders, are at its top level. A paired iPhone or iPad offered it as a backup, and it could not be sent to ParaShoot.
