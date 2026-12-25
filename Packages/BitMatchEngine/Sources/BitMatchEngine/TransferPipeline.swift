@@ -416,7 +416,7 @@ private func taggingSourceReadFailure<T>(_ body: () async throws -> T) async thr
     }
 }
 
-private func completionGateError(_ message: String, reason: ResultFailureReason? = nil) -> NSError {
+func completionGateError(_ message: String, reason: ResultFailureReason? = nil) -> NSError {
     var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message]
     if let reason {
         userInfo[ResultFailureReason.userInfoKey] = reason.rawValue

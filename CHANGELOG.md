@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 - When a folder can't be made on one backup, only the files in it fail there. Until now the whole transfer was discarded, including the backups that were fine.
 - On APFS and HFS+ backups, BitMatch asks the drive to save the last file name before it says a card is safe to erase. Unplugging at that moment could lose the name.
 - Two backup folders on the same drive must now fit there together. Each was checked on its own, so the drive could fill up during the copy. This includes separate volumes that share one drive's free space.
+- When making the ASC MHL record finds a copy that changed, that file now shows as failed on that backup. Until now it still showed as verified, though the card was never called safe to erase.
 
 ## [0.3.3] - 2026-12-20
 

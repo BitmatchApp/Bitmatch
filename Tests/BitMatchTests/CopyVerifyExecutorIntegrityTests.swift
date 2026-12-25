@@ -309,7 +309,8 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
 
     func testHandoffFailurePreservesSuccessfulFileRowsWithoutMarkingProjectSafe() async throws {
         let fixture = try ascFixture()
-        try Data("corrupted".utf8).write(to: fixture.result.destinationURL)
+        // The record's place is taken; the copy itself is fine.
+        try Data("in the way".utf8).write(to: fixture.history)
         var finalizations = 0
         let harness = ExecutorHarness(returnedResults: [fixture.result], emittedResults: [], lifecycleCompletion: { _ in
             finalizations += 1
@@ -321,7 +322,28 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
         XCTAssertTrue(harness.terminalInfo?.message.contains("ASC MHL") == true)
         XCTAssertEqual(harness.completedRows.count, 1)
         XCTAssertTrue(harness.completedRows[0].isSuccessStatus)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.history.path))
+        XCTAssertEqual(try Data(contentsOf: fixture.history), Data("in the way".utf8))
+    }
+
+    /// Plant: drop the `failChangedCopies` call in `handleSuccess`.
+    func testACopyThatChangedBeforeTheHandoffFailsItsRowAndTheReport() async throws {
+        let fixture = try ascFixture()
+        try Data("corrupted".utf8).write(to: fixture.result.destinationURL)
+        let harness = ExecutorHarness(returnedResults: [fixture.result], emittedResults: [],
+            sourceURL: fixture.source, destinationURLs: [fixture.destination], generateASCMHL: true, makeReport: true)
+        let operation = try await harness.execute()
+        XCTAssertEqual(harness.terminalInfo?.success, false)
+        XCTAssertEqual(harness.completedRows.count, 1)
+        XCTAssertEqual(harness.completedRows.first?.isSuccessStatus, false)
+        XCTAssertEqual(harness.completedRows.first?.failureReason, "destinationChangedAfterCheck")
+        XCTAssertEqual(harness.completedRows.first?.recordedChecksumBeforeFailure,
+                       fixture.result.verificationResult?.sourceChecksum)
+        XCTAssertEqual(operation?.results.first?.success, false)
+        let reports = try FileManager.default.contentsOfDirectory(
+            at: fixture.destination.appendingPathComponent("Reports"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        let json = try XCTUnwrap(reports.first { $0.pathExtension == "json" })
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
+        XCTAssertEqual((object["statistics"] as? [String: Any])?["matches"] as? Int, 0)
     }
 
     func testFailedCopyDoesNotPublishShortenedASCInventory() async throws {

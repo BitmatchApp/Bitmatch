@@ -121,6 +121,30 @@ public struct FileOperation: Sendable {
             }
         }
     }
+
+    /// Fails the copies that the ASC MHL step read again and found different.
+    /// Returns the positions in `results` that changed.
+    public mutating func failChangedCopies(_ copies: [URL]) -> [Int] {
+        let paths = Set(copies.map { ResultPathMatch.comparablePath($0.path) })
+        guard !paths.isEmpty else { return [] }
+        // The live check covers the whole transfer, so it no longer holds.
+        liveEvidence = nil
+        let changed = results.indices.filter {
+            results[$0].success && paths.contains(ResultPathMatch.comparablePath(results[$0].destinationURL.path))
+        }
+        for index in changed {
+            let row = results[index]
+            var failure = FileOperationResult(
+                sourceURL: row.sourceURL, destinationURL: row.destinationURL, success: false,
+                error: completionGateError(
+                    "\(row.destinationURL.lastPathComponent) changed on the backup after verification. Keep the source media.",
+                    reason: .destinationChangedAfterCheck),
+                fileSize: row.fileSize, verificationResult: nil, processingTime: 0)
+            failure.recordedChecksumBeforeFailure = row.verifiedChecksum
+            results[index] = failure
+        }
+        return changed
+    }
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     public internal(set) var sourceMediaConcern: String? = nil
 

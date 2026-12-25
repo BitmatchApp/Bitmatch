@@ -509,9 +509,13 @@ final class CopyVerifyExecutor {
         let provenSkippedSourcePaths = finderSkipsProven
             ? Set(allResults.filter(\.isSkippedFinderMetadata).map(\.path)) : []
         try checkCancellation()
-        let (manifestIssues, extended, cardConcern) = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
+        let (manifestIssues, extended, cardConcern, changedCopies) = try await createASCMHLHistories(operation: operation, config: config, callbacks: callbacks)
         operation.accept(extended)
-        if !extended.isEmpty {
+        let failed = operation.failChangedCopies(changedCopies)
+        for index in failed {
+            allResults[index] = TransferCompletion.row(from: operation.results[index], destinationRoots: operation.destinationURLs)
+        }
+        if !extended.isEmpty || !failed.isEmpty {
             // The same rows, now also saying what the extended chain holds.
             for index in allResults.indices { allResults[index].published = operation.results[index].verificationResult?.published }
             try callbacks.onAuthoritativeResults(allResults, TransferCompletion.skippedAtStartSourcePaths(operation))
@@ -680,8 +684,8 @@ final class CopyVerifyExecutor {
     }
 
     private func createASCMHLHistories(operation: FileOperation, config: CopyVerifyConfig,
-                                       callbacks: CopyVerifyCallbacks) async throws -> ([String], [ASCMHLChainExtension], String?) {
-        guard config.generateASCMHL, config.verificationMode != .quick else { return ([], [], nil) }
+                                       callbacks: CopyVerifyCallbacks) async throws -> ([String], [ASCMHLChainExtension], String?, [URL]) {
+        guard config.generateASCMHL, config.verificationMode != .quick else { return ([], [], nil, []) }
         let plan = TransferCompletion.ascmhlPlan(
             results: operation.results,
             sourceFiles: operation.sourceManifest,
@@ -721,6 +725,7 @@ final class CopyVerifyExecutor {
         let reportSettings = config.reportSettings
         let extended = Mutex<[ASCMHLChainExtension]>([])
         let concern = Mutex<String?>(nil)
+        let changedCopies = Mutex<[URL]>([])
         let work = Task.detached(priority: .utility) { () throws -> [String] in
             defer { channel.continuation.finish() }
             return try TransferCompletion.writeASCMHL(
@@ -729,7 +734,8 @@ final class CopyVerifyExecutor {
                 progress: { channel.continuation.yield($0) }, diagnosticRun: run,
                 operatorName: reportSettings.operatorName, notes: reportSettings.notes,
                 chainExtended: { item in extended.withLock { $0.append(item) } },
-                cardConcern: { text in concern.withLock { $0 = $0 ?? text } }
+                cardConcern: { text in concern.withLock { $0 = $0 ?? text } },
+                changedCopy: { file in changedCopies.withLock { $0.append(file) } }
             )
         }
         handoffTask = work
@@ -741,11 +747,15 @@ final class CopyVerifyExecutor {
             })
             await consumer.value
             SharedLogger.transferEvent(.mhlFinished, run: run, code: issues.count)
-            return (issues, extended.withLock { $0 }, concern.withLock { $0 })
+            return (issues, extended.withLock { $0 }, concern.withLock { $0 }, changedCopies.withLock { $0 })
         } catch {
             await consumer.value
             // Stopping during a later backup does not unlearn what an earlier
-            // one showed about the card.
+            // one showed about the card or about its own copy.
+            var stopped = operation
+            for index in stopped.failChangedCopies(changedCopies.withLock { $0 }) {
+                callbacks.onResult(TransferCompletion.row(from: stopped.results[index], destinationRoots: stopped.destinationURLs))
+            }
             if let text = concern.withLock({ $0 }) { try callbacks.onCardConcern(text) }
             throw error
         }
