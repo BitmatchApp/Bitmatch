@@ -1321,7 +1321,7 @@ class SharedAppCoordinator: ObservableObject {
     private let sleepPreventer: any TransferSleepPreventing
     private var transferKeepAwake: TransferKeepAwake?
 
-    /// The copy itself keeps the Mac awake. This also covers what surrounds
+    /// The copy itself keeps the device awake. This also covers what surrounds
     /// it: saving results, the final checks and preparing the next card.
     private func updateTransferKeepAwake() {
         guard queueIsRunning || isProcessingQueue || activeStartID != nil else {

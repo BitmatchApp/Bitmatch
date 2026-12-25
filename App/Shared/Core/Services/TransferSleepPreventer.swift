@@ -1,16 +1,17 @@
-// TransferSleepPreventer.swift - Keeps the Mac awake while a copy or verify runs
+// TransferSleepPreventer.swift - Keeps the device awake while BitMatch works
 import Foundation
 
 /// Seam over `ProcessInfo` activities so tests can observe begin and end
 /// without taking real power assertions.
+@MainActor
 protocol TransferSleepPreventing {
     /// Returns `nil` when this platform needs no activity.
     func beginActivity(reason: String) -> NSObjectProtocol?
     func endActivity(_ activity: NSObjectProtocol)
 }
 
-/// Holds an idle-sleep activity on macOS. iPad and iPhone keep awake through
-/// `IOSBackgroundTaskService`, so this does nothing there.
+/// Holds an idle-sleep activity on macOS. On iPad and iPhone it keeps the
+/// screen from locking, if the person's switch allows it.
 struct ProcessInfoSleepPreventer: TransferSleepPreventing {
     func beginActivity(reason: String) -> NSObjectProtocol? {
         #if os(macOS)
@@ -19,12 +20,19 @@ struct ProcessInfoSleepPreventer: TransferSleepPreventing {
             reason: reason
         )
         #else
-        return nil
+        let owner = UUID()
+        DisplayWakeRequests.shared.set(true, for: owner)
+        return owner as NSUUID
         #endif
     }
 
     func endActivity(_ activity: NSObjectProtocol) {
+        #if os(macOS)
         ProcessInfo.processInfo.endActivity(activity)
+        #else
+        guard let owner = activity as? NSUUID else { return }
+        DisplayWakeRequests.shared.set(false, for: owner as UUID)
+        #endif
     }
 }
 
@@ -51,24 +59,11 @@ final class TransferKeepAwake {
 /// Release only this check's wake request, even on error or cancellation.
 @MainActor
 final class CheckKeepAwake {
-#if os(iOS)
-    private let owner = UUID()
-#else
     private let activity: TransferKeepAwake
-#endif
+
     init(reason: String) {
-#if os(iOS)
-        DisplayWakeRequests.shared.set(true, for: owner)
-#else
         activity = TransferKeepAwake(preventer: ProcessInfoSleepPreventer(), reason: reason)
-#endif
     }
 
-    func release() {
-#if os(iOS)
-        DisplayWakeRequests.shared.set(false, for: owner)
-#else
-        activity.release()
-#endif
-    }
+    func release() { activity.release() }
 }

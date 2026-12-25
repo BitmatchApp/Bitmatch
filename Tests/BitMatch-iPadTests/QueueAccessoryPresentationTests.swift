@@ -60,6 +60,23 @@ struct QueueAccessoryPresentationTests {
         }
     }
 
+    /// The queue holds this one from the first card to the last, so the screen
+    /// can't lock while the next card is read.
+    /// Plant: on iOS, return nil from `ProcessInfoSleepPreventer.beginActivity`.
+    @MainActor @Test func aRunningQueueKeepsTheScreenAwakeBetweenCards() {
+        withTheAwakeSwitch { setSwitch in
+            setSwitch(true)
+            let locksAlone = UIApplication.shared.isIdleTimerDisabled
+            let queue = TransferKeepAwake(preventer: ProcessInfoSleepPreventer(), reason: "Queue")
+            let copy = UUID()
+            DisplayWakeRequests.shared.set(true, for: copy)
+            DisplayWakeRequests.shared.set(false, for: copy)
+            #expect(UIApplication.shared.isIdleTimerDisabled)
+            queue.release()
+            #expect(UIApplication.shared.isIdleTimerDisabled == locksAlone)
+        }
+    }
+
     /// Starts with the switch off and the screen free to lock, and puts
     /// everything back.
     @MainActor private func withTheAwakeSwitch(_ body: (_ setSwitch: (Bool) -> Void) -> Void) {
