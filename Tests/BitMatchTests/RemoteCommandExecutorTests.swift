@@ -436,6 +436,26 @@ struct RemoteCommandExecutorTests {
         #expect(h.surface.calls.isEmpty)
     }
 
+    /// Plant: remove the `hasUnresolvedQueueRecords` guard from `.start`.
+    @Test func startIsRefusedBeforeAddingTheCardWhileTheQueueIsPausedOnAProblem() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.surface.hasUnresolvedQueueRecords = true
+        h.surface.startRunsQueue = false
+
+        let refused = await h.executor.execute(command(.start(selectionRevision: 3)))
+
+        #expect(refused == .rejected(.hostRefused(wording: "Review, skip, or remove the paused card first.")))
+        #expect(h.surface.calls.isEmpty)
+
+        // Reviewing the card lets the next Start through.
+        h.surface.hasUnresolvedQueueRecords = false
+        h.surface.startRunsQueue = true
+        let start = command(.start(selectionRevision: 3))
+        #expect(await h.executor.execute(start) == done(start, h.host))
+        #expect(h.surface.calls == [.start])
+    }
+
     @Test func aStartWhoseQueueDidNotRunIsReportedAsPartial() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }

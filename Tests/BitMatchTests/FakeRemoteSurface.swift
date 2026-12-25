@@ -42,6 +42,7 @@ final class FakeRemoteSurface: RemoteSurface, ObservableObject {
     var queueSessionRecordIDs: Set<UUID> = []
     var queueSessionRecordOrder: [UUID] = []
     var queuePausedRecordID: UUID?
+    var hasUnresolvedQueueRecords = false
     var reportSettings = ReportPrefs()
     var generateASCMHL = false
     var usesProjectWorkflow = false

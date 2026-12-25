@@ -40,6 +40,8 @@ struct StartButtonPresentation: Equatable, Sendable {
         case prepareCard
     }
 
+    static let pausedCardBlocker = "Review, skip, or remove the paused card first."
+
     let title: String
     let symbol: String
     let canStart: Bool
@@ -146,7 +148,7 @@ struct StartButtonPresentation: Equatable, Sendable {
                 action: .start,
                 startsProject: isProject,
                 nextStep: nil,
-                blocker: "Review, skip, or remove the paused card first.",
+                blocker: pausedCardBlocker,
                 readyLine: nil,
                 accessibilityHint: "Review, skip, or remove the paused card first"
             )
