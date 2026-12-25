@@ -109,3 +109,18 @@ public enum AppleDoubleSelection {
         return entries
     }
 }
+
+public extension CameraLabelSettings {
+    /// The list of left-out `._` files belongs to one card at one moment. A
+    /// new card, or a retry, needs its own list or the transfer is refused.
+    /// A card that cannot be read keeps the list: its transfer says why.
+    func reviewingAppleDoubles(on source: URL) -> CameraLabelSettings {
+        guard excludedAppleDoublePaths != nil else { return self }
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        guard let paths = try? AppleDoubleSelection.review(source: source) else { return self }
+        var settings = self
+        settings.excludedAppleDoublePaths = paths
+        return settings
+    }
+}

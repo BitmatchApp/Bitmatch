@@ -2259,7 +2259,7 @@ class SharedAppCoordinator: ObservableObject {
         let key = driveJobNamespace + ".snapshot." + UUID().uuidString
         let originals = try TransferSelectionPreparation.indexDestinations(originalDestinations)
         let inUse = cardsInUse()
-        let prepared = try await driveAccessWorker.perform(
+        let (prepared, cardSettings) = try await driveAccessWorker.perform(
             mountKeys: Set(([source] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: key
         ) {
             try Task.checkCancellation()
@@ -2269,13 +2269,13 @@ class SharedAppCoordinator: ObservableObject {
             try TransferSelectionPreparation.validate(sourceIdentity: identity,
                 destinationIdentities: prepared.orderedDestinationIdentities,
                 settings: settings, requireNonempty: true, inUse: inUse)
-            return prepared
+            return (prepared, settings.reviewingAppleDoubles(on: source))
         }
         try Task.checkCancellation()
         guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
         let id = try await transferJournal.enqueuePrepared(source: identity,
             destinations: prepared.orderedDestinationIdentities, verificationMode: mode,
-            cameraSettings: settings, reportSettings: reports, generateASCMHL: mhl,
+            cameraSettings: cardSettings, reportSettings: reports, generateASCMHL: mhl,
             using: driveAccessWorker, jobKey: key + ".commit")
         queueSessionEnded = false
         addQueueSessionRecord(id)
@@ -2365,7 +2365,7 @@ class SharedAppCoordinator: ObservableObject {
         try enqueue(
             source: source, destinations: record.destinations.map(\.url),
             verificationMode: record.verificationMode,
-            cameraSettings: record.cameraSettings,
+            cameraSettings: record.cameraSettings.reviewingAppleDoubles(on: source),
             generateASCMHL: record.generateASCMHL,
             reportSettings: record.reportSettings
         )
@@ -2392,6 +2392,7 @@ class SharedAppCoordinator: ObservableObject {
             source: source,
             destinations: destinations,
             verificationMode: verificationMode,
+            cameraSettings: cameraLabelSettings.reviewingAppleDoubles(on: source),
             generateASCMHL: generateASCMHL
         )
         if isOperationInProgress || queueIsRunning { startQueue() }
@@ -2406,7 +2407,7 @@ class SharedAppCoordinator: ObservableObject {
         try enqueue(
             source: source, destinations: record.destinations.map(\.url),
             verificationMode: record.verificationMode,
-            cameraSettings: record.cameraSettings,
+            cameraSettings: record.cameraSettings.reviewingAppleDoubles(on: source),
             generateASCMHL: record.generateASCMHL,
             reportSettings: record.reportSettings
         )
