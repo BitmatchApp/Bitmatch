@@ -941,8 +941,9 @@ struct SavedChecksumCheckTests {
     /// The advised retry without ASC MHL leaves the unfinished folder behind.
     /// Plant: in `discover(under:)`, call `includeWarnings` without
     /// `interrupted`, or pass it an empty list, or in `unfinishedThatMatter`
-    /// judge by the files on the drive.
-    @Test(arguments: ["same", "lost", "cut", "none"])
+    /// judge by the files on the drive, or in `isOwnCutChain` return false, or
+    /// ignore the size.
+    @Test(arguments: ["same", "lost", "cut", "none", "chain", "lost chain", "longer chain"])
     func anInterruptedHistoryMattersUnlessTheReportListsItsFiles(record: String) async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -950,11 +951,19 @@ struct SavedChecksumCheckTests {
         try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
         let card = root.appendingPathComponent("A001")
         if record != "none" {
-            try writeMHL(root: card, path: record == "lost" ? "DCIM/lost.mov" : "DCIM/clip.mov", sha256: sha256("first"))
+            try writeMHL(root: card, path: record.hasPrefix("lost") ? "DCIM/lost.mov" : "DCIM/clip.mov", sha256: sha256("first"))
             let written = card.appendingPathComponent("ascmhl/0001_test.mhl")
             if record == "cut" { try Data(Data(contentsOf: written).dropLast(20)).write(to: written) }
-            try FileManager.default.moveItem(
-                at: written, to: card.appendingPathComponent("ascmhl/0001_BitMatch_FAT_2026-10-17_120000Z.mhl"))
+            let name = "0001_BitMatch_FAT_2026-10-17_120000Z.mhl"
+            if record.hasSuffix("chain") {
+                let end = "</ascmhldirectory>\n"
+                let chain = ASCMHLGenerator.initialChain(name: name, manifest: try Data(contentsOf: written))
+                try #require(chain.hasSuffix(end))
+                // The longer one goes on to name a record that is gone.
+                let more = record == "longer chain" ? #"<hashlist sequencenr="2"><path>0002_other.mhl</path>"# : ""
+                try writeFile("A001/ascmhl/ascmhl_chain.xml", text: String(chain.dropLast(end.count)) + more, under: root)
+            }
+            try FileManager.default.moveItem(at: written, to: card.appendingPathComponent("ascmhl/" + name))
         }
         try writeFile("A001/ascmhl/" + ASCMHLGenerator.publicationStatusName, text: "interrupted", under: root)
 
@@ -962,8 +971,9 @@ struct SavedChecksumCheckTests {
 
         #expect(result.matchingPaths == ["A001/DCIM/clip.mov"])
         #expect(result.newPaths.isEmpty)
-        #expect(result.unreadRecordPaths == (record == "same" ? [] : ["A001/ascmhl"]))
-        #expect(result.isIntact == (record == "same"))
+        let addsNothing = record == "same" || record == "chain"
+        #expect(result.unreadRecordPaths == (addsNothing ? [] : ["A001/ascmhl"]))
+        #expect(result.isIntact == addsNothing)
     }
 
     /// The card was an earlier backup with an unfinished folder, and all of it

@@ -37,7 +37,7 @@ public enum ASCMHLGenerator: Sendable {
         """
     }
 
-    private static func isGeneratedFATManifestName(_ name: String) -> Bool {
+    static func isGeneratedFATManifestName(_ name: String) -> Bool {
         let match = name.range(
             of: #"^0001_BitMatch_(FAT|DIRECT)_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}Z\.mhl$"#,
             options: .regularExpression

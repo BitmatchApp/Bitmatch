@@ -539,12 +539,25 @@ public struct SavedChecksumCheck: Sendable {
             let contents = files.filter {
                 $0.path.utf8.starts(with: prefix.utf8) && !FolderComparer.isFinderMetadata($0.lastPathComponent)
             }
-            let wasCopied = try contents.allSatisfy { expected[try resolver.resolve($0)]?.record.kind == .bitMatchReport }
+            let wasCopied = try contents.allSatisfy { try expected[resolver.resolve($0)]?.record.kind == .bitMatchReport }
             if wasCopied, !contents.isEmpty { return false }
             let records = candidates.filter { $0.path.utf8.starts(with: prefix.utf8) }
-            return try records.allSatisfy(isChain)
-                || !recordsThatMatter(records, files: files, covered: covered, root: root).isEmpty
+            if records.allSatisfy(isChain) { return true }
+            return try recordsThatMatter(records, files: files, covered: covered, root: root)
+                .contains { try !isOwnCutChain($0, beside: records) }
         }
+    }
+
+    /// BitMatch starts with an empty folder and writes the chain after its one
+    /// record. A cut chain no longer than that can name nothing else.
+    private static func isOwnCutChain(_ url: URL, beside records: [URL]) throws -> Bool {
+        let manifests = records.filter { !isChain($0) }
+        guard isChain(url), manifests.count == 1, let name = manifests.first?.lastPathComponent,
+              ASCMHLGenerator.isGeneratedFATManifestName(name),
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              // The checksum in it always has the same length.
+              size <= ASCMHLGenerator.initialChain(name: name, manifest: Data()).utf8.count else { return false }
+        return try NamedPaths.read(url) == nil
     }
 
     private static func isChain(_ url: URL) -> Bool {
