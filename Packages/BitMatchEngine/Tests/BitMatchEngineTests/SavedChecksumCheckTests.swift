@@ -522,6 +522,8 @@ struct SavedChecksumCheckTests {
         try writeFile("B001/clip.mov", text: "second", under: root)
         let folder = sameCard ? "A001" : "B001"
         let record = try writeFile(folder + (kind == "ascmhl" ? "/ascmhl/0001_card.mhl" : "/card.mhl"), text: "not XML", under: root)
+        // BitMatch 0.1.4 wrote this beside its record.
+        if kind == "classic" { try writeFile(folder + "/card.mhl.md5", text: "x", under: root) }
 
         let result = try await run(root)
 
@@ -540,6 +542,105 @@ struct SavedChecksumCheckTests {
             try writeMHL(root: root.appendingPathComponent("A001"), path: path, sha256: sha256("gone"))
             let result = try await run(root)
             #expect(result.isIntact, "\(path): \(result.missingPaths)")
+        }
+    }
+
+    /// The card's own record can be older than the copy, or write its paths in
+    /// a way BitMatch can't match. The report lists the record like a clip.
+    /// Plant: in `discover(reported:files:under:publicationStatuses:)`, read
+    /// the records that `covered` contains too.
+    @Test(arguments: ["ascmhl", "classic"], ["gone.mov", #"DCIM\clip.mov"#])
+    func aRecordCopiedWithItsCardAddsNothing(kind: String, path: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/DCIM/clip.mov", text: "first", under: root)
+        let card = root.appendingPathComponent("A001")
+        try writeRecord(kind, card: card, path: path, text: "gone")
+        let record = card.appendingPathComponent(kind == "ascmhl" ? "ascmhl/0001_test.mhl" : "card.mhl")
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeReport(root: root, target: record, checksum: sha256(String(contentsOf: record, encoding: .utf8)),
+                        date: date(2026, 2, 1), suffix: "two")
+
+        let result = try await run(root)
+
+        #expect(result.isIntact, "\(result.missingPaths) \(result.unreadRecords)")
+        #expect(result.matchingPaths.count == 2)
+    }
+
+    /// Plant: in `discover(reported:files:under:publicationStatuses:)`, read
+    /// all records of a kind together, so the first bad one stops the rest.
+    @Test(arguments: ["ascmhl", "classic"], ["intact", "damaged", "lost"])
+    func aBadRecordDoesNotHideAGoodOne(kind: String, state: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeFile(kind == "ascmhl" ? "A001/ascmhl/0001_card.mhl" : "A001/card.mhl", text: "not XML", under: root)
+        let second = try writeFile("B001/clip.mov", text: "second", under: root)
+        try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "clip.mov", text: "second")
+        if state == "damaged" { try Data("sec0nd".utf8).write(to: second) }
+        if state == "lost" { try FileManager.default.removeItem(at: second) }
+
+        let result = try await run(root)
+
+        #expect(result.isIntact == (state == "intact"))
+        #expect(result.changedPaths == (state == "damaged" ? ["B001/clip.mov"] : []))
+        #expect(result.missingPaths == (state == "lost" ? ["B001/clip.mov"] : []))
+        #expect(result.unreadRecords.isEmpty)
+    }
+
+    /// Plant: as above. The record at the top of the drive is the only trace
+    /// of a lost clip, and the report lists every file that is left.
+    @Test(arguments: ["ascmhl", "classic"])
+    func aLossInAGoodRecordShowsBesideABadOne(kind: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        try writeFile(kind == "ascmhl" ? "A001/ascmhl/0001_card.mhl" : "A001/card.mhl", text: "not XML", under: root)
+        try writeRecord(kind, card: root, path: "lost.mov", text: "lost")
+
+        let result = try await run(root)
+
+        #expect(result.missingPaths == ["lost.mov"])
+        #expect(!result.isIntact)
+    }
+
+    /// Plant: in `removeDisagreeing`, return an empty list at once.
+    @Test(arguments: ["ascmhl", "classic"])
+    func recordsThatDisagreeAreNamedAndTheOthersStillCount(kind: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for card in ["A001", "B001", "C001"] { try writeFile(card + "/clip.mov", text: "clip", under: root) }
+        try writeReport(root: root, target: root.appendingPathComponent("A001/clip.mov"), checksum: sha256("clip"), date: date(2026, 2, 1))
+        try writeRecord(kind, card: root, path: "B001/clip.mov", text: "cl1p")
+        try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "clip.mov", text: "clip")
+        try writeRecord(kind, card: root.appendingPathComponent("C001"), path: "clip.mov", text: "clip")
+
+        let result = try await run(root)
+
+        #expect(result.matchingPaths == ["A001/clip.mov", "C001/clip.mov"])
+        #expect(result.changedPaths.isEmpty)
+        #expect(result.unreadRecords.count == 2)
+        #expect(!result.isIntact)
+    }
+
+    /// Plant: in `isSystemEntry`, leave out every `._` name.
+    @Test(arguments: ["ascmhl", "classic"])
+    func onlyMacOSsOwnCompanionsAreLeftOutOfAnotherRecord(kind: String) async throws {
+        for proven in [false, true] {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+            try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+            let companion = try writeFile("B001/._clip.mov", text: "changed", under: root)
+            try writeFile("B001/clip.mov", text: "second", under: root)
+            if proven { try FinderMetadataFixtures.appleDouble().write(to: companion) }
+            try writeRecord(kind, card: root.appendingPathComponent("B001"), path: "._clip.mov", text: "as recorded")
+
+            let result = try await run(root)
+
+            #expect(result.changedPaths == (proven ? [] : ["B001/._clip.mov"]))
         }
     }
 
@@ -794,10 +895,10 @@ struct SavedChecksumCheckTests {
         // Even if another card takes the old name, Check must use the selected one.
         try writeFile("DCIM/A.mov", text: "A", under: original)
         let result = try await run(moved)
-        #expect(result.records.map(\.kind) == [.bitMatchReport])
+        #expect(Set(result.records.map(\.kind)) == [.bitMatchReport, .ascMHL])
         #expect(result.isIntact == !missing)
         #expect(result.missingPaths == (missing ? ["DCIM/A.mov"] : []))
-        #expect(result.matchingPaths == (missing ? [] : ["DCIM/A.mov"]))
+        #expect(result.matchingPaths == (missing ? ["B.mov"] : ["B.mov", "DCIM/A.mov"]))
     }
 
     @Test(arguments: ["absent", "recovered", "wrongFolder", "badDigest"])
