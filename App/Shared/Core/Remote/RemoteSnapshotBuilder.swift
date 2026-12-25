@@ -273,7 +273,7 @@ struct RemoteSnapshotBuilder {
 
     static let changedCardSummary = "Keep the card. Verify again before erasing."
 
-    static func row(_ record: LocalTransferRecord, history: [LocalTransferRecord], changed: Bool = false) -> RemoteQueueRow {
+    static func row(_ record: LocalTransferRecord, history: [LocalTransferRecord], changed: Bool) -> RemoteQueueRow {
         // The queue can outlive a live claim or its connection lease.
         let verified = TransferLibraryPresentation.safetyState(for: record, in: history) == .safeToErase
         let changedSince = verified && changed

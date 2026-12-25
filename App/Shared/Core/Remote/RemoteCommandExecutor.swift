@@ -282,8 +282,9 @@ final class RemoteCommandExecutor {
             }
             start = index + 1
         }
+        let changedIDs = surface.transferJournal.changedIDs
         let rows = records.dropFirst(start).prefix(25).map {
-            RemoteSnapshotBuilder.row($0, history: records)
+            RemoteSnapshotBuilder.row($0, history: records, changed: changedIDs.contains($0.id))
         }
         do { return payload(try JSONEncoder().encode(rows), request: request) }
         catch { return refused(error.localizedDescription) }

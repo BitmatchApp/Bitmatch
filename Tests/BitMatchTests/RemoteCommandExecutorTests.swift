@@ -408,7 +408,7 @@ struct RemoteCommandExecutorTests {
                 _ = try journal.requeue(id: original)
             }
             let attempt = try #require(journal.records.first { $0.id == original })
-            let snapshot = RemoteSnapshotBuilder.row(attempt, history: journal.records)
+            let snapshot = RemoteSnapshotBuilder.row(attempt, history: journal.records, changed: false)
             #expect(snapshot.canRetry == false)
             let outcome = await h.executor.execute(command(.retry(recordID: original, queueRevision: 2)))
             guard case .rejected(.hostRefused(let reason)) = outcome else {

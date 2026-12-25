@@ -504,6 +504,28 @@ struct VerifiedAtTransferTests {
         #expect(csv.contains("\"verdictNote\"") == changed)
     }
 
+    /// "Mac transfer history" on a paired iPhone or iPad.
+    /// Plant: in `RemoteCommandExecutor.history`, pass `changed: false`.
+    @Test(arguments: [false, true])
+    func thePairedHistoryListKnowsAChangedCard(changed: Bool) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        if changed { run.journal.changedIDs = [run.id] }
+        let executor = RemoteCommandExecutor(
+            surface: run.app, host: RemoteHostState(),
+            admission: try RemoteAdmissionStore(fileURL: run.folders.root.appendingPathComponent("admissions.json")),
+            safeToErase: { _, _ in false })
+        let outcome = await executor.execute(RemoteCommand(
+            client: ClientID(), request: RequestID(), session: SessionID(), body: .pageHistory(cursor: nil)))
+        guard case .done(let result) = outcome, let data = result.payload else {
+            Issue.record("No history: \(outcome)")
+            return
+        }
+        let rows = try JSONDecoder().decode([RemoteQueueRow].self, from: data)
+        let row = try #require(rows.first { $0.recordID == run.id })
+        #expect(row.stateLabel == (changed ? "Keep the card" : "Verified at transfer"))
+    }
+
     /// The queue and History get their reports from the journal, which knows
     /// the changed cards. The screens pass nothing on that they could forget.
     /// Plant: in `historyDocument` or `historyPDF` of `LocalTransferJournal`,
@@ -610,7 +632,7 @@ struct VerifiedAtTransferTests {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
         let record = try #require(run.journal.records.first)
-        #expect(RemoteSnapshotBuilder.row(record, history: [record]).stateLabel == "Verified at transfer")
+        #expect(RemoteSnapshotBuilder.row(record, history: [record], changed: false).stateLabel == "Verified at transfer")
         let changed = RemoteSnapshotBuilder.row(record, history: [record], changed: true)
         #expect(changed.stateLabel == "Keep the card")
         #expect(changed.summary == "Keep the card. Verify again before erasing.")

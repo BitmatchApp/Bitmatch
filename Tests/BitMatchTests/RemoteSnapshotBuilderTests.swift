@@ -88,7 +88,7 @@ import BitMatchEngine
         defer { try? FileManager.default.removeItem(at: directory) }
         let record = try #require(journal.records.first)
         #expect(record.destinations.count == 2)
-        let row = RemoteSnapshotBuilder.row(record, history: [record])
+        let row = RemoteSnapshotBuilder.row(record, history: [record], changed: false)
         #expect(row.stateLabel.contains("2 backup folders"))
         #expect(!row.stateLabel.contains("2 backups"))
     }

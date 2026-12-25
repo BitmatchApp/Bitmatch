@@ -37,7 +37,7 @@ struct QueueSessionPresentationTests {
         #expect(row.copySummary.contains("A001.wav"))
         #expect(!row.showsSafeHero)
         for record in records {
-            let remote = RemoteSnapshotBuilder.row(record, history: records)
+            let remote = RemoteSnapshotBuilder.row(record, history: records, changed: false)
             #expect(remote.summary.contains("Review the source recordings"))
             #expect(!remote.summary.contains("A001.wav"))
             #expect(!remote.summary.contains("Safe to erase"))
@@ -50,12 +50,12 @@ struct QueueSessionPresentationTests {
         #expect(QueueSessionPresentation.completedRow(for: retry, in: both)?.cause == mixed)
         var partial = first
         partial.summary = "Review A001.wav"
-        let partialMessage = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+        let partialMessage = RemoteSnapshotBuilder.row(partial, history: [partial], changed: false).summary
         #expect(!partialMessage.contains("A001.wav"))
         #expect(partialMessage.contains("Keep the card"))
         partial.state = .failed
         partial.failureReason = ResultFailureReason.outOfSpace.rawValue
-        let failure = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+        let failure = RemoteSnapshotBuilder.row(partial, history: [partial], changed: false).summary
         #expect(failure.contains("ran out of space") && failure.contains("Keep the card"))
         #expect(!failure.contains("A001.wav"))
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
@@ -67,7 +67,7 @@ struct QueueSessionPresentationTests {
         for outcome in [ResultOutcome.checksumMismatch, .failed] {
             partial.results = [ResultRow(path: "A001.wav", status: outcome.statusText, size: 1,
                                          checksum: nil, destination: "Backup")]
-            let summary = RemoteSnapshotBuilder.row(partial, history: [partial]).summary
+            let summary = RemoteSnapshotBuilder.row(partial, history: [partial], changed: false).summary
             #expect(summary.contains(outcome == .checksumMismatch ? "Checksum mismatch" : "failed to copy or verify"))
             #expect(summary.contains("Keep the card") && !summary.contains("A001.wav"))
         }
@@ -404,7 +404,7 @@ struct QueueSessionPresentationTests {
         #expect(row.queueLabel == "Selected files verified")
         #expect(row.accessibilityStatus.contains("Keep the card"))
         #expect(QueueAccessoryPresentation.make(queue: queue).detail == "Keep the card.")
-        let remote = RemoteSnapshotBuilder.row(saved, history: [saved])
+        let remote = RemoteSnapshotBuilder.row(saved, history: [saved], changed: false)
         #expect(remote.summary == "Selected files verified. Keep the card.")
         #expect(row.action == nil && row.outcome?.canEject == false)
         #expect(queue.ejectableCardIDs.isEmpty)
@@ -691,7 +691,7 @@ struct QueueSessionPresentationTests {
             #expect(!row.safetyState.canEject)
             #expect(row.outcome?.safetyState == .needsAttention)
             #expect(TransferOutcomePresentation.recordedCompletionReason(for: record).contains("Keep the source"))
-            let remote = RemoteSnapshotBuilder.row(record, history: [record])
+            let remote = RemoteSnapshotBuilder.row(record, history: [record], changed: false)
             #expect(remote.summary.contains("Keep the source"))
             #expect(!remote.summary.contains("Safe to erase"))
         }
@@ -715,7 +715,7 @@ struct QueueSessionPresentationTests {
             #expect(TransferLibraryPresentation.savedResultsCoverSelectedPlan(record) == false)
             #expect(TransferLibraryPresentation.safetyState(for: record, in: [record]) == .needsAttention)
             #expect(TransferOutcomePresentation.recordedCompletionReason(for: record).contains("Keep the source"))
-            #expect(RemoteSnapshotBuilder.row(record, history: [record]).summary.contains("Keep the source"))
+            #expect(RemoteSnapshotBuilder.row(record, history: [record], changed: false).summary.contains("Keep the source"))
         }
     }
 
