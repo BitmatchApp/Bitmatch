@@ -4642,8 +4642,10 @@ class SharedAppCoordinator: ObservableObject {
     
     /// iOS ended the background time, or the person pressed Stop on its
     /// banner. Returns whether the copy is paused, and tells the person only
-    /// about a pause made here.
+    /// about a pause made here. The background time outlives a card by a few
+    /// seconds, so a Check may be running by now. It is not paused.
     func pauseForEndedBackgroundTime() async -> Bool {
+        guard currentMode == .copyAndVerify else { return false }
         guard canPause else { return operationState.isPaused }
         await pauseOperation(reason: .backgrounded)
         guard case .paused(let info) = operationState else { return false }

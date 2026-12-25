@@ -217,6 +217,20 @@ struct OperationStateSingleSourceTests {
         #expect(notices.count == 1)
     }
 
+    /// Fails if the end of a copy's background time pauses a Check that was
+    /// started just after it, and calls it a paused copy.
+    @Test func endedBackgroundTimeLeavesACheckRunning() async {
+        let coordinator = makeCoordinator()
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        coordinator.currentMode = .compareFolders
+        _ = start(coordinator.stateService)
+
+        #expect(await coordinator.pauseForEndedBackgroundTime() == false)
+        #expect(coordinator.operationState == .inProgress)
+        #expect(notices.isEmpty)
+    }
+
     /// A run that finishes while Pause waits on the engine must stay
     /// finished, with no Resume offered. Fails if `pauseOperation` stops
     /// re-checking the state after the engine pause returns.
