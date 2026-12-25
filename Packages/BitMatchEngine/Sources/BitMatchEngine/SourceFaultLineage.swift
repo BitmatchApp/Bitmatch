@@ -4,7 +4,9 @@ import Foundation
 ///
 /// A successful retry proves its own backup, not that the card is healthy.
 /// If any earlier attempt linked by `retryOf` recorded a source fault, that
-/// warning survives the retry's success. Only explicit `retryOf` links are
+/// warning survives the retry's success. An older attempt can be retried again
+/// after a newer one found a fault, so finished attempts on the other branches
+/// of the same retry tree count too. Only explicit `retryOf` links are
 /// traversed: a missing predecessor, a cycle, or a chain longer than the
 /// bound stops the walk, and what was found up to that point is all that is
 /// claimed — a broken chain is unknown territory, never proof that no
@@ -95,13 +97,8 @@ public enum SourceFaultLineage {
         // A reason that leaves the card unproven (an existing backup file
         // whose contents differ) explains nothing about the card.
         let anyUnexplainedRow = unsuccessful.contains { row in
-            // A failed second attempt can explain its own error (for example
-            // no space) without explaining why the first checksum differed.
-            // Earlier journals stored just that error plus the retry marker.
-            if row.isSkippedFinderMetadata || row.recopyOutcome == "stillFailed"
-                || ResultOutcome(statusText: row.status) == .checksumMismatch { return true }
-            guard let reason = row.failureReason.flatMap(ResultFailureReason.init(rawValue:)) else { return true }
-            return reason.leavesCardUnproven
+            row.isSkippedFinderMetadata || rowLeavesCardUnproven(row)
+                || row.failureReason.flatMap(ResultFailureReason.init(rawValue:)) == nil
         }
         switch record.state {
         case .queued, .running: return false
@@ -135,12 +132,43 @@ public enum SourceFaultLineage {
         }
     }
 
+    /// A row whose contents differed: the card may have returned other bytes.
+    private static func rowLeavesCardUnproven(_ row: ResultRow) -> Bool {
+        // A failed second attempt can explain its own error (for example
+        // no space) without explaining why the first checksum differed.
+        // Earlier journals stored just that error plus the retry marker.
+        !row.isSuccessStatus && (row.recopyOutcome == "stillFailed"
+            || ResultOutcome(statusText: row.status) == .checksumMismatch
+            || row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.leavesCardUnproven == true)
+    }
+
+    /// Finished attempts in the same retry tree that are not on the direct
+    /// chain (`chain`), oldest first. Queued and running ones prove nothing yet.
+    private static func otherBranches(of chain: Set<UUID>, in records: [LocalTransferRecord]) -> [LocalTransferRecord] {
+        var retries = [UUID: [Int]]()
+        for index in records.indices {
+            if let parent = records[index].retryOf { retries[parent, default: []].append(index) }
+        }
+        guard !retries.isEmpty else { return [] }
+        var seen = chain
+        var pending = Array(chain)
+        var found: [Int] = []
+        while let id = pending.popLast() {
+            for index in retries[id] ?? [] where seen.insert(records[index].id).inserted {
+                pending.append(records[index].id)
+                if !records[index].state.showsInQueue { found.append(index) }
+            }
+        }
+        return found.sorted(by: >).map { records[$0] }
+    }
+
     /// What the reachable lineage establishes about earlier source faults.
     /// Callers deciding safe-to-erase wording must use this, not a Boolean:
     /// `lineageIncomplete` means the chain could not be fully walked
     /// (missing predecessor, cycle, link limit, or a predecessor whose
-    /// failure is unclassified), or earlier project evidence is unlinked.
-    /// In either case we cannot establish that the card read reliably before.
+    /// failure is unclassified), another branch of the retry tree left the card
+    /// unproven, or earlier project evidence is unlinked.
+    /// In any of these cases we cannot establish that the card read reliably before.
     public enum Assessment: Equatable, Sendable {
         /// The whole chain was walked and no predecessor faulted.
         case noFaultObserved
@@ -192,8 +220,21 @@ public enum SourceFaultLineage {
             }
             current = predecessor
         }
-        let ordered = Array(faults.reversed())
-        guard chainCompleted, !unclassifiedPredecessorFound else { return .lineageIncomplete(ordered) }
+        var ordered = Array(faults.reversed())
+        // Another branch counts only for what it found about the card. One that
+        // merely stopped, say when the app quit, does not hold this attempt.
+        var otherBranchLeavesCardUnproven = false
+        for other in otherBranches(of: visited, in: records) {
+            let reasons = sourceFaultReasons(in: other)
+            if !reasons.isEmpty {
+                ordered.append(PriorFault(attemptID: other.id, reasons: reasons))
+            } else if other.sourceMediaConcern != nil || other.results.contains(where: rowLeavesCardUnproven) {
+                otherBranchLeavesCardUnproven = true
+            }
+        }
+        guard chainCompleted, !unclassifiedPredecessorFound, !otherBranchLeavesCardUnproven else {
+            return .lineageIncomplete(ordered)
+        }
         // Through 0.3.2 a project retry could reuse the same ingest without
         // recording retryOf. An unlinked warning makes the history incomplete.
         // Only explicit links can attribute a fault to a particular predecessor.

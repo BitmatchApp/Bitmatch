@@ -121,6 +121,54 @@ struct SourceFaultLineageTests {
             == .priorFaultFound([.init(attemptID: first.id, reasons: [ResultFailureReason.sourceReadFailed.rawValue])]))
     }
 
+    /// Retrying the first attempt again must not step around what its other
+    /// retries found. Plant: return no records from `otherBranches`.
+    @Test func aFaultOnAnotherBranchOfTheRetryTreeCounts() throws {
+        let first = try record(rows: [faultRow(.outOfSpace)], state: .issues)
+        let sibling = try record(retryOf: first.id, rows: [faultRow(.sourceReadFailed)], state: .issues)
+        let again = try record(retryOf: first.id, rows: [successRow()])
+        defer { for item in [first, sibling, again] {
+            try? FileManager.default.removeItem(at: item.source.url.deletingLastPathComponent())
+        } }
+        let fault = SourceFaultLineage.PriorFault(attemptID: sibling.id, reasons: ["sourceReadFailed"])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, sibling, first]) == .priorFaultFound([fault]))
+        // The fault can also sit further down that branch, or below the attempt itself.
+        let clean = try record(retryOf: first.id, rows: [faultRow(.outOfSpace)], state: .issues)
+        let deeper = try record(retryOf: clean.id, rows: [faultRow(.sourceUnstable)], state: .issues)
+        defer { for item in [clean, deeper] {
+            try? FileManager.default.removeItem(at: item.source.url.deletingLastPathComponent())
+        } }
+        let deep = SourceFaultLineage.PriorFault(attemptID: deeper.id, reasons: ["sourceUnstable"])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, deeper, clean, first]) == .priorFaultFound([deep]))
+        #expect(SourceFaultLineage.assess(for: first, in: [again, deeper, clean, first]) == .priorFaultFound([deep]))
+        // Different contents leave the card unproven there too.
+        var differs = sibling
+        differs.results = [faultRow(.existingDestinationContentDiffers)]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, differs, first]) == .lineageIncomplete([]))
+    }
+
+    /// Plant: judge other branches with `predecessorIsUnclassified`, or count
+    /// queued and running ones.
+    @Test func otherBranchesThatFoundNothingAboutTheCardDoNotHoldARetry() throws {
+        let first = try record(rows: [faultRow(.outOfSpace)], state: .issues)
+        let again = try record(retryOf: first.id, rows: [successRow()])
+        var other = try record(retryOf: first.id)
+        defer { for item in [first, again, other] {
+            try? FileManager.default.removeItem(at: item.source.url.deletingLastPathComponent())
+        } }
+        for state in [LocalTransferState.queued, .running, .cancelled, .interrupted, .completed] {
+            other.state = state
+            #expect(SourceFaultLineage.assess(for: again, in: [again, other, first]) == .noFaultObserved)
+        }
+        other.state = .issues
+        other.results = [faultRow(.destinationUnavailable)]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, other, first]) == .noFaultObserved)
+        // A fault in a different card's history says nothing about this one.
+        let stranger = try record(rows: [faultRow(.sourceReadFailed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: stranger.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: again, in: [again, stranger, first]) == .noFaultObserved)
+    }
+
     @Test func legacyProjectRetryCannotHideAnEarlierReadFailure() throws {
         let first = try record(state: .failed)
         defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
