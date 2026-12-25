@@ -74,6 +74,45 @@ struct ComparePresentationTests {
         #expect(coordinator.leftURL == folders.source)
     }
 
+    /// The card is swapped or pulled after its last file was read, while the
+    /// drive is too busy to answer. Plant: identify the folders only after the
+    /// comparison, or drop `requireStillThere`.
+    @Test(arguments: [true, false])
+    func aCardThatLeavesAtTheEndOfACheckGetsNoResult(swapped: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        let gate = DriveWorkerGate()
+        defer { gate.release(); folders.cleanup() }
+        try Data("card".utf8).write(to: folders.primary.appendingPathComponent("A.ARW"))
+        let worker = DriveAccessWorker(maxConcurrent: 2, maxQueued: 8, useBlockingThreads: true)
+        let source = folders.source
+        let checksum = HookedChecksum {
+            Task { try await worker.perform(mountKey: DriveAccessWorker.mountKey(for: source), jobKey: "hold") { gate.wait() } }
+            _ = await waitUntil(timeout: .seconds(5)) { gate.didEnter }
+        }
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations(), checksum: checksum),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults, driveAccessWorker: worker)
+        coordinator.currentMode = .compareFolders
+        coordinator.leftURL = source
+        coordinator.rightURL = folders.primary
+        coordinator.verificationMode = .standard
+        let check = Task { await coordinator.compareFolders() }
+        try #require(await waitUntil(timeout: .seconds(10)) { gate.didEnter && worker.queuedCount == 1 })
+        try FileManager.default.moveItem(at: source, to: folders.root.appendingPathComponent("removed"))
+        if swapped {
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            try Data("other".utf8).write(to: source.appendingPathComponent("A.ARW"))
+        }
+        gate.release()
+        await check.value
+        #expect(coordinator.lastCompareEnd == .failed(
+            "“\(source.lastPathComponent)” was removed or replaced during the check. Check again."))
+        #expect(coordinator.lastCompareStats == nil)
+        #expect(coordinator.lastCheckedAt == nil)
+        #expect(!coordinator.isOperationInProgress)
+    }
+
     /// Plant: in `executeOperation`, drop `dropCheckResult(writingTo:)`.
     @Test(arguments: [true, false])
     func aTransferIntoACheckedFolderDropsItsResult(sameBackup: Bool) async throws {
@@ -1032,5 +1071,26 @@ struct ComparePresentationTests {
         #expect(ModeSwitchPolicy.isLocked(isOperationInProgress: true, queueIsRunning: false))
         #expect(ModeSwitchPolicy.isLocked(isOperationInProgress: false, queueIsRunning: true))
         #expect(!ModeSwitchPolicy.isLocked(isOperationInProgress: false, queueIsRunning: false))
+    }
+}
+
+/// Calls `beforeReading` ahead of each real verification.
+private struct HookedChecksum: ChecksumService {
+    let beforeReading: @Sendable () async -> Void
+
+    func generateChecksum(for fileURL: URL, type: ChecksumAlgorithm, progressCallback: ProgressCallback?) async throws -> String {
+        try await ChecksumEngine.shared.generateChecksum(for: fileURL, type: type, progressCallback: progressCallback)
+    }
+
+    func verifyFileIntegrity(sourceURL: URL, destinationURL: URL, type: ChecksumAlgorithm,
+                             progressCallback: ProgressCallback?) async throws -> VerificationResult {
+        await beforeReading()
+        return try await ChecksumEngine.shared.verifyFileIntegrity(
+            sourceURL: sourceURL, destinationURL: destinationURL, type: type, progressCallback: progressCallback)
+    }
+
+    func performByteComparison(sourceURL: URL, destinationURL: URL, progressCallback: ProgressCallback?) async throws -> Bool {
+        try await ChecksumEngine.shared.performByteComparison(
+            sourceURL: sourceURL, destinationURL: destinationURL, progressCallback: progressCallback)
     }
 }

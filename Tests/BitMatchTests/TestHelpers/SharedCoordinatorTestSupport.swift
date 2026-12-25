@@ -145,12 +145,14 @@ final class RecordingPlatformManager: PlatformManager {
     private let real = MacOSPlatformManager.shared
     nonisolated let fileOperations: FileOperationsService
 
-    init(fileOperations: FileOperationsService) {
+    nonisolated let checksum: ChecksumService
+
+    init(fileOperations: FileOperationsService, checksum: ChecksumService = ChecksumEngine.shared) {
         self.fileOperations = fileOperations
+        self.checksum = checksum
     }
 
     nonisolated var fileSystem: FileSystemService { real.fileSystem }
-    nonisolated var checksum: ChecksumService { real.checksum }
     nonisolated var cameraDetection: CameraDetectionService { real.cameraDetection }
     nonisolated var supportsDragAndDrop: Bool { real.supportsDragAndDrop }
 

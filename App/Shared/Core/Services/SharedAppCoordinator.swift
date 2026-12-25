@@ -1265,9 +1265,29 @@ class SharedAppCoordinator: ObservableObject {
 
     private func identifyCheckedFolders(_ urls: [URL]) async -> [CheckedFolder] {
         let found = try? await driveAccessWorker.perform(
-            mountKeys: Set(urls.map { DriveAccessWorker.mountKey(for: $0) }), jobKey: "check.identify"
+            mountKeys: Set(urls.map { DriveAccessWorker.mountKey(for: $0) }), jobKey: driveJobNamespace + ".check.identify"
         ) { urls.map { CheckedFolder(url: $0) } }
         return found ?? urls.map { CheckedFolder(url: $0, readsIdentity: false) }
+    }
+
+    /// Identifies the folders before a check reads them, so that a card that
+    /// takes their place meanwhile is not mistaken for the checked one.
+    private func beginCheckedFolders(_ urls: [URL]) async throws -> [CheckedFolder] {
+        comparisonCoordinator.prepare()
+        let folders = await identifyCheckedFolders(urls)
+        if Task.isCancelled || comparisonCoordinator.isCancellationRequested { throw CancellationError() }
+        return folders
+    }
+
+    /// A drive can leave after its last file was read. The result would be
+    /// about a card that is no longer there.
+    private func requireStillThere(_ folders: [CheckedFolder]) async throws {
+        let gone = try? await driveAccessWorker.perform(
+            mountKeys: Set(folders.map { DriveAccessWorker.mountKey(for: $0.url) }), jobKey: driveJobNamespace + ".check.identify"
+        ) { folders.first { !$0.isStillThere }?.url.lastPathComponent }
+        if let name = gone {
+            throw FileOperationError.unsafeOperation("“\(name)” was removed or replaced during the check. Check again.")
+        }
     }
 
     /// A result is about the folders that were read. Drop it when one is gone
@@ -1278,7 +1298,8 @@ class SharedAppCoordinator: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self,
                   let gone = try? await self.driveAccessWorker.perform(
-                    mountKeys: Set(folders.map { DriveAccessWorker.mountKey(for: $0.url) }), jobKey: "check.recheck",
+                    mountKeys: Set(folders.map { DriveAccessWorker.mountKey(for: $0.url) }),
+                    jobKey: self.driveJobNamespace + ".check.recheck",
                     operation: { folders.filter { !$0.isStillThere }.map(\.url) }),
                   !gone.isEmpty, self.lastCheckedAt == checkedAt else { return }
             self.clearCompareOutcome()
@@ -4951,6 +4972,7 @@ class SharedAppCoordinator: ObservableObject {
             speed: nil)
 
         do {
+            let folders = try await beginCheckedFolders([left, right])
             let stats = try await TransferDiagnostics.$runID.withValue(operationID) {
                 try await comparisonCoordinator.compareFolders(
                     left: left,
@@ -4961,7 +4983,7 @@ class SharedAppCoordinator: ObservableObject {
                     }
                 )
             }
-            let folders = await identifyCheckedFolders([left, right])
+            try await requireStillThere(folders)
             if Task.isCancelled || comparisonCoordinator.isCancellationRequested {
                 throw CancellationError()
             }
@@ -5045,11 +5067,12 @@ class SharedAppCoordinator: ObservableObject {
         )
 
         do {
+            let folders = try await beginCheckedFolders([root])
             let result = try await comparisonCoordinator.checkSavedChecksums(
                 discovery: discovery,
                 onProgress: { [weak self] in self?.progress = $0 }
             )
-            let folders = await identifyCheckedFolders([root])
+            try await requireStillThere(folders)
             if Task.isCancelled || comparisonCoordinator.isCancellationRequested { throw CancellationError() }
             guard leftURL == root, checkAgainst == .savedChecksums else {
                 isOperationInProgress = false
