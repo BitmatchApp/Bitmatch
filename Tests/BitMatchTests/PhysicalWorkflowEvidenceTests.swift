@@ -363,7 +363,7 @@ final class PhysicalWorkflowEvidenceTests: XCTestCase {
         let automaticPDF = try XCTUnwrap(reportFiles.first { $0.pathExtension == "pdf" })
         let automaticData = try Data(contentsOf: automaticPDF)
         let automaticText = try Self.pdfText(automaticData)
-        XCTAssertTrue(automaticText.contains("Clip previews: 1/1"))
+        XCTAssertTrue(automaticText.contains("Clip pictures: 1/1"))
         XCTAssertTrue(automaticText.contains("Operator: BitMatch validation"))
         let embedded = try Self.previewJPEGs(automaticData)
         XCTAssertFalse(embedded.isEmpty, "Automatic PDF has no real embedded preview")
@@ -382,7 +382,7 @@ final class PhysicalWorkflowEvidenceTests: XCTestCase {
         }
         let historyPDF = try await ReportExporter.historyPDF(record: record, history: [record], includeThumbnails: true)
         XCTAssertTrue(try Self.pdfText(historyPDF).contains("Regenerated from saved history"))
-        XCTAssertTrue(try Self.pdfText(historyPDF).contains("Clip previews: 1/1"))
+        XCTAssertTrue(try Self.pdfText(historyPDF).contains("Clip pictures: 1/1"))
         XCTAssertFalse(try Self.previewJPEGs(historyPDF).isEmpty)
         try historyPDF.write(to: evidence.appendingPathComponent("\(prefix)-saved-history.pdf"))
         for csv in [false, true] {

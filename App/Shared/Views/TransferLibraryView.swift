@@ -424,7 +424,7 @@ struct TransferLibraryView: View {
             }
             Menu("Export report") {
                 Button(preparingPDF ? "Preparing PDF…" : "PDF report") { exportPDF(record, previews: false) }.disabled(preparingPDF)
-                Button("PDF with clip previews") { exportPDF(record, previews: true) }.disabled(preparingPDF)
+                Button("PDF with clip pictures") { exportPDF(record, previews: true) }.disabled(preparingPDF)
                 Button("JSON report") { export(record, asCSV: false) }
                 Button("CSV results") { export(record, asCSV: true) }
                 if ProductionSoundReport.canOfferReport(record) {

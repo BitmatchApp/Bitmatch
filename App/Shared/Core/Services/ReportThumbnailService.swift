@@ -11,7 +11,7 @@ struct ReportThumbnails: Sendable {
     var images: [String: Data] = [:]
     var requestedCount = 0
     var notice: String {
-        "Clip previews: \(images.count)/\(requestedCount) · backup at report time, not verification evidence."
+        "Clip pictures: \(images.count)/\(requestedCount) · backup at report time, not verification evidence."
     }
 }
 

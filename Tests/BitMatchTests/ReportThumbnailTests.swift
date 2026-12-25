@@ -304,7 +304,7 @@ struct ReportThumbnailTests {
         let data = try await ReportExporter.historyPDF(record: record, history: [record], includeThumbnails: true)
         let pdf = try #require(PDFDocument(data: data))
         let text = try #require(pdf.string)
-        #expect(text.contains("Clip preview"))
+        #expect(text.contains("Clip picture"))
         #expect(text.contains("NOT SAFE TO ERASE"))
         #expect(text.contains("No new verification was performed"))
         #expect(!text.contains("Safe to erase"))
@@ -339,7 +339,7 @@ struct ReportThumbnailTests {
         let text = try #require(PDFDocument(data: data)?.string)
         #expect(text.contains("proprietary.r3d"))
         #expect(text.contains("preview.mp4"))
-        #expect(!text.contains("Clip preview"))
+        #expect(!text.contains("Clip picture"))
         #expect(text.contains("NOT SAFE TO ERASE"))
     }
 
@@ -395,7 +395,7 @@ struct ReportThumbnailTests {
             .compactMap { $0 as? URL }
         let pdf = try #require(files.first { $0.pathExtension == "pdf" })
         let text = try #require(PDFDocument(url: pdf)?.string)
-        #expect(text.contains("Clip previews: 1/1"))
+        #expect(text.contains("Clip pictures: 1/1"))
         #expect(text.contains("Operator: Alex & Sam"))
         #expect(text.contains(prefs.notes))
         #expect(text.contains("Safe to erase"))
@@ -475,7 +475,7 @@ struct ReportThumbnailTests {
                             #expect(text.contains("Operator: Alex & Sam"))
                             #expect(text.contains("preview.mp4"))
                             #expect(text.contains("unsupported.braw"))
-                            let previewCount = "Clip previews: 1/1"
+                            let previewCount = "Clip pictures: 1/1"
                             #expect(text.contains(previewCount) == (mode != .quick))
                             let jsonURL = try #require(reports.first { $0.pathExtension == "json" })
                             let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])
@@ -529,7 +529,7 @@ struct ReportThumbnailTests {
         let reports = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Reports"), includingPropertiesForKeys: nil)
         let pdf = try #require(reports.first { $0.pathExtension == "pdf" && !existingReports.contains($0.path) })
         let text = try #require(PDFDocument(url: pdf)?.string)
-        #expect(text.contains("Clip previews: 4/5"))
+        #expect(text.contains("Clip pictures: 4/5"))
         #expect(text.contains("NOT SAFE TO ERASE"))
         for name in names { #expect(text.contains(name)) }
         if let output = ProcessInfo.processInfo.environment["BITMATCH_PREVIEW_PDF_OUTPUT"] {

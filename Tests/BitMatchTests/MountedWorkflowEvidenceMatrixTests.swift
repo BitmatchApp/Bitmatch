@@ -117,13 +117,13 @@ final class MountedWorkflowEvidenceMatrixTests: XCTestCase {
                 let historyText = try pdfText(historyPDF)
                 XCTAssertTrue(historyText.contains("Regenerated from saved history"), key)
                 XCTAssertTrue(historyText.contains("Operator: Alex & Sam"), key)
-                let previewCandidates = 2 // Real movie plus the corrupt movie; metadata is not a clip preview.
-                XCTAssertTrue(historyText.contains("Clip previews: 1/\(previewCandidates)"), "\(key): \(historyText)")
+                let previewCandidates = 2 // Real movie plus the corrupt movie; metadata is not a clip picture.
+                XCTAssertTrue(historyText.contains("Clip pictures: 1/\(previewCandidates)"), "\(key): \(historyText)")
                 let reports = try FileManager.default.contentsOfDirectory(at: destinations[0].appendingPathComponent("Reports"), includingPropertiesForKeys: nil)
                 let pdf = try XCTUnwrap(reports.first { $0.pathExtension == "pdf" })
                 let automaticText = try pdfText(Data(contentsOf: pdf))
                 XCTAssertTrue(automaticText.contains("Operator: Alex & Sam"), key)
-                XCTAssertTrue(automaticText.contains("Clip previews: 1/\(previewCandidates)"), key)
+                XCTAssertTrue(automaticText.contains("Clip pictures: 1/\(previewCandidates)"), key)
                 XCTAssertEqual(automaticText.contains("intentionally excluded"), ignore, key)
                 let json = try XCTUnwrap(reports.first { $0.pathExtension == "json" })
                 let automaticJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: json)) as? [String: Any])
