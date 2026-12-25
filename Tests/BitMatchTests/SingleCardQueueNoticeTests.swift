@@ -67,6 +67,35 @@ struct SingleCardQueueNoticeTests {
         #expect(try await run(cards: 2).map(\.kind) == [.queueFinished])
     }
 
+    /// Plant: in `TransferNotificationDecision.kind`, return nil for a queued
+    /// Quick card.
+    @Test(arguments: [true, false])
+    func eachQuickCardInAQueueIsAnnouncedWhenAskedFor(eachCard: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.generalSettings.notifyForEachCardInQueue = eachCard
+        coordinator.reportSettings.makeReport = false
+        let heard = HeardAnnouncements(coordinator)
+        let root = URL(fileURLWithPath: try folders.physicalDirectory(folders.root), isDirectory: true)
+        for name in ["first", "last"] {
+            let card = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: card.appendingPathComponent("A.MP4"))
+            try coordinator.enqueue(source: card, destinations: [folders.primary],
+                                    verificationMode: .quick, generateASCMHL: false)
+        }
+        coordinator.startQueue()
+        try #require(await waitUntil(timeout: .seconds(30)) {
+            heard.notices.contains { $0.kind == .queueFinished }
+        })
+        let cards = heard.notices.filter { $0.kind != .queueFinished }
+        let expected: [String] = eachCard
+            ? ["first was copied without checksum verification", "last was copied without checksum verification"] : []
+        #expect(cards.map(\.title) == expected)
+        #expect(cards.allSatisfy { $0.body == "Do not erase the card." && !$0.saysSafeToErase })
+    }
+
     /// Receipts are written after the verdict is saved. A change found in
     /// that time must reach the sound and the notice.
     /// Plant: in `handleAttemptTerminal`, always send `.safeToErase`.

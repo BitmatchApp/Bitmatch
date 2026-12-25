@@ -92,7 +92,8 @@ struct TransferFinishNoticeTests {
         #expect(safe?.body.contains("verified") == true)
     }
 
-    @Test func onlySafeToEraseUsesTheExplicitQueuedSuccessKind() {
+    /// Plant: in `TransferFinishNotice.make`, return nil for a queued Quick card.
+    @Test func aQueuedCardSaysTheSameAsOneOnItsOwn() {
         #expect(notice(
             .completed(.init(success: true, message: "")),
             kind: .queuedCardSuccess
@@ -100,7 +101,8 @@ struct TransferFinishNoticeTests {
         #expect(notice(
             .completed(.init(success: false, message: "", copiedNotVerified: true)),
             kind: .queuedCardSuccess
-        ) == nil)
+        ) == .init(title: "A001 was copied without checksum verification",
+                   body: "Do not erase the card.", kind: .queuedCardSuccess))
     }
 
     @Test func queueFinishWordingIncludesItsTally() {

@@ -91,7 +91,6 @@ struct TransferFinishNotice: Equatable, Sendable {
                 kind: kind, saysSafeToErase: true
             )
         case .copiedNotVerified:
-            guard kind != .queuedCardSuccess else { return nil }
             return .init(title: "\(card) was copied without checksum verification", body: "Do not erase the card.", kind: kind)
         case .needsAttention:
             return .init(title: "\(card): keep the card",

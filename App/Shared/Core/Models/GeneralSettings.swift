@@ -301,7 +301,10 @@ enum TransferNotificationDecision {
             }
             return notifyFinish ? .standaloneFinish : nil
         case .completed(let info) where info.copiedNotVerified && issueCount == 0:
-            guard !queueIsRunning && !isReplayingQueuedTransfer else { return nil }
+            // The notice itself says that the card must be kept.
+            if queueIsRunning || isReplayingQueuedTransfer {
+                return notifyEachQueuedCard ? .queuedCardSuccess : nil
+            }
             return notifyFinish ? .standaloneFinish : nil
         case .completed, .failed, .cancelled:
             return notifyAttention ? .attention : nil
