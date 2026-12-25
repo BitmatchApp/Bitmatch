@@ -199,19 +199,27 @@ public struct BackupRecoveryPlan: Sendable {
         try Task.checkCancellation()
     }
 
+    /// Finder rewrites or removes these when somebody opens or tags something.
+    public static func isFinderFile(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent
+        return name == ".DS_Store" || name.hasPrefix("._")
+    }
+
     func revalidate(_ root: PinnedDestinationDirectory,
                     progress: @Sendable (Int, Int) -> Void) throws -> [VerifiedFileIdentity] {
         var identities: [VerifiedFileIdentity] = []
-        // Finder rewrites its own file. That must not hide a damaged clip.
+        // Finder rewrites its own files. That must not hide a damaged clip.
         var finderFile: BackupRecoveryError?
         for (index, file) in files.enumerated() {
             do {
                 identities.append(try file.read(from: root, at: file.backupPath))
-            } catch let error as BackupRecoveryError where (file.path as NSString).lastPathComponent == ".DS_Store" {
-                finderFile = finderFile ?? error
-            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            } catch {
                 // A recorded file that is gone is a difference too.
-                throw BackupRecoveryError.changed(file.path)
+                let cause = error as NSError
+                let isGone = cause.domain == NSPOSIXErrorDomain && cause.code == Int(ENOENT)
+                let found: any Error = isGone ? BackupRecoveryError.changed(file.path) : error
+                guard Self.isFinderFile(file.path), let difference = found as? BackupRecoveryError else { throw found }
+                finderFile = finderFile ?? difference
             }
             progress(index + 1, files.count)
         }

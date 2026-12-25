@@ -323,9 +323,8 @@ extension LocalTransferJournal {
         let forGood: Bool
         switch error {
         case BackupRecoveryError.changed(let path):
-            // Finder rewrites these when somebody opens or tags something.
-            let name = (path as NSString).lastPathComponent
-            guard name != ".DS_Store", !name.hasPrefix("._") else { return }
+            // The check names one of these only when every other file matched.
+            guard !BackupRecoveryPlan.isFinderFile(path) else { return }
             forGood = true
         case is BackupRecoveryError, is LocalTransferJournalError, is CancellationError:
             // These say nothing against a file.
