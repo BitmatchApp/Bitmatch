@@ -95,6 +95,18 @@ struct CardListing {
         return listing
     }
 
+    /// Without these folders and what is in them (uppercased, relative to the
+    /// root). A camera's own folders always stay.
+    func leavingOut(_ folders: Set<String>) -> CardListing {
+        let folders = folders.filter { !Self.isCameraFolder(String($0.prefix { $0 != "/" })) }
+        guard !folders.isEmpty else { return self }
+        func stays(_ path: String) -> Bool { !folders.contains { path == $0 || path.hasPrefix($0 + "/") } }
+        var listing = CardListing()
+        listing.directories = directories.filter(stays)
+        listing.files = files.filter { stays($0.path) }
+        return listing
+    }
+
     /// False when the top level holds a folder no camera makes, or the main
     /// folders of two cameras or magazines. Then it is a drive with copies.
     var hasOnlyOneCamerasFolders: Bool {

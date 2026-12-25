@@ -91,6 +91,7 @@ struct CardsInUseTests {
         // Nothing to go by, as on an iPad that may only open one folder.
         #expect(mayBeCard(drive, small))
         #expect(!mayBeCard(drive, large))
+        #expect(mayBeCard(drive, large, removable: true))
         _ = try folder("Day 1", in: drive)
         #expect(!mayBeCard(drive, small))
         #expect(mayBeCard(drive, small, removable: true))
@@ -99,6 +100,53 @@ struct CardsInUseTests {
         try Data().write(to: drive.appendingPathComponent("Day 1/A001_C001.R3D"))
         #expect(!mayBeCard(drive, large))
         #expect(mayBeCard(drive, small))
+    }
+
+    /// BitMatch's own copies must not stop a later card in the same queue.
+    /// Plants: in `mayBeCard`, drop `leavingOut` or the `genericMedia` line;
+    /// in `leavingOut`, drop the `isCameraFolder` filter; in `init(records:)`,
+    /// add to `copies` only for cards in the queue.
+    @Test func copiesOnASmallSSDDoNotMakeItACard() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let ssd = folders.root.appendingPathComponent("ssd", isDirectory: true)
+        func add(_ path: String) throws {
+            let file = ssd.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        func mayBeCard(_ copies: [URL], removable: Bool = false) -> Bool {
+            let drive = BackupTargetPolicy.VolumeFacts(
+                volumeRootPath: BackupTargetPolicy.canonicalPath(ssd), volumeID: "SSD", volumeName: nil, isRootFileSystem: false,
+                isInternal: false, isRemovable: removable, isEjectable: true, isLocal: true)
+            return CardsInUse.mayBeCard(ssd, drive, copies: copies, capacity: 500_000_000_000)
+        }
+        try add("Video/A001/clip.mov")
+        #expect(!mayBeCard([]))
+        #expect(mayBeCard([], removable: true))
+
+        try add("Day 1/A001/A001_C001.R3D")
+        let day1 = ssd.appendingPathComponent("Day 1", isDirectory: true)
+        #expect(mayBeCard([]))
+        #expect(!mayBeCard([day1]))
+        // The whole drive as an earlier backup says nothing about its folders.
+        #expect(mayBeCard([ssd]))
+
+        // The journal still knows the folder when its card is finished.
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let id = try journal.enqueue(sourceURL: folders.source, destinationURLs: [day1], verificationMode: .standard,
+                                     cameraSettings: .init(), reportSettings: .init())
+        try journal.fail(id: id, summary: "Done")
+        let inUse = CardsInUse(records: journal.records, except: nil)
+        #expect(inUse.backups.isEmpty)
+        #expect(!mayBeCard(inUse.copies.flatMap(\.urls)))
+
+        // Clips that BitMatch did not put there still count.
+        try add("A002/A002_C001.R3D")
+        #expect(mayBeCard([day1]))
+        try FileManager.default.removeItem(at: ssd.appendingPathComponent("A002"))
+        try add("DCIM/100GOPRO/GX010001.MP4")
+        #expect(mayBeCard([day1, ssd.appendingPathComponent("DCIM", isDirectory: true)]))
     }
 
     /// The last check before each copy of a queue that 0.3.3 saved.
@@ -221,6 +269,30 @@ struct CardsInUseTests {
         #expect(await waitUntil(timeout: .seconds(20)) { app.queuePausedRecordID == first })
         #expect(journal.records.first { $0.id == first }?.state == .failed)
         #expect(journal.records.first { $0.id == second }?.state == .queued)
+        #expect(await operations.starts.isEmpty)
+    }
+
+    /// The drive was moved ahead of a card that is still to be copied onto it.
+    /// Plant: in `processNextQueuedTransfer`, ignore `sourceWaits`.
+    @Test func aDriveWaitsForTheCardsStillToBeCopiedOntoIt() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let drive = try folder("drive", in: folders.root)
+        let backup = try folder("backup", in: drive)
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        for (source, destination) in [(drive, folders.primary), (folders.source, backup)] {
+            _ = try journal.enqueue(sourceURL: source, destinationURLs: [destination], verificationMode: .standard,
+                                    cameraSettings: .init(), reportSettings: .init())
+        }
+        let operations = RecordingFileOperations()
+        let app = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: operations),
+            transferJournal: journal, projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults,
+            physicalDiskIdentityProvider: SharedProjectFixture.DistinctFixtureDisks())
+        app.startQueue()
+        #expect(await waitUntil(timeout: .seconds(20)) { app.queueMessage?.contains("Move those cards up") == true })
+        #expect(!app.queueIsRunning)
+        #expect(journal.records.allSatisfy { $0.state == .queued })
         #expect(await operations.starts.isEmpty)
     }
 }

@@ -3216,9 +3216,9 @@ class SharedAppCoordinator: ObservableObject {
             let destinationURLs = access.destinationURLs
             let queuedSource = access.sourceURL
             let inUse = cardsInUse(except: record.id)
-            try await withQueueDriveSlot(invocationID) {
+            let sourceWaits = try await withQueueDriveSlot(invocationID) {
                 try await driveAccessWorker.perform(mountKeys: Set(([queuedSource] + destinationURLs).map { DriveAccessWorker.mountKey(for: $0) }),
-                                                    jobKey: driveJobNamespace + ".replay-policy.\(invocationID)") {
+                                                    jobKey: driveJobNamespace + ".replay-policy.\(invocationID)") { () -> Bool in
                     for destination in destinationURLs {
                         try Task.checkCancellation()
                         if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: queuedSource)
@@ -3228,9 +3228,17 @@ class SharedAppCoordinator: ObservableObject {
                             throw Self.queuePreparationError(refusal, reason: .backupRefused)
                         }
                     }
+                    try Task.checkCancellation()
+                    return inUse.sourceRefusal(queuedSource) != nil
                 }
             }
             try requireCurrentQueuePreparation(invocationID)
+            // Moved ahead of a card that still has to be copied onto it. Its
+            // backup would lack that card. Nothing failed, so it keeps waiting.
+            if sourceWaits {
+                stopQueueBeforeNextCard("\(record.title) is on a backup drive that other waiting cards still need. Move those cards up, then choose Resume Queue.")
+                return
+            }
             currentMode = .copyAndVerify
             photographerReportFinalizer = nil
             activeProjectCardID = nil

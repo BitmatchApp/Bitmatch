@@ -14,22 +14,29 @@ struct CardsInUse: Sendable {
 
     var sources: [Place] = []
     var backups: [Place] = []
+    /// Backup folders of every transfer, finished ones too. Clips in them are
+    /// copies, so they do not make their drive a camera card.
+    var copies: [Place] = []
 
-    init(sources: [Place] = [], backups: [Place] = []) {
+    init(sources: [Place] = [], backups: [Place] = [], copies: [Place] = []) {
         self.sources = sources
         self.backups = backups
+        self.copies = copies
     }
 
     /// `except` is the card being started or edited.
     init(records: [LocalTransferRecord], except id: UUID?) {
-        for record in records where record.state.showsInQueue && record.id != id {
+        for record in records {
+            let run = record.runDestinationURLs ?? []
+            let places = record.destinations.enumerated().map { index, backup in
+                Place(urls: [backup.url] + (run.indices.contains(index) ? [run[index]] : []),
+                      volumeID: backup.volumeID)
+            }
+            copies += places
+            guard record.state.showsInQueue, record.id != id else { continue }
             sources.append(Place(urls: [record.source.url] + [record.runSourceURL].compactMap { $0 },
                                  volumeID: record.source.volumeID))
-            for (index, backup) in record.destinations.enumerated() {
-                let run = record.runDestinationURLs ?? []
-                backups.append(Place(urls: [backup.url] + (run.indices.contains(index) ? [run[index]] : []),
-                                     volumeID: backup.volumeID))
-            }
+            backups += places
         }
     }
 
@@ -38,9 +45,9 @@ struct CardsInUse: Sendable {
 
     /// Why `url` cannot be a backup now, or nil when it can.
     func backupRefusal(_ url: URL, facts: Facts = BackupTargetPolicy.VolumeFacts.read,
-                       isCard: CardCheck = { CardsInUse.mayBeCard($0, $1) }) -> String? {
+                       isCard: CardCheck? = nil) -> String? {
         guard !sources.isEmpty else { return nil }
-        guard Self.conflicts(url, facts(url), with: sources, isCard: isCard, onFixedDisk: { card in
+        guard conflicts(url, facts(url), with: sources, isCard: isCard, onFixedDisk: { card in
             card.urls.contains { PathContainment.isWithin(url.path, root: $0.path) }
         }) else { return nil }
         return "\(Self.name(url)) is on a card or drive that is waiting or being copied, so it can’t be a backup. Choose a different drive."
@@ -48,9 +55,9 @@ struct CardsInUse: Sendable {
 
     /// Why `url` cannot be the next card, or nil when it can.
     func sourceRefusal(_ url: URL, facts: Facts = BackupTargetPolicy.VolumeFacts.read,
-                       isCard: CardCheck = { CardsInUse.mayBeCard($0, $1) }) -> String? {
+                       isCard: CardCheck? = nil) -> String? {
         guard !backups.isEmpty else { return nil }
-        guard Self.conflicts(url, facts(url), with: backups, isCard: isCard, onFixedDisk: { backup in
+        guard conflicts(url, facts(url), with: backups, isCard: isCard, onFixedDisk: { backup in
             backup.urls.contains { PathContainment.isWithin($0.path, root: url.path) }
         }) else { return nil }
         return "\(Self.name(url)) is on a backup drive that the queue is using. Add it when those cards are finished."
@@ -58,13 +65,15 @@ struct CardsInUse: Sendable {
 
     /// Two folders on a fixed disk or a share are separate, as they are for
     /// one card. Without facts, only a drive under /Volumes counts.
-    private static func conflicts(_ url: URL, _ volume: BackupTargetPolicy.VolumeFacts?, with places: [Place],
-                                  isCard: CardCheck, onFixedDisk: (Place) -> Bool) -> Bool {
-        let shared = places.filter { sharesVolume(url, volume, $0) }
+    private func conflicts(_ url: URL, _ volume: BackupTargetPolicy.VolumeFacts?, with places: [Place],
+                           isCard: CardCheck?, onFixedDisk: (Place) -> Bool) -> Bool {
+        let shared = places.filter { Self.sharesVolume(url, volume, $0) }
         guard !shared.isEmpty else { return false }
         guard let volume else { return true }
         guard volume.isRemovableMedia, !volume.isNetwork else { return shared.contains(where: onFixedDisk) }
-        return shared.contains { !areSeparateFolders(url, $0, on: volume) } || isCard(url, volume)
+        if shared.contains(where: { !Self.areSeparateFolders(url, $0, on: volume) }) { return true }
+        if let isCard { return isCard(url, volume) }
+        return Self.mayBeCard(url, volume, copies: copies.filter { Self.sharesVolume(url, volume, $0) }.flatMap(\.urls))
     }
 
     /// True only when neither folder is, or is inside, the other. The root of
@@ -89,8 +98,10 @@ struct CardsInUse: Sendable {
     /// card. The sizes are the ones Mac drive discovery uses: up to 512 GB a
     /// drive that cannot be told apart counts as a card. Larger drives often
     /// hold copied clips, so only what a camera writes at the root counts,
-    /// unless the media itself comes out of a reader. `capacity` is for tests.
-    static func mayBeCard(_ url: URL, _ volume: BackupTargetPolicy.VolumeFacts, capacity knownCapacity: Int64? = nil) -> Bool {
+    /// unless the media itself comes out of a reader. What is in `copies` was
+    /// put there by BitMatch and does not count. `capacity` is for tests.
+    static func mayBeCard(_ url: URL, _ volume: BackupTargetPolicy.VolumeFacts, copies: [URL] = [],
+                          capacity knownCapacity: Int64? = nil) -> Bool {
         let capacity = knownCapacity
             ?? (try? url.resourceValues(forKeys: [.volumeTotalCapacityKey]))?.volumeTotalCapacity.map { Int64($0) }
         let isSmall = (capacity ?? 0) <= 512 * 1_024 * 1_024 * 1_024
@@ -99,8 +110,15 @@ struct CardsInUse: Sendable {
         // A look that was cut short proves nothing.
         guard !Task.isCancelled else { return true }
         // iPhone and iPad may only open the chosen folder, not the whole drive.
-        if listing.directories.isEmpty && listing.files.isEmpty { return isSmall }
-        return CardLayoutClassifier.classify(isSmall || volume.isRemovable ? listing : listing.atCardRootOnly) != nil
+        if listing.directories.isEmpty && listing.files.isEmpty { return isSmall || volume.isRemovable }
+        let root = volume.volumeRootPath
+        let depth = PathContainment.comparableComponents(root).count
+        let own = listing.leavingOut(Set(copies.filter { PathContainment.isStrictlyWithin($0.path, root: root) }.map {
+            PathContainment.comparableComponents($0.path).dropFirst(depth).joined(separator: "/").uppercased()
+        }))
+        guard let match = CardLayoutClassifier.classify(isSmall || volume.isRemovable ? own : own.atCardRootOnly) else { return false }
+        // Any drive can have a folder called Video with clips in it.
+        return volume.isRemovable || match.cameraType != .genericMedia
     }
 
     /// Cards share names, so two known volume IDs outrank the path.
