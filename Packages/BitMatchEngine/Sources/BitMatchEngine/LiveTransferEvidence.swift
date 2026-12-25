@@ -77,6 +77,8 @@ public struct LiveTransferEvidence: Sendable {
         case backupChanged
         /// The card is not what was verified. A backup may differ too.
         case changed
+        /// A backup is not what was verified, and the card could not be read.
+        case cardUnreadable
 
         /// What a run that ends with this finding saves as its reason. Later
         /// retries need to know whether the card or a backup was at fault.
@@ -84,6 +86,7 @@ public struct LiveTransferEvidence: Sendable {
             switch self {
             case .unchanged: nil
             case .cardFilesRemoved, .changed: .sourceUnstable
+            case .cardUnreadable: .sourceReadFailed
             case .backupTouched, .backupChanged: .destinationChangedAfterCheck
             }
         }
@@ -113,7 +116,7 @@ public struct LiveTransferEvidence: Sendable {
             switch card {
             case .success(.unchanged): return .backupChanged
             case .success: return .changed
-            case .failure(let error): return ResultFailureReason.isCardFault(error) ? .changed : .backupChanged
+            case .failure(let error): return ResultFailureReason.isCardFault(error) ? .cardUnreadable : .backupChanged
             }
         case .failure(let error):
             // A pulled hub takes the card along, so a card that can't be read

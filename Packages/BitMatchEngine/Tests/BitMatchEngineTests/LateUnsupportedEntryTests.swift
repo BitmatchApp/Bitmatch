@@ -224,7 +224,9 @@ struct LateUnsupportedEntryTests {
                 saved = (error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String
             }
             let expected: ResultFailureReason = switch (trouble, state) {
-            case (_, .clipDeleted), (.copyDeleted, .unreadable): .sourceUnstable
+            case (_, .clipDeleted): .sourceUnstable
+            // Not `.sourceUnstable`: a retry may clear a card that only changed.
+            case (.copyDeleted, .unreadable): .sourceReadFailed
             case (.copyDeleted, _): .destinationChangedAfterCheck
             case (.gone, _): .destinationUnavailable
             }
