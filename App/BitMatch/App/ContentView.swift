@@ -551,8 +551,7 @@ struct MacMainView: View {
             .frame(height: 36)
             .background(.regularMaterial)
             .overlay(alignment: .bottom) { Divider() }
-        } else if !coordinator.isOperationInProgress && !coordinator.queueIsRunning
-            && !coordinator.showsOutcomeSummary && coordinator.showsNotificationPermissionPrompt {
+        } else if coordinator.showsNotificationOffer {
             HStack(spacing: 8) {
                 Image(systemName: "bell.badge").accessibilityHidden(true)
                 Text(NotificationPermissionPromptPresentation.question)
@@ -568,6 +567,7 @@ struct MacMainView: View {
                 }
                 .controlSize(.small)
             }
+            .onAppear { coordinator.notificationOfferAppeared() }
             .padding(.horizontal, 20)
             .frame(height: 36)
             .background(.regularMaterial)

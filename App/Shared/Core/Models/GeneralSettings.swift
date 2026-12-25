@@ -205,7 +205,7 @@ enum NotificationAuthorizationPresentation: Equatable, Sendable {
 }
 
 enum NotificationPermissionPromptPresentation {
-    static let question = "Get notified when this finishes or needs attention?"
+    static let question = "Get notified when a card finishes or needs attention?"
     static let enableTitle = "Enable Notifications"
     static let notNowTitle = "Not Now"
 }

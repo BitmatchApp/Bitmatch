@@ -190,6 +190,27 @@ struct GeneralSettingsTests {
         #expect(!decide(true, false, false, false, false))
     }
 
+    /// Plant: in `showsNotificationOffer`, add `&& !showsOutcomeSummary`, or
+    /// make `notificationOfferAppeared` do nothing.
+    @Test func theOfferAppearsBesideTheResultAndOnlyOnce() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        let run = Task { await coordinator.startOperation() }
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.showsNotificationPermissionPrompt })
+        #expect(!coordinator.showsNotificationOffer)
+
+        await fixture.operations.release()
+        await run.value
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.showsOutcomeSummary })
+        #expect(coordinator.showsNotificationOffer)
+
+        coordinator.notificationOfferAppeared()
+        #expect(coordinator.showsNotificationOffer)
+        let nextLaunch = GeneralSettings(defaults: fixture.folders.defaults)
+        #expect(nextLaunch.notificationPromptWasAnswered)
+        await fixture.cleanup()
+    }
+
     @Test func failedPermissionRequestIsVisibleAndCanBeRetried() async throws {
         let box = try DefaultsBox()
         let settings = GeneralSettings(defaults: box.defaults)

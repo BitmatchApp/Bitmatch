@@ -27,6 +27,7 @@ All notable changes to this project will be documented in this file.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 - Mac: Notifications now arrive when the BitMatch window is closed or minimized during a copy.
+- The offer to turn on notifications now appears beside the first result. It was hidden until you set up another card. BitMatch asks once.
 
 ## [0.3.3] - 2026-12-20
 
