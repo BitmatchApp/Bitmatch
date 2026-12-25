@@ -101,7 +101,7 @@ public struct SavedChecksumCheck: Sendable {
         /// this check does not cover, so the result is never intact.
         var unreadRecords: [URL] = []
         /// `ascmhl` folders BitMatch did not finish writing. They are in
-        /// `unreadRecords` too, unless the report lists every file they could.
+        /// `unreadRecords` too, unless the report lists every file they name.
         var interruptedHistories: [URL] = []
         /// Every record beside a report that adds nothing to this check, so it
         /// does not have to stay the same.
@@ -269,9 +269,9 @@ public struct SavedChecksumCheck: Sendable {
                                               publicationStatuses: statuses)
             discovery.reportEvidence = reportEvidence
             // After a good retry without ASC MHL the unfinished folder stays
-            // on the drive, but the new report covers the whole card.
-            let interrupted = try Self.recordsThatMatter(publications.interrupted, files: publications.evidence,
-                                                         covered: Set(reportEntries.map(\.relativePath)), root: canonicalRoot)
+            // on the drive, but the new report can cover all it lists.
+            let interrupted = try Self.unfinishedThatMatter(publications.interrupted, files: files,
+                                                            covered: Set(reportEntries.map(\.relativePath)), root: canonicalRoot)
             try coverage.includeWarnings(in: &discovery, interrupted: interrupted)
             return discovery
         }
@@ -484,8 +484,12 @@ public struct SavedChecksumCheck: Sendable {
         if let prefix = relativePath(folder.path, root: root) {
             path = String(decoding: path.utf8.dropFirst(prefix.utf8.count + 1), as: UTF8.self)
         }
+        return try isSystemEntry(path, at: root.appendingPathComponent(entry.relativePath))
+    }
+
+    /// `path` as the record writes it, and the file it stands for.
+    private static func isSystemEntry(_ path: String, at file: URL) throws -> Bool {
         if ASCMHLGenerator.isVolumeMetadata(path) { return true }
-        let file = root.appendingPathComponent(entry.relativePath)
         var info = stat()
         if file.lastPathComponent.hasPrefix("._"), lstat(file.path, &info) == 0 {
             do { return try isMHLMetadataCompanion(file) }
@@ -495,37 +499,46 @@ public struct SavedChecksumCheck: Sendable {
         return ASCMHLGenerator.isSystemFile(path)
     }
 
-    /// A record BitMatch cannot read adds nothing when the report already
-    /// lists every file in that record's folder. Otherwise the result has to
+    /// A record BitMatch cannot use adds nothing when the report lists every
+    /// file it names. The files on the drive cannot show that: a lost clip is
+    /// not among them. If the names cannot be read either, the result has to
     /// say that something was not checked.
     private static func recordsThatMatter(_ records: [URL], files: [URL], covered: Set<String>, root: URL) throws -> [URL] {
         guard !records.isEmpty else { return [] }
         let resolver = RelativePathResolver(base: root)
-        var reportedFolders = Set<String>(), otherFolders = Set<String>()
-        for url in files {
-            try Task.checkCancellation()
-            let path = try resolver.resolve(url)
-            let parts = PathContainment.splitComponents(path)
-            if isReservedEvidence(parts) || url.pathExtension.caseInsensitiveCompare("mhl") == .orderedSame
-                || path.lowercased().hasSuffix(".mhl.md5") || FolderComparer.isFinderMetadata(path) { continue }
-            #if canImport(Darwin)
-            if TransferStatusMarker.hasExactName(path) { continue }
-            #endif
-            let isReported = covered.contains(path)
-            for depth in 0..<parts.count {
-                let folder = parts.prefix(depth).joined(separator: "/")
-                if isReported { reportedFolders.insert(folder) } else { otherFolders.insert(folder) }
-            }
-        }
+        // A chain or a parent record names other records, each read on its own.
+        let histories = try Set(files.filter { isMHLHistory($0, under: root) }.map { try resolver.resolve($0) })
         return try records.filter { url in
             guard !url.lastPathComponent.hasPrefix("._") else { return false }
-            var parts = Array(PathContainment.splitComponents(try resolver.resolve(url)).dropLast())
-            if let index = parts.lastIndex(where: { $0.caseInsensitiveCompare("ascmhl") == .orderedSame }) {
-                parts.removeSubrange(index...)
+            guard let named = try NamedPaths.read(url) else { return true }
+            var folder = Array(PathContainment.splitComponents(try resolver.resolve(url)).dropLast())
+            if !isChain(url), let index = folder.lastIndex(where: { $0.caseInsensitiveCompare("ascmhl") == .orderedSame }) {
+                folder.removeSubrange(index...)
             }
-            let folder = parts.joined(separator: "/")
-            return !reportedFolders.contains(folder) || otherFolders.contains(folder)
+            return try !named.allSatisfy { name in
+                guard safeRecordedPath(name) != nil else { return false }
+                let path = (folder + [name]).joined(separator: "/")
+                if covered.contains(path) || histories.contains(path) { return true }
+                return try isSystemEntry(name, at: root.appendingPathComponent(path))
+            }
         }
+    }
+
+    /// An `ascmhl` folder BitMatch did not finish matters unless its records
+    /// are there and add nothing.
+    private static func unfinishedThatMatter(_ folders: [URL], files: [URL], covered: Set<String>, root: URL) throws -> [URL] {
+        guard !folders.isEmpty else { return [] }
+        let candidates = chainCandidates(in: files, under: root).filter { !$0.lastPathComponent.hasPrefix("._") }
+        return try folders.filter { folder in
+            let prefix = folder.path + "/"
+            let records = candidates.filter { $0.path.utf8.starts(with: prefix.utf8) }
+            return try records.allSatisfy(isChain)
+                || !recordsThatMatter(records, files: files, covered: covered, root: root).isEmpty
+        }
+    }
+
+    private static func isChain(_ url: URL) -> Bool {
+        url.lastPathComponent.caseInsensitiveCompare("ascmhl_chain.xml") == .orderedSame
     }
 
     /// Re-reads every recorded file, reports ordered progress, and identifies
@@ -1590,6 +1603,84 @@ public struct SavedChecksumCheck: Sendable {
             } else if stack == ["hashlist", "creatorinfo", "creationdate"] {
                 creationDate = ISO8601DateFormatter().date(from: value)
             }
+        }
+    }
+
+    /// The names in a record whose checksums cannot be used. Nothing here
+    /// proves a file: it only shows which files the record is about.
+    private final class NamedPaths: NSObject, XMLParserDelegate {
+        /// Elements that name one file or one other record each.
+        private static let entries: Set<[String]> = [
+            ["hashlist", "hash"], ["hashlist", "hashes", "hash"],
+            ["hashlist", "references", "hashlistreference"], ["ascmhldirectory", "hashlist"],
+        ]
+        private static let containers: Set<[String]> = [
+            ["hashlist"], ["hashlist", "hashes"], ["hashlist", "references"], ["ascmhldirectory"],
+        ]
+        /// Elements that name no file. The last three are BitMatch 0.1.4's.
+        private static let notes: Set<[String]> = [
+            ["hashlist", "creationdate"], ["hashlist", "creatorinfo"], ["hashlist", "processinfo"],
+            ["hashlist", "hedge"], ["hashlist", "metadata"], ["hashlist", "hashes", "directoryhash"],
+            ["hashlist", "source"], ["hashlist", "destination"], ["hashlist", "hashalgorithm"],
+        ]
+        private var names: [String] = []
+        private var isComplete = true
+        private var stack: [String] = []
+        private var name: String?
+        private var text = ""
+
+        /// Nil unless the whole record can be read and every entry has a name.
+        static func read(_ url: URL) throws -> [String]? {
+            let data: Data
+            do { data = try EvidenceReader.boundedData(from: url) }
+            catch is CancellationError { throw CancellationError() }
+            catch { return nil }
+            let delegate = NamedPaths()
+            let parser = XMLParser(data: data)
+            parser.shouldProcessNamespaces = true
+            parser.shouldResolveExternalEntities = false
+            parser.delegate = delegate
+            let parsed = parser.parse()
+            try Task.checkCancellation()
+            return parsed && delegate.isComplete && !delegate.names.isEmpty ? delegate.names : nil
+        }
+
+        private func giveUp(_ parser: XMLParser) {
+            isComplete = false
+            parser.abortParsing()
+        }
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
+            if Task.isCancelled { giveUp(parser); return }
+            let parent = stack
+            stack.append(elementName.lowercased())
+            text = ""
+            if Self.entries.contains(stack) { name = nil; return }
+            // An element nobody knows could hold more files.
+            if parent.isEmpty || Self.containers.contains(parent),
+               !Self.containers.contains(stack), !Self.notes.contains(stack) { giveUp(parser) }
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+        func parser(_ parser: XMLParser, foundCDATA data: Data) {
+            guard let value = String(data: data, encoding: .utf8) else { giveUp(parser); return }
+            text += value
+        }
+        func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) { giveUp(parser) }
+        func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) {
+            giveUp(parser)
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+            if Self.entries.contains(stack) {
+                guard let name else { giveUp(parser); return }
+                names.append(name)
+            } else if Self.entries.contains(Array(stack.dropLast())), ["path", "file"].contains(stack.last) {
+                guard name == nil else { giveUp(parser); return }
+                name = text // Filename whitespace is data.
+            }
+            stack.removeLast()
+            text = ""
         }
     }
 

@@ -592,7 +592,10 @@ struct ClassicMHLCheckTests {
         let discovery = try await checker.discover(under: fixture.media)
         #expect(discovery.records.allSatisfy { $0.kind == .bitMatchReport })
         #expect(discovery.classicEvidence.isEmpty)
-        #expect(try await checker.check(discovery) { _ in }.isIntact)
+        let result = try await checker.check(discovery) { _ in }
+        #expect(result.matchingPaths == ["clip.mov"] && !result.hasProblemFiles)
+        // Nobody can tell which files it lists, so it is named.
+        #expect(result.unreadRecords.map(\.lastPathComponent) == [fixture.manifest.lastPathComponent])
         #expect(try fixture.snapshot() == before)
     }
 
