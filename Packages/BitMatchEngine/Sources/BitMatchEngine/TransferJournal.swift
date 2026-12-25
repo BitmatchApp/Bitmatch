@@ -2320,9 +2320,16 @@ public final class TransferJournal: Sendable {
                     throw LocalTransferJournalError.invalidState
                 }
                 try record.source.validateIdentity(at: source)
-                for (resource, url) in zip(record.destinations, destinations) {
-                    try resource.validateIdentity(at: url)
+                // The card was not read yet. A start that fails on a backup
+                // says so, or no later retry could call the card safe.
+                func explained(_ error: any Error) -> any Error {
+                    reserveOutputFolders ? ResultFailureReason.explainingBackupFault(error, refusal: .backupRefused) : error
                 }
+                do {
+                    for (resource, url) in zip(record.destinations, destinations) {
+                        try resource.validateIdentity(at: url)
+                    }
+                } catch { throw explained(error) }
                 if projectRetryID != nil || (record.projectID != nil && record.retryOf != nil) {
                     guard reserveOutputFolders, let job = record.projectID, let card = record.projectCardID,
                           let projectRetryID, projectRetryID == record.retryOf,
@@ -2333,29 +2340,31 @@ public final class TransferJournal: Sendable {
                     guard reservation?.directories == record.outputReservation?.directories else { throw Self.staleProjectRetry }
                     record.outputReservation = reservation
                 }
-                if reserveOutputFolders {
-                    if let reservation = record.outputReservation {
-                        guard reservation.directories.count == destinations.count else { throw LocalTransferJournalError.invalidState }
-                        try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: record.runCameraSettings)
-                        for (index, destination) in destinations.enumerated() {
-                            let pinned = try PinnedDestinationDirectory.open(destination: destination, rootComponents: reservation.components,
-                                                                            createMissing: false)
-                            try reservation.verify(pinned, at: index)
-                        }
-                    } else {
-                        let requested = record
-                        record.outputReservation = try OffloadFolderReservation.reserve(
-                            source: source, destinations: destinations, settings: requested.cameraSettings, exact: requested.projectID != nil
-                        ) { components in
-                            var candidate = requested
-                            candidate.outputReservation = OffloadFolderReservation(components: components, directories: [])
-                            try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: candidate.runCameraSettings)
-                            try Self.validateQueueOutputs(record: candidate, source: source, destinations: destinations,
-                                                          records: records, sessionRecordIDs: sessionRecordIDs)
+                do {
+                    if reserveOutputFolders {
+                        if let reservation = record.outputReservation {
+                            guard reservation.directories.count == destinations.count else { throw LocalTransferJournalError.invalidState }
+                            try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: record.runCameraSettings)
+                            for (index, destination) in destinations.enumerated() {
+                                let pinned = try PinnedDestinationDirectory.open(destination: destination, rootComponents: reservation.components,
+                                                                                createMissing: false)
+                                try reservation.verify(pinned, at: index)
+                            }
+                        } else {
+                            let requested = record
+                            record.outputReservation = try OffloadFolderReservation.reserve(
+                                source: source, destinations: destinations, settings: requested.cameraSettings, exact: requested.projectID != nil
+                            ) { components in
+                                var candidate = requested
+                                candidate.outputReservation = OffloadFolderReservation(components: components, directories: [])
+                                try SafetyValidator.validateResolvedDestinationRoots(source: source, destinations: destinations, settings: candidate.runCameraSettings)
+                                try Self.validateQueueOutputs(record: candidate, source: source, destinations: destinations,
+                                                              records: records, sessionRecordIDs: sessionRecordIDs)
+                            }
                         }
                     }
-                }
-                try Self.validateQueueOutputs(record: record, source: source, destinations: destinations, records: records, sessionRecordIDs: sessionRecordIDs)
+                    try Self.validateQueueOutputs(record: record, source: source, destinations: destinations, records: records, sessionRecordIDs: sessionRecordIDs)
+                } catch { throw explained(error) }
                 record.state = .running
                 record.operationID = operationID
                 record.reportPublicationID = nil

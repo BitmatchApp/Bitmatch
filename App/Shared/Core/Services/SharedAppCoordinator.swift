@@ -3054,6 +3054,13 @@ class SharedAppCoordinator: ObservableObject {
         ((error as NSError).userInfo[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
     }
 
+    /// The folder check before copying refuses only backup locations. An
+    /// error of another kind stays unexplained.
+    nonisolated static func refusedBackupReason(_ error: Error) -> ResultFailureReason? {
+        if case FileOperationError.unsafeOperation = error { return .backupRefused }
+        return nil
+    }
+
     /// Which drive kept a queued transfer from starting, from indexes into
     /// `[source] + destinations`. Nil when the look failed or found nothing
     /// missing: the attempt then stays unexplained.
@@ -3386,7 +3393,8 @@ class SharedAppCoordinator: ObservableObject {
             queueMessage = startError.localizedDescription
             if let journalRecordID = admittingID {
                 do {
-                    try transferJournal.fail(id: journalRecordID, summary: startError.localizedDescription)
+                    try transferJournal.fail(id: journalRecordID, summary: startError.localizedDescription,
+                                             reason: Self.taggedFailureReason(of: startError))
                     handleAttemptTerminal(recordID: journalRecordID, belongsToQueueSession: queueSessionRecordIDs.contains(journalRecordID))
                 } catch {
                     pauseQueueAttempt(
@@ -3419,7 +3427,8 @@ class SharedAppCoordinator: ObservableObject {
             var message = validationError.localizedDescription
             do {
                 try transferJournal.stopBeforeCopy(id: recordID, summary: message, cancelled: false,
-                                                   reason: Self.taggedFailureReason(of: validationError))
+                                                   reason: Self.taggedFailureReason(of: validationError)
+                                                       ?? Self.refusedBackupReason(validationError))
             } catch {
                 message += " Could not save transfer results: \(error.localizedDescription)"
                 queueMessage = message

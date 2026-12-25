@@ -3373,7 +3373,47 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             XCTAssertEqual(journal.records.first?.state, .failed)
             XCTAssertNil(journal.records.first?.startedAt)
             XCTAssertTrue(journal.records.first?.results.isEmpty == true)
+            // A replaced card stays unexplained.
+            XCTAssertEqual(journal.records.first?.failureReason,
+                           replaceSource ? nil : ResultFailureReason.destinationUnavailable.rawValue)
         }
+    }
+
+    /// Plant: in `executeOperation`, save a failed start without its reason.
+    func testRetryAfterABackupWasMissingAtTheStartCanBeSafe() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let away = f.root.appendingPathComponent("unplugged")
+        var unplugs = true
+        let journal = LocalTransferJournal(fileURL: f.journalURL) { _ in
+            // Another folder sits at the path, as after a wrong drive mounted.
+            guard unplugs else { return }
+            unplugs = false
+            try FileManager.default.moveItem(at: f.destination, to: away)
+            try FileManager.default.createDirectory(at: f.destination, withIntermediateDirectories: true)
+        }
+        let coordinator = SharedAppCoordinator(
+            platformManager: QueuePlatformManager(fileOperations: TransferPipeline(
+                fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: journal, defaults: f.defaults)
+        let first = try coordinator.enqueue(source: f.source, destinations: [f.destination], verificationMode: .standard,
+                                            generateASCMHL: false, reportSettings: ReportPrefs(makeReport: false))
+        coordinator.startQueue()
+        let paused = await waitUntil(timeout: .seconds(15)) {
+            coordinator.queuePausedRecordID == first && !coordinator.isOperationInProgress && !coordinator.queueIsRunning
+        }
+        XCTAssertTrue(paused)
+        XCTAssertEqual(journal.records.first?.failureReason, ResultFailureReason.destinationUnavailable.rawValue)
+
+        try FileManager.default.removeItem(at: f.destination)
+        try FileManager.default.moveItem(at: away, to: f.destination)
+        coordinator.retryTransfer(first)
+        let finished = await waitUntil(timeout: .seconds(25)) {
+            journal.records.contains { $0.retryOf == first && $0.state == .completed } && !coordinator.isOperationInProgress
+        }
+        XCTAssertTrue(finished, coordinator.queueMessage ?? "")
+        let retry = try XCTUnwrap(journal.records.first { $0.retryOf == first })
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: retry, in: journal.records), .safeToErase)
     }
 
     func testMarkRunningFailureIsJournaledAsSkippableFailureBeforePause() async throws {

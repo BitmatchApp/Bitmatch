@@ -120,6 +120,25 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
 
+    /// As above, for a step before copying starts or after every file was
+    /// checked. It also explains a backup folder that is gone or was replaced,
+    /// and a location BitMatch refused (`refusal`). The message stays the same.
+    static func explainingBackupFault(_ error: any Error, refusal: Self) -> any Error {
+        let reason: Self
+        switch error {
+        case LocalTransferJournalError.unavailable, LocalTransferJournalError.unverifiableIdentity:
+            reason = .destinationUnavailable
+        case FileOperationError.unsafeOperation:
+            reason = refusal
+        default:
+            return taggingBackupFault(error)
+        }
+        let original = error as NSError
+        return NSError(domain: original.domain, code: original.code, userInfo: [
+            NSLocalizedDescriptionKey: error.localizedDescription, userInfoKey: reason.rawValue
+        ])
+    }
+
     /// Whether an error was tagged as a fault of the card where it was read.
     static func isCardFault(_ error: any Error) -> Bool {
         ((error as NSError).userInfo[userInfoKey] as? String).flatMap(Self.init(rawValue:))?.isSourceFault == true
