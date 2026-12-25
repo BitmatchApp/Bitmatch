@@ -810,7 +810,8 @@ struct SavedChecksumCheckTests {
     }
 
     /// Plant: in `publications`, throw for an interrupted folder, or in
-    /// `includeWarnings` leave out `interruptedHistories`.
+    /// `includeWarnings` leave out `interruptedHistories`, or in `check` drop
+    /// `unfinished`, so the folder's own files are listed as new.
     @Test(arguments: ["ascmhl", "classic", "list", "alone"], [false, true])
     func anInterruptedHistoryBlocksOnlyItsOwnFolder(other: String, withStatus: Bool) async throws {
         let root = try makeRoot()
@@ -840,6 +841,7 @@ struct SavedChecksumCheckTests {
             #expect(result.matchingPaths == (text == "second" ? ["B001/clip.mov"] : []))
             #expect(result.changedPaths == (text == "second" ? [] : ["B001/clip.mov"]))
             #expect(result.unreadRecordPaths == ["A001/ascmhl"])
+            #expect(result.newPaths == ["A001/clip.mov"])
             #expect(!result.isIntact)
         }
     }

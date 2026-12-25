@@ -553,6 +553,8 @@ public struct SavedChecksumCheck: Sendable {
         // Beside a classic MHL alone, a Reports folder is ordinary data.
         let hidesReservedFolders = discovery.classicEvidence.isEmpty
             || discovery.records.contains { $0.kind == .bitMatchReport }
+        // An unfinished `ascmhl` folder is BitMatch's own, never new footage.
+        let unfinished = discovery.interruptedHistories.map { $0.path + "/" }
         for file in files {
             try Task.checkCancellation()
             try await PauseGate.waitIfCurrentIsPaused()
@@ -565,6 +567,7 @@ public struct SavedChecksumCheck: Sendable {
             // Recorded entries always take precedence over extra-file policies.
             if !recorded && ((hidesReservedFolders && Self.isReservedEvidence(parts)
                               && !Self.resemblesWorkingEntry(parts))
+                || unfinished.contains { file.path.utf8.starts(with: $0.utf8) }
                 || classicManifestURLs.contains(file.standardizedFileURL)
                 || (FolderComparer.isFinderMetadata(path) && !insideStaging) || working) { continue }
             #if canImport(Darwin)
