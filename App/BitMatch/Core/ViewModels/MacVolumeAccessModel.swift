@@ -100,6 +100,17 @@ enum DriveAccessPolicy {
     }
 }
 
+/// A plugged-in card that "Queue new cards automatically" could not add.
+struct AutoQueueFailure: Equatable {
+    let volumeID: String
+    let cardName: String
+    let reason: String
+    /// Transfers that existed then. A later one means the card was added.
+    let earlierRecordIDs: Set<UUID>
+
+    var message: String { "\(cardName) was not added to the queue. \(reason)" }
+}
+
 @MainActor
 final class MacVolumeAccessModel: ObservableObject {
     // MARK: - Published Properties
@@ -124,6 +135,10 @@ final class MacVolumeAccessModel: ObservableObject {
     /// it, so rediscovery never undoes a deliberate removal.
     private var dismissedDestinationPaths = Set<String>()
     private var autoQueuedVolumeIDs = Set<String>()
+    @Published private var autoQueueFailures: [AutoQueueFailure] = []
+    /// Cards already announced as not queued, so each is announced once
+    /// while it stays plugged in.
+    private var announcedAutoQueueFailures = Set<String>()
     private var selectedSourceMountIdentity: String?
     private var sourceIdentityGeneration: UInt64 = 0
     private var sourceIdentityTask: Task<Void, Never>?
@@ -331,7 +346,12 @@ final class MacVolumeAccessModel: ObservableObject {
         hasReceivedConnectedVolumesUpdate = true
         connectedVolumesGeneration &+= 1
         shared?.refreshSourceAvailability()
-        autoQueuedVolumeIDs.formIntersection(Set(volumes.compactMap(\.volumeID)))
+        let connectedIDs = Set(volumes.compactMap(\.volumeID))
+        autoQueuedVolumeIDs.formIntersection(connectedIDs)
+        announcedAutoQueueFailures.formIntersection(connectedIDs)
+        if autoQueueFailures.contains(where: { !connectedIDs.contains($0.volumeID) }) {
+            autoQueueFailures.removeAll { !connectedIDs.contains($0.volumeID) }
+        }
         guard connectedVolumesTask == nil else { return }
         connectedVolumesTask = Task { [weak self] in
             await self?.reconcileConnectedVolumes()
@@ -386,20 +406,78 @@ final class MacVolumeAccessModel: ObservableObject {
                 activeDestinationVolumeIDs: []
             ).contains { $0.url == row.url }
             guard stillCandidate else { continue }
+            let queued = await queueDetectedCard(
+                named: row.displayName, volumeID: volumeID,
+                isCurrent: {
+                    generation == connectedVolumesGeneration && !needsDriveAccess
+                        && shared.generalSettings.queueNewCardsAutomatically
+                },
+                enqueue: { try await shared.enqueueAutomaticallyDetectedCardPrepared(source: row.url) }
+            )
+            guard queued else { continue }
+            // The prepared enqueue may outlive this volume snapshot. Only
+            // mark it seen while it remains part of the current discovery
+            // generation, so a stale completion cannot suppress a later
+            // arrival.
+            guard generation == connectedVolumesGeneration,
+                  await volumeMonitor.isCurrentDiscoveredVolume(row),
+                  generation == connectedVolumesGeneration else { return }
+            autoQueuedVolumeIDs.insert(volumeID)
+        }
+    }
+
+    /// Adds one plugged-in card, waiting a few seconds while drive checks are
+    /// busy. A card that cannot be added is shown and announced: the person
+    /// may have walked away believing it is next.
+    func queueDetectedCard(
+        named name: String, volumeID: String,
+        isCurrent: () -> Bool, enqueue: @MainActor () async throws -> Void
+    ) async -> Bool {
+        let earlierRecordIDs = Set(shared?.transferJournal.records.map(\.id) ?? [])
+        var attempt = 0
+        while true {
             do {
-                try await shared.enqueueAutomaticallyDetectedCardPrepared(source: row.url)
-                // The prepared enqueue may outlive this volume snapshot. Only
-                // mark it seen while it remains part of the current discovery
-                // generation, so a stale completion cannot suppress a later
-                // arrival.
-                guard generation == connectedVolumesGeneration,
-                      await volumeMonitor.isCurrentDiscoveredVolume(row),
-                      generation == connectedVolumesGeneration else { return }
-                autoQueuedVolumeIDs.insert(volumeID)
+                try await enqueue()
+                autoQueueFailures.removeAll { $0.volumeID == volumeID }
+                return true
+            } catch DriveAccessWorker.WorkerError.busy where attempt < 12 {
+                try? await Task.sleep(for: .milliseconds(min(500, 50 << attempt)))
+                attempt += 1
+                // The person may have added the card during the wait.
+                guard isCurrent(), !wasAdded(volumeID: volumeID, since: earlierRecordIDs) else { return false }
             } catch {
-                SharedLogger.warning("Could not queue \(row.displayName): \(error.localizedDescription)", category: .transfer)
+                SharedLogger.warning("Could not queue \(name): \(error.localizedDescription)", category: .transfer)
+                // A newer list of drives tries the card again.
+                guard isCurrent(), !wasAdded(volumeID: volumeID, since: earlierRecordIDs) else { return false }
+                if announcedAutoQueueFailures.insert(volumeID).inserted {
+                    autoQueueFailures.append(AutoQueueFailure(
+                        volumeID: volumeID, cardName: name, reason: error.localizedDescription,
+                        earlierRecordIDs: earlierRecordIDs
+                    ))
+                    shared?.transferNotifier.post(.cardNotQueued(name))
+                    shared?.transferSignals.send(.attention)
+                }
+                return false
             }
         }
+    }
+
+    private func wasAdded(volumeID: String, since earlierRecordIDs: Set<UUID>) -> Bool {
+        shared?.transferJournal.records.contains {
+            $0.source.volumeID == volumeID && !earlierRecordIDs.contains($0.id)
+        } == true
+    }
+
+    /// The first card still left out. One the person has added themselves
+    /// no longer counts.
+    var shownAutoQueueFailure: AutoQueueFailure? {
+        autoQueueFailures.first { !wasAdded(volumeID: $0.volumeID, since: $0.earlierRecordIDs) }
+    }
+
+    /// Dismisses the message on screen; another card's message follows it.
+    func dismissAutoQueueFailure() {
+        guard let shown = shownAutoQueueFailure else { return }
+        autoQueueFailures.removeAll { $0.volumeID == shown.volumeID }
     }
 
     /// A deterministic wait hook for the view-model identity regression.

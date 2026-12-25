@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 - The Check report names the folder that has a file the other one lacks. Until now it said "source" and "destination" the wrong way round, so a clip missing from the backup looked like an extra file on it. The JSON keys `onlyInSource` and `onlyInDestination` are now `onlyInLeft` and `onlyInRight`, beside the `left` and `right` folder names.
 - In Check, choosing the same second folder again clears the old result, as it already did for the first folder.
 - A PDF, CSV or JSON exported later, from the queue, History or a paired device, now says to keep the card if BitMatch has since found that the card or a backup changed. It remembers this after **Clear finished** and a restart. On the Mac this includes a connected drive it could no longer read. Until now the CSV and JSON could still say "Safe to erase".
-- The Master Report now says "Keep the card" for a card that this device found changed after its transfer, and no longer counts it as verified. The same goes for a changed backup.
+- The Master Report now says "Keep the card" for a card that this device found changed after its transfer, and no longer counts it as verified. The same goes for a changed backup. A report that is open or being made changes too.
 - BitMatch announces a finished card only after its last check of it has ended. If a file on the card or a backup changed, the notice says to keep the card, and the Mac plays its attention sound.
 - A clip too large for a backup's format, such as 4 GB or more on FAT32, now gets its own explanation instead of advice to check the drive's connection. The other backups finish.
 - BitMatch no longer accepts a cloud drive that is mounted like a disk as a backup. Its files can wait on this Mac before they upload, so a card could have been called safe to erase too early. Drives, disk images and network shares work as before.
@@ -35,6 +35,15 @@ All notable changes to this project will be documented in this file.
 - iPhone and iPad: Remote names the card that is safe to erase, and shows it with that card. "Safe to erase" and "Eject card" stood without a name under the progress of another card.
 - iPhone and iPad: If you leave BitMatch again while the same card copies, iOS gives it a short time to keep working again, and BitMatch warns again when that runs low. Once the time had run out, it got none for the rest of that card, and it warned only once per card. A paused copy no longer gets this warning.
 - iPhone and iPad: If iOS ends BitMatch's background time during a copy, or you press Stop on its banner while BitMatch is in the background, the copy pauses and a notice says so. Tap Resume in BitMatch to continue. Until now it just stopped without a word.
+- Mac: Notifications now arrive when the BitMatch window is closed or minimized during a copy.
+- The offer to turn on notifications now appears beside the first result. It was hidden until you set up another card. BitMatch asks once.
+- Mac: When "Queue new cards automatically" cannot add a card you plug in, BitMatch now says so in the window and in a notification. If drive checks are busy, it first tries again for a few seconds.
+- Mac: A card already waiting in the queue is no longer chosen again when it reconnects. Start could copy it twice.
+- A camera name that BitMatch guessed no longer replaces a camera label you typed when that camera's next card is chosen.
+- Project setup no longer says a card "appears to have already been ingested" when the earlier attempt failed, was cancelled or never started. It says the card was not confirmed safe, and so does the report.
+- That note about an earlier card leaves the screen when you choose another card or cancel the setup.
+- A project made after a restart, or after **Show earlier ingest**, shows its own cards again. Setup could name the earlier project and list its cards instead. The list now says which project it shows.
+- BitMatch no longer freezes when a card starts while another card in the queue uses a network drive that has stopped answering. The start itself still waits for that drive.
 
 ## [0.3.3] - 2026-12-20
 

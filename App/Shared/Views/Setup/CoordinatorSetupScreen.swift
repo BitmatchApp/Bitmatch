@@ -85,8 +85,8 @@ extension SetupPresentation {
             sharesStorage: independence.independentCopyCount < independence.selectedDestinationCount,
             informationalLines: returningCardLine(coordinator: coordinator) == nil
                 ? [coordinator.alreadyBackedUpLine].compactMap { $0 } : [],
-            projectName: (jobs.dashboardJob ?? jobs.activeJob)?.jobName,
-            projectDay: (jobs.dashboardJob ?? jobs.activeJob)?.eventDate
+            projectName: jobs.activeJob?.jobName,
+            projectDay: jobs.activeJob?.eventDate
                 .formatted(date: .abbreviated, time: .omitted)
         )
     }

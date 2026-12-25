@@ -270,6 +270,8 @@ struct PhotographerCardRowPresentation: Identifiable, Equatable, Sendable {
 
 struct PhotographerSessionPresentation: Equatable, Sendable {
     let title: String
+    /// Names the project: the cards shown can belong to an earlier one.
+    let heading: String
     let requiredCopyTitle: String
     let rows: [PhotographerCardRowPresentation]
 
@@ -295,6 +297,7 @@ struct PhotographerSessionPresentation: Equatable, Sendable {
         let copyNoun = required == 1 ? "copy" : "copies"
         return Self(
             title: "\(job.jobName) session",
+            heading: "Project media: \(job.jobName)",
             requiredCopyTitle: "\(required) verified local \(copyNoun) required",
             rows: rows
         )

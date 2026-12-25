@@ -28,7 +28,8 @@ struct MasterReportView: View {
                 try MasterReportView.save(result, suggestedName: suggestedName)
             },
             reveal: { url in NSWorkspace.shared.activateFileViewerSelecting([url]) },
-            hasChanged: { journal.changedForGoodIDs.contains($0) }
+            hasChanged: { journal.changedForGoodIDs.contains($0) },
+            historyChanges: journal.objectWillChange
         )
     }
 

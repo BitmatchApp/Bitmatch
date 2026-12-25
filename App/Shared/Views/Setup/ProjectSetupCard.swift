@@ -138,7 +138,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
             cardNumber: cardNumber,
             recipe: viewModel.draftRecipe,
             workflow: viewModel.selectedWorkflow,
-            duplicateWarningText: viewModel.duplicateWarning?.message,
+            duplicateWarningText: viewModel.setupDuplicateWarning?.message,
             hasSource: coordinator.sourceURL != nil,
             isPreparing: viewModel.isPreparing
         )
@@ -528,7 +528,7 @@ struct ProjectSetupCard<RemoteBackup: View>: View {
     private var duplicateWarning: some View {
         if let warning = presentation.duplicateWarningText,
            let linkTitle = presentation.duplicateLinkTitle,
-           let earlierID = viewModel.duplicateWarning?.priorCardIngestID {
+           let earlierID = viewModel.setupDuplicateWarning?.priorCardIngestID {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                 Text(warning)

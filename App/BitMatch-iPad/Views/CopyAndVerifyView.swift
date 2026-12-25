@@ -66,7 +66,7 @@ private struct MobileProjectEvidenceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Project media").font(.system(size: 15, weight: .semibold))
+                Text(presentation.heading).font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Text(presentation.requiredCopyTitle)
                     .font(.system(size: 11, weight: .medium))
@@ -108,7 +108,7 @@ private struct MobileProjectEvidenceView: View {
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(0.035)).overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08))))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Project media. \(presentation.requiredCopyTitle)")
+        .accessibilityLabel("\(presentation.heading). \(presentation.requiredCopyTitle)")
     }
 }
 

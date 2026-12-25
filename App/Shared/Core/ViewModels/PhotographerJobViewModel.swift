@@ -64,6 +64,15 @@ final class PhotographerJobViewModel: ObservableObject {
         activeCard?.localState == .notStarted
     }
 
+    /// The earlier-card warning for Setup. It is about the card that was
+    /// prepared, so it is gone once that card was cancelled or started, or
+    /// another card or project was chosen. The report keeps `duplicateWarning`.
+    var setupDuplicateWarning: DuplicateCardWarning? {
+        guard hasPreparedIngestAwaitingStart, !sourcePreparationInvalidated,
+              preparedSourcePath == currentSourcePath else { return nil }
+        return duplicateWarning
+    }
+
     /// A project type describes the evidence already recorded for its media.
     /// It remains editable until the first package is prepared.
     var isWorkflowLocked: Bool {
@@ -155,6 +164,7 @@ final class PhotographerJobViewModel: ObservableObject {
         )
         do {
             try persistThrowing(job)
+            dashboardJobID = job.id
             clearCardPreparation()
         } catch {
             lastError = error.localizedDescription
@@ -309,6 +319,7 @@ final class PhotographerJobViewModel: ObservableObject {
             job.cardIngests.append(card)
         }
         try persistThrowing(job)
+        dashboardJobID = job.id
         selectedPhotographerID = photographer.id
         self.cameraName = cameraName
         if pendingCard == nil { pendingProjectRetry = nil }
@@ -571,6 +582,8 @@ final class PhotographerJobViewModel: ObservableObject {
             lastError = presentation.blocker
             return false
         }
+        // "Show earlier ingest" may have opened another project's cards.
+        dashboardJobID = activeJob?.id
         transitionActiveCard(to: .copying) { card in
             if card.startedAt == nil { card.startedAt = self.now() }
             card.locallySafeAt = nil
@@ -1469,21 +1482,35 @@ final class PhotographerJobViewModel: ObservableObject {
         let allJobs = jobs.map { storedJob in
             storedJob.id == currentJobID ? (activeJob ?? storedJob) : storedJob
         }
-        for job in allJobs {
-            if let card = job.cardIngests.first(where: {
+        let earlier = allJobs.flatMap { job in
+            job.cardIngests.filter {
                 $0.id != excludingCardID
                     && ($0.provenance.preliminaryFingerprint == fingerprint
                         || $0.provenance.confirmedFingerprint == fingerprint)
-            }) {
-                return DuplicateCardWarning(
-                    jobID: job.id,
-                    cardIngestID: card.id,
-                    fingerprint: fingerprint,
-                    message: "This card appears to have already been ingested for \(job.jobName)."
-                )
-            }
+            }.map { (job: job, card: $0) }
         }
-        return nil
+        // A finished backup says the most about this card, then a started one.
+        func isSafe(_ card: CardIngest) -> Bool {
+            card.localState == .locallySafe && card.historySettled != false
+        }
+        guard let match = earlier.first(where: { isSafe($0.card) })
+            ?? earlier.first(where: { $0.card.startedAt != nil })
+            ?? earlier.first else { return nil }
+        let message: String
+        if isSafe(match.card) {
+            message = "This card appears to have already been ingested for \(match.job.jobName)."
+        } else if match.card.startedAt == nil {
+            // A retry clears the start time, so a copy may still have run.
+            message = "This card appears to have been set up already for \(match.job.jobName), but was not confirmed safe."
+        } else {
+            message = "An earlier copy of this card for \(match.job.jobName) was not confirmed safe."
+        }
+        return DuplicateCardWarning(
+            jobID: match.job.id,
+            cardIngestID: match.card.id,
+            fingerprint: fingerprint,
+            message: message
+        )
     }
 
     private func finalizationResult(
