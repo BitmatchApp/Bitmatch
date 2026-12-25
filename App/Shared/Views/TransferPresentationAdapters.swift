@@ -9,6 +9,7 @@ extension TransferProgressPresentation {
         return make(
             state: coordinator.operationState,
             isRunning: coordinator.isOperationInProgress,
+            isStopping: coordinator.isStopping,
             progress: coordinator.progress,
             ioProgress: coordinator.liveProgress.ioProgress,
             minimumRateUptime: coordinator.liveProgress.rateFloorUptime,

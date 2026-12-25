@@ -124,6 +124,8 @@ final class MacCameraAutoSourceController: ObservableObject {
         // A card that is already waiting would be copied twice.
         guard shared?.stagedSetupTransfers.contains(where: {
             Self.covers($0.source.url, volumeID: $0.source.volumeID, card: sourceURL, cardVolumeID: volumeID)
+        }) != true, shared?.cardsBeingAdded.values.contains(where: {
+            Self.covers($0, volumeID: nil, card: sourceURL, cardVolumeID: volumeID)
         }) != true else { return }
         shared?.sourceURL = sourceURL
     }
@@ -151,7 +153,7 @@ final class MacCameraAutoSourceController: ObservableObject {
               shared.reportSettings.autoPopulateSource,
               volumeAccess?.needsDriveAccess != true,
               shared.sourceURL == nil,
-              !shared.isOperationInProgress, !shared.showsOutcomeSummary else { return false }
+              !shared.isOperationInProgress, !shared.queueIsRunning, !shared.showsOutcomeSummary else { return false }
         // The executor can become terminal before its journal record settles.
         // Finish is not safe to display yet, but a new card must not silently
         // replace the source until the operator starts a new transfer.

@@ -263,6 +263,7 @@ class SharedAppCoordinator: ObservableObject {
             // The person's Settings choice, also while a queued card runs.
             // That card uses the choice in its own record.
             settings.skipFinderViewFiles = composerSkipFinderViewFiles
+            settings.labelIsAutomatic = cameraLabels.labelIsAutomatic ? true : nil
             return settings
         }
         set {
@@ -270,6 +271,7 @@ class SharedAppCoordinator: ObservableObject {
             labelOnly.excludedAppleDoublePaths = nil
             // A project's folders belong to its own cards, never to the next one.
             labelOnly.destinationPathComponents = nil
+            labelOnly.labelIsAutomatic = nil
             cameraLabels.settings = labelOnly
             appleDoubleSelection.replaying = isReplayingQueuedTransfer
             appleDoubleSelection.enabled = newValue.excludedAppleDoublePaths != nil
@@ -380,6 +382,11 @@ class SharedAppCoordinator: ObservableObject {
     @Published private(set) var ejectingQueueSourceIDs: Set<UUID> = []
     /// Why the last automatic eject did not happen, until the queue shows it.
     @Published private(set) var autoEjectFailure: String?
+    /// The card from Add card is being read. This outlives the Transfers
+    /// sheet, which can close meanwhile.
+    @Published private(set) var isAddingInlineCard = false
+    /// Why that card was not added, until the queue shows it.
+    @Published private(set) var addCardFailure: String?
     @Published private(set) var removedQueueSourceIDs: Set<UUID> = []
     @Published private(set) var standaloneAttentionRecordIDsSinceLaunch: Set<UUID> = []
     @Published private(set) var queuePausedRecordID: UUID?
@@ -419,6 +426,13 @@ class SharedAppCoordinator: ObservableObject {
             : "These details are for the queued card you are editing."
     }
     private(set) var queueSessionRecordOrder: [UUID] = []
+    /// Retries the queue runs without going on to the waiting cards, because
+    /// nobody started those. Cards added during such a run join it. Empty when
+    /// the whole queue runs.
+    private var retriesRunAlone: Set<UUID> = []
+    /// Such a run copied all its cards. `queueSessionEnded` stays false then,
+    /// because other cards still wait.
+    private var retryRunEnded = false
     private var isProcessingQueue = false {
         didSet { updateTransferKeepAwake() }
     }
@@ -507,7 +521,8 @@ class SharedAppCoordinator: ObservableObject {
     /// card is prepared (thesis decision S-2).
     @Published var usesProjectWorkflow = false {
         didSet {
-            if oldValue != usesProjectWorkflow { endSetupTransferEdit() }
+            // Like Cancel. The waiting card must not stay in Setup as a new one.
+            if oldValue != usesProjectWorkflow { cancelSetupTransferEdit() }
             if !usesProjectWorkflow { restoreChoicesAfterProjectRetry() }
         }
     }
@@ -692,6 +707,8 @@ class SharedAppCoordinator: ObservableObject {
     @Published private(set) var isPreparingSelection = false
     @Published private(set) var selectionPreparationError: String?
     @Published private(set) var isCommittingSelection = false
+    /// Cards that are being read and have no row in the queue yet.
+    private(set) var cardsBeingAdded: [UUID: URL] = [:]
     private var cachedReadiness = TransferReadiness(status: .needsSource, blockers: [], warnings: [])
     @Published var sourceURL: URL? {
         didSet {
@@ -842,8 +859,13 @@ class SharedAppCoordinator: ObservableObject {
                     throw LocalTransferJournalError.unavailable(url.lastPathComponent)
                 }
                 return resource
-            }, settings: cameraLabelSettings, requireNonempty: false
+            }, settings: cameraLabelSettings, requireNonempty: false,
+            inUse: cardsInUse(except: editingSetupTransferID)
         )
+    }
+
+    func cardsInUse(except id: UUID? = nil) -> CardsInUse {
+        CardsInUse(records: transferJournal.records, except: id)
     }
 
     var selectionWorker: DriveAccessWorker { driveAccessWorker }
@@ -876,6 +898,7 @@ class SharedAppCoordinator: ObservableObject {
     /// Mount events invalidate hints immediately. Reconciliation reads the
     /// latest journal only after its @Published change has finished.
     func refreshSourceAvailability() {
+        recheckCheckedFolders()
         transferJournal.refreshLiveChecks(using: driveAccessWorker)
         sourceAvailability.invalidate()
         scheduleSourceAvailability()
@@ -954,6 +977,7 @@ class SharedAppCoordinator: ObservableObject {
         defer { isCommittingSelection = false }
         let generation = selectionGeneration
         let joinsRun = isOperationInProgress || queueIsRunning
+        let joinsRetries = queueIsRunning && !retriesRunAlone.isEmpty
         let prepared = try await preparedComposer()
         await waitForReadiness(ofSelection: generation)
         try Task.checkCancellation()
@@ -973,13 +997,20 @@ class SharedAppCoordinator: ObservableObject {
         let mhl = generateASCMHL
         let editingID = editingSetupTransferID
         let bytes = sourceFolderInfo?.totalSize
+        let inUse = cardsInUse(except: editingID)
+        let waiting = editingID == nil ? stagedSetupTransfers.map(\.source) : []
+        let adding = editingID == nil ? Array(cardsBeingAdded.values) : []
+        let addingID = UUID()
+        if editingID == nil { cardsBeingAdded[addingID] = source.url }
+        defer { cardsBeingAdded[addingID] = nil }
         try await driveAccessWorker.perform(
             mountKeys: Set(([source.url] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: driveJobNamespace + ".admission"
         ) {
             try Task.checkCancellation()
+            try TransferSelectionPreparation.refuseWaitingCard(source, waiting: waiting, adding: adding)
             try TransferSelectionPreparation.validate(sourceIdentity: source,
                 destinationIdentities: prepared.orderedDestinationIdentities,
-                settings: settings, requireNonempty: true)
+                settings: settings, requireNonempty: true, inUse: inUse)
         }
         try Task.checkCancellation()
         if start?.cancelled == true { throw CancellationError() }
@@ -992,12 +1023,14 @@ class SharedAppCoordinator: ObservableObject {
         // The last card can finish while this one is being saved.
         var runEndedMeanwhile = false
         if let editingID {
+            let repeated = transferJournal.records.first { $0.id == editingID }?.retryOf
             try await transferJournal.replaceQueuedPrepared(
                 id: editingID, source: source, destinations: prepared.orderedDestinationIdentities,
                 verificationMode: mode, cameraSettings: settings, reportSettings: reports,
                 generateASCMHL: mhl, estimatedSourceBytes: bytes,
                 using: driveAccessWorker, jobKey: driveJobNamespace + ".commit"
             )
+            putBackAttemptAfterEdit(repeated, of: editingID)
             id = editingID
         } else {
             id = try await transferJournal.enqueuePrepared(
@@ -1010,7 +1043,8 @@ class SharedAppCoordinator: ObservableObject {
                 addQueueSessionRecord(running.id)
                 if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
             }
-            runEndedMeanwhile = joinsRun && queueSessionEnded && operationState != .cancelled
+            runEndedMeanwhile = joinsRun && (queueSessionEnded || joinsRetries && retryRunEnded)
+                && operationState != .cancelled
             queueSessionEnded = false
             addQueueSessionRecord(id)
             if let volumeID = source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
@@ -1022,7 +1056,9 @@ class SharedAppCoordinator: ObservableObject {
            editingSetupTransferID == editingID {
             settleComposerAfterCommit()
         }
-        if !Task.isCancelled && start?.cancelled != true && (isOperationInProgress || queueIsRunning || runEndedMeanwhile) { startQueue() }
+        if !Task.isCancelled && start?.cancelled != true && (isOperationInProgress || queueIsRunning || runEndedMeanwhile) {
+            goOnWithQueue(id, joinsRetries: joinsRetries, wasWaiting: editingID != nil)
+        }
         return id
     }
 
@@ -1091,6 +1127,7 @@ class SharedAppCoordinator: ObservableObject {
         verificationMode = record.verificationMode
         editingSkipFinderViewFiles = record.cameraSettings.skipFinderViewFiles
         cameraLabelSettings = record.cameraSettings
+        cameraLabels.restoreAutomaticLabel(record.cameraSettings.labelIsAutomatic == true)
         reportSettings = record.reportSettings
         generateASCMHL = record.generateASCMHL
     }
@@ -1101,6 +1138,34 @@ class SharedAppCoordinator: ObservableObject {
     func destinationCapacity(for url: URL) -> SetupLocationsPresentation.Capacity? {
         destinationCapacities[url]
     }
+
+    /// Set when the cards Start would copy may not fit together on a chosen
+    /// backup. Reads only what was measured already, never a drive.
+    var waitingCardsSpaceNote: String? {
+        // A project card starts on its own, without the waiting cards.
+        guard editingSetupTransferID == nil, !usesProjectWorkflow,
+              !photographerJobViewModel.hasPreparedIngestAwaitingStart else { return nil }
+        func drive(_ backup: LocalTransferResource) -> String {
+            backup.volumeID ?? backup.url.standardizedFileURL.path
+        }
+        let drives = destinationURLs.enumerated().compactMap { index, url -> WaitingCardsSpace.Drive? in
+            guard let backup = selectedDestinationIdentities[url], let capacity = destinationCapacities[url] else { return nil }
+            let name = destinationVolumeNames.indices.contains(index) ? destinationVolumeNames[index] : url.lastPathComponent
+            return .init(id: drive(backup), name: name, availableBytes: capacity.availableBytes)
+        }
+        guard !drives.isEmpty else { return nil }
+        var cards = stagedSetupTransfers.map {
+            // A retry goes on with the files that are already on its backup.
+            WaitingCardsSpace.Card(bytes: $0.retryOf == nil ? $0.estimatedSourceBytes : nil, drives: $0.destinations.map { drive($0) })
+        }
+        if sourceURL != nil {
+            cards.append(.init(bytes: sourceFolderInfo?.totalSize, drives: destinationURLs.compactMap {
+                selectedDestinationIdentities[$0].map { drive($0) }
+            }))
+        }
+        return WaitingCardsSpace.note(cards: cards, drives: drives)
+    }
+
     /// Resolved off the main actor when selection changes and confirmed when
     /// Start snapshots a run. SwiftUI rendering never performs disk lookup.
     @Published private(set) var destinationIndependence = BackupIndependencePolicy.assess(destinations: [])
@@ -1236,8 +1301,10 @@ class SharedAppCoordinator: ObservableObject {
     }
     @Published private(set) var savedChecksumAvailability: SavedChecksumAvailability = .notFound
     @Published private(set) var lastSavedChecksumResult: SavedChecksumCheck.Result?
-    /// When that check finished, for its report.
-    private(set) var lastSavedChecksumCheckedAt: Date?
+    /// When the last check of either kind finished.
+    @Published private(set) var lastCheckedAt: Date?
+    var lastSavedChecksumCheckedAt: Date? { lastSavedChecksumResult == nil ? nil : lastCheckedAt }
+    private var checkedFolders: [CheckedFolder] = []
     private var savedChecksumDiscovery: SavedChecksumCheck.Discovery?
     private var savedChecksumDiscoveryTask: Task<Void, Never>?
     /// True when the most recent operation was a compare, so the shared
@@ -1247,8 +1314,66 @@ class SharedAppCoordinator: ObservableObject {
     private func clearCompareOutcome() {
         lastCompareStats = nil
         lastSavedChecksumResult = nil
-        lastSavedChecksumCheckedAt = nil
+        lastCheckedAt = nil
+        checkedFolders = []
         lastCompareEnd = nil
+    }
+
+    private func identifyCheckedFolders(_ urls: [URL]) async -> [CheckedFolder] {
+        let found = try? await driveAccessWorker.perform(
+            mountKeys: Set(urls.map { DriveAccessWorker.mountKey(for: $0) }), jobKey: driveJobNamespace + ".check.identify"
+        ) { urls.map { CheckedFolder(url: $0) } }
+        return found ?? urls.map { CheckedFolder(url: $0, readsIdentity: false) }
+    }
+
+    /// Identifies the folders before a check reads them, so that a card that
+    /// takes their place meanwhile is not mistaken for the checked one.
+    private func beginCheckedFolders(_ urls: [URL]) async throws -> [CheckedFolder] {
+        comparisonCoordinator.prepare()
+        let folders = await identifyCheckedFolders(urls)
+        if Task.isCancelled || comparisonCoordinator.isCancellationRequested { throw CancellationError() }
+        return folders
+    }
+
+    /// A drive can leave after its last file was read. The result would be
+    /// about a card that is no longer there.
+    private func requireStillThere(_ folders: [CheckedFolder]) async throws {
+        let gone = try? await driveAccessWorker.perform(
+            mountKeys: Set(folders.map { DriveAccessWorker.mountKey(for: $0.url) }), jobKey: driveJobNamespace + ".check.identify"
+        ) { folders.first { !$0.isStillThere }?.url.lastPathComponent }
+        if let name = gone {
+            throw FileOperationError.unsafeOperation("“\(name)” was removed or replaced during the check. Check again.")
+        }
+    }
+
+    /// A result is about the folders that were read. Drop it when one is gone
+    /// or another card has taken its place.
+    private func recheckCheckedFolders() {
+        guard let checkedAt = lastCheckedAt, !checkedFolders.isEmpty else { return }
+        let folders = checkedFolders
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let gone = try? await self.driveAccessWorker.perform(
+                    mountKeys: Set(folders.map { DriveAccessWorker.mountKey(for: $0.url) }),
+                    jobKey: self.driveJobNamespace + ".check.recheck",
+                    operation: { folders.filter { !$0.isStillThere }.map(\.url) }),
+                  !gone.isEmpty, self.lastCheckedAt == checkedAt else { return }
+            self.clearCompareOutcome()
+            // Choosing a folder again reads what is there now.
+            if let left = self.leftURL, gone.contains(left) { self.leftURL = left }
+            if let right = self.rightURL, gone.contains(right) { self.rightURL = right }
+        }
+    }
+
+    /// A transfer is about to write to these folders.
+    private func dropCheckResult(writingTo destinations: [URL]) {
+        guard checkedFolders.contains(where: { folder in
+            destinations.contains {
+                PathContainment.isWithin($0.path, root: folder.url.path)
+                    || PathContainment.isWithin(folder.url.path, root: $0.path)
+            }
+        }) else { return }
+        clearCompareOutcome()
     }
 
     @Published private(set) var checksumSource: ComparisonCoordinator.ChecksumSource = .automatic
@@ -1310,7 +1435,7 @@ class SharedAppCoordinator: ObservableObject {
     private final class StartPreparation {
         var cancelled = false
     }
-    private var pendingStart: StartPreparation?
+    @Published private var pendingStart: StartPreparation?
     var isPreparingTransferStart: Bool { pendingStart != nil }
 
     private func beginStartPreparation() -> StartPreparation? {
@@ -1516,7 +1641,40 @@ class SharedAppCoordinator: ObservableObject {
     }
     #endif
     
+    /// Clips can be added to a chosen card while the person is in another app.
+    /// Counting it again also hides "Backed up before" until the scan ends.
+    func appCameToFront() {
+        recheckCheckedFolders()
+        guard let url = sourceURL, !isPreparingTransferStart, !isCommittingSelection else { return }
+        // A running transfer keeps the count it began with. The next card,
+        // already chosen in Setup, is still counted again.
+        if activeStartID != nil {
+            guard let running = activeRunContext, running.sourceURL != url else { return }
+        }
+        #if os(macOS)
+        // People switch apps on a Mac all the time, and Start waits for the
+        // scan. So only a card that Setup calls backed up is worth another look.
+        guard alreadyBackedUpLine != nil else { return }
+        #endif
+        Task { @MainActor [weak self] in
+            guard let self, self.sourceURL == url else { return }
+            await self.folderInfoService.updateSource(url)
+        }
+    }
+
     private func setupBindings() {
+        #if os(macOS)
+        let cameToFront = NSApplication.didBecomeActiveNotification
+        #else
+        let cameToFront = UIApplication.willEnterForegroundNotification
+        #endif
+        NotificationCenter.default.publisher(for: cameToFront)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.appCameToFront() }
+            }
+            .store(in: &cancellables)
+
         // A prepared project card is tied to its source. `dropFirst()` skips
         // the replay Combine delivers on subscribing: without it every launch
         // reports "source changed to nil" and invalidates a card prepared
@@ -1622,11 +1780,14 @@ class SharedAppCoordinator: ObservableObject {
     private func notifyIfTransferEnded(record: LocalTransferRecord) {
         guard currentMode == .copyAndVerify else { return }
         // Decided now, because the queue can end while the notice waits.
+        // No queue summary follows a run of retries on their own, so every
+        // card that ends during one gets its own notice.
+        let isQueued = retriesRunAlone.isEmpty
         let kind = TransferNotificationDecision.kind(
             record: record,
             in: transferJournal.records,
-            queueIsRunning: queueIsRunning,
-            isReplayingQueuedTransfer: isReplayingQueuedTransfer,
+            queueIsRunning: queueIsRunning && isQueued,
+            isReplayingQueuedTransfer: isReplayingQueuedTransfer && isQueued,
             notifyAttention: generalSettings.notifyWhenCardNeedsAttention,
             notifyFinish: generalSettings.notifyWhenTransferOrQueueFinishes,
             notifyEachQueuedCard: generalSettings.notifyForEachCardInQueue
@@ -1654,7 +1815,10 @@ class SharedAppCoordinator: ObservableObject {
             lineageIncomplete: lineageAssessment.preventsSafeToEraseClaim && lineageAssessment.faults.isEmpty
         ) else { return }
         noticedRecordIDs.insert(record.id)
-        transferNotifier.post(notice)
+        // The notice can wait for a check. The card may be in use again by then.
+        if notice.callsCardSafe, let running = transferJournal.records.first(where: { $0.state == .running }),
+           transferJournal.earlierTransfers(ofCardUsedBy: running).contains(record.id) { return }
+        transferNotifier.post(notice, safeCards: notice.callsCardSafe ? [record.id] : [])
     }
 
     func enableNotificationsFromPrompt() async {
@@ -2040,6 +2204,7 @@ class SharedAppCoordinator: ObservableObject {
             guard try CardSource.containsRegularFile(base: sourceURL) else {
                 throw FileOperationError.unsafeOperation("Source folder is empty. Choose a source that contains files.")
             }
+            let repeated = transferJournal.records.first { $0.id == id }?.retryOf
             try transferJournal.replaceQueued(
                 id: id,
                 sourceURL: sourceURL,
@@ -2052,11 +2217,15 @@ class SharedAppCoordinator: ObservableObject {
                     $0.url.standardizedFileURL == sourceURL.standardizedFileURL ? $0.totalSize : nil
                 }
             )
+            putBackAttemptAfterEdit(repeated, of: id)
             committedID = id
         } else {
             if let running = runningOneTimeTransfer {
                 addQueueSessionRecord(running.id)
                 if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
+            }
+            if let identity = selectedSourceIdentity {
+                try TransferSelectionPreparation.refuseWaitingCard(identity, waiting: stagedSetupTransfers.map(\.source))
             }
             committedID = try enqueue(source: sourceURL, destinations: destinationURLs)
         }
@@ -2154,9 +2323,16 @@ class SharedAppCoordinator: ObservableObject {
     private func enqueuePreparedSnapshot(
         source: URL, destinations: [URL], originalDestinations: [LocalTransferResource] = [],
         mode: VerificationMode, settings: CameraLabelSettings, reports: ReportPrefs, mhl: Bool
-    ) async throws -> UUID {
+    ) async throws -> (id: UUID, queueHadEnded: Bool) {
+        let adding = Array(cardsBeingAdded.values)
+        let addingID = UUID()
+        cardsBeingAdded[addingID] = source
+        defer { cardsBeingAdded[addingID] = nil }
+        let newCardSettings = await cameraLabels.settingsForAddedCard(at: source, like: settings)
         let key = driveJobNamespace + ".snapshot." + UUID().uuidString
         let originals = try TransferSelectionPreparation.indexDestinations(originalDestinations)
+        let inUse = cardsInUse()
+        let waiting = stagedSetupTransfers.map(\.source)
         let prepared = try await driveAccessWorker.perform(
             mountKeys: Set(([source] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: key
         ) {
@@ -2164,47 +2340,98 @@ class SharedAppCoordinator: ObservableObject {
             let prepared = try TransferSelectionPreparation.prepare(source: source, destinations: destinations,
                 sourceIdentity: nil, destinationIdentities: originals)
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
+            try TransferSelectionPreparation.refuseWaitingCard(identity, waiting: waiting, adding: adding)
             try TransferSelectionPreparation.validate(sourceIdentity: identity,
                 destinationIdentities: prepared.orderedDestinationIdentities,
-                settings: settings, requireNonempty: true)
+                settings: newCardSettings, requireNonempty: true, inUse: inUse)
             return prepared
+        }
+        // Lists the whole card, so it must not hold the backup drives, which
+        // the queue needs for its next card.
+        let cardSettings = try await driveAccessWorker.perform(
+            mountKey: DriveAccessWorker.mountKey(for: source), jobKey: key + ".metadata"
+        ) {
+            newCardSettings.reviewingAppleDoubles(on: source)
         }
         try Task.checkCancellation()
         guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
         let id = try await transferJournal.enqueuePrepared(source: identity,
             destinations: prepared.orderedDestinationIdentities, verificationMode: mode,
-            cameraSettings: settings, reportSettings: reports, generateASCMHL: mhl,
+            cameraSettings: cardSettings, reportSettings: reports, generateASCMHL: mhl,
             using: driveAccessWorker, jobKey: key + ".commit")
+        let queueHadEnded = queueSessionEnded
         queueSessionEnded = false
         addQueueSessionRecord(id)
         if let volumeID = identity.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
         persistQueueSession()
-        return id
+        return (id, queueHadEnded)
     }
 
     func enqueueAutomaticallyDetectedCardPrepared(source: URL) async throws {
         guard let record = queueTemplateRecord else {
             throw FileOperationError.unsafeOperation("A one-time queue must be running to add the card.")
         }
-        _ = try await enqueuePreparedSnapshot(source: source, destinations: record.destinations.map(\.url),
+        let joinsRetries = queueIsRunning && !retriesRunAlone.isEmpty
+        let added = try await enqueuePreparedSnapshot(source: source, destinations: record.destinations.map(\.url),
             originalDestinations: record.destinations, mode: record.verificationMode,
             settings: record.cameraSettings, reports: record.reportSettings, mhl: record.generateASCMHL)
         addQueueSessionRecord(record.id)
         if let volumeID = record.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
         persistQueueSession()
-        startQueue()
+        goOnWithQueue(added.id, joinsRetries: joinsRetries)
     }
+
+    func addInlineCard(source: URL, destinations: [URL], verificationMode: VerificationMode, generateASCMHL: Bool) {
+        guard !isAddingInlineCard else { return }
+        isAddingInlineCard = true
+        addCardFailure = nil
+        Task {
+            defer { isAddingInlineCard = false }
+            do {
+                try await enqueueInlineCardPrepared(source: source, destinations: destinations,
+                    verificationMode: verificationMode, generateASCMHL: generateASCMHL)
+            } catch is CancellationError {
+                return
+            } catch {
+                addCardFailure = error.localizedDescription
+            }
+        }
+    }
+
+    func clearAddCardFailure() { addCardFailure = nil }
 
     func enqueueInlineCardPrepared(source: URL, destinations: [URL], verificationMode: VerificationMode,
                                    generateASCMHL: Bool) async throws {
-        _ = try await enqueuePreparedSnapshot(source: source, destinations: destinations,
-            mode: verificationMode, settings: cameraLabelSettings, reports: reportSettings, mhl: generateASCMHL)
-        if let running = runningOneTimeTransfer {
+        // The backups come from the queue, so the other choices do too. Setup
+        // can already show those for another card.
+        let template = runningOneTimeTransfer ?? transferJournal.records.first {
+            queueSessionRecordIDs.contains($0.id) && $0.projectID == nil
+        }
+        let joinsRun = isOperationInProgress || queueIsRunning
+        let joinsRetries = queueIsRunning && !retriesRunAlone.isEmpty
+        let runningAtStart = runningOneTimeTransfer
+        let added = try await enqueuePreparedSnapshot(source: source, destinations: destinations,
+            mode: verificationMode, settings: template?.cameraSettings ?? cameraLabelSettings,
+            reports: template?.reportSettings ?? reportSettings, mhl: generateASCMHL)
+        // The last card can finish while this one is read. A run that was
+        // stopped, or that ended with a problem, does not go on by itself.
+        let ranAlone = runningAtStart.flatMap { queueSessionRecordIDs.contains($0.id) ? nil : $0 }
+        let endedWell = ranAlone.map { running in
+            transferJournal.records.contains {
+                $0.id == running.id && !$0.state.showsInQueue
+                    && !QueueCommandPolicy.needsReview($0, in: transferJournal.records)
+            }
+        } ?? (added.queueHadEnded || joinsRetries && retryRunEnded)
+        let runEndedMeanwhile = joinsRun && !isOperationInProgress && !queueIsRunning
+            && operationState != .cancelled && endedWell
+        if let running = runningOneTimeTransfer ?? (runEndedMeanwhile ? ranAlone : nil) {
             addQueueSessionRecord(running.id)
             if let volumeID = running.source.volumeID { queueSessionSourceVolumeIDs.insert(volumeID) }
             persistQueueSession()
         }
-        if isOperationInProgress || queueIsRunning { startQueue() }
+        if isOperationInProgress || queueIsRunning || runEndedMeanwhile {
+            goOnWithQueue(added.id, joinsRetries: joinsRetries)
+        }
     }
 
     var runningOneTimeTransfer: LocalTransferRecord? {
@@ -2231,7 +2458,11 @@ class SharedAppCoordinator: ObservableObject {
         )
     }
 
-    func autoQueueCandidates(volumes: [ConnectedDrivesPresentation.Volume]) -> [ConnectedDrivesPresentation.Row] {
+    /// Only cards that were plugged in during this run, and never the card in
+    /// Setup: the person left the others alone, or is choosing its backups.
+    func autoQueueCandidates(
+        volumes: [ConnectedDrivesPresentation.Volume], arrivedVolumeIDs: Set<String>
+    ) -> [ConnectedDrivesPresentation.Row] {
         guard let record = queueTemplateRecord else { return [] }
         var seen = autoQueueSeenVolumeIDs
         if let volumeID = record.source.volumeID { seen.insert(volumeID) }
@@ -2239,7 +2470,11 @@ class SharedAppCoordinator: ObservableObject {
             eligibleRows: queueCandidates(volumes: volumes),
             seenVolumeIDs: seen,
             activeDestinationVolumeIDs: Set(record.destinations.compactMap { $0.volumeID })
-        )
+        ).filter { row in
+            guard let volumeID = row.volumeID, arrivedVolumeIDs.contains(volumeID) else { return false }
+            guard let chosen = sourceURL else { return true }
+            return !PathContainment.isWithin(chosen.standardizedFileURL.path, root: row.url.standardizedFileURL.path)
+        }
     }
 
     var autoQueueSeenVolumeIDs: Set<String> { queueSessionSourceVolumeIDs }
@@ -2263,7 +2498,7 @@ class SharedAppCoordinator: ObservableObject {
         try enqueue(
             source: source, destinations: record.destinations.map(\.url),
             verificationMode: record.verificationMode,
-            cameraSettings: record.cameraSettings,
+            cameraSettings: record.cameraSettings.reviewingAppleDoubles(on: source),
             generateASCMHL: record.generateASCMHL,
             reportSettings: record.reportSettings
         )
@@ -2290,6 +2525,7 @@ class SharedAppCoordinator: ObservableObject {
             source: source,
             destinations: destinations,
             verificationMode: verificationMode,
+            cameraSettings: cameraLabelSettings.reviewingAppleDoubles(on: source),
             generateASCMHL: generateASCMHL
         )
         if isOperationInProgress || queueIsRunning { startQueue() }
@@ -2304,7 +2540,7 @@ class SharedAppCoordinator: ObservableObject {
         try enqueue(
             source: source, destinations: record.destinations.map(\.url),
             verificationMode: record.verificationMode,
-            cameraSettings: record.cameraSettings,
+            cameraSettings: record.cameraSettings.reviewingAppleDoubles(on: source),
             generateASCMHL: record.generateASCMHL,
             reportSettings: record.reportSettings
         )
@@ -2312,7 +2548,32 @@ class SharedAppCoordinator: ObservableObject {
         startQueue()
     }
 
-    func startQueue() {
+    func startQueue() { startQueue(only: nil) }
+
+    /// Goes on with a card that was just added or edited. While retries run on
+    /// their own, an added card joins them and the other cards keep waiting.
+    private func goOnWithQueue(_ id: UUID, joinsRetries: Bool, wasWaiting: Bool = false) {
+        guard !retriesRunAlone.isEmpty, queueIsRunning || joinsRetries else { return startQueue() }
+        guard !wasWaiting || retriesRunAlone.contains(id) else { return }
+        startQueue(only: id)
+    }
+
+    private var waitingRetryRunAlone: UUID? {
+        waitingTransferOrder.first(where: retriesRunAlone.contains)
+    }
+
+    var canResumeQueue: Bool { queueSessionStarted || waitingRetryRunAlone != nil }
+
+    /// Nobody started the other cards when only a retry was asked for.
+    func resumeQueue() { startQueue(only: queueSessionStarted ? nil : waitingRetryRunAlone) }
+
+    private func startQueue(only id: UUID?) {
+        if let id {
+            // Earlier retries that still run or wait stay in this run. Kept
+            // also when the start is refused below, so Resume finds them.
+            if !queueIsRunning && !isProcessingQueue { retriesRunAlone.formIntersection(waitingTransferOrder) }
+            retriesRunAlone.insert(id)
+        }
         guard !inspectingBackup else { queueMessage = Self.backupCheckBlocksQueue; return }
         guard pendingStart == nil else {
             queueMessage = "Wait for transfer setup to finish before starting the queue."
@@ -2353,8 +2614,12 @@ class SharedAppCoordinator: ObservableObject {
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         returningCardCheck.stop()
         #endif
+        retryRunEnded = false
+        if id == nil {
+            retriesRunAlone = []
+            queueSessionStarted = true
+        }
         queueIsRunning = true
-        queueSessionStarted = true
         persistQueueSession()
         Task { await processNextQueuedTransfer() }
     }
@@ -2390,9 +2655,30 @@ class SharedAppCoordinator: ObservableObject {
     func removeQueuedTransfer(_ id: UUID) throws {
         try requireUnreservedCard(id)
         if editingSetupTransferID == id { cancelSetupTransferEdit() }
+        let repeated = transferJournal.records.first { $0.id == id }?.retryOf
         try transferJournal.removeQueued(id: id)
         queueSessionRecordIDs.remove(id)
+        putBackAttempt(repeated, before: id)
         queueSessionRecordOrder.removeAll { $0 == id }
+        persistQueueSession()
+    }
+
+    /// A retry took the place of the attempt it repeats. Without it, that
+    /// attempt is the last word on the card and must be in the queue again.
+    /// The person chose this, so it does not hold up the other cards.
+    private func putBackAttempt(_ repeated: UUID?, before id: UUID) {
+        guard let repeated, !queueSessionRecordIDs.contains(repeated),
+              transferJournal.records.contains(where: { $0.id == repeated }),
+              let index = queueSessionRecordOrder.firstIndex(of: id) else { return }
+        queueSessionRecordOrder.insert(repeated, at: index)
+        queueSessionRecordIDs.insert(repeated)
+        reviewedQueueAttentionIDs.insert(repeated)
+    }
+
+    /// An edit that chose another card is no retry any more.
+    private func putBackAttemptAfterEdit(_ repeated: UUID?, of id: UUID) {
+        guard repeated != nil, transferJournal.records.first(where: { $0.id == id })?.retryOf == nil else { return }
+        putBackAttempt(repeated, before: id)
         persistQueueSession()
     }
 
@@ -2703,6 +2989,7 @@ class SharedAppCoordinator: ObservableObject {
                 let suspended = cameraLabels.suspendsSaving
                 cameraLabels.suspendsSaving = true
                 cameraLabelSettings = record.cameraSettings
+                cameraLabels.restoreAutomaticLabel(record.cameraSettings.labelIsAutomatic == true)
                 cameraLabels.suspendsSaving = suspended
                 reportSettings = record.reportSettings
                 self.generateASCMHL = generateASCMHL ?? record.generateASCMHL
@@ -2713,20 +3000,33 @@ class SharedAppCoordinator: ObservableObject {
             }
             standaloneAttentionRecordIDsSinceLaunch.remove(id)
             let retryID = try transferJournal.requeue(id: id, generateASCMHL: generateASCMHL)
-            queueSessionRecordIDs.remove(id)
-            queueSessionRecordIDs.insert(retryID)
-            if let index = queueSessionRecordOrder.firstIndex(of: id) {
-                queueSessionRecordOrder[index] = retryID
-            } else {
-                queueSessionRecordOrder.append(retryID)
-            }
-            skippedQueueAttentionIDs.remove(id)
-            if queuePausedRecordID == id { queuePausedRecordID = nil }
-            reviewedQueueRecordID = nil
-            queueMessage = nil
-            persistQueueSession()
-            startQueue()
+            runRetry(retryID, of: id)
         } catch { queueMessage = error.localizedDescription }
+    }
+
+    /// Retrying a card of a queue that was started goes on with that queue. A
+    /// retry from History, or beside cards nobody started, runs on its own.
+    private func runRetry(_ retryID: UUID, of id: UUID) {
+        let isOnItsOwn = queueIsRunning
+            ? !retriesRunAlone.isEmpty
+            : !queueSessionStarted || !queueSessionRecordIDs.contains(id) || retriesRunAlone.contains(id)
+        let runsAlone = isOnItsOwn && hasWaitingQueueSessionRecord
+        queueSessionRecordIDs.remove(id)
+        queueSessionRecordIDs.insert(retryID)
+        if let index = queueSessionRecordOrder.firstIndex(of: id) {
+            queueSessionRecordOrder[index] = retryID
+        } else if runsAlone, let next = waitingTransferOrder.first(where: { !retriesRunAlone.contains($0) }),
+                  let index = queueSessionRecordOrder.firstIndex(of: next) {
+            queueSessionRecordOrder.insert(retryID, at: index)
+        } else {
+            queueSessionRecordOrder.append(retryID)
+        }
+        skippedQueueAttentionIDs.remove(id)
+        if queuePausedRecordID == id { queuePausedRecordID = nil }
+        reviewedQueueRecordID = nil
+        queueMessage = nil
+        persistQueueSession()
+        startQueue(only: runsAlone ? retryID : nil)
     }
 
     /// Indexes into `[source] + destinations` whose access expired. Empty means
@@ -2790,19 +3090,25 @@ class SharedAppCoordinator: ObservableObject {
             return nil
         }
         do {
+            // While it was failed, this card could be chosen as a backup.
+            let inUse = cardsInUse()
+            let card = record.source
+            let refusal = try await driveAccessWorker.perform(
+                mountKey: DriveAccessWorker.mountKey(for: card.url), jobKey: driveJobNamespace + ".retry-policy.\(id)"
+            ) { () -> String? in
+                // Without the card, `requeue` says so itself.
+                guard let access = try? card.beginReadAccess() else { return nil }
+                defer { access.release() }
+                return inUse.sourceRefusal(access.url)
+            }
+            if let refusal {
+                refuseRetry(refusal)
+                return nil
+            }
             let retryID = try await transferJournal.requeue(id: id, generateASCMHL: generateASCMHL,
                 using: driveAccessWorker, jobKey: driveJobNamespace + ".retry.\(id)")
             standaloneAttentionRecordIDsSinceLaunch.remove(id)
-            queueSessionRecordIDs.remove(id)
-            queueSessionRecordIDs.insert(retryID)
-            if let index = queueSessionRecordOrder.firstIndex(of: id) { queueSessionRecordOrder[index] = retryID }
-            else { queueSessionRecordOrder.append(retryID) }
-            skippedQueueAttentionIDs.remove(id)
-            if queuePausedRecordID == id { queuePausedRecordID = nil }
-            reviewedQueueRecordID = nil
-            queueMessage = nil
-            persistQueueSession()
-            startQueue()
+            runRetry(retryID, of: id)
             return retryID
         } catch is CancellationError {
             // Nothing was admitted; a later durable save reports its actual
@@ -2816,8 +3122,14 @@ class SharedAppCoordinator: ObservableObject {
         let recordsByID = Dictionary(uniqueKeysWithValues: transferJournal.records.map { ($0.id, $0) })
         guard let record = queueSessionRecordOrder.lazy.compactMap({ recordsByID[$0] }).first(where: {
             $0.state == .queued && $0.projectID == nil
+                && (retriesRunAlone.isEmpty || retriesRunAlone.contains($0.id))
         }) else {
-            endQueueSession()
+            if !retriesRunAlone.isEmpty && hasWaitingQueueSessionRecord {
+                retryRunEnded = true
+                queueIsRunning = false
+            } else {
+                endQueueSession()
+            }
             return
         }
         #if os(iOS)
@@ -2830,18 +3142,19 @@ class SharedAppCoordinator: ObservableObject {
         }
         #endif
         guard record.id != editingSetupTransferID else {
-            queueIsRunning = false
-            queueMessage = Self.editBlocksQueue
+            stopQueueBeforeNextCard(Self.editBlocksQueue)
             return
         }
         guard !photographerJobViewModel.hasPreparedIngestAwaitingStart else {
-            queueIsRunning = false
-            queueMessage = "Finish or clear the prepared project card before running the queue."
+            stopQueueBeforeNextCard("Finish or clear the prepared project card before running the queue.")
             return
         }
         let invocationID = UUID()
         queueInvocationID = invocationID
         reservedQueueRecordID = record.id
+        // After a result that could not be saved, the same record runs again.
+        // Its new result needs its own notice.
+        noticedRecordIDs.remove(record.id)
         isProcessingQueue = true
         defer {
             // The inner access lease is released before this outer defer.
@@ -2898,12 +3211,14 @@ class SharedAppCoordinator: ObservableObject {
             // since a record can predate it.
             let destinationURLs = access.destinationURLs
             let queuedSource = access.sourceURL
+            let inUse = cardsInUse(except: record.id)
             try await withQueueDriveSlot(invocationID) {
                 try await driveAccessWorker.perform(mountKeys: Set(([queuedSource] + destinationURLs).map { DriveAccessWorker.mountKey(for: $0) }),
                                                     jobKey: driveJobNamespace + ".replay-policy.\(invocationID)") {
                     for destination in destinationURLs {
                         try Task.checkCancellation()
-                        if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: queuedSource) {
+                        if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: queuedSource)
+                            ?? inUse.backupRefusal(destination) {
                             // Tagged at the source so the failure handler below
                             // never has to guess which step refused.
                             throw Self.queuePreparationError(refusal, reason: .backupRefused)
@@ -2986,8 +3301,7 @@ class SharedAppCoordinator: ObservableObject {
             await executeOperation(context, queuedInvocationID: invocationID)
         } catch DriveAccessWorker.WorkerError.busy {
             guard queueIsRunning, cancelledQueueInvocationID != invocationID else { return }
-            queueIsRunning = false
-            queueMessage = Self.busyQueueMessage
+            stopQueueBeforeNextCard(Self.busyQueueMessage)
         } catch is CancellationError where cancelledQueueInvocationID == invocationID {
             // No engine attempt was admitted. Keep its record and bookmarks
             // queued; an intentional stop is not a failed transfer.
@@ -3003,14 +3317,23 @@ class SharedAppCoordinator: ObservableObject {
                 try transferJournal.fail(id: record.id, summary: error.localizedDescription, reason: reason)
                 handleAttemptTerminal(recordID: record.id)
             } catch {
-                pauseQueueAttempt(
-                    recordID: record.id,
+                reportUnsavedResult(
+                    recordID: record.id, belongsToQueueSession: true,
                     message: "Queue stopped: \(error.localizedDescription)"
                 )
             }
         }
     }
 
+
+    /// The next card did not start and nobody stopped the queue. The cards
+    /// may be left alone for hours, so say it as loudly as a failed card.
+    private func stopQueueBeforeNextCard(_ message: String) {
+        queueIsRunning = false
+        queueMessage = message
+        transferNotifier.post(.queueStopped(message))
+        transferSignals.send(.attention)
+    }
 
     /// Retry only the step refused admission. Restarting the whole preflight
     /// can starve a single-slot worker as its last operation releases its slot.
@@ -3173,12 +3496,13 @@ class SharedAppCoordinator: ObservableObject {
             let prepared = try await preparedComposer()
             guard !preparation.cancelled else { return }
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
+            let inUse = cardsInUse()
             try await driveAccessWorker.perform(mountKeys: Set(([sourceURL] + selectedDestinations).map { DriveAccessWorker.mountKey(for: $0) }),
                                                 jobKey: driveJobNamespace + ".start-validate") {
                 try Task.checkCancellation()
                 try TransferSelectionPreparation.validate(sourceIdentity: identity,
                     destinationIdentities: prepared.orderedDestinationIdentities,
-                    settings: validationSettings, requireNonempty: true)
+                    settings: validationSettings, requireNonempty: true, inUse: inUse)
             }
             try Task.checkCancellation()
             guard !preparation.cancelled else { return }
@@ -3236,6 +3560,8 @@ class SharedAppCoordinator: ObservableObject {
                   cancelledQueueInvocationID != queuedInvocationID else { return }
         }
         lastOperationWasCompare = false
+        // Quit, notices, pause and the menu bar go by the mode.
+        if currentMode != .copyAndVerify { currentMode = .copyAndVerify }
         guard !initialContext.sourceIsKnownEmpty else {
             operationState = .failed
             updateProjectLifecycle(for: .failed, context: initialContext)
@@ -3252,6 +3578,7 @@ class SharedAppCoordinator: ObservableObject {
         let originalCard = handoff?.card(at: sourceURL)
         #endif
         let destinationURLs = initialContext.destinationURLs
+        dropCheckResult(writingTo: destinationURLs)
         let preparedSource = selectedSourceIdentity
         let preparedDestinations = destinationURLs.compactMap { selectedDestinationIdentities[$0] }
         runDestinationNames = Dictionary(uniqueKeysWithValues: destinationURLs.map { url in
@@ -3367,6 +3694,8 @@ class SharedAppCoordinator: ObservableObject {
             }
             activeJournalRecordID = recordID
             activeRunContext = context
+            // An old "safe to erase" must not stand beside a card in use again.
+            transferNotifier.withdrawSafeNotices(for: transferJournal.earlierTransfers(ofCardUsedBy: admitted))
             onJournalStart?(recordID)
             // Every directly started transfer is a row in the always-visible
             // transfer session. Project cards also keep their dashboard entry.
@@ -3389,7 +3718,7 @@ class SharedAppCoordinator: ObservableObject {
                 if let queuedInvocationID {
                     let stopped = cancelledQueueInvocationID == queuedInvocationID
                     if isBusy || (stopped && startError is CancellationError) {
-                        if isBusy, queueWasRunning, !stopped { queueMessage = Self.busyQueueMessage }
+                        if isBusy, queueWasRunning, !stopped { stopQueueBeforeNextCard(Self.busyQueueMessage) }
                         liveProgress.updateActivity(.reset)
                         return
                     }
@@ -3425,8 +3754,8 @@ class SharedAppCoordinator: ObservableObject {
                                              reason: Self.taggedFailureReason(of: startError))
                     handleAttemptTerminal(recordID: journalRecordID, belongsToQueueSession: queueSessionRecordIDs.contains(journalRecordID))
                 } catch {
-                    pauseQueueAttempt(
-                        recordID: journalRecordID,
+                    reportUnsavedResult(
+                        recordID: journalRecordID, belongsToQueueSession: true,
                         message: "Queue stopped: \(error.localizedDescription)"
                     )
                 }
@@ -3452,19 +3781,17 @@ class SharedAppCoordinator: ObservableObject {
             )
         } catch {
             let validationError = error
-            var message = validationError.localizedDescription
+            let message = validationError.localizedDescription
+            let belongsToQueueSession = currentTransferBelongsToQueueSession
             do {
                 try transferJournal.stopBeforeCopy(id: recordID, summary: message, cancelled: false,
                                                    reason: Self.taggedFailureReason(of: validationError)
                                                        ?? Self.refusedBackupReason(validationError))
+                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: belongsToQueueSession)
             } catch {
-                message += " Could not save transfer results: \(error.localizedDescription)"
-                queueMessage = message
-            }
-            if currentTransferBelongsToQueueSession {
-                pauseQueueAttempt(recordID: recordID, message: message)
-            } else {
-                handleAttemptTerminal(recordID: recordID, belongsToQueueSession: false)
+                reportUnsavedResult(
+                    recordID: recordID, belongsToQueueSession: belongsToQueueSession,
+                    message: message + " Could not save transfer results: \(error.localizedDescription)")
             }
             operationState = .failed
             updateProjectLifecycle(for: .failed, context: context)
@@ -3489,12 +3816,9 @@ class SharedAppCoordinator: ObservableObject {
                     belongsToQueueSession: belongsToQueueSession
                 )
             } catch {
-                let message = "Could not save transfer results: \(error.localizedDescription)"
-                if belongsToQueueSession {
-                    pauseQueueAttempt(recordID: recordID, message: message)
-                } else {
-                    queueMessage = message
-                }
+                reportUnsavedResult(
+                    recordID: recordID, belongsToQueueSession: belongsToQueueSession,
+                    message: "Could not save transfer results: \(error.localizedDescription)")
                 operationState = .failed
             }
             return
@@ -3644,6 +3968,14 @@ class SharedAppCoordinator: ObservableObject {
                 } catch {
                     SharedLogger.transferEvent(.authoritativeRefused, run: startID, code: 4)
                     throw error
+                }
+                // Whether an earlier attempt without a link read this same
+                // card shows only now that the files are known.
+                if !self.activeRunLineagePreventsSafeClaim,
+                   var finished = self.transferJournal.records.first(where: { $0.id == recordID }) {
+                    finished.results = allResults
+                    self.activeRunLineagePreventsSafeClaim = SourceFaultLineage
+                        .assess(for: finished, in: self.transferJournal.records).preventsSafeToEraseClaim
                 }
                 SharedLogger.transferEvent(.authoritativeAccepted, run: startID)
                 runResults.replace(with: allResults)
@@ -3795,7 +4127,9 @@ class SharedAppCoordinator: ObservableObject {
                     let reportPaths = copyVerifyExecutor.pendingPublishedReportPaths
                     if !reportPaths.isEmpty { try transferJournal.recordPendingReportPaths(id: recordID, paths: reportPaths, publicationID: recordID) }
                     try beforeFinalReportSettlement?()
-                    try await copyVerifyExecutor.settleReportAfterHistory(failure: nil, record: transferJournal.storedRecord(id: recordID))
+                    try await copyVerifyExecutor.settleReportAfterHistory(
+                        failure: nil, record: transferJournal.storedRecord(id: recordID),
+                        priorSourceFault: activeRunLineagePreventsSafeClaim)
                     let settledPaths = copyVerifyExecutor.pendingPublishedReportPaths
                     if !settledPaths.isEmpty {
                         try transferJournal.recordPendingReportPaths(id: recordID, paths: settledPaths, publicationID: recordID)
@@ -4029,11 +4363,10 @@ class SharedAppCoordinator: ObservableObject {
                                                          pendingWithdrawalReason: pendingWithdrawalReason, pendingWithdrawalPaths: withdrawalPaths,
                                                          removedStagingPaths: removedStagingPaths(),
                                                          pendingCancellation: userCancelled)
-                if isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID) {
-                    pauseQueueAttempt(recordID: recordID, message: message)
-                } else {
-                    queueMessage = message
-                }
+                reportUnsavedResult(
+                    recordID: recordID,
+                    belongsToQueueSession: isReplayingQueuedTransfer || queueSessionRecordIDs.contains(recordID),
+                    message: message)
                 operationState = .failed
             }
             if !interrupted {
@@ -4081,10 +4414,11 @@ class SharedAppCoordinator: ObservableObject {
         guard queueSessionEnded, presentation.isMultiCard, presentation.headerTitle == nil,
               !queueFinishNotificationWasPosted else { return }
         queueFinishNotificationWasPosted = true
+        let allSafe = presentation.rows.allSatisfy { $0.safetyState == .safeToErase }
         transferNotifier.post(.queueFinished(
             title: presentation.summaryTitle ?? "Queue",
             tally: presentation.tally.text
-        ))
+        ), safeCards: allSafe ? Set(presentation.rows.map(\.id)) : [])
     }
 
     private func addQueueSessionRecord(_ id: UUID) {
@@ -4099,6 +4433,8 @@ class SharedAppCoordinator: ObservableObject {
     }
 
     private func persistChangedCards() {
+        // The row asks to keep the card now. An old notice must not disagree.
+        transferNotifier.withdrawSafeNotices(for: transferJournal.changedIDs)
         persistQueueSession()
         do { try transferJournal.saveChangedCards() }
         catch { queueMessage = "Could not save that a card changed: \(error.localizedDescription)" }
@@ -4129,6 +4465,8 @@ class SharedAppCoordinator: ObservableObject {
         for id in queueSessionRecordIDs { transferJournal.retireCheck(id) }
         queueSessionRecordIDs.removeAll()
         queueSessionRecordOrder.removeAll()
+        retriesRunAlone.removeAll()
+        retryRunEnded = false
         reviewedQueueAttentionIDs.removeAll()
         skippedQueueAttentionIDs.removeAll()
         ejectedQueueSourceIDs.removeAll()
@@ -4204,6 +4542,21 @@ class SharedAppCoordinator: ObservableObject {
         default:
             break
         }
+    }
+
+    /// History could not take the result, so `handleAttemptTerminal` never
+    /// saw it. The card needs the same attention as any other that went wrong.
+    private func reportUnsavedResult(recordID: UUID, belongsToQueueSession: Bool, message: String) {
+        if belongsToQueueSession {
+            pauseQueueAttempt(recordID: recordID, message: message)
+        } else {
+            queueMessage = message
+            standaloneAttentionRecordIDsSinceLaunch.insert(recordID)
+            transferSignals.send(.attention)
+        }
+        guard noticedRecordIDs.insert(recordID).inserted else { return }
+        let card = transferJournal.records.first { $0.id == recordID }?.title ?? ""
+        transferNotifier.post(.resultNotSaved(card: card))
     }
 
     func pauseQueueAttempt(recordID: UUID, message: String) {
@@ -4535,6 +4888,9 @@ class SharedAppCoordinator: ObservableObject {
         return true
     }
 
+    /// Cancel was asked for and the transfer has not ended yet.
+    var isStopping: Bool { startCancellationRequested && activeStartID != nil && settledStartID == nil }
+
     /// Identity captured when presenting a delayed cancellation confirmation.
     /// Preparation owns a start ID before the state service admits the run.
     var cancellationTargetID: UUID? {
@@ -4564,7 +4920,7 @@ class SharedAppCoordinator: ObservableObject {
         // the completed project card or overwrite its finished state.
         if settledStartID != nil { return }
         copyVerifyExecutor.cancel()
-        if currentMode == .compareFolders {
+        if comparisonID != nil {
             comparisonCoordinator.requestCancellation()
         }
 
@@ -4675,7 +5031,7 @@ class SharedAppCoordinator: ObservableObject {
         guard canPause, let operationID = stateService.currentOperationId else { return }
         
         // Pause the active engine operation.
-        if currentMode == .compareFolders {
+        if comparisonID != nil {
             comparisonCoordinator.pause()
         } else {
             await platformManager.fileOperations.pauseOperation()
@@ -4720,7 +5076,7 @@ class SharedAppCoordinator: ObservableObject {
         guard stateService.currentState.canResume else { return }
         
         // Resume the active engine operation.
-        if currentMode == .compareFolders {
+        if comparisonID != nil {
             comparisonCoordinator.resume()
         } else {
             await platformManager.fileOperations.resumeOperation()
@@ -4801,6 +5157,15 @@ class SharedAppCoordinator: ObservableObject {
 
     func compareFolders() async {
         guard !inspectingBackup, currentMode == .compareFolders else { return }
+        // A queued card is still being prepared, before the copy counts as an
+        // operation. A check started now would block it and could not be stopped.
+        guard !queueIsRunning, !isProcessingQueue, pendingStart == nil, activeStartID == nil else {
+            await platformManager.presentAlert(
+                title: "A transfer is starting",
+                message: "Check these folders when it has finished."
+            )
+            return
+        }
         if checkAgainst == .savedChecksums {
             await checkSavedChecksums()
             return
@@ -4850,6 +5215,7 @@ class SharedAppCoordinator: ObservableObject {
             speed: nil)
 
         do {
+            let folders = try await beginCheckedFolders([left, right])
             let stats = try await TransferDiagnostics.$runID.withValue(operationID) {
                 try await comparisonCoordinator.compareFolders(
                     left: left,
@@ -4860,6 +5226,7 @@ class SharedAppCoordinator: ObservableObject {
                     }
                 )
             }
+            try await requireStillThere(folders)
             if Task.isCancelled || comparisonCoordinator.isCancellationRequested {
                 throw CancellationError()
             }
@@ -4871,6 +5238,8 @@ class SharedAppCoordinator: ObservableObject {
                 return
             }
             self.lastCompareStats = stats
+            checkedFolders = folders
+            lastCheckedAt = Date()
             lastCompareEnd = .completed
             isOperationInProgress = false
             // Only a content match over at least one file is verified.
@@ -4941,10 +5310,12 @@ class SharedAppCoordinator: ObservableObject {
         )
 
         do {
+            let folders = try await beginCheckedFolders([root])
             let result = try await comparisonCoordinator.checkSavedChecksums(
                 discovery: discovery,
                 onProgress: { [weak self] in self?.progress = $0 }
             )
+            try await requireStillThere(folders)
             if Task.isCancelled || comparisonCoordinator.isCancellationRequested { throw CancellationError() }
             guard leftURL == root, checkAgainst == .savedChecksums else {
                 isOperationInProgress = false
@@ -4953,7 +5324,8 @@ class SharedAppCoordinator: ObservableObject {
                 progress = nil
                 return
             }
-            lastSavedChecksumCheckedAt = Date()
+            checkedFolders = folders
+            lastCheckedAt = Date()
             lastSavedChecksumResult = result
             lastCompareEnd = .completed
             isOperationInProgress = false
@@ -4999,7 +5371,7 @@ class SharedAppCoordinator: ObservableObject {
 
     /// Decision C-2: no mode switch while anything runs, on any platform.
     var isModeSwitchLocked: Bool {
-        inspectingBackup || ModeSwitchPolicy.isLocked(isOperationInProgress: isOperationInProgress, queueIsRunning: queueIsRunning)
+        inspectingBackup || pendingStart != nil || ModeSwitchPolicy.isLocked(isOperationInProgress: isOperationInProgress, queueIsRunning: queueIsRunning)
     }
 
     func switchMode(to mode: AppMode) {
@@ -5182,6 +5554,7 @@ class SharedAppCoordinator: ObservableObject {
               let record = transferJournal.matchingVerifiedRecord(sourceFingerprint: fingerprint),
               let endedAt = record.endedAt,
               // Say nothing reassuring about a card History says to keep.
+              !transferJournal.changedIDs.contains(record.id),
               !SourceFaultLineage.assess(for: record, in: transferJournal.records).preventsSafeToEraseClaim
         else { return nil }
         let names = record.destinations.map { DestinationIdentityPresentation.title(for: $0.url) }

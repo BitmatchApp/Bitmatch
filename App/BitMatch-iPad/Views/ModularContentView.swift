@@ -230,7 +230,8 @@ private struct RecentTransfersSection: View {
                         .accessibilityLabel("Show all transfers")
                 }
                 ForEach(records) { record in
-                    TransferRecordRow(record: record, history: journal.records) { EmptyView() }
+                    TransferRecordRow(record: record, history: journal.records,
+                                      cardChanged: journal.changedIDs.contains(record.id)) { EmptyView() }
                 }
             }
             .padding(12)

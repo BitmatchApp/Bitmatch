@@ -167,9 +167,8 @@ struct MenuBarTransferStatus: View {
                     Text(destination.name).lineLimit(2).truncationMode(.middle)
                         .help(destination.helpPath)
                     Spacer(minLength: 4)
-                    Text(presentation.waitingForProgress
-                         ? destination.countText ?? "Waiting"
-                         : MenuBarDestinationLabel.text(for: destination.state))
+                    Text(MenuBarDestinationLabel.text(for: destination.state, countText: destination.countText,
+                                                      waitingForProgress: presentation.waitingForProgress))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)
@@ -299,6 +298,12 @@ enum MenuBarStatusIcon {
 }
 
 enum MenuBarDestinationLabel {
+    /// While nothing moves, the count says more than "Copying". A backup that
+    /// already failed is not waiting for anything.
+    static func text(for state: DestinationProgressRow.State, countText: String?, waitingForProgress: Bool) -> String {
+        waitingForProgress && state != .problem ? countText ?? "Waiting" : text(for: state)
+    }
+
     static func text(for state: DestinationProgressRow.State) -> String {
         switch state {
         case .waiting: "Waiting"
@@ -307,6 +312,7 @@ enum MenuBarDestinationLabel {
         case .verifying: "Verifying"
         case .paused: "Paused"
         case .resultPending: "Result pending"
+        case .problem: "Problem"
         }
     }
 }

@@ -17,7 +17,6 @@ struct TransferQueueSection: View {
     @State private var selectedWaitingID: UUID?
     @State private var heroID: UUID?
     @State private var editTask: Task<Void, Never>?
-    @State private var addCardTask: Task<Void, Never>?
     @State private var retryTask: Task<Void, Never>?
     @State private var confirmingCancel = false
     @State private var errorMessage: String?
@@ -147,6 +146,10 @@ struct TransferQueueSection: View {
             errorMessage = message
             coordinator.clearAutoEjectFailure()
         }
+        .onReceive(coordinator.$addCardFailure.compactMap { $0 }.receive(on: RunLoop.main)) { message in
+            errorMessage = message
+            coordinator.clearAddCardFailure()
+        }
         #if os(macOS)
         .onReceive(VolumeMonitorService.shared.$connectedVolumes.receive(on: RunLoop.main)) { volumes in
             let ids = Set(volumes.compactMap(\.volumeID))
@@ -165,7 +168,6 @@ struct TransferQueueSection: View {
         }
         .onDisappear {
             copiedSummary = nil
-            addCardTask?.cancel()
             retryTask?.cancel()
             cancelCommitEffects()
         }
@@ -280,17 +282,17 @@ struct TransferQueueSection: View {
         }
         if !coordinator.queueIsRunning,
            QueueCommandPolicy.showsResume(
-            hasSessionStarted: coordinator.queueSessionStarted,
+            hasSessionStarted: coordinator.canResumeQueue,
             waitingCount: presentation.rows.filter(\.isEditable).count,
             pausedRecordID: coordinator.queuePausedRecordID,
             reviewedIDs: coordinator.reviewedQueueAttentionIDs
            ) {
             #if os(macOS)
-            Button("Resume queue") { coordinator.startQueue() }
+            Button("Resume queue") { coordinator.resumeQueue() }
                 .controlSize(.small)
                 .disabled(!coordinator.queueRunCommandEnabled)
             #else
-            Button("Resume queue") { coordinator.startQueue() }
+            Button("Resume queue") { coordinator.resumeQueue() }
                 .controlSize(.large)
                 .disabled(!coordinator.queueRunCommandEnabled)
             #endif
@@ -991,7 +993,7 @@ struct TransferQueueSection: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered)
-            .disabled(!canAddCard || addCardTask != nil)
+            .disabled(!canAddCard || coordinator.isAddingInlineCard)
             .accessibilityHint("Choose another card to run with the current destinations")
         }
     }
@@ -1023,22 +1025,8 @@ struct TransferQueueSection: View {
             let destinations = queueDestinations
             let mode = queueTemplate?.verificationMode ?? coordinator.verificationMode
             let mhl = queueTemplate?.generateASCMHL ?? coordinator.generateASCMHL
-            guard addCardTask == nil else { return }
-            addCardTask = Task { @MainActor in
-                defer { addCardTask = nil }
-                do {
-                    try await coordinator.enqueueInlineCardPrepared(
-                        source: source,
-                        destinations: destinations,
-                        verificationMode: mode,
-                        generateASCMHL: mhl
-                    )
-                } catch is CancellationError {
-                    return
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            }
+            coordinator.addInlineCard(source: source, destinations: destinations,
+                                      verificationMode: mode, generateASCMHL: mhl)
         } catch {
             errorMessage = error.localizedDescription
         }

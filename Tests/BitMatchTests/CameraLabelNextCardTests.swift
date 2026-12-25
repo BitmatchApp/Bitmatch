@@ -105,7 +105,7 @@ struct CameraLabelNextCardTests {
     }
 
     /// Earlier versions saved the guess as if it had been typed.
-    /// Plant: in `detectCameraWithMemory`, delete the
+    /// Plant: in `cameraName`, delete the
     /// `guesses` condition.
     @Test func aGuessSavedByAnOlderVersionDoesNotReplaceATypedLabel() async throws {
         let fixture = try Fixture()
@@ -124,7 +124,7 @@ struct CameraLabelNextCardTests {
 
     /// A name typed for the A7S does not end up on the FX6's next card,
     /// which BitMatch named before. An older version saved that name.
-    /// Plant: in `detectCameraWithMemory`, drop `labelBelongsToAnotherCamera`.
+    /// Plant: in `cameraName`, drop `isLabel`.
     @Test(arguments: [false, true], [false, true])
     func aNameTypedForOneCameraDoesNotReplaceAnothersGuess(savedByOlderVersion: Bool, relaunches: Bool) async throws {
         let fixture = try Fixture()
@@ -153,7 +153,7 @@ struct CameraLabelNextCardTests {
     }
 
     /// Typed between two cards, with no card chosen: it is for the next one.
-    /// Plant: in `labelBelongsToAnotherCamera`, ignore `typedLabel.label`.
+    /// Plant: in `isLabel`, ignore `typedLabel.label`.
     @Test func aNameTypedBetweenCardsStaysForAGuessedCamera() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -169,6 +169,35 @@ struct CameraLabelNextCardTests {
         await detect(fx6, serial: "FX6-0001", in: model)
 
         #expect(model.settings.label == "A-Cam")
+    }
+
+    /// A card added during a copy follows the same rule as one chosen in Setup.
+    /// Plant: in `settingsForAddedCard`, return early for a typed label.
+    @Test func anAddedCardIsNamedLikeACardInSetup() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let fx6 = try fixture.fx6()
+        let a7s = try fixture.a7s()
+        let model = fixture.model()
+        await detect(fx6, serial: "FX6-0001", in: model)
+        model.clearDetectionPreservingSettings()
+        await detect(a7s, serial: "A7S-0002", in: model)
+        model.settings.label = "B-Cam"
+        let running = model.settings
+
+        let guessed = await model.settingsForAddedCard(at: fx6, like: running)
+        #expect(guessed.label == "FX6")
+        #expect(guessed.labelIsAutomatic == true)
+        let same = await model.settingsForAddedCard(at: a7s, like: running)
+        #expect(same.label == "B-Cam")
+        #expect(same.labelIsAutomatic == nil)
+        // BitMatch has never seen this camera, so the typed name stays.
+        let new = await model.settingsForAddedCard(
+            at: try fixture.sonyCard(kind: "ILME-FX3 ver.1.00", id: "FX3-0003"), like: running)
+        #expect(new.label == "B-Cam")
+        #expect(new.labelIsAutomatic == nil)
+        // The card in Setup keeps its name.
+        #expect(model.settings.label == "B-Cam")
     }
 
     @Test func aRememberedLabelStillComesBack() async throws {

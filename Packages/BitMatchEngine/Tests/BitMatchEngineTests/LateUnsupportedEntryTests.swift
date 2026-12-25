@@ -51,6 +51,9 @@ struct LateUnsupportedEntryTests {
             #expect(operation.results.allSatisfy {
                 !$0.success && $0.failureReason == ResultFailureReason.sourceUnstable.rawValue
             })
+            // The files themselves had verified, and the rows say so.
+            // Plant: drop `recordedChecksumBeforeFailure` from the final scan.
+            #expect(operation.results.allSatisfy { $0.recordedChecksumBeforeFailure != nil })
             #expect(operation.liveEvidence == nil)
         }
     }

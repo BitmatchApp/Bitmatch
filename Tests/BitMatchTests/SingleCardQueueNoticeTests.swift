@@ -110,6 +110,52 @@ struct SingleCardQueueNoticeTests {
         )
     }
 
+    /// The card is used again. Its old notice goes as the new copy starts, so
+    /// it is gone even if that copy fails.
+    /// Plant: in `executeOperation`, drop `withdrawSafeNotices`.
+    @Test func anOldSafeNoticeGoesWhenTheCardIsCopiedAgain() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        var withdrawn: [Set<UUID>] = []
+        coordinator.transferNotifier.interceptWithdrawal = { withdrawn.append($0) }
+        try await folders.runCard(in: coordinator, .direct)
+        let first = try #require(coordinator.transferJournal.records.first?.id)
+        #expect(await waitUntil(timeout: .seconds(20)) { notices.first?.callsCardSafe == true })
+        #expect(withdrawn.isEmpty)
+
+        // Another card leaves it alone.
+        let other = folders.root.appendingPathComponent("other-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: other.appendingPathComponent("C.ARW"))
+        for (card, expected) in [(other, []), (try folders.physicalCardRoot(), [[first]])] as [(URL, [Set<UUID>])] {
+            try coordinator.enqueue(source: card, destinations: [folders.secondary],
+                                    verificationMode: .standard, generateASCMHL: false)
+            coordinator.startQueue()
+            try #require(await waitUntil(timeout: .seconds(30)) {
+                coordinator.queueSessionEnded && !coordinator.isOperationInProgress
+            })
+            #expect(withdrawn == expected)
+        }
+    }
+
+    /// Plant: in `persistChangedCards`, drop `withdrawSafeNotices`.
+    @Test func aSafeNoticeGoesWhenABackupIsFoundDamaged() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.transferNotifier.interceptNotice = { _ in }
+        var withdrawn = Set<UUID>()
+        coordinator.transferNotifier.interceptWithdrawal = { withdrawn.formUnion($0) }
+        try await folders.runCard(in: coordinator, .direct)
+        let id = try #require(coordinator.transferJournal.records.first?.id)
+        #expect(withdrawn.isEmpty)
+        await coordinator.transferJournal.noteFailedBackupCheck(id, backup: 0, error: BackupRecoveryError.changed("A.ARW"))
+        #expect(withdrawn == [id])
+    }
+
     /// How a check of a card ends. Without an answer the row asks to keep the
     /// card, as it does after a change.
     enum CheckEnd: CaseIterable, Sendable { case unchanged, changed, noAnswer }
@@ -235,5 +281,43 @@ struct SingleCardQueueNoticeTests {
         let summaries = heard.notices.filter { $0.kind == .queueFinished }
         #expect(summaries.count == 1)
         #expect(summaries.first?.title.contains("1 to review") == true)
+    }
+
+    /// The card is still waiting after such a failure, so the same record
+    /// runs again. The last notice must not go on asking to keep a safe card.
+    /// Plant: in `processNextQueuedTransfer`, keep the ID in `noticedRecordIDs`.
+    @Test func aCardThatRunsAgainAfterAnUnsavedResultIsAnnouncedAgain() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.generalSettings.notifyWhenTransferOrQueueFinishes = true
+        let heard = HeardAnnouncements(coordinator)
+        let id = try coordinator.enqueue(source: folders.source, destinations: [folders.primary],
+                                         verificationMode: .standard, generateASCMHL: false)
+        let title = try #require(coordinator.transferJournal.records.first).title
+
+        // An empty card fails before it is copied, and a folder in the place
+        // of the History file keeps that from being saved.
+        let clip = folders.source.appendingPathComponent("A.ARW")
+        try FileManager.default.removeItem(at: clip)
+        let held = folders.root.appendingPathComponent("held-history.json")
+        try FileManager.default.moveItem(at: folders.journalURL, to: held)
+        try FileManager.default.createDirectory(at: folders.journalURL, withIntermediateDirectories: false)
+        for attempt in 1...2 {
+            coordinator.startQueue()
+            try #require(await waitUntil(timeout: .seconds(20)) {
+                heard.notices.count == attempt && !coordinator.queueIsRunning
+            })
+            #expect(heard.notices.last == .resultNotSaved(card: title))
+            #expect(coordinator.transferJournal.records.first?.state == .queued)
+        }
+
+        try FileManager.default.removeItem(at: folders.journalURL)
+        try FileManager.default.moveItem(at: held, to: folders.journalURL)
+        try Data("card".utf8).write(to: clip)
+        coordinator.startQueue()
+        #expect(await waitUntil(timeout: .seconds(30)) { heard.notices.count == 3 })
+        #expect(coordinator.transferJournal.records.first { $0.id == id }?.state == .completed)
+        #expect(heard.notices.last?.kind == .standaloneFinish)
     }
 }

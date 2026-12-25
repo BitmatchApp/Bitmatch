@@ -17,6 +17,9 @@ public struct CameraLabelSettings: Codable, Sendable {
     /// proves they hold only window and icon layout. On by default; settings
     /// saved before this existed decode as on.
     public var skipFinderViewFiles: Bool = true
+    /// True when BitMatch took the label from this card's camera, so the next
+    /// card needs its own. Nil when it was typed, and in older transfers.
+    public var labelIsAutomatic: Bool? = nil
 
     /// Copies a CODEX HDE volume instead of refusing it. Never saved and never
     /// set by the app: it has not been tried with a real CODEX drive.
@@ -35,7 +38,7 @@ public struct CameraLabelSettings: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case label, position, separator, autoNumber, groupByCamera, generateUniqueName
-        case destinationPathComponents, excludedAppleDoublePaths, skipFinderViewFiles
+        case destinationPathComponents, excludedAppleDoublePaths, skipFinderViewFiles, labelIsAutomatic
     }
 
     /// Matches the synthesized decoding for every older key (required stay
@@ -51,6 +54,7 @@ public struct CameraLabelSettings: Codable, Sendable {
         destinationPathComponents = try c.decodeIfPresent([String].self, forKey: .destinationPathComponents)
         excludedAppleDoublePaths = try c.decodeIfPresent([String].self, forKey: .excludedAppleDoublePaths)
         skipFinderViewFiles = try c.decodeIfPresent(Bool.self, forKey: .skipFinderViewFiles) ?? true
+        labelIsAutomatic = try c.decodeIfPresent(Bool.self, forKey: .labelIsAutomatic)
     }
 
     /// Sanitizes a string for safe use as a folder/file name component.

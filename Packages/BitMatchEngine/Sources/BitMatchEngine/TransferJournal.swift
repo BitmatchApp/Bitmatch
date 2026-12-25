@@ -2030,7 +2030,8 @@ public final class TransferJournal: Sendable {
         defer { access.release() }
         var retry = LocalTransferRecord(id: UUID(), createdAt: Date(), source: original.source,
                                         destinations: original.destinations, verificationMode: original.verificationMode,
-                                        cameraSettings: original.cameraSettings, reportSettings: original.reportSettings,
+                                        cameraSettings: original.cameraSettings.reviewingAppleDoubles(on: access.sourceURL),
+                                        reportSettings: original.reportSettings,
                                         generateASCMHL: generateASCMHL ?? original.generateASCMHL,
                                         projectID: original.projectID, projectCardID: original.projectCardID, retryOf: original.id)
         retry.outputReservation = original.outputReservation

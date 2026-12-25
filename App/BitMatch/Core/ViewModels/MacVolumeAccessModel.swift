@@ -139,6 +139,12 @@ final class MacVolumeAccessModel: ObservableObject {
     /// Cards already announced as not queued, so each is announced once
     /// while it stays plugged in.
     private var announcedAutoQueueFailures = Set<String>()
+    /// Volumes plugged in since the current copy or queue began.
+    private(set) var arrivedDuringRunVolumeIDs = Set<String>()
+    /// Volumes that were mounted but still being read when the run began.
+    /// Their rows appear later, and that is no arrival.
+    private var unreadMountPathsAtRunStart = Set<String>()
+    private var runIsActive = false
     private var selectedSourceMountIdentity: String?
     private var sourceIdentityGeneration: UInt64 = 0
     private var sourceIdentityTask: Task<Void, Never>?
@@ -207,6 +213,11 @@ final class MacVolumeAccessModel: ObservableObject {
                 self.captureSelectedSourceIdentity(url)
             }
             .store(in: &cancellables)
+        shared.$isOperationInProgress.combineLatest(shared.$queueIsRunning)
+            .sink { [weak self] copying, queueRuns in
+                self?.noteRun(active: copying || queueRuns)
+            }
+            .store(in: &cancellables)
         shared.$destinationURLs.dropFirst()
             .sink { [weak self] urls in
                 guard let self else { return }
@@ -216,6 +227,19 @@ final class MacVolumeAccessModel: ObservableObject {
                 if !urls.isEmpty { self.saveLastDestinations(urls) }
             }
             .store(in: &cancellables)
+    }
+
+    private func noteRun(active: Bool) {
+        guard active != runIsActive else { return }
+        runIsActive = active
+        arrivedDuringRunVolumeIDs.removeAll()
+        unreadMountPathsAtRunStart = active
+            ? volumeMonitor.currentlyListedMountPaths.subtracting(mountPaths(of: latestConnectedVolumes))
+            : []
+    }
+
+    private func mountPaths(of volumes: [ConnectedDrivesPresentation.Volume]) -> Set<String> {
+        Set(volumes.map { volumeMonitor.mountPath(forPublishedRowURL: $0.url) })
     }
 
     deinit {
@@ -339,18 +363,29 @@ final class MacVolumeAccessModel: ObservableObject {
 
     /// Internal so a missed event gap can be driven without a real mount.
     func handleConnectedVolumesUpdate(_ volumes: [ConnectedDrivesPresentation.Volume]) {
-        let goneIDs = Set(latestConnectedVolumes.compactMap(\.volumeID))
-            .subtracting(volumes.compactMap(\.volumeID))
+        let earlierIDs = Set(latestConnectedVolumes.compactMap(\.volumeID))
+        let currentIDs = Set(volumes.compactMap(\.volumeID))
+        let goneIDs = earlierIDs.subtracting(currentIDs)
+        arrivedDuringRunVolumeIDs.formIntersection(currentIDs)
+        if hasReceivedConnectedVolumesUpdate, runIsActive {
+            let arrived = volumes.filter { volume in
+                guard let id = volume.volumeID, !earlierIDs.contains(id) else { return false }
+                return !unreadMountPathsAtRunStart.contains(volumeMonitor.mountPath(forPublishedRowURL: volume.url))
+            }
+            arrivedDuringRunVolumeIDs.formUnion(arrived.compactMap(\.volumeID))
+        }
+        // Once read, or gone, a volume that comes back has been plugged in.
+        unreadMountPathsAtRunStart.subtract(mountPaths(of: volumes))
+        unreadMountPathsAtRunStart.formIntersection(volumeMonitor.currentlyListedMountPaths)
         for volumeID in goneIDs { shared?.markQueueSourceRemoved(volumeID: volumeID) }
         latestConnectedVolumes = volumes
         hasReceivedConnectedVolumesUpdate = true
         connectedVolumesGeneration &+= 1
         shared?.refreshSourceAvailability()
-        let connectedIDs = Set(volumes.compactMap(\.volumeID))
-        autoQueuedVolumeIDs.formIntersection(connectedIDs)
-        announcedAutoQueueFailures.formIntersection(connectedIDs)
-        if autoQueueFailures.contains(where: { !connectedIDs.contains($0.volumeID) }) {
-            autoQueueFailures.removeAll { !connectedIDs.contains($0.volumeID) }
+        autoQueuedVolumeIDs.formIntersection(currentIDs)
+        announcedAutoQueueFailures.formIntersection(currentIDs)
+        if autoQueueFailures.contains(where: { !currentIDs.contains($0.volumeID) }) {
+            autoQueueFailures.removeAll { !currentIDs.contains($0.volumeID) }
         }
         guard connectedVolumesTask == nil else { return }
         connectedVolumesTask = Task { [weak self] in
@@ -389,7 +424,7 @@ final class MacVolumeAccessModel: ObservableObject {
         guard !needsDriveAccess, let shared, shared.generalSettings.queueNewCardsAutomatically,
               shared.runningOneTimeTransfer != nil || shared.queueIsRunning else { return }
         let candidates = AutoQueuePolicy.candidates(
-            eligibleRows: shared.autoQueueCandidates(volumes: volumes),
+            eligibleRows: shared.autoQueueCandidates(volumes: volumes, arrivedVolumeIDs: arrivedDuringRunVolumeIDs),
             seenVolumeIDs: autoQueuedVolumeIDs,
             activeDestinationVolumeIDs: []
         )
@@ -401,7 +436,8 @@ final class MacVolumeAccessModel: ObservableObject {
             guard !needsDriveAccess, shared.generalSettings.queueNewCardsAutomatically,
                   shared.runningOneTimeTransfer != nil || shared.queueIsRunning else { return }
             let stillCandidate = AutoQueuePolicy.candidates(
-                eligibleRows: shared.autoQueueCandidates(volumes: latestConnectedVolumes),
+                eligibleRows: shared.autoQueueCandidates(
+                    volumes: latestConnectedVolumes, arrivedVolumeIDs: arrivedDuringRunVolumeIDs),
                 seenVolumeIDs: autoQueuedVolumeIDs,
                 activeDestinationVolumeIDs: []
             ).contains { $0.url == row.url }
@@ -440,6 +476,9 @@ final class MacVolumeAccessModel: ObservableObject {
                 try await enqueue()
                 autoQueueFailures.removeAll { $0.volumeID == volumeID }
                 return true
+            } catch is TransferSelectionPreparation.CardAlreadyInQueue {
+                // The person is adding it themselves, so nothing is left out.
+                return false
             } catch {
                 if case DriveAccessWorker.WorkerError.busy = error, attempt < 12 {
                     try? await Task.sleep(for: .milliseconds(min(500, 50 << attempt)))

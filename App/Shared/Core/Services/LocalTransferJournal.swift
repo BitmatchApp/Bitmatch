@@ -341,6 +341,22 @@ final class LocalTransferJournal: ObservableObject {
         try FileManager.default.removeItem(at: queueSessionFileURL)
     }
 
+    /// Finished transfers of the card that `job` reads or writes to. The name
+    /// counts too, because it is all that a notice says about the card.
+    func earlierTransfers(ofCardUsedBy job: LocalTransferRecord) -> Set<UUID> {
+        func mount(_ resource: LocalTransferResource) -> String { DriveAccessWorker.mountKey(for: resource.url) }
+        func isOnVolume(_ resource: LocalTransferResource) -> Bool { mount(resource).hasPrefix("/Volumes/") }
+        let used = [job.source] + job.destinations
+        let mounts = Set(used.map(mount))
+        // Folders on the Mac's own disk all share one volume ID.
+        let volumes = Set(used.filter(isOnVolume).compactMap(\.volumeID))
+        return Set(records.lazy.filter { record in
+            record.id != job.id && record.state == .completed
+                && (record.title == job.title || mounts.contains(mount(record.source))
+                    || (isOnVolume(record.source) && record.source.volumeID.map(volumes.contains) == true))
+        }.map(\.id))
+    }
+
     func loadChangedCards() -> Set<UUID> {
         guard let data = try? Data(contentsOf: changedCardsFileURL) else { return [] }
         return (try? JSONDecoder().decode(Set<UUID>.self, from: data)) ?? []

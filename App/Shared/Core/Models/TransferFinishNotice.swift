@@ -16,6 +16,9 @@ struct TransferFinishNotice: Equatable, Sendable {
         self.kind = kind
     }
 
+    /// True for the notice of one card. Every warning ends differently.
+    var callsCardSafe: Bool { kind != .attention && title.hasSuffix(" is safe to erase") }
+
     /// Use only a settled journal record. The executor may report success
     /// before the journal has persisted its plan and final verdict.
     static func make(record: LocalTransferRecord, kind: TransferNotificationKind,
@@ -107,6 +110,17 @@ struct TransferFinishNotice: Equatable, Sendable {
     static func cardNotQueued(_ name: String) -> TransferFinishNotice {
         .init(title: "\(name) was not added to the queue",
               body: "Open BitMatch to add it. Do not erase the card.", kind: .attention)
+    }
+
+    static func resultNotSaved(card: String) -> TransferFinishNotice {
+        .init(title: "\(card.isEmpty ? "The card" : card): keep the card",
+              body: "BitMatch could not save the result. Open BitMatch to review it. Do not erase the card.",
+              kind: .attention)
+    }
+
+    /// The next card is still waiting, and the queue does not go on by itself.
+    static func queueStopped(_ reason: String) -> TransferFinishNotice {
+        .init(title: "Queue stopped", body: reason, kind: .attention)
     }
 
     static func queueFinished(title: String, tally: String) -> TransferFinishNotice {

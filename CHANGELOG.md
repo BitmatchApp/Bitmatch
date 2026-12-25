@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 - One clip that cannot be read no longer ends a check, whether against another folder or saved checksums. BitMatch lists it under "Couldn’t be read", checks the other files and does not call the result a match. If the drive is gone, the check still stops.
 - When Check cannot read a clip, it names the clip. It could say that the saved checksums were damaged, also when the drive was unplugged.
 - In Check, choosing the same second folder again clears the old result, as it already did for the first folder.
+- History, Recent transfers and **Mac transfer history** on a paired iPhone or iPad say to keep the card if BitMatch has since found that the card or a backup changed. They still showed a green "Verified at transfer".
 - A PDF, CSV or JSON exported later, from the queue, History or a paired device, now says to keep the card if BitMatch has since found that the card or a backup changed. It remembers this after **Clear finished** and a restart. On the Mac this includes a connected drive it could no longer read. Until now the CSV and JSON could still say "Safe to erase".
 - The Master Report now says "Keep the card" for a card that this device found changed after its transfer, and no longer counts it as verified. The same goes for a changed backup. A report that is open or being made changes too.
 - BitMatch announces a finished card only after its last check of it has ended. If a file on the card or a backup changed, the notice says to keep the card, and the Mac plays its attention sound.
@@ -37,8 +38,11 @@ All notable changes to this project will be documented in this file.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details. If you change one choice during the retry, that change stays and the others still come back.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 - If one retry finds that the card changed or can't be read, even in its last check, retrying the first attempt again also says to keep the card. It could say "Safe to erase".
+- Adding a card again after BitMatch could not read it, or after a copy did not match, also says to keep the card. It could say "Safe to erase" and hide the failed attempt. A card that was formatted and used again is not held back, and neither is one that only got a new file during the copy.
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
+- Check shows when it was done. Its result goes away when a checked card or drive is removed or swapped, or when a transfer copies to it. "Folders match" could stay on screen for another card with the same name. An iPhone or iPad looks for this when you come back to BitMatch. If a card or drive leaves just as the check ends, Check says so and gives no result.
+- Setup counts a chosen card again when you come back to BitMatch, so "Backed up before" goes away if clips were added. On a Mac it does this when that line is showing.
 - Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.
 - A result in Check keeps the age it had when the folder was checked. Left open for days, it could say "4 days after copying" for a check done on the first day.
 - Mac: A camera card or camera SSD of 1 TB or more is listed as a card, not as a backup drive, when the camera's own folders or clips, and no other folders, are at its top level. A paired iPhone or iPad offered it as a backup, and it could not be sent to ParaShoot.
@@ -81,6 +85,28 @@ All notable changes to this project will be documented in this file.
 - That note about an earlier card leaves the screen when you choose another card or cancel the setup.
 - A project made after a restart, or after **Show earlier ingest**, shows its own cards again. Setup could name the earlier project and list its cards instead. The list now says which project it shows.
 - BitMatch no longer freezes when a card starts while another card in the queue uses a network drive that has stopped answering. The start itself still waits for that drive.
+- Removing a waiting retry from the queue, or changing it to another card at the same path, puts the first card's failed attempt back in the queue. The card vanished from the queue, which could then say that every card was safe to erase.
+- When **Check a backup** finds a file that changed, is gone or can't be read, BitMatch remembers it. The queue, exported reports and Setup then no longer vouch for that transfer. It was forgotten when you closed the window. A drive that is unplugged during the check, or a file that another app only touched, changes nothing.
+- The notification "A001 is safe to erase" is removed when a card with that name, or the same card, is copied again, or when BitMatch finds that the card or a backup changed. It stayed in Notification Center beside a card with new clips, even if the new copy failed. Warnings stay.
+- A card that is waiting or being copied can no longer be a backup for another card, and a drive the queue is still backing up to can't be chosen as the next card or retried. The only copy of one card could have been on another card that was about to be erased. BitMatch checks this when you choose and again before each copy starts.
+- A card added during a copy gets its own list of `._` files to leave out. It could take over the list of the card being copied, and then it failed with nothing copied, also after **Retry**. A retry now makes the list again.
+- iPhone and iPad: **Add card** uses the folder naming and report details of the queue. It took whatever Setup showed for another card. The added card also starts if the last copy ends while it is being read. It could stay waiting.
+- A card added during a copy gets the name of its own camera. If BitMatch had filled in the camera name, the new card was filed under the first card's camera. If the first card had no name, the new one got none either. For a name you typed, the rule is the same as in Setup: it stays, unless you or BitMatch already named the new card's camera.
+- Mac: With **Queue new cards automatically** on, only a card you plug in during the copy is added. Cards that were already connected, such as finished ones, and the card you have chosen in Setup are left alone.
+- Switching between One-time and Project while you edit a waiting card ends the edit like **Cancel** and puts back the card you had chosen. The waiting card stayed in Setup as a new card and could be copied twice. A card that is already waiting can't be added again.
+- Switching to Check just after you choose Start on a project card no longer hides the copy. Quit did not ask first, no notice came when the card was done, and **Pause** did nothing. The tabs are now locked as soon as you choose Start, as they were during a copy.
+- iPhone and iPad: Closing Transfers right after **Add card** no longer drops the card. If the card can't be added, the list says why the next time you open it.
+- A check can no longer start while a queued card is being prepared. The queue then stood still, and the check could not be stopped.
+- Mac: **Stop and Quit** asks again if the queue went on to the next card while the question was open. It did nothing.
+- Mac: The question "Cancel this transfer?" from the menu closes when that card ends. It stayed open over the next card, and its button did nothing.
+- **Retry** in History copies only that card. It also started every waiting card that nobody had started, and the retried card came last. A card you add meanwhile is copied too, and **Resume queue** goes on with only these cards. A retry in a queue you started still goes on with the queue.
+- When the queue stops before the next card, because that card is being edited, a project card is prepared or the drives are busy, BitMatch sends a notice, and the Mac plays its attention sound. Until now only a line in the queue said so.
+- When a result cannot be saved to History, or a backup folder is refused at the last moment, BitMatch sends the usual notice to keep the card. It only showed this in the queue. If the card is copied again, its new result gets its own notice.
+- While BitMatch verifies several backups, the card's row says how many. It always named the first one, so someone could unplug another that was still in use.
+- If no file could be copied to one of the backups, its line says "Problem" while the others go on. It said "Verifying" with a full file count.
+- After you cancel a transfer, BitMatch says "Stopping" until it has ended, also on a paired iPhone or iPad. It still showed "Copying" with the old speed and time left, and the paired device said "Preparing".
+- While a waiting card is being edited on the Mac, a paired iPhone or iPad can no longer change its card, backups, project or options, or start it. It says to finish the edit on the Mac first.
+- When several cards wait for the same backup and may not fit on it together, Setup says so beside Start. Each card was only checked alone, so the last one could fail hours later. You can still start.
 
 ## [0.3.3] - 2026-12-20
 

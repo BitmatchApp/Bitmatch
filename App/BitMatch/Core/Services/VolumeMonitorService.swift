@@ -49,7 +49,8 @@ final class VolumeMonitorService: ObservableObject {
     private var snapshotScanNeeded = false
     private var snapshotForceAnalysis = false
     private var analysisRescanNeeded = false
-    private var currentlyListedMountPaths = Set<String>()
+    /// Mounted volumes, also those that are still being read and have no row.
+    private(set) var currentlyListedMountPaths = Set<String>()
     private var pendingDiskFacts: [String: DiskFacts] = [:]
     private var forcedAnalysisPaths = Set<String>()
     private var nextValidationRequest: UInt64 = 0
@@ -535,7 +536,7 @@ final class VolumeMonitorService: ObservableObject {
         }
     }
 
-    private func mountPath(forPublishedRowURL url: URL) -> String {
+    func mountPath(forPublishedRowURL url: URL) -> String {
         let rowPath = url.standardizedFileURL.path
         return publishedRowMountPaths[rowPath] ?? rowPath
     }

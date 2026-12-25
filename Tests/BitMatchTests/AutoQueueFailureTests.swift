@@ -140,6 +140,26 @@ struct AutoQueueFailureTests {
         #expect(heard.signals.isEmpty)
     }
 
+    /// While the person's own **Add card** still reads the card, the automatic
+    /// one is refused, and no transfer exists yet.
+    /// Plant: in `queueDetectedCard`, remove the `CardAlreadyInQueue` catch.
+    @Test func aCardThePersonIsAddingIsNotAnnounced() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let (model, shared) = makeModel(folders)
+        let heard = HeardAnnouncements(shared)
+        let card = try LocalTransferResource(url: folders.source)
+
+        let queued = await model.queueDetectedCard(named: "A002", volumeID: "card-2", isCurrent: { true }) {
+            try TransferSelectionPreparation.refuseWaitingCard(card, waiting: [], adding: [card.url])
+        }
+
+        #expect(!queued)
+        #expect(model.shownAutoQueueFailure == nil)
+        #expect(heard.notices.isEmpty)
+        #expect(heard.signals.isEmpty)
+    }
+
     /// Plant: keep only the newest failure, or clear them all on dismiss.
     @Test func everyCardLeftOutIsShownInTurn() async throws {
         let folders = try CoordinatorFolders()

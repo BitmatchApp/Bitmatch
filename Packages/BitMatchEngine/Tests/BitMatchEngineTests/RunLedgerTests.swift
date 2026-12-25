@@ -49,6 +49,7 @@ struct RunLedgerTests {
         #expect(snapshot.bytesCopied == 10)
         #expect(snapshot.filesVerified == 1)
         #expect(snapshot.perDestinationCompleted == [1, 1])
+        #expect(snapshot.perDestinationFailed == [0, 1])
         let rows = await ledger.results()
         #expect(rows.count == 2)
         #expect(rows.first?.verificationResult != nil)

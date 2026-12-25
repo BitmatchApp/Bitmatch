@@ -82,6 +82,7 @@ extension SetupPresentation {
             destinationCount: independence.selectedDestinationCount,
             hasProjectEvidence: !(jobs.dashboardJob?.cardIngests.isEmpty ?? true),
             physicalSeparationNote: independence.physicalSeparationNote,
+            spaceNote: coordinator.waitingCardsSpaceNote,
             sharesStorage: independence.independentCopyCount < independence.selectedDestinationCount,
             informationalLines: returningCardLine(coordinator: coordinator) == nil
                 ? [coordinator.alreadyBackedUpLine].compactMap { $0 } : [],

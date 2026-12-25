@@ -18,6 +18,7 @@ import BitMatchEngine
 @MainActor
 final class RemoteCommandExecutor {
     static let notSafeToEraseWording = "This card is not safe to erase yet."
+    static let editingWording = "Finish editing the queued card on the Mac first."
     static let unrecordedOutcome = "the outcome could not be recorded; check the Mac"
 
     private let surface: any RemoteSurface
@@ -86,6 +87,7 @@ final class RemoteCommandExecutor {
 
     private func run(_ body: RemoteCommandBody, request: RequestID) async -> RemoteCommandOutcome {
         guard surface.currentMode == .copyAndVerify else { return refused("Choose Copy & Verify on the Mac.") }
+        if body.usesSetupValues, surface.editingSetupTransferID != nil { return refused(Self.editingWording) }
         // One executor serves every paired controller. Admission has already
         // answered retries of the same request. A different request cannot
         // take credit for a queue another operator started during an await.
@@ -285,8 +287,9 @@ final class RemoteCommandExecutor {
             }
             start = index + 1
         }
+        let changedIDs = surface.transferJournal.changedIDs
         let rows = records.dropFirst(start).prefix(25).map {
-            RemoteSnapshotBuilder.row($0, history: records)
+            RemoteSnapshotBuilder.row($0, history: records, changed: changedIDs.contains($0.id))
         }
         do { return payload(try JSONEncoder().encode(rows), request: request) }
         catch { return refused(error.localizedDescription) }

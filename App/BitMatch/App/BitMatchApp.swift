@@ -410,7 +410,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Keep the actual SwiftUI window mounted while a transfer runs out of sight.
     private var hiddenTransferWindow: NSWindow?
     private var exitGuard = TransferExitGuardStateMachine()
-    private var exitGuardAlert: NSAlert?
+    private(set) var exitGuardAlert: NSAlert?
+    /// Tests answer the alert without a quit that is really pending.
+    var replyToQuit: @MainActor (NSApplication, Bool) -> Void = { $0.reply(toApplicationShouldTerminate: $1) }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -495,12 +497,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case quit(NSApplication)
     }
 
-    private func presentExitGuard(for action: ExitAction) {
+    private func presentExitGuard(for action: ExitAction, again: Bool = false) {
         let alert = NSAlert()
         let checkID = coordinator?.activeCheckID
         let targetID = coordinator?.cancellationTargetID
         let checking = checkID != nil
-        alert.messageText = checking ? "Stop the current check?" : TransferExitGuardPolicy.title
+        alert.messageText = checking ? "Stop the current check?"
+            : again ? TransferExitGuardPolicy.againTitle : TransferExitGuardPolicy.title
         alert.informativeText = checking ? "Wait for BitMatch to finish checking your files, or stop and quit without a final result." : TransferExitGuardPolicy.message
         alert.addButton(withTitle: checking ? "Keep Checking" : TransferExitGuardPolicy.keepCopyingTitle)
         let stopButton = alert.addButton(withTitle: checking ? "Stop and Quit" : TransferExitGuardPolicy.stopTransferTitle)
@@ -514,7 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 ? .stopTransfer : .keepCopying
             switch self.exitGuard.resolve(choice, for: .quit) {
             case .denyExit:
-                if case .quit(let application) = action { application.reply(toApplicationShouldTerminate: false) }
+                if case .quit(let application) = action { self.replyToQuit(application, false) }
             case .allowExit:
                 self.finish(action: action, allowExit: true)
             case .requestCancellation:
@@ -547,6 +550,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     try await coordinator.cancelOperationAndWaitForSettlement(origin: .appQuit)
                 }
                 let settled = !shouldAskToStopTransfer
+                if !settled, exitGuard.askAgain() {
+                    presentExitGuard(for: action, again: true)
+                    return
+                }
                 _ = exitGuard.settlementFinished(success: settled)
                 finish(action: action, allowExit: settled)
             } catch {
@@ -560,7 +567,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func finish(action: ExitAction, allowExit: Bool) {
         switch action {
         case .quit(let application):
-            application.reply(toApplicationShouldTerminate: allowExit)
+            replyToQuit(application, allowExit)
         }
     }
 

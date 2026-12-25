@@ -74,6 +74,37 @@ struct RemoteCommandExecutorTests {
         #expect(locked == .rejected(.hostRefused(wording: RemoteCommandExecutor.selectionLockedWording)))
     }
 
+    /// Plant: in `run`, drop the guard on `editingSetupTransferID`.
+    @Test func anUnfinishedEditOnTheMacIsNotChanged() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let card = try registerCard(h)
+        h.surface.editingSetupTransferID = UUID()
+        h.surface.destinationURLs = [card]
+        var settings = RemoteSettingsPatch(generateASCMHL: true)
+        settings.settingsRevision = 1
+        let bodies: [RemoteCommandBody] = [
+            .project(.enable(true), selectionRevision: 3),
+            .selectSource(cardID: "card-1", selectionRevision: 3),
+            .setDestinations(backupIDs: [], selectionRevision: 3),
+            .setVerificationMode(.quick, settingsRevision: 1),
+            .setSettings(settings), .start(selectionRevision: 3), .enqueue(selectionRevision: 3),
+        ]
+        for body in bodies {
+            let outcome = await h.executor.execute(command(body))
+            #expect(outcome == .rejected(.hostRefused(wording: RemoteCommandExecutor.editingWording)))
+        }
+        #expect(h.surface.calls.isEmpty)
+        #expect(h.surface.destinationURLs == [card])
+        #expect(!h.surface.generateASCMHL)
+
+        // A setting that belongs to no card can still change.
+        var workers = RemoteSettingsPatch(copyWorkers: 2)
+        workers.settingsRevision = 1
+        let change = command(.setSettings(workers))
+        #expect(await h.executor.execute(change) == done(change, h.host))
+    }
+
     @Test func setDestinationsGoesThroughThePreparedIntent() async throws {
         let h = try makeHarness()
         defer { try? FileManager.default.removeItem(at: h.directory) }
@@ -408,7 +439,7 @@ struct RemoteCommandExecutorTests {
                 _ = try journal.requeue(id: original)
             }
             let attempt = try #require(journal.records.first { $0.id == original })
-            let snapshot = RemoteSnapshotBuilder.row(attempt, history: journal.records)
+            let snapshot = RemoteSnapshotBuilder.row(attempt, history: journal.records, changed: false)
             #expect(snapshot.canRetry == false)
             let outcome = await h.executor.execute(command(.retry(recordID: original, queueRevision: 2)))
             guard case .rejected(.hostRefused(let reason)) = outcome else {

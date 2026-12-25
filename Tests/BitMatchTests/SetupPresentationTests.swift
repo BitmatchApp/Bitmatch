@@ -245,6 +245,56 @@ struct SetupPresentationTests {
         #expect(matchedHistory)
         let destinationTitle = DestinationIdentityPresentation.title(for: folders.primary)
         #expect(coordinator.alreadyBackedUpLine?.hasPrefix("Backed up before to \(destinationTitle) on ") == true)
+
+        // A new clip, added from another app while the card stays chosen.
+        // Plant: do not scan again in `appCameToFront`.
+        let count = try #require(coordinator.sourceFolderInfo?.fileCount)
+        try Data("new clip".utf8).write(to: folders.source.appendingPathComponent("B.ARW"))
+        coordinator.appCameToFront()
+        #expect(await waitUntil(timeout: .seconds(5)) { coordinator.sourceFolderInfo?.fileCount == count + 1 })
+        #expect(coordinator.alreadyBackedUpLine == nil)
+    }
+
+    /// The next card is already chosen while another one copies.
+    /// Plant: in `appCameToFront`, return whenever an operation is running.
+    @MainActor
+    @Test func theNextCardIsCountedAgainWhileAnotherOneCopies() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let coordinator = fixture.coordinator
+        coordinator.reportSettings.makeReport = false
+        coordinator.generateASCMHL = false
+        let next = fixture.folders.root.appendingPathComponent("next card", isDirectory: true)
+        try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+        try Data("next".utf8).write(to: next.appendingPathComponent("A.ARW"))
+        let journal = coordinator.transferJournal
+        let id = try journal.enqueue(
+            sourceURL: next, destinationURLs: [fixture.folders.primary], verificationMode: .standard,
+            cameraSettings: CameraLabelSettings(), reportSettings: ReportPrefs(), generateASCMHL: false)
+        try journal.markRunning(id: id)
+        try journal.recordPlan(id: id, fileCounts: [1])
+        try journal.finish(
+            id: id,
+            results: [ResultRow(
+                path: next.appendingPathComponent("A.ARW").path, status: ResultOutcome.verified.statusText,
+                size: 4, checksum: "verified", destination: fixture.folders.primary.lastPathComponent,
+                destinationPath: fixture.folders.primary.appendingPathComponent("A.ARW").path)],
+            summary: "All files copied and verified", hadIssues: false,
+            sourceFingerprint: SourceFingerprint.make(try CardSource.enumerateRegularFiles(base: next)))
+
+        let live = Task { await coordinator.startOperation() }
+        #expect(await waitUntil(timeout: .seconds(10)) { await fixture.operations.starts.count == 1 })
+        coordinator.sourceURL = next
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.alreadyBackedUpLine != nil })
+        try Data("new clip".utf8).write(to: next.appendingPathComponent("B.ARW"))
+        #expect(coordinator.isOperationInProgress)
+        coordinator.appCameToFront()
+        #expect(await waitUntil(timeout: .seconds(10)) { coordinator.sourceFolderInfo?.fileCount == 2 })
+        #expect(coordinator.alreadyBackedUpLine == nil)
+
+        coordinator.cancelOperation()
+        await fixture.operations.gate.release()
+        await live.value
     }
 
     /// Plant: drop the lineage check from `alreadyBackedUpLine`.
@@ -481,6 +531,39 @@ struct SetupPresentationTests {
         #expect(presentation.title == "Start 3 transfers")
         #expect(presentation.readyLine == "Ready to copy 3 cards to RAID_A. Card files stay in place.")
         #expect(presentation.accessibilityHint.contains("card unchanged"))
+    }
+
+    /// Plant: in `WaitingCardsSpace.note`, compare each card on its own.
+    @Test func cardsThatFitAloneButNotTogetherGetAWarning() throws {
+        let gb: Int64 = 1_000_000_000
+        func note(_ sizes: [Int64?], free: Int64, folders: Int = 1) -> String? {
+            WaitingCardsSpace.note(
+                cards: sizes.map { .init(bytes: $0, drives: Array(repeating: "S", count: folders)) },
+                drives: [.init(id: "S", name: "SHUTTLE", availableBytes: free)])
+        }
+        let warning = "There may not be enough space for all cards on SHUTTLE."
+        #expect(note([400 * gb, 400 * gb, 400 * gb], free: 1_000 * gb) == warning)
+        #expect(note([400 * gb, 400 * gb, 400 * gb], free: 1_300 * gb) == nil)
+        #expect(note([400 * gb, 400 * gb], free: 1_000 * gb, folders: 2) == warning)
+        // No guess about a card that was not measured, or about one alone.
+        #expect(note([400 * gb, nil], free: 1_000 * gb) == nil)
+        #expect(note([400 * gb], free: 100 * gb) == nil)
+        // A card for another drive does not count.
+        #expect(WaitingCardsSpace.note(
+            cards: [.init(bytes: 400 * gb, drives: ["S"]), .init(bytes: 900 * gb, drives: ["R"]),
+                    .init(bytes: 400 * gb, drives: ["S"])],
+            drives: [.init(id: "S", name: "SHUTTLE", availableBytes: 1_000 * gb)]) == nil)
+
+        let start = StartButtonPresentation.make(
+            plan: plan(source: source, backups: [backup]), usesProjectWorkflow: false,
+            hasPreparedCard: false, projectBlocker: nil, projectUnit: "Card",
+            isOperationInProgress: false, hasComposerCard: true, composerDestinationNames: ["SHUTTLE"],
+            stagedCardCount: 2, stagedDestinationNames: [["SHUTTLE"], ["SHUTTLE"]],
+            sourceFileCount: 12, sourceBytes: 4_000, destinationCount: 1, spaceNote: warning)
+        #expect(start.canStart)
+        #expect(start.readyLine == "Ready to copy 3 cards to SHUTTLE. Card files stay in place.\n" + warning)
+        // iPhone and iPad show only this line.
+        #expect(start.storageNote == warning)
     }
 
     @Test func stagedCardsCanStartAfterTheNextPickerIsCancelled() {

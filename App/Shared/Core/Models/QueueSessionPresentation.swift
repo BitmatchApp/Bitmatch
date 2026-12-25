@@ -123,7 +123,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         switch live.phase {
         case .paused:
             detail = RunningRowDetail(metaLine: live.detail ?? live.title, currentFile: nil, timeAndRate: nil)
-        case .preparing, .resuming, .finishing, .writingReports:
+        case .preparing, .resuming, .finishing, .writingReports, .stopping:
             detail = RunningRowDetail(metaLine: live.destinationNames.joined(separator: ", "), currentFile: nil,
                                       timeAndRate: live.timeRemaining == nil ? nil : "Estimating…")
         case .copying, .verifying:
@@ -140,7 +140,7 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         return detail
     }
 
-    /// Phase, backup index, file and pace for the one running row; nil otherwise.
+    /// Phase, backups, file and pace for the one running row; nil otherwise.
     /// `rate` is the averaged copy rate the expanded screen shows
     /// (`TransferProgressPresentation.speed`); the raw sample is never used.
     func runningDetail(
@@ -156,15 +156,11 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         case .copying:
             meta = joined(["Copying to " + destinationNames.joined(separator: ", "), size])
         case .verifying:
-            let fractions = progress?.perDestinationProgress ?? []
-            let index = fractions.firstIndex(where: { $0 < 1 }) ?? max(0, destinationNames.count - 1)
-            let name = destinationNames.indices.contains(index) ? destinationNames[index] : nil
+            // Drives are read back at the same time. Naming one could get
+            // another unplugged while it is still in use.
             let count = destinationNames.count
-            meta = joined([
-                name.map { "Verifying \($0)" } ?? "Verifying",
-                count > 1 ? "\(index + 1) of \(count) destinations" : nil,
-                size
-            ])
+            let what = count > 1 ? "\(count) destinations" : destinationNames.first
+            meta = joined([what.map { "Verifying \($0)" } ?? "Verifying", size])
         case .finishing:
             meta = joined(["Finishing", size])
         default:

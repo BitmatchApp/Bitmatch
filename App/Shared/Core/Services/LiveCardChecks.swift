@@ -42,6 +42,35 @@ struct LiveCardCheck: Sendable {
     }
 }
 
+/// A folder as Check read it, to notice another card at the same path.
+struct CheckedFolder: Sendable {
+    let url: URL
+    /// Nil where the system cannot name the folder, as on some shares.
+    private let identity: LocalTransferResource?
+
+    init(url: URL, readsIdentity: Bool = true) {
+        self.url = url
+        if readsIdentity, let resource = try? LocalTransferResource(url: url), Self.matches(resource, url) {
+            identity = resource
+        } else {
+            identity = nil
+        }
+    }
+
+    var isStillThere: Bool {
+        if let identity { return Self.matches(identity, url) }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private static func matches(_ resource: LocalTransferResource, _ url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return (try? resource.validateIdentity(at: url)) != nil
+    }
+}
+
 /// Asks the system's mount table, which does not touch a local drive.
 enum VolumePresence {
     static func isUnmounted(_ url: URL, resource: LocalTransferResource? = nil, mountPoints: Set<String>? = nil) -> Bool {
@@ -280,6 +309,49 @@ extension LocalTransferJournal {
         changedIDs.insert(id)
         if forGood { changedForGoodIDs.insert(id) }
         retireCheck(id)
+        onChangedCard?()
+    }
+
+    /// "Check a backup" failed. If it found a recorded file that differs, is
+    /// gone or cannot be read, every screen and later report must know it.
+    func noteFailedBackupCheck(_ id: UUID, backup index: Int, error: any Error) async {
+        // A read error may pass, so only a difference is kept for good.
+        let forGood: Bool
+        switch error {
+        case BackupRecoveryError.changed(let path):
+            // Finder rewrites this one when somebody opens the folder.
+            guard (path as NSString).lastPathComponent != ".DS_Store" else { return }
+            forGood = true
+        case is BackupRecoveryError, is LocalTransferJournalError, is CancellationError:
+            // These say nothing against a file.
+            return
+        default:
+            forGood = false
+        }
+        guard let record = records.first(where: { $0.id == id }),
+              record.destinations.indices.contains(index) else { return }
+        // A drive that left during the check says nothing about its files.
+        let backup = record.destinations[index]
+        func isReachable() async -> Bool {
+            await Task.detached(operation: { (try? backup.beginReadAccess()) != nil }).value
+        }
+        guard await isReachable() else { return }
+        if !forGood {
+            // A share can fail for a moment. Say only that there is no answer.
+            if VolumePresence.isOnShare(backup.url) {
+                withdrawWithoutAnswer(id)
+                return
+            }
+            // A drive can look connected for a moment after it has gone.
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard await isReachable() else { return }
+            }
+        }
+        changedIDs.insert(id)
+        if forGood { changedForGoodIDs.insert(id) }
+        retireCheck(id)
+        objectWillChange.send()
         onChangedCard?()
     }
 

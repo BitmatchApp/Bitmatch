@@ -18,6 +18,13 @@ final class ComparisonCoordinator {
         self.stagingRecords = stagingRecords
     }
 
+    /// Call before any work that comes ahead of a check, so that a stop or a
+    /// pause during that work counts and an earlier one is forgotten.
+    func prepare() {
+        cancellationRequested = false
+        pauseGate = PauseGate()
+    }
+
     func requestCancellation() {
         cancellationRequested = true
         running?.cancel()
@@ -45,7 +52,7 @@ final class ComparisonCoordinator {
             checksum: platformManager.checksum,
             stagingRecords: stagingRecords()
         )
-        let gate = PauseGate()
+        let gate = pauseGate ?? PauseGate()
         pauseGate = gate
         let task = Task {
             try await PauseGate.$current.withValue(gate) {
@@ -95,7 +102,7 @@ final class ComparisonCoordinator {
             checksum: platformManager.checksum,
             stagingRecords: stagingRecords()
         )
-        let gate = PauseGate()
+        let gate = pauseGate ?? PauseGate()
         pauseGate = gate
         let task = Task {
             try await PauseGate.$current.withValue(gate) {

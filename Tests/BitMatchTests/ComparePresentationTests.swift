@@ -27,6 +27,109 @@ struct ComparePresentationTests {
         onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 3, mismatchedCount: 0
     )
 
+    private func matched(_ folders: CoordinatorFolders) async throws -> SharedAppCoordinator {
+        try Data("card".utf8).write(to: folders.primary.appendingPathComponent("A.ARW"))
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations()),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults)
+        coordinator.currentMode = .compareFolders
+        coordinator.leftURL = folders.source
+        coordinator.rightURL = folders.primary
+        coordinator.verificationMode = .standard
+        await coordinator.compareFolders()
+        let presentation = ComparePresentation.make(coordinator: coordinator)
+        try #require(presentation.phase == .finished(.match))
+        let checkedAt = try #require(presentation.checkedAt)
+        #expect(presentation.checkedLine(now: checkedAt)?.hasPrefix("Checked at ") == true)
+        #expect(presentation.checkedLine(now: checkedAt.addingTimeInterval(3 * 86_400))?.hasPrefix("Checked at ") == false)
+        return coordinator
+    }
+
+    /// Another card with the same name takes the checked card's place, or the
+    /// card is simply gone. Coming back to the app looks for that too.
+    /// Plant: in `refreshSourceAvailability` or `appCameToFront`, drop
+    /// `recheckCheckedFolders()`, or let `isStillThere` only look for the path.
+    @Test(arguments: [true, false], [true, false])
+    func aMatchGoesAwayWithTheCheckedCard(swapped: Bool, onReturn: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = try await matched(folders)
+        func look() { if onReturn { coordinator.appCameToFront() } else { coordinator.refreshSourceAvailability() } }
+
+        // Some other drive came or went.
+        look()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(coordinator.lastCompareEnd == .completed)
+
+        try FileManager.default.moveItem(at: folders.source, to: folders.root.appendingPathComponent("removed"))
+        if swapped {
+            try FileManager.default.createDirectory(at: folders.source, withIntermediateDirectories: true)
+            try Data("other".utf8).write(to: folders.source.appendingPathComponent("A.ARW"))
+        }
+        look()
+        #expect(await waitUntil(timeout: .seconds(5)) { coordinator.lastCompareEnd == nil })
+        #expect(ComparePresentation.make(coordinator: coordinator).verdict == nil)
+        #expect(coordinator.lastCompareStats == nil)
+        #expect(coordinator.leftURL == folders.source)
+    }
+
+    /// The card is swapped or pulled after its last file was read, while the
+    /// drive is too busy to answer. Plant: identify the folders only after the
+    /// comparison, or drop `requireStillThere`.
+    @Test(arguments: [true, false])
+    func aCardThatLeavesAtTheEndOfACheckGetsNoResult(swapped: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        let gate = DriveWorkerGate()
+        defer { gate.release(); folders.cleanup() }
+        try Data("card".utf8).write(to: folders.primary.appendingPathComponent("A.ARW"))
+        let worker = DriveAccessWorker(maxConcurrent: 2, maxQueued: 8, useBlockingThreads: true)
+        let source = folders.source
+        let checksum = HookedChecksum {
+            Task { try await worker.perform(mountKey: DriveAccessWorker.mountKey(for: source), jobKey: "hold") { gate.wait() } }
+            _ = await waitUntil(timeout: .seconds(5)) { gate.didEnter }
+        }
+        let coordinator = SharedAppCoordinator(
+            platformManager: RecordingPlatformManager(fileOperations: RecordingFileOperations(), checksum: checksum),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
+            projectStore: InMemoryPhotographerJobStore(), defaults: folders.defaults, driveAccessWorker: worker)
+        coordinator.currentMode = .compareFolders
+        coordinator.leftURL = source
+        coordinator.rightURL = folders.primary
+        coordinator.verificationMode = .standard
+        let check = Task { await coordinator.compareFolders() }
+        try #require(await waitUntil(timeout: .seconds(10)) { gate.didEnter && worker.queuedCount == 1 })
+        try FileManager.default.moveItem(at: source, to: folders.root.appendingPathComponent("removed"))
+        if swapped {
+            try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+            try Data("other".utf8).write(to: source.appendingPathComponent("A.ARW"))
+        }
+        gate.release()
+        await check.value
+        #expect(coordinator.lastCompareEnd == .failed(
+            "“\(source.lastPathComponent)” was removed or replaced during the check. Check again."))
+        #expect(coordinator.lastCompareStats == nil)
+        #expect(coordinator.lastCheckedAt == nil)
+        #expect(!coordinator.isOperationInProgress)
+    }
+
+    /// Plant: in `executeOperation`, drop `dropCheckResult(writingTo:)`.
+    @Test(arguments: [true, false])
+    func aTransferIntoACheckedFolderDropsItsResult(sameBackup: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = try await matched(folders)
+        coordinator.switchMode(to: .copyAndVerify)
+        coordinator.sourceURL = folders.source
+        coordinator.destinationURLs = [sameBackup ? folders.primary : folders.secondary]
+        try #require(await waitUntil(timeout: .seconds(10)) {
+            coordinator.transferReadiness.isReady && !coordinator.isAnalysingSource
+        })
+        await coordinator.startOperation()
+        try #require(!coordinator.transferJournal.records.isEmpty)
+        #expect((coordinator.lastCompareEnd == nil) == sameBackup)
+    }
+
     @Test func noFilesOrOnlyLinksCannotCompleteAsAVerifiedMatch() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
@@ -968,5 +1071,26 @@ struct ComparePresentationTests {
         #expect(ModeSwitchPolicy.isLocked(isOperationInProgress: true, queueIsRunning: false))
         #expect(ModeSwitchPolicy.isLocked(isOperationInProgress: false, queueIsRunning: true))
         #expect(!ModeSwitchPolicy.isLocked(isOperationInProgress: false, queueIsRunning: false))
+    }
+}
+
+/// Calls `beforeReading` ahead of each real verification.
+private struct HookedChecksum: ChecksumService {
+    let beforeReading: @Sendable () async -> Void
+
+    func generateChecksum(for fileURL: URL, type: ChecksumAlgorithm, progressCallback: ProgressCallback?) async throws -> String {
+        try await ChecksumEngine.shared.generateChecksum(for: fileURL, type: type, progressCallback: progressCallback)
+    }
+
+    func verifyFileIntegrity(sourceURL: URL, destinationURL: URL, type: ChecksumAlgorithm,
+                             progressCallback: ProgressCallback?) async throws -> VerificationResult {
+        await beforeReading()
+        return try await ChecksumEngine.shared.verifyFileIntegrity(
+            sourceURL: sourceURL, destinationURL: destinationURL, type: type, progressCallback: progressCallback)
+    }
+
+    func performByteComparison(sourceURL: URL, destinationURL: URL, progressCallback: ProgressCallback?) async throws -> Bool {
+        try await ChecksumEngine.shared.performByteComparison(
+            sourceURL: sourceURL, destinationURL: destinationURL, progressCallback: progressCallback)
     }
 }
