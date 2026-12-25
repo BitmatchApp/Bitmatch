@@ -5,6 +5,12 @@ import BitMatchEngine
 /// Mac, iPad and iPhone.
 struct CheckingSection: View {
     @ObservedObject var coordinator: SharedAppCoordinator
+    /// One height for both symbols, so that the words under them line up.
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .title) private var symbolHeight: CGFloat = 28
+    #else
+    @ScaledMetric(relativeTo: .title) private var symbolHeight: CGFloat = 36
+    #endif
 
     private var mode: VerificationMode { coordinator.verificationMode }
 
@@ -39,7 +45,7 @@ struct CheckingSection: View {
         VStack(spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 side("sdcard.fill", SettingsText.card, picture.card)
-                Image(systemName: "arrow.right").foregroundStyle(.secondary).padding(.top, 6)
+                Image(systemName: "arrow.right").foregroundStyle(.secondary).frame(height: symbolHeight)
                 side("externaldrive.fill", SettingsText.eachBackup, picture.backup)
             }
             if picture.isWarning {
@@ -56,7 +62,7 @@ struct CheckingSection: View {
 
     private func side(_ symbol: String, _ title: String, _ reads: String) -> some View {
         VStack(spacing: 4) {
-            Image(systemName: symbol).font(.title).foregroundStyle(.tint)
+            Image(systemName: symbol).font(.title).foregroundStyle(.tint).frame(height: symbolHeight)
             Text(title).font(.callout.weight(.medium))
             Text(reads).font(.footnote).foregroundStyle(.secondary)
         }
