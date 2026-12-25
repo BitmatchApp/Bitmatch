@@ -350,10 +350,23 @@ final class CameraLabelModel: ObservableObject {
 }
 
 extension CameraLabelSettings {
-    /// The same choices on the folder naming page.
-    func namesFoldersLike(_ other: CameraLabelSettings) -> Bool {
-        label == other.label && position == other.position && separator == other.separator
-            && autoNumber == other.autoNumber && groupByCamera == other.groupByCamera
-            && generateUniqueName == other.generateUniqueName
+    /// These settings, with every choice that differs between `loaded` and
+    /// `shown` taken from `shown`.
+    func keepingChanges(from loaded: CameraLabelSettings, to shown: CameraLabelSettings) -> CameraLabelSettings {
+        var kept = self
+        func keep<Value: Equatable>(_ field: WritableKeyPath<CameraLabelSettings, Value>) {
+            if shown[keyPath: field] != loaded[keyPath: field] { kept[keyPath: field] = shown[keyPath: field] }
+        }
+        keep(\.label)
+        keep(\.position)
+        keep(\.separator)
+        keep(\.autoNumber)
+        keep(\.groupByCamera)
+        keep(\.generateUniqueName)
+        // The paths belong to a card. Only whether there are any is a choice.
+        if (shown.excludedAppleDoublePaths == nil) != (loaded.excludedAppleDoublePaths == nil) {
+            kept.excludedAppleDoublePaths = shown.excludedAppleDoublePaths
+        }
+        return kept
     }
 }
