@@ -440,15 +440,17 @@ final class MacVolumeAccessModel: ObservableObject {
                 try await enqueue()
                 autoQueueFailures.removeAll { $0.volumeID == volumeID }
                 return true
-            } catch DriveAccessWorker.WorkerError.busy where attempt < 12 {
-                try? await Task.sleep(for: .milliseconds(min(500, 50 << attempt)))
-                attempt += 1
-                // The person may have added the card during the wait.
-                guard isCurrent(), !wasAdded(volumeID: volumeID, since: earlierRecordIDs) else { return false }
             } catch {
+                if case DriveAccessWorker.WorkerError.busy = error, attempt < 12 {
+                    try? await Task.sleep(for: .milliseconds(min(500, 50 << attempt)))
+                    attempt += 1
+                    // The person may have added the card during the wait.
+                    guard !wasAdded(volumeID: volumeID, since: earlierRecordIDs) else { return false }
+                    if isCurrent() { continue }
+                }
                 SharedLogger.warning("Could not queue \(name): \(error.localizedDescription)", category: .transfer)
-                // A newer list of drives tries the card again.
-                guard isCurrent(), !wasAdded(volumeID: volumeID, since: earlierRecordIDs) else { return false }
+                guard isCurrent() || isLeftOutForGood(volumeID: volumeID),
+                      !wasAdded(volumeID: volumeID, since: earlierRecordIDs) else { return false }
                 if announcedAutoQueueFailures.insert(volumeID).inserted {
                     autoQueueFailures.append(AutoQueueFailure(
                         volumeID: volumeID, cardName: name, reason: error.localizedDescription,
@@ -460,6 +462,14 @@ final class MacVolumeAccessModel: ObservableObject {
                 return false
             }
         }
+    }
+
+    /// A newer list of drives tries the card again, but only while a transfer
+    /// runs. When the last card ends during the attempt, nothing does.
+    private func isLeftOutForGood(volumeID: String) -> Bool {
+        guard let shared, shared.generalSettings.queueNewCardsAutomatically,
+              shared.runningOneTimeTransfer == nil, !shared.queueIsRunning else { return false }
+        return latestConnectedVolumes.contains { $0.volumeID == volumeID }
     }
 
     private func wasAdded(volumeID: String, since earlierRecordIDs: Set<UUID>) -> Bool {

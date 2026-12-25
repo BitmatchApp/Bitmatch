@@ -48,7 +48,50 @@ struct AutoQueueFailureTests {
         await model.waitForConnectedVolumesReconciliation()
     }
 
-    /// Plant: remove the `WorkerError.busy` catch in `queueDetectedCard`.
+    /// The last card ends and its eject changes the list of drives, so no
+    /// later pass tries this card.
+    /// Plant: in `queueDetectedCard`, remove `|| isLeftOutForGood(...)`.
+    @Test(arguments: [true, false])
+    func aCardLeftOutWhenTheLastTransferEndsIsAnnounced(busy: Bool) async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let (model, shared) = makeModel(folders)
+        let heard = HeardAnnouncements(shared)
+        shared.generalSettings.queueNewCardsAutomatically = true
+        model.handleConnectedVolumesUpdate([ConnectedDrivesPresentation.Volume(
+            name: "A002", url: folders.source, totalBytes: 64, freeBytes: 32,
+            isRemovable: true, isInternal: false, volumeID: "card-2"
+        )])
+        await model.waitForConnectedVolumesReconciliation()
+
+        let queued = await model.queueDetectedCard(named: "A002", volumeID: "card-2", isCurrent: { false }) {
+            if busy { throw DriveAccessWorker.WorkerError.busy }
+            throw Refused()
+        }
+
+        #expect(!queued)
+        #expect(model.shownAutoQueueFailure?.cardName == "A002")
+        #expect(heard.notices == [.cardNotQueued("A002")])
+    }
+
+    /// Plant: in `isLeftOutForGood`, always return true.
+    @Test func aCardUnpluggedDuringTheAttemptIsNotAnnounced() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let (model, shared) = makeModel(folders)
+        let heard = HeardAnnouncements(shared)
+        shared.generalSettings.queueNewCardsAutomatically = true
+
+        let queued = await model.queueDetectedCard(
+            named: "A002", volumeID: "card-2", isCurrent: { false }, enqueue: { throw Refused() }
+        )
+
+        #expect(!queued)
+        #expect(model.shownAutoQueueFailure == nil)
+        #expect(heard.notices.isEmpty)
+    }
+
+    /// Plant: remove the `WorkerError.busy` check in `queueDetectedCard`.
     @Test func busyDriveChecksAreTriedAgainWithoutANotice() async throws {
         let folders = try CoordinatorFolders()
         defer { folders.cleanup() }
