@@ -1138,6 +1138,34 @@ class SharedAppCoordinator: ObservableObject {
     func destinationCapacity(for url: URL) -> SetupLocationsPresentation.Capacity? {
         destinationCapacities[url]
     }
+
+    /// Set when the cards Start would copy may not fit together on a chosen
+    /// backup. Reads only what was measured already, never a drive.
+    var waitingCardsSpaceNote: String? {
+        // A project card starts on its own, without the waiting cards.
+        guard editingSetupTransferID == nil, !usesProjectWorkflow,
+              !photographerJobViewModel.hasPreparedIngestAwaitingStart else { return nil }
+        func drive(_ backup: LocalTransferResource) -> String {
+            backup.volumeID ?? backup.url.standardizedFileURL.path
+        }
+        let drives = destinationURLs.enumerated().compactMap { index, url -> WaitingCardsSpace.Drive? in
+            guard let backup = selectedDestinationIdentities[url], let capacity = destinationCapacities[url] else { return nil }
+            let name = destinationVolumeNames.indices.contains(index) ? destinationVolumeNames[index] : url.lastPathComponent
+            return .init(id: drive(backup), name: name, availableBytes: capacity.availableBytes)
+        }
+        guard !drives.isEmpty else { return nil }
+        var cards = stagedSetupTransfers.map {
+            // A retry goes on with the files that are already on its backup.
+            WaitingCardsSpace.Card(bytes: $0.retryOf == nil ? $0.estimatedSourceBytes : nil, drives: $0.destinations.map { drive($0) })
+        }
+        if sourceURL != nil {
+            cards.append(.init(bytes: sourceFolderInfo?.totalSize, drives: destinationURLs.compactMap {
+                selectedDestinationIdentities[$0].map { drive($0) }
+            }))
+        }
+        return WaitingCardsSpace.note(cards: cards, drives: drives)
+    }
+
     /// Resolved off the main actor when selection changes and confirmed when
     /// Start snapshots a run. SwiftUI rendering never performs disk lookup.
     @Published private(set) var destinationIndependence = BackupIndependencePolicy.assess(destinations: [])

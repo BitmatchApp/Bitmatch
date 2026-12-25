@@ -533,6 +533,39 @@ struct SetupPresentationTests {
         #expect(presentation.accessibilityHint.contains("card unchanged"))
     }
 
+    /// Plant: in `WaitingCardsSpace.note`, compare each card on its own.
+    @Test func cardsThatFitAloneButNotTogetherGetAWarning() throws {
+        let gb: Int64 = 1_000_000_000
+        func note(_ sizes: [Int64?], free: Int64, folders: Int = 1) -> String? {
+            WaitingCardsSpace.note(
+                cards: sizes.map { .init(bytes: $0, drives: Array(repeating: "S", count: folders)) },
+                drives: [.init(id: "S", name: "SHUTTLE", availableBytes: free)])
+        }
+        let warning = "There may not be enough space for all cards on SHUTTLE."
+        #expect(note([400 * gb, 400 * gb, 400 * gb], free: 1_000 * gb) == warning)
+        #expect(note([400 * gb, 400 * gb, 400 * gb], free: 1_300 * gb) == nil)
+        #expect(note([400 * gb, 400 * gb], free: 1_000 * gb, folders: 2) == warning)
+        // No guess about a card that was not measured, or about one alone.
+        #expect(note([400 * gb, nil], free: 1_000 * gb) == nil)
+        #expect(note([400 * gb], free: 100 * gb) == nil)
+        // A card for another drive does not count.
+        #expect(WaitingCardsSpace.note(
+            cards: [.init(bytes: 400 * gb, drives: ["S"]), .init(bytes: 900 * gb, drives: ["R"]),
+                    .init(bytes: 400 * gb, drives: ["S"])],
+            drives: [.init(id: "S", name: "SHUTTLE", availableBytes: 1_000 * gb)]) == nil)
+
+        let start = StartButtonPresentation.make(
+            plan: plan(source: source, backups: [backup]), usesProjectWorkflow: false,
+            hasPreparedCard: false, projectBlocker: nil, projectUnit: "Card",
+            isOperationInProgress: false, hasComposerCard: true, composerDestinationNames: ["SHUTTLE"],
+            stagedCardCount: 2, stagedDestinationNames: [["SHUTTLE"], ["SHUTTLE"]],
+            sourceFileCount: 12, sourceBytes: 4_000, destinationCount: 1, spaceNote: warning)
+        #expect(start.canStart)
+        #expect(start.readyLine == "Ready to copy 3 cards to SHUTTLE. Card files stay in place.\n" + warning)
+        // iPhone and iPad show only this line.
+        #expect(start.storageNote == warning)
+    }
+
     @Test func stagedCardsCanStartAfterTheNextPickerIsCancelled() {
         let presentation = StartButtonPresentation.make(
             plan: plan(source: nil, backups: [backup]),
