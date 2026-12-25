@@ -95,9 +95,10 @@ final class IOSBackgroundTaskService: ObservableObject {
     /// copy gets no warning that its time is running out.
     var isCopyPaused: (@MainActor () -> Bool)?
 
-    /// Pauses the copy when iOS ends its extended background time, and says
-    /// whether it is paused (set by `SharedAppCoordinator`).
-    var pauseCopy: (@MainActor () async -> Bool)?
+    /// Pauses the copy, if it can, when iOS ends its extended background time.
+    /// Returns what the banner should say, or nil when no copy is open (set
+    /// by `SharedAppCoordinator`).
+    var pauseCopy: (@MainActor () async -> BackgroundCopyEnd?)?
 
     /// Tests replace this to play the system's part.
     var system = BackgroundTimeSystem()
@@ -125,7 +126,7 @@ final class IOSBackgroundTaskService: ObservableObject {
         case running
         case refused(String)
         /// The system or the person ended it. The copy is paused unless
-        /// BitMatch was in front.
+        /// BitMatch was in front or the copy was past the point of pausing.
         case expired
     }
     @Published var continuedProcessingState: ContinuedProcessingState = .notRequested
@@ -449,11 +450,11 @@ final class IOSBackgroundTaskService: ObservableObject {
         continuedProcessingState = .expired
         SharedLogger.warning("Background copy: the system ended the background task", category: .transfer)
         // Pause first: iOS may suspend the app once the task is completed.
-        var paused = false
-        if system.state() != .active, let pauseCopy { paused = await pauseCopy() }
+        var end: BackgroundCopyEnd?
+        if system.state() != .active, let pauseCopy { end = await pauseCopy() }
         if #available(iOS 26.0, *), let task = ended as? BGContinuedProcessingTask {
-            if paused {
-                task.updateTitle(Self.continuedTaskTitle, subtitle: Self.continuedCompletion(.copyPaused).subtitle)
+            if let end {
+                task.updateTitle(Self.continuedTaskTitle, subtitle: Self.continuedCompletion(end).subtitle)
             }
             task.setTaskCompleted(success: false)
         }
@@ -654,7 +655,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     /// `SharedAppCoordinator`). Running out of background time is one case.
     var attentionNoticesEnabled: (@MainActor () -> Bool)?
     var isCopyPaused: (@MainActor () -> Bool)?
-    var pauseCopy: (@MainActor () async -> Bool)?
+    var pauseCopy: (@MainActor () async -> BackgroundCopyEnd?)?
 
     func copyDidResume(totalFiles: Int) {}
     func beginOperation(estimatedFiles: Int) {}

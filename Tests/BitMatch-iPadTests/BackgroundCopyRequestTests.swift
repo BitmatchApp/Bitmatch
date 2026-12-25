@@ -90,7 +90,7 @@ struct BackgroundCopyRequestTests {
     func endedExtendedTimePausesTheCopyUnlessBitMatchIsInFront(state: UIApplication.State) async {
         let service = IOSBackgroundTaskService()
         let pauses = Pauses()
-        service.pauseCopy = { pauses.count += 1; return true }
+        service.pauseCopy = { pauses.count += 1; return .copyPaused }
         service.system.state = { state }
         service.continuedTaskIdentifier = "current"
         service.continuedProcessingState = .running
@@ -109,7 +109,7 @@ struct BackgroundCopyRequestTests {
     @Test func theEndOfExtendedTimeMayArriveOnAnyThread() async throws {
         let service = IOSBackgroundTaskService()
         let pauses = Pauses()
-        service.pauseCopy = { pauses.count += 1; return true }
+        service.pauseCopy = { pauses.count += 1; return .copyPaused }
         service.system.state = { .background }
         service.continuedTaskIdentifier = "current"
         service.continuedProcessingState = .running

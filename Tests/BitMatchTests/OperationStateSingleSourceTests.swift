@@ -200,11 +200,11 @@ struct OperationStateSingleSourceTests {
         )
         var notices: [TransferFinishNotice] = []
         coordinator.transferNotifier.interceptNotice = { notices.append($0) }
-        #expect(await coordinator.pauseForEndedBackgroundTime() == false)
+        #expect(await coordinator.pauseForEndedBackgroundTime() == nil)
         #expect(notices.isEmpty)
 
         _ = start(coordinator.stateService)
-        #expect(await coordinator.pauseForEndedBackgroundTime())
+        #expect(await coordinator.pauseForEndedBackgroundTime() == .copyPaused)
         #expect(engine.pauseCount == 1)
         guard case .paused(let info) = coordinator.operationState else {
             Issue.record("not paused: \(coordinator.operationState)")
@@ -213,7 +213,33 @@ struct OperationStateSingleSourceTests {
         #expect(info.reason == .backgrounded)
         #expect(notices == [.copyPausedInBackground])
 
-        #expect(await coordinator.pauseForEndedBackgroundTime())
+        #expect(await coordinator.pauseForEndedBackgroundTime() == .copyPaused)
+        #expect(notices.count == 1)
+    }
+
+    /// Fails if the end of the background time passes without a word while
+    /// ASC MHL records or reports are written, or if it claims a pause.
+    @Test(arguments: HandoffStage.allCases)
+    func endedBackgroundTimeSaysACopyThatCannotPauseIsNotFinished(stage: HandoffStage) async {
+        let engine = PauseRecordingFileOperations()
+        let coordinator = SharedAppCoordinator(
+            platformManager: PauseRecordingPlatform(fileOperations: engine),
+            defaults: .isolatedWorkflowDefaults()
+        )
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        let id = start(coordinator.stateService)
+        coordinator.progress = stage.progress
+
+        #expect(await coordinator.pauseForEndedBackgroundTime() == .notFinished)
+        #expect(engine.pauseCount == 0)
+        #expect(!coordinator.operationState.isPaused)
+        #expect(notices == [.copyUnfinishedInBackground])
+
+        coordinator.stateService.completeOperation(
+            operationId: id, info: OperationCompletionInfo(success: true, message: "done")
+        )
+        #expect(await coordinator.pauseForEndedBackgroundTime() == nil)
         #expect(notices.count == 1)
     }
 
@@ -226,7 +252,7 @@ struct OperationStateSingleSourceTests {
         coordinator.currentMode = .compareFolders
         _ = start(coordinator.stateService)
 
-        #expect(await coordinator.pauseForEndedBackgroundTime() == false)
+        #expect(await coordinator.pauseForEndedBackgroundTime() == nil)
         #expect(coordinator.operationState == .inProgress)
         #expect(notices.isEmpty)
     }
