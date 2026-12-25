@@ -3957,9 +3957,10 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         if retries {
             coordinator.retryTransfer(originalID)
         } else {
-            _ = try journal.enqueue(
-                sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
-                cameraSettings: CameraLabelSettings(), reportSettings: reports, generateASCMHL: false)
+            // As the app adds it: the card joins the session, so the queue runs it.
+            _ = try coordinator.enqueue(
+                source: f.source, destinations: [f.destination], verificationMode: .standard,
+                generateASCMHL: false, reportSettings: reports)
             coordinator.startQueue()
         }
         let finished = await waitUntil(timeout: .seconds(20)) { @MainActor in
