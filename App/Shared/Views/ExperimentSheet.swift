@@ -293,7 +293,11 @@ private struct ExperimentOptions: View {
             )) {
                 heading(info)
             }
+            // A phone already shows a switch. Naming the style here would lose
+            // the blue that the Settings sheet sets.
+            #if os(macOS)
             .toggleStyle(.switch)
+            #endif
             .accessibilityLabel(Text("\(info.title), \(info.category.rawValue)"))
             .accessibilityIdentifier("experiments." + feature.id)
             .accessibilityHint(OffloadExperiment.speedChoices.contains(feature)
