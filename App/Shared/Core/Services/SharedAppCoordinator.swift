@@ -2819,6 +2819,21 @@ class SharedAppCoordinator: ObservableObject {
             return nil
         }
         do {
+            // While it was failed, this card could be chosen as a backup.
+            let inUse = cardsInUse()
+            let card = record.source
+            let refusal = try await driveAccessWorker.perform(
+                mountKey: DriveAccessWorker.mountKey(for: card.url), jobKey: driveJobNamespace + ".retry-policy.\(id)"
+            ) { () -> String? in
+                // Without the card, `requeue` says so itself.
+                guard let access = try? card.beginReadAccess() else { return nil }
+                defer { access.release() }
+                return inUse.sourceRefusal(access.url)
+            }
+            if let refusal {
+                refuseRetry(refusal)
+                return nil
+            }
             let retryID = try await transferJournal.requeue(id: id, generateASCMHL: generateASCMHL,
                 using: driveAccessWorker, jobKey: driveJobNamespace + ".retry.\(id)")
             standaloneAttentionRecordIDsSinceLaunch.remove(id)

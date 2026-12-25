@@ -89,6 +89,29 @@ struct CardsInUseTests {
         #expect(app.destinationURLs == [onCard])
     }
 
+    /// A failed card is not in the queue, so it can be chosen as a backup.
+    /// Plant: in `retryTransferPrepared`, ignore the refusal.
+    @Test func aFailedCardThatHoldsABackupNowCannotBeRetriedYet() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let failedCard = try folder("failed-card", in: folders.root)
+        let onCard = try folder("on-card", in: failedCard)
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        let failed = try journal.enqueue(
+            sourceURL: failedCard, destinationURLs: [folders.primary], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init())
+        try journal.fail(id: failed, summary: "Card failed")
+        let waiting = try journal.enqueue(
+            sourceURL: folders.source, destinationURLs: [onCard], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: .init())
+        let app = app(folders, journal)
+
+        #expect(await app.retryTransferPrepared(failed) == nil)
+        #expect(app.takeRetryRefusal()?.contains("backup drive that the queue is using") == true)
+        #expect(Set(journal.records.map(\.id)) == [failed, waiting])
+        #expect(!app.queueIsRunning)
+    }
+
     /// The other card can join the queue after the backup was chosen.
     /// Plant: in `processNextQueuedTransfer`, drop `inUse`.
     @Test func aCopyOntoAWaitingCardDoesNotStart() async throws {
