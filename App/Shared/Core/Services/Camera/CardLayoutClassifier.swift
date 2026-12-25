@@ -106,6 +106,12 @@ struct CardListing {
         }
     }
 
+    /// A folder that only a camera makes at the root of its card, in any case.
+    static func isCameraFolder(_ name: String) -> Bool {
+        let name = name.uppercased()
+        return ["DCIM", "PRIVATE", "AVCHD", "XDROOT", "BPAV", "CONTENTS"].contains(name) || name.hasSuffix(".RDM")
+    }
+
     // MARK: Queries (all arguments uppercase)
 
     func hasDirectory(_ path: String) -> Bool {

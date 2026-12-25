@@ -42,7 +42,93 @@ struct CardsInUseTests {
         #expect(inUse.sourceRefusal(onCard, facts: facts("/Volumes/A001", "CARD")) == nil)
     }
 
-    /// Plant: in `isRemovable`, always return true.
+    /// Card to SSD, then another folder on that SSD to a RAID.
+    /// Plants: in `conflicts`, return true for every removable drive, or drop
+    /// `isCard`; in `areSeparateFolders`, drop one `isWithin`, `lowercased()`
+    /// or `isCameraFolder`.
+    @Test func separateFoldersOnAnSSDStayAllowedButNotOnACard() {
+        let ssd = facts("/Volumes/SSD", "SSD")
+        func url(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }
+        /// As a backup while `other` waits, and as a card while `other` is a backup.
+        func allowed(_ path: String, _ other: String, card: Bool = false) -> [Bool] {
+            [CardsInUse(sources: [place(other, "SSD")]).backupRefusal(url(path), facts: ssd, isCard: { _, _ in card }) == nil,
+             CardsInUse(backups: [place(other, "SSD")]).sourceRefusal(url(path), facts: ssd, isCard: { _, _ in card }) == nil]
+        }
+        #expect(allowed("/Volumes/SSD/Day 2", "/Volumes/SSD/Day 1") == [true, true])
+        #expect(allowed("/Volumes/SSD/Day 10", "/Volumes/SSD/Day 1") == [true, true])
+        #expect(allowed("/Volumes/SSD/Day 2", "/Volumes/SSD/Day 1", card: true) == [false, false])
+        // One inside the other, or the same folder.
+        #expect(allowed("/Volumes/SSD/Day 1/A001", "/Volumes/SSD/Day 1") == [false, false])
+        #expect(allowed("/Volumes/SSD/Day 1", "/Volumes/SSD/Day 1/A001") == [false, false])
+        #expect(allowed("/Volumes/SSD/day 1", "/Volumes/SSD/Day 1") == [false, false])
+        // The whole drive.
+        #expect(allowed("/Volumes/SSD/Day 1", "/Volumes/SSD") == [false, false])
+        #expect(allowed("/Volumes/SSD", "/Volumes/SSD/Day 1") == [false, false])
+        // A camera's own folder, and a folder that is not found on the drive.
+        #expect(allowed("/Volumes/SSD/Backup", "/Volumes/SSD/DCIM") == [false, false])
+        #expect(allowed("/Volumes/SSD/Day 2", "/Volumes/OLD NAME/Day 1") == [false, false])
+    }
+
+    /// Plants: in `mayBeCard`, return false; drop the `isSmall` lines; or use
+    /// the whole listing for every drive.
+    @Test func aCardIsRecognizedAlsoWithABackupFolderOnIt() throws {
+        let small: Int64 = 128 << 30, large: Int64 = 2 << 40
+        func mayBeCard(_ root: URL, _ capacity: Int64, removable: Bool = false) -> Bool {
+            let drive = BackupTargetPolicy.VolumeFacts(
+                volumeRootPath: root.path, volumeID: "X", volumeName: nil, isRootFileSystem: false,
+                isInternal: false, isRemovable: removable, isEjectable: true, isLocal: true)
+            return CardsInUse.mayBeCard(root, drive, capacity: capacity)
+        }
+        let card = try CameraCardLayouts.goPro.build()
+        defer { try? FileManager.default.removeItem(at: card) }
+        _ = try folder("Backup", in: card)
+        #expect(mayBeCard(card, small))
+        #expect(mayBeCard(card, large))
+
+        let drive = FileManager.default.temporaryDirectory.appendingPathComponent("cards-in-use-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: drive) }
+        try FileManager.default.createDirectory(at: drive, withIntermediateDirectories: true)
+        // Nothing to go by, as on an iPad that may only open one folder.
+        #expect(mayBeCard(drive, small))
+        #expect(!mayBeCard(drive, large))
+        _ = try folder("Day 1", in: drive)
+        #expect(!mayBeCard(drive, small))
+        #expect(mayBeCard(drive, small, removable: true))
+        #expect(!mayBeCard(drive, large, removable: true))
+        // A copied clip, one folder down.
+        try Data().write(to: drive.appendingPathComponent("Day 1/A001_C001.R3D"))
+        #expect(!mayBeCard(drive, large))
+        #expect(mayBeCard(drive, small))
+    }
+
+    /// The last check before each copy of a queue that 0.3.3 saved.
+    /// Plant: in `conflicts`, return true for every removable drive.
+    @Test func aSavedChainThroughAnSSDPassesTheLastCheck() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let ssd = try folder("ssd", in: folders.root)
+        let today = try folder("today", in: ssd), yesterday = try folder("yesterday", in: ssd)
+        let journal = LocalTransferJournal(fileURL: folders.journalURL)
+        for (source, backup) in [(folders.source, today), (yesterday, folders.primary)] {
+            _ = try journal.enqueue(sourceURL: source, destinationURLs: [backup], verificationMode: .standard,
+                                    cameraSettings: .init(), reportSettings: .init())
+        }
+        let records = journal.records
+        try #require(records.count == 2)
+        for record in records {
+            let inUse = CardsInUse(records: records, except: record.id)
+            let drive = facts(BackupTargetPolicy.canonicalPath(ssd), record.source.volumeID)
+            for backup in record.destinations where backup.url.path.contains("/ssd/") {
+                #expect(inUse.backupRefusal(backup.url, facts: drive, isCard: { _, _ in false }) == nil)
+                #expect(inUse.backupRefusal(backup.url, facts: drive, isCard: { _, _ in true }) != nil)
+            }
+            if record.source.url.path.contains("/ssd/") {
+                #expect(inUse.sourceRefusal(record.source.url, facts: drive, isCard: { _, _ in false }) == nil)
+            }
+        }
+    }
+
+    /// Plant: in `conflicts`, treat a fixed disk like a removable drive.
     @Test func separateFoldersOnAFixedDiskStayAllowed() {
         let disk = facts("/", "MAC", removable: false)
         let inUse = CardsInUse(sources: [place("/Users/me/Card", "MAC")], backups: [place("/Users/me/Backup", "MAC")])
