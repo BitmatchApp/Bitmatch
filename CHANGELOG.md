@@ -38,6 +38,7 @@ All notable changes to this project will be documented in this file.
 - When `._` files are left out, BitMatch also checks the card and backups once more before it says "Selected files verified".
 - Mac: A change to the card or a backup in the last moment of a transfer, while BitMatch checks it once more and saves the result, is noticed.
 - Connecting or ejecting another drive just after you choose Start no longer stops the start with "The selection changed". If a project card cannot start because the selection did change, BitMatch says so.
+- Stop always stops the transfer. Pressed in the first moment, it could be missed and the whole card was copied.
 
 ## [0.3.3] - 2026-12-20
 

@@ -201,6 +201,7 @@ final class CopyVerifyExecutor {
     private(set) var reportReplacementMismatch: String?
     private var lastReportFiles: [URL] = []
     private var cancellationRequested = false
+    private var pipelineTask: Task<FileOperation, Error>?
     private var loggedFileError = false
     private var lastDiagnosticProgress: Date?
     private var diagnosticRun: UUID?
@@ -349,27 +350,30 @@ final class CopyVerifyExecutor {
                     callbacks: callbacks
                 )
             }
+            // Stop cancels this task. The engine drops a cancel that comes
+            // before it has taken the run, and would then copy the whole card.
+            let fileOperations = platformManager.fileOperations
+            let work = Task { () async throws -> FileOperation in
 #if DEBUG
-            // Screenshot seam (`-BitMatchDemoSlow`): only a config carrying
-            // the demo seeder's hooks takes the scoped-pipeline path, and only
-            // when the platform runs the real pipeline. Every other run —
-            // including every Release run — takes the hook-free path below.
-            let operation: FileOperation
-            if let demoHooks = config.fanOutHooks,
-               let pipeline = platformManager.fileOperations as? TransferPipeline {
-                operation = try await pipeline.performFileOperation(
-                    sourceURL: config.sourceURL,
-                    destinationURLs: config.destinationURLs,
-                    verificationMode: config.verificationMode,
-                    settings: config.cameraLabelSettings,
-                    estimatedTotalBytes: config.estimatedBytes,
-                    progressCallback: progressCallback,
-                    ioProgressCallback: ioProgressCallback,
-                    onFileResult: fileResultCallback,
-                    fanOutHooks: demoHooks
-                )
-            } else {
-                operation = try await platformManager.fileOperations.performFileOperation(
+                // Screenshot seam (`-BitMatchDemoSlow`): only a config carrying
+                // the demo seeder's hooks takes the scoped-pipeline path, and only
+                // when the platform runs the real pipeline. Every other run —
+                // including every Release run — takes the hook-free path below.
+                if let demoHooks = config.fanOutHooks, let pipeline = fileOperations as? TransferPipeline {
+                    return try await pipeline.performFileOperation(
+                        sourceURL: config.sourceURL,
+                        destinationURLs: config.destinationURLs,
+                        verificationMode: config.verificationMode,
+                        settings: config.cameraLabelSettings,
+                        estimatedTotalBytes: config.estimatedBytes,
+                        progressCallback: progressCallback,
+                        ioProgressCallback: ioProgressCallback,
+                        onFileResult: fileResultCallback,
+                        fanOutHooks: demoHooks
+                    )
+                }
+#endif
+                return try await fileOperations.performFileOperation(
                     sourceURL: config.sourceURL,
                     destinationURLs: config.destinationURLs,
                     verificationMode: config.verificationMode,
@@ -380,18 +384,9 @@ final class CopyVerifyExecutor {
                     onFileResult: fileResultCallback
                 )
             }
-#else
-            let operation = try await platformManager.fileOperations.performFileOperation(
-                sourceURL: config.sourceURL,
-                destinationURLs: config.destinationURLs,
-                verificationMode: config.verificationMode,
-                settings: config.cameraLabelSettings,
-                estimatedTotalBytes: config.estimatedBytes,
-                progressCallback: progressCallback,
-                ioProgressCallback: ioProgressCallback,
-                onFileResult: fileResultCallback
-            )
-#endif
+            pipelineTask = work
+            defer { pipelineTask = nil }
+            let operation = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
 
             if let finalUpdate = lastPipelineProgress.withLock({ $0 }) {
                 lastMediaProgress = finalUpdate
@@ -1166,6 +1161,7 @@ final class CopyVerifyExecutor {
     /// Cancel the current operation
     func cancel() {
         cancellationRequested = true
+        pipelineTask?.cancel()
         handoffTask?.cancel()
         reportTask?.cancel()
         platformManager.fileOperations.cancelOperation()

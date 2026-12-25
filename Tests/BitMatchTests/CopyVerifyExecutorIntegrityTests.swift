@@ -231,6 +231,37 @@ final class CopyVerifyExecutorIntegrityTests: XCTestCase {
         XCTAssertEqual(try ASCMHLExtension.original(at: chain, relativePath: "ascmhl/ascmhl_chain.xml", size: Int64(card.count), sha256: digest), card)
     }
 
+    /// Stop arrives after the run was handed over and before the engine took
+    /// it, so the engine has nothing to cancel yet.
+    /// Plant: in `CopyVerifyExecutor.cancel`, drop `pipelineTask?.cancel()`.
+    func testStopJustBeforeTheEngineTakesTheRunCopiesNothing() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("executor-early-stop-\(UUID())")
+        let source = root.appendingPathComponent("Card"), backup = root.appendingPathComponent("Backup")
+        for folder in [source, backup] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? fm.removeItem(at: root) }
+        try Data("clip".utf8).write(to: source.appendingPathComponent("A001.mov"))
+        let operations = HeldBeforeEngineOperations()
+        let harness = ExecutorHarness(returnedResults: [], emittedResults: [], sourceURL: source, destinationURLs: [backup],
+                                      realFileOperations: operations, estimatedFiles: 1, estimatedBytes: 4)
+        let run = Task { () async throws -> Void in _ = try await harness.execute() }
+        let entered = await waitUntil(timeout: .seconds(10)) { operations.entered.isSet }
+        XCTAssertTrue(entered)
+
+        harness.cancel()
+        _ = operations.released.setOnce()
+
+        do {
+            try await run.value
+            XCTFail("A stopped run must not finish")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        let copy = SafetyValidator.resolvedDestinationRoot(source: source, destination: backup, settings: CameraLabelSettings())
+        XCTAssertFalse(fm.fileExists(atPath: copy.appendingPathComponent("A001.mov").path))
+        XCTAssertNil(harness.terminalInfo)
+    }
+
     func testRealDestinationProgressSurvivesMHLAndReportHandoffs() async throws {
         for includeMHL in [false, true] {
             try await assertRealDestinationHandoff(includeMHL: includeMHL, failSecondDestination: false)
@@ -1464,6 +1495,35 @@ private final class ExecutorFileOperationsService: FileOperationsService {
     }
 
     func cancelOperation() {}
+    func pauseOperation() async {}
+    func resumeOperation() async {}
+}
+
+/// Holds a run just before the real engine takes it.
+private final class HeldBeforeEngineOperations: FileOperationsService, @unchecked Sendable {
+    let entered = OnceFlag()
+    let released = OnceFlag()
+    private let pipeline = TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)
+
+    func performFileOperation(
+        sourceURL: URL,
+        destinationURLs: [URL],
+        verificationMode: VerificationMode,
+        settings: CameraLabelSettings,
+        estimatedTotalBytes: Int64?,
+        progressCallback: @escaping ProgressCallback,
+        onFileResult: FileResultCallback?
+    ) async throws -> FileOperation {
+        _ = entered.setOnce()
+        while !released.isSet { try? await Task.sleep(for: .milliseconds(5)) }
+        return try await pipeline.performFileOperation(
+            sourceURL: sourceURL, destinationURLs: destinationURLs, verificationMode: verificationMode,
+            settings: settings, estimatedTotalBytes: estimatedTotalBytes,
+            progressCallback: progressCallback, onFileResult: onFileResult
+        )
+    }
+
+    func cancelOperation() { pipeline.cancelOperation() }
     func pauseOperation() async {}
     func resumeOperation() async {}
 }
