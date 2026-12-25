@@ -248,7 +248,8 @@ struct VerifiedAtTransferTests {
         let run = try await verifiedRun()
         defer { run.folders.cleanup() }
         let record = try #require(run.journal.records.first)
-        let check = try #require(run.journal.liveChecks.removeValue(forKey: run.id))
+        let removed = run.journal.liveChecks.removeValue(forKey: run.id)
+        let check = try #require(removed)
         run.journal.stopWatchingFiles(run.id)
         run.journal.watchFiles(of: record, using: run.app.selectionWorker)
         try Data("new".utf8).write(to: run.card.appendingPathComponent("B.ARW"))

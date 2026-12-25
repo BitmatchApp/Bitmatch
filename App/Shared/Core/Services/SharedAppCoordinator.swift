@@ -3776,9 +3776,9 @@ class SharedAppCoordinator: ObservableObject {
                 // a terminal success or committing a project card.
                 let liveCheck = currentOperation?.liveEvidence.map(LiveCardCheck.init)
                 if publicationFailure == nil, info.success || info.expectedExclusionQueueQualification != nil, let liveCheck {
-                    let running = transferJournal.storedRecord(id: recordID)
-                    if info.success, let running { transferJournal.watchFiles(of: running, using: driveAccessWorker) }
-                    guard let running, try await liveCheck.validate(running, using: driveAccessWorker,
+                    let stored = transferJournal.storedRecord(id: recordID)
+                    if info.success, let stored { transferJournal.watchFiles(of: stored, using: driveAccessWorker) }
+                    guard let running = stored, try await liveCheck.validate(running, using: driveAccessWorker,
                               jobKey: driveJobNamespace + ".settle.\(recordID)",
                               stillCurrent: { self.activeStartID == startID && !self.startCancellationRequested }) == .unchanged else {
                         throw FileOperationError.unsafeOperation(
