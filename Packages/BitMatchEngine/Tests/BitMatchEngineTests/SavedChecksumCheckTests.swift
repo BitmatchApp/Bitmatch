@@ -107,6 +107,51 @@ struct SavedChecksumCheckTests {
         #expect(try Data(contentsOf: report) == saved)
     }
 
+    /// Plant: in `readReport`, drop the `withoutChecksums` branch, or in
+    /// `includeWarnings` leave out `older`.
+    @Test(arguments: ["report", "ascmhl", "classic", "alone"])
+    func aReportFromBeforeChecksumsWereSavedIsNotDamaged(other: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try writeFile("first.mov", text: "first", under: root)
+        let second = try writeFile("second.mov", text: "second", under: root)
+        let old = root.appendingPathComponent("Reports/BitMatch_Report_2026-08-01T12-00-00Z.json")
+        func writeOldReport(_ files: [URL]) throws {
+            // The fields 0.1.4 wrote for each file, and its list of bare names.
+            let object: [String: Any] = [
+                "reportVersion": "3.0", "timestamp": "2026-08-01T12:00:00Z", "mode": "copy-and-verify",
+                "destinations": [["path": root.path]],
+                "verification": ["method": "checksum", "algorithm": "SHA-256"],
+                "results": files.map { ["path": "/card/" + $0.lastPathComponent, "target": $0.path,
+                                        "status": "✅ Verified", "fileExtension": "MOV"] },
+            ]
+            try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: old)
+            try Data("# BitMatch Checksum Manifest\n\n\(sha256("first"))  first.mov\n".utf8)
+                .write(to: old.deletingPathExtension().appendingPathExtension("sha-256.txt"))
+        }
+        try writeOldReport([first])
+        switch other {
+        case "alone":
+            await #expect(throws: SavedChecksumCheck.CheckError.notFound) {
+                _ = try await makeChecker().discover(under: root)
+            }
+            return
+        case "report": try writeReport(root: root, target: first, checksum: sha256("first"), date: date(2026, 9, 1))
+        default: try writeRecord(other, card: root, path: "first.mov", text: "first")
+        }
+
+        let covered = try await run(root)
+        #expect(covered.matchingPaths == ["first.mov"])
+        #expect(covered.isIntact, "Another record has a checksum for the only file the old report lists")
+
+        try writeOldReport([first, second])
+        let result = try await run(root)
+        #expect(result.matchingPaths == ["first.mov"])
+        #expect(result.unreadRecordPaths == ["Reports/" + old.lastPathComponent])
+        #expect(!result.isIntact, "Nothing here can vouch for the second file")
+    }
+
     /// Plant: in `readReport`, throw for a report that is cut short, or leave
     /// it out of `damaged`.
     @Test(arguments: ["report", "ascmhl", "classic", "alone"], ["", "{\"timestamp\": \"2026-0"])

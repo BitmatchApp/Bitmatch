@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 - Comparing two folders in Check now reads the `._` files both have. They were skipped, yet the result said every file matched. A `._` file that is not one of macOS's own counts like any other file. If one of macOS's own differs, it is listed and is not a difference.
 - An ASC MHL record that BitMatch could not finish, for example on an exFAT drive that was unplugged, no longer blocks Check for the whole drive. Check names that `ascmhl` folder, checks everything else and does not call the result a match.
 - A BitMatch report that was cut short, for example when a drive was unplugged, no longer blocks Check for the whole drive. Check names it, checks everything else and does not call the result a match.
+- A report from BitMatch 0.1.0 to 0.1.4, which saved no checksums, no longer makes Check say that the saved checksums are damaged. If it lists a file that no other record covers, Check names the report and does not call the result a match.
 - One clip that cannot be read no longer ends a check, whether against another folder or saved checksums. BitMatch lists it under "Couldn’t be read", checks the other files and does not call the result a match. If the drive is gone, the check still stops.
 - When Check cannot read a clip, it names the clip. It could say that the saved checksums were damaged, also when the drive was unplugged.
 - In Check, choosing the same second folder again clears the old result, as it already did for the first folder.

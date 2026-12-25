@@ -287,8 +287,8 @@ public struct SavedChecksumCheck: Sendable {
             }
             // A report without usable entries must not turn an XXH64BE
             // inventory into an apparently complete substitute for that report.
-            // Beside a damaged one the result is never intact anyway.
-            if reports.count > coverage.damaged.count, discovery.expectedFiles.values.contains(where: {
+            // One set aside is named instead, unless every file it lists is checked.
+            if reports.count > coverage.damaged.count + coverage.withoutChecksums.count, discovery.expectedFiles.values.contains(where: {
                 $0.requiredDigests.contains { $0.algorithm == .xxh64 }
             }) { throw CheckError.unsupportedEvidence }
             discovery.reportEvidence = reportEvidence
@@ -814,11 +814,23 @@ public struct SavedChecksumCheck: Sendable {
         var otherVerifications: [Data: Date] = [:]
         /// Reports cut short, for example by a drive pulled during the write.
         var damaged: [URL] = []
+        /// Reports from BitMatch 0.1.0 to 0.1.4, with the files they verified.
+        var withoutChecksums: [(url: URL, files: [ReportTarget?])] = []
         var interruptedHistories: [URL] = []
         var unusable: [URL] { damaged + interruptedHistories }
 
         func includeWarnings(in discovery: inout Discovery) throws {
-            discovery.unreadRecords = (discovery.unreadRecords + unusable).sorted { $0.path < $1.path }
+            // An old report matters only for a file no other record lists.
+            let older = withoutChecksums.filter { report in
+                report.files.contains { target in
+                    switch target {
+                    case .local(let path): discovery.expectedFiles[path] == nil
+                    case .otherBackup: false
+                    case nil: true
+                    }
+                }
+            }
+            discovery.unreadRecords = (discovery.unreadRecords + unusable + older.map(\.url)).sorted { $0.path < $1.path }
             discovery.interruptedHistories = interruptedHistories
             guard !incomplete.isEmpty else { return }
             let contributing = Set(discovery.records.map(\.url))
@@ -874,8 +886,15 @@ public struct SavedChecksumCheck: Sendable {
         }
         let record = Record(url: url, date: payload.timestamp, kind: .bitMatchReport, incompleteReport: !failedPaths.isEmpty)
         if record.incompleteReport { coverage.incomplete.append((record, failedPaths)) }
-        let hasVerifiedFile = payload.results.contains { ResultRow.isVerifiedStatus($0.status) }
-        let manifest = try readAdjacentManifest(for: url, mapping: mapping, hasVerifiedFile: hasVerifiedFile, evidence: &evidence)
+        let verified = payload.results.filter { ResultRow.isVerifiedStatus($0.status) }
+        let manifest = try readAdjacentManifest(for: url, mapping: mapping, hasVerifiedFile: !verified.isEmpty, evidence: &evidence)
+        // BitMatch 0.1.0 to 0.1.4 saved neither a checksum nor a size with any
+        // file, and its checksum list has no folders. Nothing is damaged.
+        if !verified.isEmpty, manifest.isEmpty,
+           verified.allSatisfy({ $0.checksum == nil && $0.byteCount == nil && $0.published == nil }) {
+            coverage.withoutChecksums.append((url, verified.map { $0.target.flatMap(mapping.target) }))
+            return []
+        }
         var paths = Set<String>()
         return try payload.results.compactMap { item in
             guard ResultRow.isVerifiedStatus(item.status) else { return nil }
