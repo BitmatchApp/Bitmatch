@@ -141,6 +141,21 @@ struct SingleCardQueueNoticeTests {
         }
     }
 
+    /// Plant: in `persistChangedCards`, drop `withdrawSafeNotices`.
+    @Test func aSafeNoticeGoesWhenABackupIsFoundDamaged() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        coordinator.transferNotifier.interceptNotice = { _ in }
+        var withdrawn = Set<UUID>()
+        coordinator.transferNotifier.interceptWithdrawal = { withdrawn.formUnion($0) }
+        try await folders.runCard(in: coordinator, .direct)
+        let id = try #require(coordinator.transferJournal.records.first?.id)
+        #expect(withdrawn.isEmpty)
+        await coordinator.transferJournal.noteFailedBackupCheck(id, backup: 0, error: BackupRecoveryError.changed("A.ARW"))
+        #expect(withdrawn == [id])
+    }
+
     /// How a check of a card ends. Without an answer the row asks to keep the
     /// card, as it does after a change.
     enum CheckEnd: CaseIterable, Sendable { case unchanged, changed, noAnswer }
