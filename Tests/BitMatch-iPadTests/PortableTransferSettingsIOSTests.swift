@@ -36,7 +36,7 @@ struct PortableTransferSettingsIOSTests {
         try importer.preview(bytes, coordinator: target)
         try importer.apply(to: target)
         #expect(target.photographerJobViewModel.draftRecipe == draft)
-        #expect(coordinator(targetDefaults).photographerJobViewModel.presets.map(\.name) == ["Imported recipe 1"])
+        #expect(coordinator(targetDefaults).photographerJobViewModel.presets.map(\.name) == ["Imported preset 1"])
     }
 
     @Test func mobileSettingsRoundTripPreviewCancelApplyAndPersistence() throws {

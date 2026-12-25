@@ -41,8 +41,8 @@ enum PortableRecipeImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: "Folder recipes could not be imported into this store."
-        case .duplicateID: "A folder recipe changed while importing. Try again."
+        case .unavailable: "Folder presets couldn’t be imported on this device."
+        case .duplicateID: "A folder preset changed while importing. Try again."
         }
     }
 }

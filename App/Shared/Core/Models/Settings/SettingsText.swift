@@ -28,7 +28,15 @@ enum SettingsText {
     static let moveSettings = "Move settings to another device"
     static let exportSettings = "Export Settings…"
     static let importSettings = "Import Settings…"
-    static let moveSettingsHelp = "Copies what you chose for checking, hidden files, reports and folder names, and your folder recipes. Backups, job details and passwords aren’t included."
+    static let moveSettingsHelp = "Exports your choices for verification, ASC MHL, hidden files, reports and folder names, plus folder presets. Speed, notifications, names, job details and backups stay on this device."
+    static let moveSettingsLock = "Finish current or queued work to export or import settings."
+    static let exportFailed = "Couldn’t export settings"
+    static let importFailed = "Couldn’t import settings"
+    static let presetsUnreadable = "Your folder presets couldn’t be read. Reopen BitMatch and try again."
+    static let importNote = "Changes apply to future transfers. Backups, job details and saved transfers stay as they are."
+    static let folderPresets = "Folder presets"
+    static func importedPreset(_ number: Int) -> String { "Imported preset \(number)" }
+    static let importedPresetsNote = "New folder presets are named “\(importedPreset(1))” and so on. None is chosen for you."
     /// First in the import review: with Quick no card is called safe to erase.
     static let quickImport = "Quick checks file sizes"
     static let quickImportHelp = "Quick never calls a card safe to erase. Keep the card."

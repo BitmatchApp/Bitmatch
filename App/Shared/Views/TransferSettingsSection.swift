@@ -11,6 +11,7 @@ struct TransferSettingsSection: View {
     @State private var exporting = false
     @State private var exportDocument: TransferSettingsDocument?
     @State private var errorMessage: String?
+    @State private var errorTitle = SettingsText.importFailed
     @State private var readTask: Task<Void, Never>?
     @State private var isReading = false
 
@@ -20,7 +21,7 @@ struct TransferSettingsSection: View {
                 do {
                     exportDocument = TransferSettingsDocument(data: try coordinator.portableTransferSettingsForExport().encoded())
                     exporting = true
-                } catch { errorMessage = error.localizedDescription }
+                } catch { fail(SettingsText.exportFailed, error) }
             }
             .disabled(coordinator.settingsLock(.moveSettings) != nil)
             Button(SettingsText.importSettings, systemImage: "square.and.arrow.down") { choosingFile = true }
@@ -48,17 +49,17 @@ struct TransferSettingsSection: View {
                         try importer.preview(data, coordinator: coordinator)
                     } catch is CancellationError {
                         // Dismissing Settings cancels this read, not a transfer.
-                    } catch { errorMessage = error.localizedDescription }
+                    } catch { fail(SettingsText.importFailed, error) }
                     isReading = false
                 }
             case .failure(let error):
-                if (error as NSError).code != CocoaError.userCancelled.rawValue { errorMessage = error.localizedDescription }
+                if (error as NSError).code != CocoaError.userCancelled.rawValue { fail(SettingsText.importFailed, error) }
             }
         }
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .json,
                       defaultFilename: "BitMatch-transfer-settings") { result in
             if case .failure(let error) = result,
-               (error as NSError).code != CocoaError.userCancelled.rawValue { errorMessage = error.localizedDescription }
+               (error as NSError).code != CocoaError.userCancelled.rawValue { fail(SettingsText.exportFailed, error) }
         }
         .sheet(isPresented: Binding(get: { importer.review != nil }, set: { if !$0 { importer.cancel(); errorMessage = nil } })) {
             if let review = importer.review {
@@ -70,10 +71,15 @@ struct TransferSettingsSection: View {
                     }, cancel: { importer.cancel(); errorMessage = nil })
             }
         }
-        .alert("Couldn’t use settings file", isPresented: Binding(
+        .alert(errorTitle, isPresented: Binding(
             get: { errorMessage != nil && importer.review == nil }, set: { if !$0 { errorMessage = nil } })
         ) { Button("OK") { errorMessage = nil } } message: { Text(errorMessage ?? "") }
         .onDisappear { readTask?.cancel() }
+    }
+
+    private func fail(_ title: String, _ error: any Error) {
+        errorTitle = title
+        errorMessage = error.localizedDescription
     }
 }
 
@@ -218,9 +224,7 @@ struct TransferSettingsReviewView: View {
     }
 
     private var preservationNote: some View {
-        Text(review.proposed.folderRecipes?.isEmpty == false
-            ? "Imported folder recipes are saved with generic names and are not selected automatically. Backups, job details and saved transfers stay as they are."
-            : "Changes apply to future transfers. Backups, job details and saved transfers stay as they are.")
+        Text(review.note)
             .font(.footnote).foregroundStyle(.secondary)
     }
 }

@@ -1186,14 +1186,16 @@ final class PhotographerJobViewModel: ObservableObject {
         }
     }
 
+    /// The saved presets, if they can be read and are the ones shown.
     func validatedPortableFolderRecipes() throws -> [PortableTransferSettings.Recipe] {
-        let stored = try store.presets().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        guard let saved = try? store.presets() else { throw TransferSettingsImportError.presetsUnreadable }
+        let stored = saved.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         let recipes = stored.map { preset in
             PortableTransferSettings.Recipe(layers: preset.recipe.layers.map {
                 .init(kind: $0.kind, isEnabled: $0.isEnabled)
             })
         }
-        guard samePortableRecipes(recipes, portableFolderRecipes) else { throw TransferSettingsImportError.settingsChanged }
+        guard samePortableRecipes(recipes, portableFolderRecipes) else { throw TransferSettingsImportError.presetsUnreadable }
         return portableFolderRecipes
     }
 
@@ -1211,10 +1213,10 @@ final class PhotographerJobViewModel: ObservableObject {
         var additions: [PhotographerPreset] = []
         var ordinal = 1
         for recipe in recipes where !knownRecipes.contains(recipe) {
-            var name = "Imported recipe \(ordinal)"
+            var name = SettingsText.importedPreset(ordinal)
             while names.contains(name.lowercased()) {
                 ordinal += 1
-                name = "Imported recipe \(ordinal)"
+                name = SettingsText.importedPreset(ordinal)
             }
             ordinal += 1
             names.insert(name.lowercased())

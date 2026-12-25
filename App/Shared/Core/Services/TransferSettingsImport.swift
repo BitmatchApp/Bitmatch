@@ -38,6 +38,12 @@ struct TransferSettingsReview: Identifiable, Sendable {
     let current: PortableTransferSettings
     let proposed: PortableTransferSettings
     var changes: [PortableTransferSettings.Change] { proposed.changes(from: current) }
+    /// Below the changes. New presets are named only when some are added.
+    var note: String {
+        proposed.newRecipes(to: current).isEmpty
+            ? SettingsText.importNote
+            : SettingsText.importNote + " " + SettingsText.importedPresetsNote
+    }
 }
 
 @MainActor

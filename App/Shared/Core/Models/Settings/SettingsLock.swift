@@ -38,7 +38,7 @@ enum SettingsLock {
         case .folderName, .clipPictures, .clearJobDetails, .pluggedInCard:
             return state.isEditingQueuedCard ? editing : nil
         case .moveSettings:
-            return state.canMoveSettings ? nil : "Finish current or queued work before importing settings."
+            return state.canMoveSettings ? nil : SettingsText.moveSettingsLock
         }
     }
 }

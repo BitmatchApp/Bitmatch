@@ -144,9 +144,9 @@ The option follows the transfer into the queue and history. When every selected 
 
 ## Move Transfer Settings Between Devices
 
-Use **Settings → General → Export Settings…** to save your choices for verification, ASC MHL, hidden Mac files, reports and basic folder names, along with your saved folder recipes. On another Mac, iPad or iPhone, choose **Import Settings…**, review the changes, then Apply. If the file turns on Quick, the review starts with a warning: Quick never calls a card safe to erase. Cancel leaves your settings alone.
+Use **Settings → General → Export Settings…** to save your choices for verification, ASC MHL, hidden Mac files, reports and folder names, along with your folder presets. On another Mac, iPad or iPhone, choose **Import Settings…**, review the changes, then Apply. If the file turns on Quick, the review starts with a warning: Quick never calls a card safe to erase. Cancel leaves your settings alone.
 
-This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator, job details, credentials and saved transfers. Import is unavailable while transfers or queued work need attention. Changing **Leave out “._” companion files** reviews the current source again before Start. Importing adds any folder recipes you don't already have and keeps yours. Recipes arrive without their names, and saved destinations aren't included.
+This moves options, not a job: it leaves out backup locations, camera labels, folder paths, operator, job details and saved transfers. Speed, notifications and the other settings also stay on each device. Export and import are unavailable while transfers or queued work need attention. Changing **Leave out “._” companion files** reviews the current source again before Start. Importing adds any folder presets you don't already have and keeps yours. They arrive as “Imported preset 1” and so on, and none is chosen for you.
 
 ## Optional transfer settings
 
@@ -208,7 +208,7 @@ If a record from an earlier attempt is in the way on the backup, **History → t
 
 Choose **Project** on Mac. BitMatch checks that it can identify the required number of separate physical backup drives. If your storage setup hides that information, review the drives before starting. On iPhone and iPad, choose **Project → Open Remote** to control the Mac. To back up directly with Files, choose **One-time**.
 
-A wedding with two photographers, three cameras, and a pile of cards gets messy fast. Jobs keep it together. Pick a folder recipe, tell BitMatch whose card it is, and keep the original card contents intact.
+A wedding with two photographers, three cameras, and a pile of cards gets messy fast. Jobs keep it together. Pick a folder preset, tell BitMatch whose card it is, and keep the original card contents intact.
 
 For example:
 

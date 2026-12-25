@@ -43,15 +43,33 @@ struct PortableTransferSettingsTests {
         let originalDraft = target.coordinator.photographerJobViewModel.draftRecipe
         let model = TransferSettingsImportModel()
         try model.preview(exported, coordinator: target.coordinator)
-        #expect(model.review?.changes.contains(where: { $0.title == "Folder recipes" }) == true)
+        #expect(model.review?.changes.contains(where: { $0.title == "Folder presets" }) == true)
+        #expect(model.review?.note.contains("None is chosen for you.") == true)
         try model.apply(to: target.coordinator)
         #expect(target.projectStore.storedPresets.count == 1)
-        #expect(target.projectStore.storedPresets[0].name == "Imported recipe 1")
+        #expect(target.projectStore.storedPresets[0].name == "Imported preset 1")
         #expect(target.coordinator.photographerJobViewModel.draftRecipe == originalDraft)
         #expect(target.coordinator.photographerJobViewModel.portableFolderRecipes
             == source.coordinator.photographerJobViewModel.portableFolderRecipes)
         try model.preview(exported, coordinator: target.coordinator)
         #expect(model.review?.changes.isEmpty == true)
+        // The file has a preset, but nothing is added.
+        #expect(model.review?.note
+            == "Changes apply to future transfers. Backups, job details and saved transfers stay as they are.")
+    }
+
+    /// The saved presets no longer match the ones on screen. An export says
+    /// so, and doesn't talk about importing a file again.
+    /// Plant: in `validatedPortableFolderRecipes`, throw `.settingsChanged`.
+    @Test func anExportSaysThatThePresetsCouldNotBeRead() throws {
+        let fixture = try Fixture()
+        try fixture.projectStore.addPresetsAtomically([PhotographerPreset(
+            id: UUID(), name: "Saved elsewhere", eventType: .wedding, recipe: .wedding, requiredLocalCopyCount: 2)])
+        #expect(throws: TransferSettingsImportError.presetsUnreadable) {
+            _ = try fixture.coordinator.portableTransferSettingsForExport()
+        }
+        #expect(TransferSettingsImportError.presetsUnreadable.errorDescription
+            == "Your folder presets couldn’t be read. Reopen BitMatch and try again.")
     }
 
     @Test func legacySettingsLeaveExistingRecipesAlone() throws {
@@ -76,7 +94,7 @@ struct PortableTransferSettingsTests {
             reports: base.reports, naming: base.naming, folderRecipes: [existing, newRecipe, newRecipe])
         let model = TransferSettingsImportModel()
         try model.preview(proposal.encoded(), coordinator: target.coordinator)
-        #expect(model.review?.changes.first(where: { $0.title == "Folder recipes" })?.after == "2 saved")
+        #expect(model.review?.changes.first(where: { $0.title == "Folder presets" })?.after == "2 saved")
         try model.apply(to: target.coordinator)
         #expect(target.projectStore.storedPresets.count == 2)
         #expect(target.projectStore.storedPresets.contains(before[0]))

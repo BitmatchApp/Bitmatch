@@ -233,21 +233,25 @@ struct PortableTransferSettings: Codable, Equatable, Sendable {
         }
         add(SettingsText.folderName, folderName(current.naming), folderName(naming))
         add(SettingsText.joinWith, current.naming.separator.displayName, naming.separator.displayName)
-        if let folderRecipes {
-            let existing = current.folderRecipes ?? []
-            let additions = folderRecipes.reduce(into: [Recipe]()) { result, recipe in
-                if !existing.contains(recipe) && !result.contains(recipe) { result.append(recipe) }
-            }
-            if !additions.isEmpty {
-                add("Folder recipes", "\(existing.count) saved", "\(existing.count + additions.count) saved")
-            }
+        let additions = newRecipes(to: current).count
+        if additions > 0 {
+            let existing = current.folderRecipes?.count ?? 0
+            add(SettingsText.folderPresets, "\(existing) saved", "\(existing + additions) saved")
         }
         return result
+    }
+
+    /// The folder presets that an import really adds.
+    func newRecipes(to current: Self) -> [Recipe] {
+        let existing = current.folderRecipes ?? []
+        return (folderRecipes ?? []).reduce(into: []) { result, recipe in
+            if !existing.contains(recipe) && !result.contains(recipe) { result.append(recipe) }
+        }
     }
 }
 
 enum TransferSettingsImportError: LocalizedError, Equatable {
-    case invalidFile, unsupportedVersion, tooLarge, busy, settingsChanged, tooManyRecipes, invalidRecipe
+    case invalidFile, unsupportedVersion, tooLarge, busy, settingsChanged, tooManyRecipes, invalidRecipe, presetsUnreadable
     var errorDescription: String? {
         switch self {
         case .invalidFile: "Choose a transfer settings JSON file exported by BitMatch."
@@ -255,8 +259,9 @@ enum TransferSettingsImportError: LocalizedError, Equatable {
         case .tooLarge: "This file is too large to be a transfer settings file."
         case .busy: "Finish current or queued work before importing settings."
         case .settingsChanged: "Settings changed while this preview was open. Import the file again to review the changes."
-        case .tooManyRecipes: "This settings file supports up to 32 saved folder recipes."
-        case .invalidRecipe: "A saved folder recipe has unsupported or duplicate layers."
+        case .tooManyRecipes: "This settings file supports up to 32 saved folder presets."
+        case .invalidRecipe: "A saved folder preset has unsupported or duplicate layers."
+        case .presetsUnreadable: SettingsText.presetsUnreadable
         }
     }
 }
