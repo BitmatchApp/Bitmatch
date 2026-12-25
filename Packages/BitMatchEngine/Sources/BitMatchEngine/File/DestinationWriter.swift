@@ -403,13 +403,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     }
 
     /// Identify the mounted filesystem before considering a fresh empty-file proof.
-    func isActualExFAT() throws -> Bool {
-        var info = statfs()
-        guard fstatfs(directoryFD, &info) == 0 else { throw Self.posixError("Unable to identify destination filesystem") }
-        return withUnsafeBytes(of: info.f_fstypename) { bytes in
-            String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self).lowercased() == "exfat"
-        }
-    }
+    func fileSystemType() throws -> String { try Self.fileSystemType(directoryFD: directoryFD) }
 
     /// Read-only traversal: a recheck must never recreate a missing ancestor.
     func openExistingRegularFile(at relativePath: String) throws -> PinnedDestinationFile {
@@ -2788,9 +2782,29 @@ public final class DestinationWriter {
         }
     }
 
+    /// Whether a verified empty file differs from its readback in nothing but
+    /// its file number, on a drive where that can change on its own. `lifs` is
+    /// what iPhone and iPad report for an external exFAT drive.
+    static func emptyFileNeedsFreshRead(
+        _ row: FileOperationResult, currentIdentity: VerifiedFileIdentity?, mode: VerificationMode, fileSystem: String
+    ) -> Bool {
+        guard ["exfat", "lifs"].contains(fileSystem), mode != .quick, row.success, row.fileSize == 0,
+              let previous = row.verificationResult, previous.isValid, previous.fileSize == 0,
+              previous.checksumType == .sha256,
+              let before = previous.destinationReadIdentity, let currentIdentity,
+              before.inode != currentIdentity.inode,
+              before.isSameEmptyFile(as: currentIdentity),
+              validHex(previous.sourceChecksum, count: 64),
+              previous.destinationChecksum.lowercased() == previous.sourceChecksum.lowercased(),
+              previous.sourceDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
+              previous.destinationDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
+              let oldMD5 = previous.destinationDigests?.md5, validHex(oldMD5, count: 32) else { return false }
+        return true
+    }
+
     /// A changed inode requires a fresh proof; old readback is never treated as
     /// current evidence. No source or destination writes occur here.
-    static func refreshReusedEmptyExFATFile(
+    static func refreshEmptyFile(
         _ row: FileOperationResult,
         currentIdentity: VerifiedFileIdentity?,
         pinnedRoot: PinnedDestinationDirectory,
@@ -2801,18 +2815,9 @@ public final class DestinationWriter {
         publish: (@Sendable (FileOperationResult) async -> Void)? = nil
     ) async throws -> FileOperationResult? {
         try Task.checkCancellation()
-        guard mode == .standard, row.success, row.wasReused, row.fileSize == 0,
-              let previous = row.verificationResult, previous.isValid, previous.fileSize == 0,
-              previous.checksumType == .sha256,
-              let before = previous.destinationReadIdentity, let currentIdentity,
-              before.inode != currentIdentity.inode,
-              before.isSameEmptyFile(as: currentIdentity),
-              validHex(previous.sourceChecksum, count: 64),
-              previous.destinationChecksum.lowercased() == previous.sourceChecksum.lowercased(),
-              previous.sourceDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
-              previous.destinationDigests?.sha256?.lowercased() == previous.sourceChecksum.lowercased(),
-              let oldMD5 = previous.destinationDigests?.md5, validHex(oldMD5, count: 32),
-              try pinnedRoot.isActualExFAT() else { return nil }
+        guard emptyFileNeedsFreshRead(row, currentIdentity: currentIdentity, mode: mode,
+                                      fileSystem: try pinnedRoot.fileSystemType()),
+              let previous = row.verificationResult, let oldMD5 = previous.destinationDigests?.md5 else { return nil }
 
         let started = Date()
         let destination = try pinnedRoot.openExistingRegularFile(at: relativePath)
@@ -2858,7 +2863,8 @@ public final class DestinationWriter {
         let refreshed = FileOperationResult(sourceURL: row.sourceURL, destinationURL: row.destinationURL,
             success: true, error: nil, fileSize: 0, verificationResult: verification,
             processingTime: row.processingTime + Date().timeIntervalSince(started),
-            clipIntegrity: row.clipIntegrity, wasReused: true)
+            clipIntegrity: row.clipIntegrity, wasReused: row.wasReused,
+            failedOutputMarking: row.failedOutputMarking, recopyOutcome: row.recopyOutcome)
         // Retain the original pin and fresh reader through result publication.
         // A callback may suspend or replace a visible name, so the proof is not
         // accepted until every identity/path check is repeated after it returns.

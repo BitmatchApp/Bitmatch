@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import BitMatchEngine
@@ -38,5 +39,42 @@ struct EmptyFileNumberTests {
         // An HDE clip announces no bytes and is not empty.
         #expect(sourceChangeReason(initial: [entry(identity(), streamed: 9)],
                                    current: [entry(identity(inode: 101), streamed: 9)]) != nil)
+    }
+
+    private func row(reused: Bool, success: Bool = true, size: Int64 = 0) -> FileOperationResult {
+        let sha = SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
+        let md5 = Insecure.MD5.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
+        let file = URL(fileURLWithPath: "/BACKUP/EMPTY.BIN")
+        let verification = VerificationResult(
+            sourceChecksum: sha, destinationChecksum: sha, matches: true, checksumType: .sha256,
+            processingTime: 0, fileSize: size, sourceDigests: .init(sha256: sha),
+            destinationDigests: .init(sha256: sha, md5: md5), destinationReadIdentity: identity())
+        return .init(sourceURL: file, destinationURL: file, success: success, error: nil, fileSize: size,
+                     verificationResult: verification, processingTime: 0, wasReused: reused)
+    }
+
+    /// Plant: allow only reused files, only Standard, or only "exfat".
+    @Test(arguments: ["exfat", "lifs"], [VerificationMode.standard, .thorough, .paranoid])
+    func aRenumberedEmptyBackupFileIsReadAgain(fileSystem: String, mode: VerificationMode) {
+        for reused in [false, true] {
+            #expect(DestinationWriter.emptyFileNeedsFreshRead(
+                row(reused: reused), currentIdentity: identity(inode: 101), mode: mode, fileSystem: fileSystem))
+        }
+    }
+
+    @Test func nothingElseGetsAFreshRead() {
+        func eligible(_ row: FileOperationResult, _ current: VerifiedFileIdentity?, mode: VerificationMode = .thorough,
+                      on fileSystem: String = "exfat") -> Bool {
+            DestinationWriter.emptyFileNeedsFreshRead(row, currentIdentity: current, mode: mode, fileSystem: fileSystem)
+        }
+        let moved = identity(inode: 101), new = row(reused: false)
+        #expect(!eligible(new, moved, mode: .quick))
+        for other in ["apfs", "hfs", "smbfs"] { #expect(!eligible(new, moved, on: other), "\(other)") }
+        #expect(!eligible(new, nil))
+        #expect(!eligible(new, identity()))
+        #expect(!eligible(new, identity(inode: 101, size: 1)))
+        #expect(!eligible(new, identity(inode: 101, changed: 61)))
+        #expect(!eligible(row(reused: false, success: false), moved))
+        #expect(!eligible(row(reused: false, size: 1), moved))
     }
 }

@@ -1660,13 +1660,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         // Settle each fresh empty-file proof and its result callback before
         // the existing source/destination/root completion gates.
         // The old recorded identity is never accepted without a real EOF read.
-        if operation.verificationMode == .standard {
+        if operation.verificationMode != .quick {
             for (destIndex, _) in operation.destinationURLs.enumerated() {
                 guard let pinned = pinnedDestinations[destIndex] else { continue }
                 for entry in sourceManifest where entry.size == 0 && entry.plannedStreamSize == nil {
                     try Task.checkCancellation()
                     guard var row = await ledger.result(relativePath: entry.relativePath, destination: destIndex),
-                          row.success, row.wasReused, let previous = row.verificationResult,
+                          row.success, let previous = row.verificationResult,
                           previous.isValid, let readIdentity = previous.destinationReadIdentity else { continue }
                     if let transform = fanOutHooks?.recordedIdentityBeforeFinalCoverage {
                         let injectedIdentity = transform(destIndex, entry.relativePath, readIdentity)
@@ -1692,7 +1692,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     let current = try? pinned.currentRegularFileIdentity(at: entry.relativePath)
                     guard current != row.verificationResult?.destinationReadIdentity else { continue }
                     do {
-                        _ = try await DestinationWriter.refreshReusedEmptyExFATFile(
+                        _ = try await DestinationWriter.refreshEmptyFile(
                             row, currentIdentity: current, pinnedRoot: pinned,
                             relativePath: entry.relativePath, mode: operation.verificationMode,
                             destinationIndex: destIndex, hooks: fanOutHooks,
