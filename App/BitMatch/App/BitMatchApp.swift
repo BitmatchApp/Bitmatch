@@ -580,6 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func registerContentWindow(_ window: NSWindow) {
         contentWindow = window
+        TransferNotifier.mainWindow = window
     }
 
     static func contentWindowCandidate() -> NSWindow? {

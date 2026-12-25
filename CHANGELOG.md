@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 - A card added while a queued card is copying follows "Skip Finder view files". With the setting off, its `.DS_Store` files were still left out.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
+- Mac: Notifications now arrive when the BitMatch window is closed or minimized during a copy.
 
 ## [0.3.3] - 2026-12-20
 
