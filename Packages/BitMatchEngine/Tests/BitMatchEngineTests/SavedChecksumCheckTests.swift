@@ -966,6 +966,31 @@ struct SavedChecksumCheckTests {
         #expect(result.isIntact == (record == "same"))
     }
 
+    /// The card was an earlier backup with an unfinished folder, and all of it
+    /// was copied. Plant: in `unfinishedThatMatter`, drop `wasCopied`, or
+    /// accept a folder when the report lists only some of its files.
+    @Test(arguments: [false, true], [false, true])
+    func anUnfinishedHistoryCopiedWithItsCardAddsNothing(withRecord: Bool, reportListsAll: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = try writeFile("A001/clip.mov", text: "first", under: root)
+        try writeReport(root: root, target: clip, checksum: sha256("first"), date: date(2026, 2, 1))
+        let status = try writeFile("A001/ascmhl/" + ASCMHLGenerator.publicationStatusName, text: "interrupted", under: root)
+        try writeFile("A001/ascmhl/.DS_Store", text: "Finder", under: root)
+        if withRecord {
+            let record = try writeFile("A001/ascmhl/0001_BitMatch_FAT_2026-10-17_120000Z.mhl", text: "partial", under: root)
+            try writeReport(root: root, target: record, checksum: sha256("partial"), date: date(2026, 2, 1), suffix: "two")
+        }
+        if reportListsAll {
+            try writeReport(root: root, target: status, checksum: sha256("interrupted"), date: date(2026, 2, 1), suffix: "three")
+        }
+
+        let result = try await run(root)
+
+        #expect(result.unreadRecordPaths == (reportListsAll ? [] : ["A001/ascmhl"]))
+        #expect(result.isIntact == reportListsAll)
+    }
+
     @Test func markedIncompleteHistoryIsNamedBesideAReport() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
