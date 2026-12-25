@@ -326,6 +326,40 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: again, in: [again, mixed]).preventsSafeToEraseClaim)
     }
 
+    /// The same, where no checksum says that the files had been read.
+    /// Plant: in `findDoubt`, ignore the detail or `changedAsAWhole`, or in
+    /// `changedAsAWhole`, leave out the planned count or the detail.
+    @Test func aCardThatChangedDuringAnOlderOrQuickCopyCanBecomeSafe() throws {
+        func row(_ path: String, _ reason: ResultFailureReason = .sourceUnstable, detail: String? = nil) -> ResultRow {
+            ResultRow(path: path, status: ResultOutcome.failed.statusText, size: 4, checksum: nil, destination: "backup",
+                      failureReason: reason.rawValue, failureDetail: detail)
+        }
+        let changed = SourceFaultLineage.cardChangedDetail
+        #expect((completionGateError("1 new file", reason: .sourceUnstable).userInfo["BitMatchFailureDetail"] as? String) == changed)
+        let clip = "CLIPS/clip.MOV", other = "CLIPS/other.MOV"
+        // Quick mode, or a backup that was already full.
+        let quick = try record(rows: [row(clip, detail: changed), row(other, detail: changed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: quick.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: quick, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, quick]) == .noFaultObserved)
+        let full = attempt(on: quick, rows: [row(clip, detail: changed), row(clip, .outOfSpace)], state: .issues)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, full]) == .noFaultObserved)
+        // As 0.3.3 saved it: every row the same, and nothing more.
+        var old = attempt(on: quick, rows: [row(clip), row(other)], state: .issues)
+        old.plannedFileCounts = [2]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, old]) == .noFaultObserved)
+        // Part of the plan is not the whole card.
+        old.plannedFileCounts = [3]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, old]).preventsSafeToEraseClaim)
+        // This version says so when the card itself gave different answers.
+        var misread = attempt(on: quick, rows: [row(clip, detail: ResultFailureReason.sourceUnstable.rowNote)], state: .issues)
+        misread.plannedFileCounts = [1]
+        #expect(SourceFaultLineage.assess(for: again, in: [again, misread]).preventsSafeToEraseClaim)
+        // One clip could not be read, and then the card changed too.
+        let both = attempt(on: quick, rows: [row(clip, .sourceReadFailed), row(other, detail: changed)], state: .issues)
+        #expect(SourceFaultLineage.assess(for: again, in: [again, both]).preventsSafeToEraseClaim)
+    }
+
     /// Two clips could not be read, and the larger one was then deleted.
     /// Plant: in `stillHolds`, ask for at least half of the bytes again.
     @Test func deletingOneBadClipDoesNotHideAnother() throws {

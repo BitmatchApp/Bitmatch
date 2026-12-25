@@ -672,12 +672,12 @@ struct FanOutTests {
                     }
                 })
             // Opening fails for both destinations. The final scan also sees
-            // the changed entry type and records the card as unstable.
+            // the changed entry type, and must not hide why the clip failed.
             #expect(readFailures.withLock { $0 } == 2)
             #expect(operation.results.count == 2)
             #expect(operation.results.allSatisfy { !$0.success })
             #expect(operation.results.compactMap { $0.failureReason } ==
-                    Array(repeating: ResultFailureReason.sourceUnstable.rawValue, count: 2))
+                    Array(repeating: ResultFailureReason.sourceReadFailed.rawValue, count: 2))
             #expect(!fixture.verdict(for: operation, settings: CameraLabelSettings()).success)
         }
     }
@@ -1638,6 +1638,31 @@ struct FanOutTests {
             #expect(!operation.results.isEmpty)
             #expect(operation.results.allSatisfy { !$0.success && $0.failureReason == ResultFailureReason.sourceReadFailed.rawValue })
             #expect(!fixture.verdict(for: operation, settings: CameraLabelSettings()).success)
+        }
+    }
+
+    /// One clip could not be read, and then a file was added to the card.
+    /// Plant: let the final scan replace rows that already failed.
+    @Test(arguments: [VerificationMode.quick, .standard])
+    func aCardThatChangedDoesNotHideAReadFault(mode: VerificationMode) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "read-fault-then-change")
+            defer { fixture.cleanup() }
+            for name in ["bad.bin", "good.bin"] { try fixture.write(Data(repeating: 0x2a, count: 4097), to: name) }
+            let added = fixture.source.appendingPathComponent("new.bin")
+            let hooks = DestinationWriter.FanOutHooks(beforeSourceOpen: { url in
+                guard url.lastPathComponent == "bad.bin" else { return }
+                try Data([1]).write(to: added)
+                throw POSIXError(.EIO)
+            })
+            let operation = try await fixture.pipeline(hooks: hooks).performFileOperation(
+                sourceURL: fixture.source, destinationURLs: fixture.destinations, verificationMode: mode,
+                settings: CameraLabelSettings(), progressCallback: { _ in }, onFileResult: nil)
+            let bad = operation.results.filter { $0.sourceURL.lastPathComponent == "bad.bin" }
+            let good = operation.results.filter { $0.sourceURL.lastPathComponent == "good.bin" }
+            #expect(bad.map(\.failureReason) == ["sourceReadFailed", "sourceReadFailed"])
+            #expect(good.map(\.failureReason) == ["sourceUnstable", "sourceUnstable"])
+            #expect(good.allSatisfy { $0.failureDetail == SourceFaultLineage.cardChangedDetail })
         }
     }
 

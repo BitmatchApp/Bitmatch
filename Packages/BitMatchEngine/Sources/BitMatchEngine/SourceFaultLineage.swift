@@ -345,19 +345,40 @@ public enum SourceFaultLineage {
         return found
     }
 
+    /// Saved on every row that only failed because the last look at the card
+    /// found it changed. Saved records are compared with it, so it must stay.
+    static let cardChangedDetail = "The card changed during the copy. Run it again."
+
+    /// Through 0.3.3 such a change replaced the result of every file on every
+    /// backup, and nothing else did that. Newer rows always have a detail.
+    private static func changedAsAWhole(_ record: LocalTransferRecord) -> Bool {
+        let planned = record.results.filter(\.isInSelectedPlan)
+        guard !planned.isEmpty, let counts = record.plannedFileCounts,
+              counts.reduce(0, { $0 &+ $1 }) == planned.count else { return false }
+        return planned.allSatisfy {
+            !$0.isSuccessStatus && $0.failureReason == ResultFailureReason.sourceUnstable.rawValue
+                && $0.failureDetail == nil && $0.recordedChecksumBeforeFailure == nil && $0.recopyOutcome == nil
+        }
+    }
+
     private static func findDoubt(from earlier: LocalTransferRecord, about record: LocalTransferRecord) -> Doubt? {
         let differsFromRecord = differsFromCardRecord(earlier, about: record)
-        // A card that only changed after its files were verified, say because
+        // A card that only changed after its files were copied, say because
         // a clip was added, has to be copied again. It read fine.
+        let wholeCardChanged = changedAsAWhole(earlier)
+        func onlyChanged(_ row: ResultRow) -> Bool {
+            row.recordedChecksumBeforeFailure != nil || wholeCardChanged
+                || (row.failureReason == ResultFailureReason.sourceUnstable.rawValue && row.failureDetail == cardChangedDetail)
+        }
         func isSourceFault(_ row: ResultRow) -> Bool {
-            row.recordedChecksumBeforeFailure == nil
+            !onlyChanged(row)
                 && row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault == true
         }
         let rows = earlier.results.filter { !$0.isSuccessStatus && (isSourceFault($0) || rowLeavesCardUnproven($0)) }
         var reasons = Set(rows.filter(isSourceFault).compactMap(\.failureReason))
         if let reason = earlier.failureReason.flatMap(ResultFailureReason.init(rawValue:)), reason.isSourceFault {
             let readFine = reason == .sourceUnstable && !earlier.results.isEmpty && earlier.results.allSatisfy {
-                $0.isSuccessStatus || $0.isOmittedBySelection || $0.recordedChecksumBeforeFailure != nil
+                $0.isSuccessStatus || $0.isOmittedBySelection || onlyChanged($0)
             }
             if !readFine { reasons.insert(reason.rawValue) }
         }

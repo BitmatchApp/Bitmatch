@@ -420,9 +420,17 @@ private final class SourcePresence: Sendable {
         }
     }
 
-    /// A read failure while the card is gone becomes "not connected".
+    /// A read failure while the card is gone becomes "not connected". A card
+    /// that gave different answers always says so in the detail, which tells
+    /// it from the rows that 0.3.3 saved for a card that only changed.
     func explaining(_ error: any Error) async -> any Error {
         let original = error as NSError
+        if original.userInfo[ResultFailureReason.userInfoKey] as? String == ResultFailureReason.sourceUnstable.rawValue,
+           original.userInfo["BitMatchFailureDetail"] == nil {
+            var info = original.userInfo
+            info["BitMatchFailureDetail"] = ResultFailureReason.sourceUnstable.rowNote
+            return NSError(domain: original.domain, code: original.code, userInfo: info)
+        }
         guard original.userInfo[ResultFailureReason.userInfoKey] as? String == ResultFailureReason.sourceReadFailed.rawValue,
               await isGone() else { return error }
         var info = original.userInfo
@@ -492,6 +500,8 @@ func completionGateError(_ message: String, reason: ResultFailureReason? = nil) 
     if let reason {
         userInfo[ResultFailureReason.userInfoKey] = reason.rawValue
         if reason == .destinationCheckFailed { userInfo["BitMatchFailureDetail"] = message }
+        // Not the message: it can name thousands of files, and every row keeps it.
+        if reason == .sourceUnstable { userInfo["BitMatchFailureDetail"] = SourceFaultLineage.cardChangedDetail }
     }
     return NSError(
         domain: "TransferPipeline",
@@ -1845,6 +1855,10 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                         settings: operation.settings
                     )
                 for entry in sourceManifest {
+                    // A file that failed for its own reason keeps it. It may
+                    // say that the card could not be read.
+                    let earlier = await ledger.result(relativePath: entry.relativePath, destination: destIndex)
+                    if earlier?.success == false { continue }
                     var failure = FileOperationResult(
                         sourceURL: entry.url,
                         destinationURL: root.appendingPathComponent(entry.relativePath),
@@ -1855,9 +1869,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                         processingTime: 0
                     )
                     // Tells a card that changed afterwards from one that read badly.
-                    failure.recordedChecksumBeforeFailure = await ledger.result(
-                        relativePath: entry.relativePath, destination: destIndex
-                    )?.verifiedChecksum
+                    failure.recordedChecksumBeforeFailure = earlier?.verifiedChecksum
                     await ledger.record(
                         failure,
                         relativePath: entry.relativePath,
