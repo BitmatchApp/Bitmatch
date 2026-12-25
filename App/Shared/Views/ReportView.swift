@@ -810,7 +810,8 @@ struct ReportView: View {
                     }
                 }
 
-                if let notice = Self.photographerVerificationNotice(for: payload) {
+                if let notice = Self.photographerVerificationNotice(
+                    for: payload, folderOnly: CardFolderScope.isSubfolder(URL(fileURLWithPath: s.source))) {
                     Label(notice, systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.orange)
@@ -1168,9 +1169,15 @@ struct ReportView: View {
     }
 
     static func photographerVerificationNotice(
-        for payload: PhotographerReportPayload?
+        for payload: PhotographerReportPayload?,
+        folderOnly: Bool = false
     ) -> String? {
         guard let payload, !payload.isLocallySafe else { return nil }
+        // Every required copy verified; only the card's other folders are unchecked.
+        if folderOnly, payload.requiredLocalCopyCount > 0,
+           payload.verifiedDestinationCount >= payload.requiredLocalCopyCount {
+            return CardFolderScope.guidance
+        }
         return "Photographer verification incomplete — this card is not locally safe."
     }
 

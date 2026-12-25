@@ -299,7 +299,8 @@ struct PhotographerReportTests {
         #expect(live.card.localState == (validRows ? .locallySafe : .issues))
     }
 
-    /// Plant: pass the project context to the exporter's evidence unchanged.
+    /// The copies stay counted: only the claim about the card goes.
+    /// Plant: ignore `folderOnly` in the payload, or build it from a cautious context.
     @Test(arguments: [("/Volumes/CARD", true), ("/Volumes/CARD/DCIM", false)])
     func projectReportOfASubfolderNeverSaysTheCardIsSafe(source: String, wholeCard: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("report-folder-\(UUID())")
@@ -321,6 +322,25 @@ struct PhotographerReportTests {
         #expect(csv.contains("Locally Safe,No") == !wholeCard)
         let json = try String(contentsOf: jsonURL, encoding: .utf8)
         #expect(json.contains("\"locallySafeAt\"") == wholeCard)
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])
+        let project = try #require(object["photographyJob"] as? [String: Any])
+        #expect(project["verifiedDestinationCount"] as? Int == 2)
+        let card = try #require(project["card"] as? [String: Any])
+        #expect((card["provenance"] as? [String: Any])?["confirmedFingerprint"] as? String == fingerprint)
+    }
+
+    @Test @MainActor func aVerifiedFolderIsNotCalledIncompleteInTheProjectSection() throws {
+        let rows = exactTwoDestinationResults()
+        let fingerprint = try PhotographerCardAnalyzer.confirmedFingerprint(results: Array(rows.prefix(2)))
+        let context = persistedSafeContext(startedAt: eventDate, safeAt: locallySafeAt, fingerprint: fingerprint)
+        let folder = try PhotographerReportPayload.make(context: context, results: rows, finishedAt: nil, folderOnly: true)
+        #expect(!folder.isLocallySafe && folder.fullyBackedUpAt == nil)
+        #expect(ReportView.photographerVerificationNotice(for: folder, folderOnly: true) == CardFolderScope.guidance)
+        // A backup short of the required copies is still incomplete.
+        let short = try PhotographerReportPayload.make(context: context, results: Array(rows.prefix(2)),
+                                                       finishedAt: nil, folderOnly: true)
+        #expect(ReportView.photographerVerificationNotice(for: short, folderOnly: true)
+            == "Photographer verification incomplete — this card is not locally safe.")
     }
 
     @Test func persistedSafeContextSurvivesExactAuthoritativeRowsWithoutRewritingTerminalData() throws {

@@ -359,18 +359,6 @@ struct PhotographerReportContext: Codable, Equatable, Sendable {
     /// An earlier attempt at this card could not read it, or failed without
     /// saying why. This run's backups may verify; the card is not safe.
     var priorSourceFault: Bool = false
-
-    /// The same project identity, without its local-safety claim.
-    var withholdingLocalSafety: Self {
-        var job = self.job
-        if let index = job.cardIngests.firstIndex(where: { $0.id == cardIngestID }) {
-            job.cardIngests[index].localState = .issues
-            job.cardIngests[index].locallySafeAt = nil
-        }
-        return Self(job: job, cardIngestID: cardIngestID, analysis: analysis,
-            verifiedDestinationCount: verifiedDestinationCount, warnings: warnings,
-            independentDestinationCount: independentDestinationCount, priorSourceFault: priorSourceFault)
-    }
 }
 
 enum PhotographerReportError: Error, Equatable {
@@ -464,13 +452,19 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
     static func make(
         context: PhotographerReportContext,
         results: [ResultRow],
-        finishedAt _: Date?
+        finishedAt _: Date?,
+        folderOnly: Bool = false
     ) throws -> PhotographerReportPayload {
         let finalized = try reportFinalizedCard(
             context: context,
             results: results
         )
-        let card = finalized.card
+        var card = finalized.card
+        if folderOnly {
+            // The copies are proven, but only for a folder of the card.
+            card.localState = .issues
+            card.locallySafeAt = nil
+        }
 
         let groups = context.analysis.companionGroups
         return PhotographerReportPayload(
