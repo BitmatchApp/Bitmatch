@@ -237,27 +237,40 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         choice: CheckAgainstChoice = .anotherFolder
     ) -> Self {
         let plan = CompareCheckPlan.make(for: mode)
+        let hidden = stats.flatMap { hiddenNote($0, leftName: leftName, rightName: rightName) }
+        let compared = stats?.hiddenDifferPaths.isEmpty == false ? "All other files" : "All shared files"
         switch outcome {
         case .match:
             return Self(
-                title: "Folders match",
-                detail: "Every file in \(leftName) matches \(rightName). Checked with: \(plan.summary).",
+                title: hidden == nil ? "Folders match" : "\(compared) match",
+                detail: (hidden ?? "Every file in \(leftName) matches \(rightName).") + " Checked with: \(plan.summary).",
                 symbol: "checkmark.seal.fill",
                 tone: .verified
             )
         case .sizesMatchNotVerified:
             return Self(
                 title: "Sizes match, not verified",
-                detail: "Every file in \(leftName) has the same size in \(rightName). Quick mode does not read file contents, so a damaged copy of the same size would not be caught.",
+                detail: (hidden.map { "\(compared) have the same size. \($0)" }
+                    ?? "Every file in \(leftName) has the same size in \(rightName).") + " Quick mode does not read file contents, so a damaged copy of the same size would not be caught.",
                 symbol: "exclamationmark.shield.fill",
                 tone: .notVerified
             )
         case .differ:
+            if let stats, let records = recordsOnlyNote(stats, leftName: leftName, rightName: rightName) {
+                return Self(
+                    title: plan.verifiesContents ? "All other files match" : "Sizes match, not verified",
+                    detail: [records, hidden, plan.verifiesContents ? nil : "Quick mode does not read file contents."]
+                        .compactMap { $0 }.joined(separator: " "),
+                    symbol: "exclamationmark.shield.fill",
+                    tone: .notVerified
+                )
+            }
             var parts: [String] = []
             if let stats {
                 if stats.mismatchedCount > 0 {
                     parts.append("\(stats.mismatchedCount) \(plan.verifiesContents ? "with different contents" : "with different sizes")")
                 }
+                if !stats.unreadablePaths.isEmpty { parts.append("\(stats.unreadablePaths.count) couldn’t be read") }
                 if stats.onlyInLeftCount > 0 { parts.append("\(stats.onlyInLeftCount) only in \(leftName)") }
                 if stats.onlyInRightCount > 0 { parts.append("\(stats.onlyInRightCount) only in \(rightName)") }
                 if !stats.notComparedPaths.isEmpty {
@@ -265,12 +278,12 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                     parts.append("\(count) \(count == 1 ? "link or special file" : "links or special files") that could not be compared")
                 }
             }
-            let onlyUnsupported = stats.map {
-                !$0.notComparedPaths.isEmpty && $0.mismatchedCount == 0 &&
+            let onlyUncompared = stats.map {
+                !($0.notComparedPaths.isEmpty && $0.unreadablePaths.isEmpty) && $0.mismatchedCount == 0 &&
                     $0.onlyInLeftCount == 0 && $0.onlyInRightCount == 0
             } ?? false
             return Self(
-                title: onlyUnsupported ? "Some entries couldn’t be compared" : "Folders differ",
+                title: onlyUncompared ? "Some entries couldn’t be compared" : "Folders differ",
                 detail: parts.isEmpty ? "The folders are not the same." : parts.joined(separator: ", ") + ".",
                 symbol: "xmark.octagon.fill",
                 tone: .differ
@@ -300,6 +313,40 @@ struct CompareVerdictPresentation: Equatable, Sendable {
                 tone: .failed
             )
         }
+    }
+
+    /// Another tool's checksum record at the top of one folder is usually what
+    /// that tool added to its backup. It could also be the card's own, so it is
+    /// named and never green. Nil when anything else differs.
+    private static func recordsOnlyNote(_ stats: CompareStats, leftName: String, rightName: String) -> String? {
+        let paths = stats.onlyInLeftPaths + stats.onlyInRightPaths
+        guard stats.commonCount > 0, stats.mismatchedCount == 0, stats.notComparedPaths.isEmpty,
+              stats.unreadablePaths.isEmpty, !paths.isEmpty,
+              paths.count == stats.onlyInLeftCount + stats.onlyInRightCount,
+              stats.onlyInLeftCount == 0 || stats.onlyInRightCount == 0,
+              paths.allSatisfy(isRootChecksumRecord) else { return nil }
+        let name = stats.onlyInLeftCount > 0 ? leftName : rightName
+        return "Only in \(name): \(paths.count) checksum \(paths.count == 1 ? "record" : "records")."
+    }
+
+    private static func isRootChecksumRecord(_ path: String) -> Bool {
+        let parts = path.lowercased().split(separator: "/")
+        guard let name = parts.last, !name.hasPrefix("._") else { return false }
+        if parts.count == 2, parts[0] == "ascmhl" { return name.hasSuffix(".mhl") || name == "ascmhl_chain.xml" }
+        return parts.count == 1 && (name.hasSuffix(".mhl") || name.hasSuffix(".mhl.md5"))
+    }
+
+    /// Names the folder that has hidden files the other lacks, and counts those
+    /// that differ. They are not a difference, but "every file" would not be true.
+    private static func hiddenNote(_ stats: CompareStats, leftName: String, rightName: String) -> String? {
+        var parts = [(leftName, stats.hiddenOnlyInLeftPaths.count), (rightName, stats.hiddenOnlyInRightPaths.count)]
+            .filter { $0.1 > 0 }
+            .map { name, count in
+                "Only in \(name): \(count) hidden Mac \(count == 1 ? "file or checksum record" : "files or checksum records")."
+            }
+        let differ = stats.hiddenDifferPaths.count
+        if differ > 0 { parts.append("\(differ) hidden Mac \(differ == 1 ? "file differs" : "files differ").") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     static func makeSaved(
@@ -337,13 +384,23 @@ struct CompareVerdictPresentation: Equatable, Sendable {
         }
         if result.hasIncompleteReport {
             let warning = "The original report contains failed or unverified files. Keep the source."
-            if result.changedPaths.isEmpty && result.missingPaths.isEmpty {
+            if !result.hasProblemFiles {
                 let extras = result.newPaths.isEmpty ? "" : " \(result.newPaths.count) new \(result.newPaths.count == 1 ? "file" : "files") outside the record."
                 return Self(title: "Incomplete report · \(fileCount) \(fileWord) matched",
                             detail: warning + extras + scope,
                             symbol: "exclamationmark.triangle.fill", tone: .notVerified)
             }
             scope = " " + warning + scope
+        }
+        if let first = result.unreadRecordPaths.first {
+            let others = result.unreadRecords.count - 1
+            let more = others == 0 ? "" : " and \(others) other checksum \(others == 1 ? "record" : "records")"
+            let note = "Couldn’t use “\(first)”\(more). Files listed only there were not checked."
+            if !result.hasProblemFiles {
+                return Self(title: "\(fileCount) \(fileWord) matched, some not checked", detail: note + scope,
+                            symbol: "exclamationmark.triangle.fill", tone: .notVerified)
+            }
+            scope = " " + note + scope
         }
         if result.isIntact {
             let newFiles = result.newPaths.isEmpty
@@ -372,11 +429,13 @@ struct CompareVerdictPresentation: Equatable, Sendable {
             parts.append("\(result.changedPaths.count) \(result.changedPaths.count == 1 ? "file" : "files") changed")
         }
         if !result.missingPaths.isEmpty { parts.append("\(result.missingPaths.count) missing") }
+        if !result.unreadablePaths.isEmpty { parts.append("\(result.unreadablePaths.count) couldn’t be read") }
+        let onlyUnreadable = result.changedPaths.isEmpty && result.missingPaths.isEmpty
         if !result.newPaths.isEmpty {
             parts.append("\(result.newPaths.count) new \(result.newPaths.count == 1 ? "file" : "files") not in the record")
         }
         return Self(
-            title: "Saved checksum check found differences",
+            title: onlyUnreadable ? "Some files couldn’t be read" : "Saved checksum check found differences",
             detail: parts.joined(separator: ", ") + "." + scope,
             symbol: "xmark.octagon.fill",
             tone: .differ
@@ -443,9 +502,9 @@ struct ComparePresentation: Equatable, Sendable {
     /// When the saved-checksum check finished, for its report.
     let savedCheckedAt: Date?
 
-    /// Shown under a saved-checksum result with changed or missing files.
+    /// Shown under a saved-checksum result with changed, missing or unreadable files.
     static func keepOriginals(for result: SavedChecksumCheck.Result) -> String? {
-        result.changedPaths.isEmpty && result.missingPaths.isEmpty ? nil : keepOriginalsMessage
+        result.hasProblemFiles ? keepOriginalsMessage : nil
     }
 
     /// Says when the list of possible moves is cut short.

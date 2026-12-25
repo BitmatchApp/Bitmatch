@@ -194,7 +194,8 @@ A001CNXB/CUEUP.XML
             #expect(stats.onlyInLeftCount == 0 && stats.onlyInRightCount == 0 && stats.mismatchedCount == 0)
             // Plant: remove destination-only metadata filtering in FolderComparer; this must fail.
             try Data("Finder view state".utf8).write(to: destination.appendingPathComponent("Clip/.DS_Store"))
-            try Data("Finder companion".utf8).write(to: destination.appendingPathComponent("Clip/._A001C001_260914A8.MOV"))
+            try FinderMetadataFixtures.appleDouble().write(to: destination.appendingPathComponent(
+                includeMovies ? "Clip/._A001C001_260914A8.MOV" : "Clip/._A001C001_260914A8R01.BIM"))
             stats = try await compare()
             #expect(stats.onlyInRightCount == 0 && stats.mismatchedCount == 0)
             try Data("real extra".utf8).write(to: destination.appendingPathComponent("Clip/EXTRA.BIM"))

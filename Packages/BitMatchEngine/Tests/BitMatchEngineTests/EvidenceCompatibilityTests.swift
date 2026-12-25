@@ -416,7 +416,8 @@ struct EvidenceCompatibilityTests {
         #expect(try contents(container) == before)
     }
 
-    /// Plant: silently drop an invalid/unsupported verified report row or corrupt report.
+    /// Plant: silently drop an invalid/unsupported verified report row, or leave
+    /// a cut-short report out of `ReportCoverage.damaged`.
     @Test(arguments: ["unsupported-row", "corrupt-neighbour"])
     func reportsCannotSilentlyLoseRecordedFiles(kind: String) async throws {
         let root = try temporaryRoot()
@@ -433,6 +434,13 @@ struct EvidenceCompatibilityTests {
         let data = try JSONSerialization.data(withJSONObject: json)
         try write(String(decoding: data, as: UTF8.self), path: "Reports/BitMatch_Report_good.json", root: root)
         if kind == "corrupt-neighbour" { try write("{truncated", path: "Reports/BitMatch_Report_bad.json", root: root) }
+        if kind == "corrupt-neighbour" {
+            let result = try await run(root)
+            #expect(result.matchingPaths == ["a.txt"])
+            #expect(result.unreadRecordPaths == ["Reports/BitMatch_Report_bad.json"])
+            #expect(!result.isIntact)
+            return
+        }
         await #expect(throws: (any Error).self) { _ = try await checker.discover(under: root) }
     }
 

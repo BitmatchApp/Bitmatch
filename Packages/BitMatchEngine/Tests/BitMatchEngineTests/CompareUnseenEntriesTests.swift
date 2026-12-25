@@ -54,6 +54,49 @@ final class CompareUnseenEntriesTests: XCTestCase {
         XCTAssertEqual(stats.notComparedPaths, [])
     }
 
+    /// Plant: in `compareContents`, rethrow instead of adding to `unreadable`.
+    func testAnUnreadableClipIsNamedAndTheOthersAreStillCompared() async throws {
+        for mode in [VerificationMode.standard, .paranoid] {
+            for lockLeft in [true, false] {
+                let folders = try makeFolders()
+                defer { try? FileManager.default.removeItem(at: folders.root) }
+                for side in [folders.left, folders.right] {
+                    for name in ["bad.mov", "changed.mov", "good.mov"] {
+                        try Data("clip".utf8).write(to: side.appendingPathComponent(name))
+                    }
+                }
+                try Data("CLIP".utf8).write(to: folders.right.appendingPathComponent("changed.mov"))
+                let locked = (lockLeft ? folders.left : folders.right).appendingPathComponent("bad.mov")
+                XCTAssertEqual(chmod(locked.path, 0), 0)
+                let stats = try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                    .compare(left: folders.left, right: folders.right, verificationMode: mode, progress: { _ in })
+                XCTAssertEqual(stats.unreadablePaths, ["bad.mov"])
+                XCTAssertEqual(stats.mismatchedPaths, ["changed.mov"])
+                XCTAssertEqual(stats.matchingPaths, ["good.mov"])
+                XCTAssertFalse(stats.isClean)
+            }
+        }
+    }
+
+    /// Plant: in `compareContents`, drop the `isReachable` guard.
+    func testAPulledDriveEndsTheComparisonAndNamesTheClip() async throws {
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        for side in [folders.left, folders.right] {
+            try Data("clip".utf8).write(to: side.appendingPathComponent("clip.mov"))
+        }
+        do {
+            _ = try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                .compare(left: folders.left, right: folders.right, verificationMode: .standard) { progress in
+                    guard progress.filesProcessed == 0 else { return }
+                    try? FileManager.default.moveItem(at: folders.right, to: folders.root.appendingPathComponent("gone"))
+                }
+            XCTFail("A missing folder cannot be compared")
+        } catch {
+            XCTAssertEqual(error as? SavedChecksumCheck.CheckError, .unreadableMedia("clip.mov"))
+        }
+    }
+
     func testSymlinkOnOneSideIsNamedAndNotClean() async throws {
         let folders = try makeFolders()
         defer { try? FileManager.default.removeItem(at: folders.root) }
@@ -186,6 +229,78 @@ final class CompareUnseenEntriesTests: XCTestCase {
             XCTFail("A new size must invalidate Quick comparison even without file identity")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
+        }
+    }
+
+    /// Compares both ways round, with one clip in each folder, and returns
+    /// what was found in the extra folder's own terms.
+    private func compareBothWays(
+        extras: [String: Data]
+    ) async throws -> [(differences: [String], hidden: [String], clean: Bool)] {
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        for side in [folders.left, folders.right] {
+            try Data("clip".utf8).write(to: side.appendingPathComponent("clip.mov"))
+        }
+        for (path, data) in extras {
+            let url = folders.left.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        let first = try await compare(folders.left, folders.right)
+        let second = try await compare(folders.right, folders.left)
+        XCTAssertEqual(first.onlyInRightPaths + first.hiddenOnlyInRightPaths, [])
+        XCTAssertEqual(second.onlyInLeftPaths + second.hiddenOnlyInLeftPaths, [])
+        return [(first.onlyInLeftPaths, first.hiddenOnlyInLeftPaths, first.isClean),
+                (second.onlyInRightPaths, second.hiddenOnlyInRightPaths, second.isClean)]
+    }
+
+    /// Plant: in `FolderComparer.extras`, skip a `hidden` path instead of
+    /// keeping it, or treat only one side's hidden files as `hidden`.
+    func testHiddenFilesAndBitMatchRecordsReadTheSameInEitherBox() async throws {
+        let names = [".DS_Store", "._clip.mov", "ascmhl/0001_BitMatch_2026-12-24_120000Z.mhl", "ascmhl/ascmhl_chain.xml",
+                     "card_20260925_120000.mhl", "card_20260925_120000.mhl.md5"]
+        let extras = Dictionary(uniqueKeysWithValues: names.map {
+            ($0, $0 == "._clip.mov" ? FinderMetadataFixtures.appleDouble() : Data("x".utf8))
+        })
+        for found in try await compareBothWays(extras: extras) {
+            XCTAssertTrue(found.clean)
+            XCTAssertEqual(found.differences, [])
+            XCTAssertEqual(Set(found.hidden), Set(names), "They must be named, whichever box holds them")
+        }
+    }
+
+    /// Plant: in `FolderComparer.bitMatchRecords`, accept every `.mhl`.
+    func testACardsOwnRecordAndUnprovenFilesAreADifferenceInEitherBox() async throws {
+        let names = ["._clip.mov", "ascmhl/0001_card_2026-12-24_120000Z.mhl", "ascmhl/ascmhl_chain.xml", "A001.mhl"]
+        for found in try await compareBothWays(extras: Dictionary(uniqueKeysWithValues: names.map { ($0, Data("x".utf8)) })) {
+            XCTAssertFalse(found.clean)
+            XCTAssertEqual(Set(found.differences), Set(names))
+            XCTAssertEqual(found.hidden, [])
+        }
+    }
+
+    /// Plant: in `FolderComparer.inventory`, leave every `._` name out of
+    /// `common` again, or in `compareContents` drop `hiddenDiffer`.
+    func testCompanionsInBothFoldersAreCompared() async throws {
+        for mode in [VerificationMode.quick, .standard, .paranoid] {
+            let folders = try makeFolders()
+            defer { try? FileManager.default.removeItem(at: folders.root) }
+            for (index, side) in [folders.left, folders.right].enumerated() {
+                func write(_ name: String, _ data: Data) throws { try data.write(to: side.appendingPathComponent(name)) }
+                for name in ["same.mov", "changed.mov", "camera.mov", "edited.mov"] { try write(name, Data("clip".utf8)) }
+                try write("._same.mov", FinderMetadataFixtures.appleDouble())
+                try write("._edited.mov", FinderMetadataFixtures.appleDouble(tail: UInt8(index)))
+                // Trailing bytes give the two different sizes, for Quick.
+                try write("._changed.mov", FinderMetadataFixtures.appleDouble() + Data(repeating: 1, count: index))
+                try write("._camera.mov", Data(repeating: 1, count: 5 + index))
+            }
+            let stats = try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                .compare(left: folders.left, right: folders.right, verificationMode: mode, progress: { _ in })
+            XCTAssertEqual(stats.matchingPaths, (mode == .quick ? ["._edited.mov"] : [])
+                + ["._same.mov", "camera.mov", "changed.mov", "edited.mov", "same.mov"], "\(mode)")
+            XCTAssertEqual(stats.hiddenDifferPaths, mode == .quick ? ["._changed.mov"] : ["._changed.mov", "._edited.mov"], "\(mode)")
+            XCTAssertEqual(stats.mismatchedPaths, ["._camera.mov"], "Not macOS metadata, so it is ordinary data: \(mode)")
         }
     }
 }

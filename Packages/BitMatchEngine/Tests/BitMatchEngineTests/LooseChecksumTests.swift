@@ -23,9 +23,9 @@ struct LooseChecksumTests {
         let check = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared,
                                       inventoryChunkRead: { _, _ in throw CocoaError(.fileReadNoPermission) })
         let found = try await check.discoverList(list, under: root)
-        await #expect(throws: SavedChecksumCheck.CheckError.unreadableMedia("clip.mov")) {
-            try await check.check(found) { _ in }
-        }
+        let result = try await check.check(found) { _ in }
+        #expect(result.unreadablePaths == ["clip.mov"])
+        #expect(!result.isIntact)
     }
 
     @Test(arguments: ["sha256", "md5"])

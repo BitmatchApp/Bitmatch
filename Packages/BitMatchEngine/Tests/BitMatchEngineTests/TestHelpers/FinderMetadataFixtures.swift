@@ -2,6 +2,19 @@ import Foundation
 
 /// Builders for Finder `.DS_Store` fixtures shared by the Finder metadata tests.
 enum FinderMetadataFixtures {
+    /// The smallest valid `._` companion: one resource-fork entry. `tail` sets
+    /// its last byte, so two companions can differ.
+    static func appleDouble(tail: UInt8 = 0) -> Data {
+        var bytes = [UInt8](repeating: 0, count: 42)
+        func put(_ value: UInt32, _ offset: Int) {
+            for index in 0..<4 { bytes[offset + index] = UInt8(truncatingIfNeeded: value >> (24 - 8 * index)) }
+        }
+        put(0x00051607, 0); put(0x00020000, 4); bytes[25] = 1
+        put(2, 26); put(38, 30); put(4, 34)
+        bytes[41] = tail
+        return Data(bytes)
+    }
+
     /// A buddy-allocator header: 00 00 00 01, "Bud1", offset, root size, offset
     /// again, 16 zero bytes, zero-padded to `size` bytes. The defaults describe a
     /// consistent header (offset 0x800, size 0x800). With `rootMarker`, the root

@@ -44,6 +44,11 @@ struct CompareResultsView: View {
                     paths: stats.mismatchedPaths
                 )
                 CheckPathGroup(
+                    title: "Couldn’t be read",
+                    systemImage: "exclamationmark.triangle",
+                    paths: stats.unreadablePaths
+                )
+                CheckPathGroup(
                     title: "Only in \(leftName)",
                     systemImage: "folder",
                     paths: stats.onlyInLeftPaths
@@ -63,6 +68,21 @@ struct CompareResultsView: View {
                     .font(.callout.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            CheckPathGroup(
+                title: "Hidden Mac files and checksum records only in \(leftName)",
+                systemImage: "eye.slash",
+                paths: stats.hiddenOnlyInLeftPaths
+            )
+            CheckPathGroup(
+                title: "Hidden Mac files and checksum records only in \(rightName)",
+                systemImage: "eye.slash",
+                paths: stats.hiddenOnlyInRightPaths
+            )
+            CheckPathGroup(
+                title: "Hidden Mac files that differ",
+                systemImage: "eye.slash",
+                paths: stats.hiddenDifferPaths
+            )
             if !stats.comparedNothing {
                 CheckExportMenu(filename: "BitMatch-compare") { asCSV in
                     try CompareReportDocument(
@@ -202,7 +222,11 @@ struct CompareReportDocument: FileDocument {
                 ("only in \(leftName)", stats.onlyInLeftPaths),
                 ("only in \(rightName)", stats.onlyInRightPaths),
                 (quick ? "size-differs" : "content-differs", stats.mismatchedPaths),
+                ("not-readable", stats.unreadablePaths),
                 ("not-compared", stats.notComparedPaths),
+                ("hidden file or record only in \(leftName)", stats.hiddenOnlyInLeftPaths),
+                ("hidden file or record only in \(rightName)", stats.hiddenOnlyInRightPaths),
+                ("hidden file differs", stats.hiddenDifferPaths),
                 (quick ? "same-size-not-verified" : "matches", stats.matchingPaths)
             ])
         } else {
@@ -224,6 +248,11 @@ struct CompareReportDocument: FileDocument {
                 let notCompared: [String]
                 let matching: [String]?
                 let sameSizeNotVerified: [String]?
+                /// Left out when there are none.
+                let hiddenOnlyInLeft: [String]?
+                let hiddenOnlyInRight: [String]?
+                let hiddenDiffer: [String]?
+                let notReadable: [String]?
             }
             data = try Self.json(Report(
                 left: leftName,
@@ -241,7 +270,11 @@ struct CompareReportDocument: FileDocument {
                 mismatched: stats.mismatchedPaths,
                 notCompared: stats.notComparedPaths,
                 matching: quick ? nil : stats.matchingPaths,
-                sameSizeNotVerified: quick ? stats.matchingPaths : nil
+                sameSizeNotVerified: quick ? stats.matchingPaths : nil,
+                hiddenOnlyInLeft: stats.hiddenOnlyInLeftPaths.isEmpty ? nil : stats.hiddenOnlyInLeftPaths,
+                hiddenOnlyInRight: stats.hiddenOnlyInRightPaths.isEmpty ? nil : stats.hiddenOnlyInRightPaths,
+                hiddenDiffer: stats.hiddenDifferPaths.isEmpty ? nil : stats.hiddenDifferPaths,
+                notReadable: stats.unreadablePaths.isEmpty ? nil : stats.unreadablePaths
             ))
         }
     }
@@ -256,8 +289,10 @@ struct CompareReportDocument: FileDocument {
             var rows = [["category", "path", "old-path"]]
             // A record with gaps cannot vouch for the whole folder.
             rows += result.records.filter(\.incompleteReport).map { ["record-incomplete", $0.url.lastPathComponent, ""] }
+            rows += result.unreadRecordPaths.map { ["record-not-read", $0, ""] }
             rows += result.changedPaths.map { ["changed", $0, ""] }
             rows += result.missingPaths.map { ["missing", $0, ""] }
+            rows += result.unreadablePaths.map { ["not-readable", $0, ""] }
             rows += result.newPaths.compactMap { path in oldPaths[path].map { ["possible-move", path, $0] } }
             rows += result.newPaths.filter { oldPaths[$0] == nil }.map { ["new-not-checked", $0, ""] }
             rows += result.matchingPaths.map { ["matches", $0, ""] }
@@ -275,6 +310,9 @@ struct CompareReportDocument: FileDocument {
                 let missing: [String]
                 let new: [String]
                 let possibleMoves: [String: String]
+                /// Left out when there are none.
+                let recordsNotRead: [String]?
+                let notReadable: [String]?
             }
             data = try Self.json(Report(
                 folder: result.root.lastPathComponent,
@@ -287,7 +325,9 @@ struct CompareReportDocument: FileDocument {
                 changed: result.changedPaths,
                 missing: result.missingPaths,
                 new: result.newPaths,
-                possibleMoves: result.possibleMoves
+                possibleMoves: result.possibleMoves,
+                recordsNotRead: result.unreadRecords.isEmpty ? nil : result.unreadRecordPaths,
+                notReadable: result.unreadablePaths.isEmpty ? nil : result.unreadablePaths
             ))
         }
     }

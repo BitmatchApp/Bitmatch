@@ -146,6 +146,48 @@ struct ComparePresentationTests {
         #expect(verdict.detail.contains("Keep the source"))
     }
 
+    /// Plant: remove `unreadRecords` from `SavedChecksumCheck.Result.isIntact`
+    /// and from `makeSaved`.
+    @Test func anUnreadRecordCannotProduceAnIntactVerdict() {
+        let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["a.mov"], changedPaths: [], missingPaths: [],
+            newPaths: [], records: [], unreadRecords: [Self.card.appendingPathComponent("B001/card.mhl")])
+        #expect(!result.isIntact)
+        let verdict = CompareVerdictPresentation.makeSaved(result)
+        #expect(verdict.tone == .notVerified)
+        #expect(verdict.title == "1 file matched, some not checked")
+        #expect(verdict.detail.contains("Couldn’t use “B001/card.mhl”."))
+    }
+
+    /// Plant: leave `unreadablePaths` out of `CompareStats.isClean`.
+    @Test func anUnreadableFileIsNeverAFolderMatch() {
+        let stats = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 1, mismatchedCount: 0,
+                                 matchingPaths: ["a.mov"], unreadablePaths: ["b.mov"])
+        let outcome = CompareOutcome.completed(stats: stats, mode: .standard)
+        #expect(outcome == .differ)
+        let verdict = CompareVerdictPresentation.make(outcome, leftName: "RAID", rightName: "CARD", mode: .standard, stats: stats)
+        #expect(verdict.title == "Some entries couldn’t be compared")
+        #expect(verdict.detail == "1 couldn’t be read.")
+    }
+
+    /// Plant: in `makeSaved` or `isIntact`, leave out `unreadablePaths`.
+    @Test func anUnreadableFileIsNamedAndNeverGreen() throws {
+        for records in [[URL](), [Self.card.appendingPathComponent("B001/card.mhl")]] {
+            let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["a.mov"], changedPaths: [], missingPaths: [],
+                newPaths: [], records: [], unreadRecords: records, unreadablePaths: ["b.mov"])
+            #expect(!result.isIntact)
+            let verdict = CompareVerdictPresentation.makeSaved(result)
+            #expect(verdict.tone == .differ)
+            #expect(verdict.title == "Some files couldn’t be read")
+            #expect(verdict.detail.hasPrefix("1 couldn’t be read."))
+            #expect(ComparePresentation.keepOriginals(for: result) != nil)
+            let csv = try CompareReportDocument(saved: result, checkedAt: nil, asCSV: true).data
+            #expect(String(decoding: csv, as: UTF8.self).contains("not-readable,b.mov,"))
+            let json = try CompareReportDocument(saved: result, checkedAt: nil, asCSV: false).data
+            let report = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+            #expect(report["notReadable"] as? [String] == ["b.mov"])
+        }
+    }
+
     /// Plant: let classic results use the copy-age title, or omit their
     /// content-only scope. A manifest timestamp is not a recorded copy time.
     @Test(arguments: [0, 1, 2])
@@ -726,6 +768,55 @@ struct ComparePresentationTests {
         let verdict = CompareVerdictPresentation.make(.differ, leftName: "card", rightName: "backup", mode: .paranoid, stats: stats)
         #expect(verdict.tone == .differ)
         #expect(verdict.detail.contains("1 only in card"))
+    }
+
+    /// Plant: in `CompareVerdictPresentation.make`, ignore `hidden`.
+    @Test
+    func hiddenFilesOnlyOneFolderHasAreNamedWithTheMatch() {
+        let stats = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 2, mismatchedCount: 0,
+                                 hiddenOnlyInRightPaths: ["._A.MOV", "._B.MOV"])
+        #expect(CompareOutcome.resolve(stats: stats, end: .completed, mode: .standard) == .match)
+        let match = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: stats)
+        #expect(match.title == "All shared files match")
+        #expect(match.detail.hasPrefix("Only in card: 2 hidden Mac files or checksum records. Checked with"))
+        let quick = CompareVerdictPresentation.make(.sizesMatchNotVerified, leftName: "backup", rightName: "card", mode: .quick, stats: stats)
+        #expect(quick.detail.hasPrefix("All shared files have the same size. Only in card: 2 hidden"))
+        let changed = CompareStats(onlyInLeftCount: 0, onlyInRightCount: 0, commonCount: 2, mismatchedCount: 0,
+                                   hiddenDifferPaths: ["._A.MOV"])
+        let differ = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: changed)
+        #expect(differ.title == "All other files match")
+        #expect(differ.detail.hasPrefix("1 hidden Mac file differs. Checked with"))
+        let plain = CompareVerdictPresentation.make(.match, leftName: "backup", rightName: "card", mode: .standard, stats: Self.cleanStats)
+        #expect(plain.title == "Folders match")
+    }
+
+    /// Plant: in `CompareVerdictPresentation.make`, skip `recordsOnlyNote`, or
+    /// in `recordsOnlyNote` drop any one of its conditions.
+    @Test
+    func onlyAnotherToolsRecordIsNamedAndNeitherRedNorGreen() {
+        func verdict(left: [String] = [], right: [String] = [], changed: Int = 0, links: [String] = [],
+                     common: Int = 2, mode: VerificationMode = .standard) -> CompareVerdictPresentation {
+            let stats = CompareStats(onlyInLeftCount: left.count, onlyInRightCount: right.count, commonCount: common,
+                                     mismatchedCount: changed, onlyInLeftPaths: left, onlyInRightPaths: right, notComparedPaths: links)
+            let outcome = CompareOutcome.completed(stats: stats, mode: mode)
+            #expect(outcome == .differ)
+            return .make(outcome, leftName: "card", rightName: "backup", mode: mode, stats: stats)
+        }
+        let one = verdict(right: ["A001.mhl"])
+        #expect(one.tone == .notVerified)
+        #expect(one.title == "All other files match")
+        #expect(one.detail == "Only in backup: 1 checksum record.")
+        let two = verdict(left: ["ascmhl/0001_card.mhl", "ascmhl/ascmhl_chain.xml"])
+        #expect(two.tone == .notVerified)
+        #expect(two.detail == "Only in card: 2 checksum records.")
+        #expect(verdict(right: ["A001.mhl"], mode: .quick).title == "Sizes match, not verified")
+        for red in [verdict(right: ["A001.mhl", "clip.mov"]), verdict(right: ["Clip/A001.mhl"]), verdict(right: ["ascmhl/clip.mov"]),
+                    verdict(right: ["._A001.mhl"]), verdict(left: ["A001.mhl"], right: ["B001.mhl"]),
+                    verdict(right: ["A001.mhl"], changed: 1), verdict(right: ["A001.mhl"], links: ["link"]),
+                    verdict(right: ["A001.mhl"], common: 0)] {
+            #expect(red.tone == .differ)
+            #expect(red.title == "Folders differ")
+        }
     }
 
     /// With no finished compare for this selection, the screen is in setup.

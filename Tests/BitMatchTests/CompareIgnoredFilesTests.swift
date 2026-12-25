@@ -34,6 +34,17 @@ struct CompareIgnoredFilesTests {
             try Data(contents.utf8).write(to: url)
         }
 
+        /// A `._` companion as macOS writes it, with one resource-fork entry.
+        func writeCompanion(_ relativePath: String, in base: URL) throws {
+            var bytes = [UInt8](repeating: 0, count: 42)
+            bytes.replaceSubrange(0..<8, with: [0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00])
+            bytes[25] = 1
+            bytes[29] = 2
+            bytes[33] = 38
+            bytes[37] = 4
+            try Data(bytes).write(to: base.appendingPathComponent(relativePath))
+        }
+
         func compare() async throws -> CompareStats {
             let coordinator = await MainActor.run { ComparisonCoordinator(platformManager: MacOSPlatformManager.shared) }
             return try await coordinator.compareFolders(
@@ -50,7 +61,7 @@ struct CompareIgnoredFilesTests {
         defer { f.cleanup() }
         try f.write(".DS_Store", in: f.offload)
         try f.write("Clip/.DS_Store", in: f.offload)
-        try f.write("Clip/._A001C001.mxf", in: f.offload)
+        try f.writeCompanion("Clip/._A001C001.mxf", in: f.offload)
         try f.write("Icon\r", in: f.offload)
 
         let stats = try await f.compare()
@@ -93,15 +104,15 @@ struct CompareIgnoredFilesTests {
     func finderMetadataOnSourceIsADifference() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
-        // A card-side AppleDouble sidecar (and card-side view state) that was
-        // never copied is a real gap: doubt fails closed.
+        // A card-side `._` file that is not proven macOS metadata and was never
+        // copied is a real gap: doubt fails closed. View state is only named.
         try f.write("Clip/._A001C001.mxf", in: f.card)
         try f.write(".DS_Store", in: f.card)
 
         let stats = try await f.compare()
 
-        #expect(stats.onlyInLeftPaths.contains("Clip/._A001C001.mxf"))
-        #expect(stats.onlyInLeftPaths.contains(".DS_Store"))
+        #expect(stats.onlyInLeftPaths == ["Clip/._A001C001.mxf"])
+        #expect(stats.hiddenOnlyInLeftPaths == [".DS_Store"])
         #expect(stats.onlyInRightPaths == [])
         #expect(!stats.isClean)
     }

@@ -160,6 +160,8 @@ If BitMatch finds no saved inventory, choose **Choose a .md5 or .sha256 list…*
 
 **Possible moves** appears when Check finds a new file with the same nonzero size and SHA-256 as a missing one, with just one match in each direction. The original path remains missing. BitMatch never renames files or repairs a report automatically. The CSV lists them as `possible-move`, with the new and the old path.
 
+If a clip cannot be read, Check lists it under **Couldn’t be read** and goes on with the others. The result is not a match until every file can be read. If a drive is unplugged, the check stops.
+
 If the backup or its saved checksums change during Check, wait for any writes to finish, choose the same folder again and run **Check**. Choosing the folder again reloads the records. A successful retry is included in later checks. If an older report mixes verification and failure in one status and BitMatch cannot confirm which files to check, compare the backup with a known good copy using **Another folder**.
 
 For ASC MHL, this checks recorded file contents, including inventories inside card subfolders. Check reads MD5, SHA-1, SHA-256, C4, XXH64, XXH3 (64-bit) and XXH128 (XXH3-128) file digests. Every recorded digest must match. The copy default stays SHA-256. When an inventory chain is present, Check also validates its supported records. Older inventories without a chain get a contents-only check. Directory hashes, recorded renames and chain of custody aren't verified. If a record is damaged or includes checksums BitMatch cannot read, Check says so instead of silently checking only part of it.
