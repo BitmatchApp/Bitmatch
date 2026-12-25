@@ -324,16 +324,9 @@ struct CompareVerdictPresentation: Equatable, Sendable {
               stats.unreadablePaths.isEmpty, !paths.isEmpty,
               paths.count == stats.onlyInLeftCount + stats.onlyInRightCount,
               stats.onlyInLeftCount == 0 || stats.onlyInRightCount == 0,
-              paths.allSatisfy(isRootChecksumRecord) else { return nil }
+              paths.allSatisfy(FolderComparer.isRootChecksumRecord) else { return nil }
         let name = stats.onlyInLeftCount > 0 ? leftName : rightName
         return "Only in \(name): \(paths.count) checksum \(paths.count == 1 ? "record" : "records")."
-    }
-
-    private static func isRootChecksumRecord(_ path: String) -> Bool {
-        let parts = path.lowercased().split(separator: "/")
-        guard let name = parts.last, !name.hasPrefix("._") else { return false }
-        if parts.count == 2, parts[0] == "ascmhl" { return name.hasSuffix(".mhl") || name == "ascmhl_chain.xml" }
-        return parts.count == 1 && (name.hasSuffix(".mhl") || name.hasSuffix(".mhl.md5"))
     }
 
     /// Names the folder that has hidden files the other lacks, and counts those

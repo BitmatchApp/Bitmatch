@@ -137,6 +137,7 @@ final class CompareUnseenEntriesTests: XCTestCase {
     /// Mutate the file that really was compared first, independent of Set order.
     private func compareWhileChangingFiles(
         mode: VerificationMode = .standard,
+        extraOnRight: String? = nil,
         change: @escaping @Sendable (URL, URL, String) throws -> Void
     ) async throws -> CompareStats {
         let folders = try makeFolders()
@@ -145,6 +146,11 @@ final class CompareUnseenEntriesTests: XCTestCase {
             for name in ["A.mov", "B.mov"] {
                 try Data("good".utf8).write(to: folder.appendingPathComponent(name))
             }
+        }
+        if let extraOnRight {
+            let extra = folders.right.appendingPathComponent(extraOnRight)
+            try FileManager.default.createDirectory(at: extra.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("extra".utf8).write(to: extra)
         }
         let comparer = FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
         return try await comparer.compare(left: folders.left, right: folders.right, verificationMode: mode) { progress in
@@ -387,5 +393,31 @@ final class CompareUnseenEntriesTests: XCTestCase {
                 XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
             }
         }
+    }
+
+    /// "All other files match" needs the same last look as "Folders match".
+    /// Plant: in `compareContents`, take the last look only for equal paths.
+    func testAChangedClipIsNoticedBesideAnotherToolsRecord() async throws {
+        let record = "ascmhl/0001_tool.mhl"
+        let stats = try await compareWhileChangingFiles(extraOnRight: record) { _, _, _ in }
+        XCTAssertEqual(stats.onlyInRightPaths, [record])
+        XCTAssertEqual(stats.matchingPaths, ["A.mov", "B.mov"])
+        for deletes in [false, true] {
+            do {
+                _ = try await compareWhileChangingFiles(extraOnRight: record) { _, right, file in
+                    let checked = right.appendingPathComponent(file)
+                    if deletes { try FileManager.default.removeItem(at: checked) }
+                    else { try Data("oops".utf8).write(to: checked, options: .atomic) }
+                }
+                XCTFail("The comparison missed a changed clip")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
+            }
+        }
+        // Folders that differ anyway are still reported as they were found.
+        let differing = try await compareWhileChangingFiles(extraOnRight: "C.mov") { _, right, file in
+            try Data("oops".utf8).write(to: right.appendingPathComponent(file), options: .atomic)
+        }
+        XCTAssertEqual(differing.onlyInRightPaths, ["C.mov"])
     }
 }

@@ -140,7 +140,8 @@ public struct FolderComparer: Sendable {
 
         // A second clip may take minutes to read. A match for the first clip
         // is stale if either copy changed or a new clip arrived meanwhile.
-        if mismatched.isEmpty, original.hasSamePaths {
+        // Beside another tool's records the screen says all other files match.
+        if mismatched.isEmpty, original.differsOnlyInRecords {
             let current = try await inventory(left: left, right: right, run: nil)
             guard let rewritten = try current.rewrittenMetadata(since: original) else { throw FoldersChanged() }
             // Nobody knows whether these still match, so they are named.
@@ -266,6 +267,14 @@ public struct FolderComparer: Sendable {
         return hasOwnManifest && !hasOtherManifest ? own.union(chains) : own
     }
 
+    /// A checksum record at the top of a folder, whichever tool wrote it.
+    public static func isRootChecksumRecord(_ path: String) -> Bool {
+        let parts = path.lowercased().split(separator: "/")
+        guard let name = parts.last, !name.hasPrefix("._") else { return false }
+        if parts.count == 2, parts[0] == "ascmhl" { return name.hasSuffix(".mhl") || name == "ascmhl_chain.xml" }
+        return parts.count == 1 && (name.hasSuffix(".mhl") || name.hasSuffix(".mhl.md5"))
+    }
+
     private struct FoldersChanged: LocalizedError {
         var errorDescription: String? {
             "A folder changed during comparison. Wait for changes to finish and compare again."
@@ -284,13 +293,17 @@ public struct FolderComparer: Sendable {
         /// The `._` files in `common` that were macOS's own on both sides.
         let commonMetadata: Set<String>
 
-        var hasSamePaths: Bool { onlyInSource.isEmpty && onlyInDest.isEmpty && notCompared.isEmpty }
+        /// True for the same paths too.
+        var differsOnlyInRecords: Bool {
+            notCompared.isEmpty && onlyInSource.union(onlyInDest).allSatisfy(FolderComparer.isRootChecksumRecord)
+        }
 
         /// Nil if anything changed since `earlier`, except macOS's own `._`
         /// files. macOS may rewrite, add or remove those at any time, so the
         /// compared ones that changed are returned instead.
         func rewrittenMetadata(since earlier: Self) throws -> Set<String>? {
-            guard hasSamePaths else { return nil }
+            guard onlyInSource == earlier.onlyInSource, onlyInDest == earlier.onlyInDest,
+                  notCompared == earlier.notCompared else { return nil }
             var rewritten = Set<String>()
             for path in common.union(earlier.common) {
                 try Task.checkCancellation()
