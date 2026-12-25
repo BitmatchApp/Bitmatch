@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 - Remote: Start says to review, skip or remove the paused card first when the Mac's queue is stopped at a problem. Until now it added the card without copying it, and only said to check the Mac.
 - iPhone and iPad: In an open History entry, only the button itself starts "Retry without ASC MHL" or "Mark reports as handled". A tap on the text around it could do so.
 - iPhone and iPad: When BitMatch refuses a card or backup folder, the reason also appears if the Files picker is still closing. It could be lost.
+- iPhone and iPad: Remote names the card that is safe to erase, and shows it with that card. "Safe to erase" and "Eject card" stood without a name under the progress of another card.
 
 ## [0.3.3] - 2026-12-20
 
