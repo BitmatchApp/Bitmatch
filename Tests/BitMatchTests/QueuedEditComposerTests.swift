@@ -98,11 +98,15 @@ struct QueuedEditComposerTests {
         coordinator.sourceURL = edited
         #expect(coordinator.editingSetupTransferID == retry)
         try #require(await waitUntil(timeout: .seconds(10)) { coordinator.transferReadiness.isReady })
-        if prepared {
-            _ = try await coordinator.enqueueSelectionPrepared()
-        } else {
-            _ = try coordinator.enqueueSelection()
+        guard prepared else {
+            // The way without preparation takes no other card at the same path.
+            #expect(throws: LocalTransferJournalError.self) { try coordinator.enqueueSelection() }
+            #expect(journal.records.count == 2)
+            #expect(journal.records.first { $0.id == retry }?.retryOf == failed)
+            #expect(coordinator.editingSetupTransferID == retry)
+            return
         }
+        _ = try await coordinator.enqueueSelectionPrepared()
 
         #expect(journal.records.count == 2)
         let changed = try #require(journal.records.first { $0.id == retry })

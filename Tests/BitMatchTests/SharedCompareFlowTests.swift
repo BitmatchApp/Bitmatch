@@ -605,8 +605,8 @@ struct SharedCompareFlowTests {
     /// `guard !lastOperationWasCompare else { return false }`.
     @Test
     func testFinishedCompareIsNotTransferOutcome() async throws {
-        let left = URL(fileURLWithPath: "/outcome/left")
-        let right = URL(fileURLWithPath: "/outcome/right")
+        let (root, left, right) = try makeCompareFolders()
+        defer { try? FileManager.default.removeItem(at: root) }
         let platform = ScopeTrackingPlatformManager(
             fileSystem: CancellingCompareFileSystem(left: left, right: right)
         )
@@ -690,8 +690,8 @@ struct SharedCompareFlowTests {
     /// Plant: in `SharedAppCoordinator.clearCompareOutcome`, delete `lastCompareEnd = nil`.
     @Test
     func testChangingFolderClearsCompareOutcome() async throws {
-        let left = URL(fileURLWithPath: "/clear-outcome/left")
-        let right = URL(fileURLWithPath: "/clear-outcome/right")
+        let (root, left, right) = try makeCompareFolders()
+        defer { try? FileManager.default.removeItem(at: root) }
         let platform = ScopeTrackingPlatformManager(
             fileSystem: CancellingCompareFileSystem(left: left, right: right)
         )
@@ -720,8 +720,8 @@ struct SharedCompareFlowTests {
     /// Plant: in `rightURL`, clear the outcome only for a different folder.
     @Test
     func testChoosingTheSameSecondFolderAgainClearsCompareOutcome() async throws {
-        let left = URL(fileURLWithPath: "/repeat-outcome/left")
-        let right = URL(fileURLWithPath: "/repeat-outcome/right")
+        let (root, left, right) = try makeCompareFolders()
+        defer { try? FileManager.default.removeItem(at: root) }
         let platform = ScopeTrackingPlatformManager(
             fileSystem: CancellingCompareFileSystem(left: left, right: right)
         )
@@ -753,8 +753,8 @@ struct SharedCompareFlowTests {
     /// message with `message = "Folders match"`.
     @Test
     func testQuickCompareMessageSaysNotVerified() async throws {
-        let left = URL(fileURLWithPath: "/quick-message/left")
-        let right = URL(fileURLWithPath: "/quick-message/right")
+        let (root, left, right) = try makeCompareFolders()
+        defer { try? FileManager.default.removeItem(at: root) }
         let platform = ScopeTrackingPlatformManager(
             fileSystem: CancellingCompareFileSystem(left: left, right: right)
         )
@@ -783,8 +783,8 @@ struct SharedCompareFlowTests {
     /// `success: stats.isClean`.
     @Test
     func testQuickCompareIsNotRecordedAsVerified() async throws {
-        let left = URL(fileURLWithPath: "/quick-success/left")
-        let right = URL(fileURLWithPath: "/quick-success/right")
+        let (root, left, right) = try makeCompareFolders()
+        defer { try? FileManager.default.removeItem(at: root) }
         let platform = ScopeTrackingPlatformManager(
             fileSystem: CancellingCompareFileSystem(left: left, right: right)
         )
@@ -878,6 +878,19 @@ private final class RecordingChecksumService: ChecksumService, @unchecked Sendab
         lock.withLock { _byteComparisons += 1 }
         return bytesMatch
     }
+}
+
+/// A check only finishes when both folders are still there at its end, so a
+/// test of a finished check needs real ones. The files in them are made up.
+private func makeCompareFolders() throws -> (root: URL, left: URL, right: URL) {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bitmatch_cmp_\(UUID().uuidString)", isDirectory: true)
+    let left = root.appendingPathComponent("left", isDirectory: true)
+    let right = root.appendingPathComponent("right", isDirectory: true)
+    for folder in [left, right] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    return (root, left, right)
 }
 
 private final class CancellingCompareFileSystem: FakeFileSystemService {

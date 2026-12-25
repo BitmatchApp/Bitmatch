@@ -16,9 +16,9 @@ struct TransferNotifierContentTests {
     }
 
     private final class FakeWindow: NSWindow {
-        var visible = true
+        var shown = true
         var minimized = false
-        override var isVisible: Bool { visible }
+        override var isVisible: Bool { shown }
         override var isMiniaturized: Bool { minimized }
     }
 
@@ -29,9 +29,9 @@ struct TransferNotifierContentTests {
         #expect(TransferNotifier.isInFront(appIsActive: true, window: window))
         #expect(!TransferNotifier.isInFront(appIsActive: false, window: window))
 
-        window.visible = false
+        window.shown = false
         #expect(!TransferNotifier.isInFront(appIsActive: true, window: window))
-        window.visible = true
+        window.shown = true
         window.minimized = true
         #expect(!TransferNotifier.isInFront(appIsActive: true, window: window))
         #expect(!TransferNotifier.isInFront(appIsActive: true, window: nil))
