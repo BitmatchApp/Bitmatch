@@ -20,9 +20,9 @@ enum DirectPublicationFilesystems {
     /// returns ENOTSUP.
     static let measuredWithoutHardLinks: Set<String> = ["smbfs", "lifs"]
     /// Volumes where a refused exclusive rename may fall back to an
-    /// exclusive copy: the FAT family, and the user-space mount iOS puts in
-    /// front of it.
-    static let exclusiveRenameMayBeRefused: Set<String> = fatFamily.union(["lifs"])
+    /// exclusive copy: the FAT family, the user-space mount iOS puts in
+    /// front of it, and SMB (measured above).
+    static let exclusiveRenameMayBeRefused: Set<String> = fatFamily.union(["lifs", "smbfs"])
 }
 import CryptoKit
 #if canImport(Darwin)

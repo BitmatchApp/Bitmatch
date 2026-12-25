@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 - Two backup folders on the same drive must now fit there together. Each was checked on its own, so the drive could fill up during the copy. This includes separate volumes that share one drive's free space.
 - When making the ASC MHL record finds a copy that changed, that file now shows as failed on that backup. Until now it still showed as verified, though the card was never called safe to erase.
 - A file with a resource fork (extra contents some old Mac apps and custom file icons use) on an APFS or Mac OS Extended drive now keeps the source from being called safe to erase, because BitMatch doesn't copy that part. Finder tags, comments and folder icons are not copied either, and don't affect the result.
+- Reports can be saved when the first backup is a network (SMB) share. Such a share can refuse the kind of rename BitMatch uses to put a report in place, and the card then never became safe to erase. BitMatch now writes the report to a new name instead, and still never replaces a file.
 
 ## [0.3.3] - 2026-12-20
 

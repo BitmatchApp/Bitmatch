@@ -127,8 +127,8 @@ final class PinnedReportFile {
         } catch { throw ActionFailed(path: url.path, action: "withdrawn", underlying: error) }
     }
 
-    /// Publish to an exclusive file claim when a FAT volume refuses exclusive
-    /// rename. Keep the staged original as recovery proof until publication settles.
+    /// Publish to an exclusive file claim when a FAT or SMB volume refuses
+    /// exclusive rename. Keep the staged original as recovery proof until publication settles.
     func publish(to destination: URL) throws {
         do {
             try rename(to: destination)
@@ -140,13 +140,22 @@ final class PinnedReportFile {
 
     private func permitsExclusiveCopy(after error: ActionFailed) -> Bool {
         let underlying = error.underlying as NSError
-        guard underlying.domain == NSPOSIXErrorDomain, underlying.code == Int(ENOTSUP) else { return false }
+        guard underlying.domain == NSPOSIXErrorDomain else { return false }
         var filesystem = statfs()
         guard statfs(url.path, &filesystem) == 0 else { return false }
         let type = withUnsafeBytes(of: filesystem.f_fstypename) {
             String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
         }
-        return DirectPublicationFilesystems.exclusiveRenameMayBeRefused.contains(type.lowercased())
+        return Self.permitsExclusiveCopy(code: Int32(underlying.code), fileSystem: type)
+    }
+
+    /// rename(2): ENOTSUP means the file system does not support the flag, and
+    /// EINVAL that it does not know it. A report is a plain file that stays in
+    /// its folder, so EINVAL's other causes cannot apply. The copy creates its
+    /// name with O_EXCL, so it never replaces a file either.
+    static func permitsExclusiveCopy(code: Int32, fileSystem: String) -> Bool {
+        [ENOTSUP, EOPNOTSUPP, EINVAL].contains(code)
+            && DirectPublicationFilesystems.exclusiveRenameMayBeRefused.contains(fileSystem.lowercased())
     }
 
     /// Move a pinned report to a unique hidden name without replacing an occupant.
@@ -185,7 +194,7 @@ final class PinnedReportFile {
 
     /// Write only through the descriptor created by O_EXCL. A competing
     /// destination, including a symlink, is never opened for writing.
-    private func copyExclusively(to destination: URL) throws {
+    func copyExclusively(to destination: URL) throws {
         try requireUnchanged()
         let source = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard source >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
