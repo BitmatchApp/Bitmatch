@@ -95,6 +95,17 @@ struct CardListing {
         return listing
     }
 
+    /// False when the top level holds a folder no camera makes, or the main
+    /// folders of two cameras or magazines. Then it is a drive with copies.
+    var hasOnlyOneCamerasFolders: Bool {
+        let shared: Set<String> = ["DCIM", "PRIVATE", "MISC", "AVF_INFO", "MP_ROOT", "AVCHD", "CANONMSC", "ASCMHL",
+                                   "LOST.DIR", "SYSTEM VOLUME INFORMATION", "$RECYCLE.BIN"]
+        let others = subdirectories(of: "").filter { !shared.contains($0) }
+        return others.count <= 1 && others.allSatisfy {
+            ["XDROOT", "BPAV", "CONTENTS"].contains($0) || $0.hasSuffix(".RDM")
+        }
+    }
+
     // MARK: Queries (all arguments uppercase)
 
     func hasDirectory(_ path: String) -> Bool {
@@ -169,7 +180,8 @@ enum CardLayoutClassifier {
     /// Strict form for a volume as large as a backup drive.
     static func isCardRoot(_ root: URL) -> Bool {
         let listing = CardListing.scan(root)
-        return !Task.isCancelled && classify(listing.atCardRootOnly) != nil
+        return !Task.isCancelled && listing.hasOnlyOneCamerasFolders
+            && classify(listing.atCardRootOnly) != nil
     }
 
     static func classify(_ l: CardListing) -> CardLayoutMatch? {

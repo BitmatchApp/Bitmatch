@@ -77,10 +77,13 @@ struct CameraCardLayoutDetectionTests {
 
     /// A backup drive keeps its place in the backup list although the copies
     /// on it look like camera files.
-    /// Plant: in `isCardRoot`, classify the whole listing.
+    /// Plant: in `isCardRoot`, classify the whole listing, or drop
+    /// `hasOnlyOneCamerasFolders`.
     @Test(arguments: [
         ["A001/MEDIAPRO.XML"], ["A001/A001C001_250925AB.MXF"], ["A001/A001_C001.R3D"],
         ["Day 1/A001_C001.braw"], ["Movies/film.mp4"], ["ARRI/notes.txt"],
+        ["A001_C001.braw", "Project/notes.txt"], ["A001_1101AB.RDM/x.R3D", "Day 1/a.mov"],
+        ["A001_1101AB.RDM/x.R3D", "A002_1101AB.RDM/y.R3D"], ["DCIM/100CANON/A.CR3", "Day 1/a.mov"],
     ])
     func aTwoTerabyteDriveWithCopiedClipsIsNotACard(files: [String]) throws {
         #expect(try driveListEntry(files: files, capacity: 2_000_000_000_000)?.type != .cameraCard)
