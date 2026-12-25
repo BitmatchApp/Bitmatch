@@ -92,6 +92,51 @@ struct EvidenceWriterCommitOrderTests {
         #expect(try Data(contentsOf: path) == Data("foreign".utf8))
     }
 
+    private func write(to root: URL, beforePublish: (@Sendable (URL) throws -> Void)? = nil,
+                       beforeFlush: (@Sendable (URL) throws -> Void)? = nil) async throws -> [URL] {
+        try await EvidenceWriter.write(kind: .copyAndVerify, destinationURLs: [root],
+            pdfData: Data("test PDF".utf8), results: [], finished: Date(), checksumAlgorithm: nil,
+            jobID: UUID(), started: Date(), duration: 1, sourceURL: nil, fileCount: 0, matchCount: 0,
+            totalBytesProcessed: 0, workers: 1, filesPerSecond: 1, prefs: .init(),
+            generateFullReport: true, projectCSV: nil, projectJSON: Optional<String>.none,
+            safeToErase: true, beforePublish: beforePublish, beforeFlush: beforeFlush)
+    }
+
+    /// Plant: remove a flush, or flush the names before they are published.
+    @Test func reportsAreFlushedBeforeAndAfterTheyGetTheirNames() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let steps = Mutex<[String]>([])
+        let files = try await write(
+            to: root, beforePublish: { url in steps.withLock { $0.append("publish " + url.pathExtension) } },
+            beforeFlush: { url in
+                let staged = url.deletingLastPathComponent().lastPathComponent.contains("staging")
+                let name = url.pathExtension.isEmpty ? (url.lastPathComponent == "Reports" ? "Reports" : "backup") : url.pathExtension
+                steps.withLock { $0.append((staged ? "flush staged " : "flush ") + name) }
+            })
+        #expect(files.count == 3)
+        #expect(steps.withLock { $0 } == [
+            "flush staged csv", "flush staged json", "flush staged pdf",
+            "publish csv", "publish pdf", "publish json",
+            "flush Reports", "flush backup", "flush json"
+        ])
+    }
+
+    @Test func reportsThatCannotBeFlushedAreNotKept() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            _ = try await write(to: root, beforeFlush: { url in
+                if url.lastPathComponent == "Reports" { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO)) }
+            })
+            Issue.record("A failed flush must fail the export")
+        } catch { }
+        let left = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Reports").path)
+        #expect(left == [])
+    }
+
     @Test(arguments: [false, true])
     func rollbackPinsPublishedOccupantAndReportsUnreadable(readFailure: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -253,7 +253,7 @@ final class PinnedReportFile {
                 offset += written
             }
         }
-        guard fsync(target) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        try DurableJSONFile.flushToDrive(target, what: "the report")
         try requireUnchanged()
         let copy = try PinnedReportFile(url: destination)
         var owned = stat()
@@ -716,6 +716,7 @@ public enum EvidenceWriter: Sendable {
                                         beforeRollbackUnlinkAction: (@Sendable (URL) throws -> Void)? = nil,
                                         beforeReplacementAction: (@Sendable (URL) throws -> Void)? = nil,
                                         beforeStagingRemoval: (@Sendable (URL) throws -> Void)? = nil,
+                                        beforeFlush: (@Sendable (URL) throws -> Void)? = nil,
                                         reportNames: @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) }) async throws -> [URL] {
         try reportWriteLock.withLock {
         let fileName = reportFileName(finished: finished, pathExtension: "pdf")
@@ -833,7 +834,20 @@ public enum EvidenceWriter: Sendable {
         var previousFacts: [String: ReportFileFact] = [:]
         var stagedFiles: [String: PinnedReportFile] = [:]
         var stagedSourceChanged = false
+        func flush(_ file: URL) throws {
+            try beforeFlush?(file)
+            try DurableJSONFile.flushFile(file, what: "the report")
+        }
+        func flushNames(in folder: URL) throws {
+            try beforeFlush?(folder)
+            let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            defer { _ = close(fd) }
+            try PinnedDestinationDirectory.synchronizeDirectory(fd)
+        }
         func rememberStaged(_ url: URL) throws {
+            // The bytes reach the drive before the report gets its final name.
+            try flush(staged(url))
             beforeStagedReportRead?(staged(url))
             let pinned = try PinnedReportFile(url: staged(url))
             let fact = ReportFileFact(path: url.path, size: pinned.size, modificationDate: nil, sha256: pinned.sha256)
@@ -980,6 +994,14 @@ public enum EvidenceWriter: Sendable {
                 }
                 published.append(url)
             }
+
+            // Then the names, and the backup's own entry for a new Reports
+            // folder. The full flush of the last file takes them out of the
+            // drive's cache, so unplugging now cannot lose the reports.
+            try validatePublication?()
+            try flushNames(in: saveDirectory)
+            if kind == .copyAndVerify, let backupFolder = destinationURLs.first { try flushNames(in: backupFolder) }
+            try flush(jsonURL)
 
             // Cleanup is part of publication: a failed removal must not be
             // reported as success while provisional evidence remains behind.
