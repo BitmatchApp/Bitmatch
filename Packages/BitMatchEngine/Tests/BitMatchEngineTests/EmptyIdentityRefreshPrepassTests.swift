@@ -31,7 +31,7 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "Physical target tests must preserve every target child"])
         }
         let root = try PinnedDestinationDirectory.open(destination: base, rootComponents: [])
-        guard try root.isActualExFAT() else {
+        guard try root.fileSystemType() == "exfat" else {
             throw NSError(domain: "EmptyIdentityFixture", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "The opted-in directory must use the real exFAT driver"])
         }
@@ -67,7 +67,7 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
         try Data().write(to: source, options: .withoutOverwriting)
         try Data().write(to: media, options: .withoutOverwriting)
         pinned = try .open(destination: backup, rootComponents: [])
-        XCTAssertTrue(try pinned.isActualExFAT(), "A real exFAT driver is required; setup must not skip")
+        XCTAssertEqual(try pinned.fileSystemType(), "exfat", "A real exFAT driver is required; setup must not skip")
         current = try XCTUnwrap(pinned.currentRegularFileIdentity(at: "nested/empty.bin"))
         previous = identity(current, inode: current.inode &- 1)
     }
@@ -108,7 +108,7 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
                          mode: VerificationMode = .standard,
                          hooks: DestinationWriter.FanOutHooks? = nil,
                          publish: (@Sendable (FileOperationResult) async -> Void)? = nil) async throws -> FileOperationResult? {
-        try await DestinationWriter.refreshReusedEmptyExFATFile(value ?? row(),
+        try await DestinationWriter.refreshEmptyFile(value ?? row(),
             currentIdentity: observed ?? current, pinnedRoot: pinned,
             relativePath: "nested/empty.bin", mode: mode, destinationIndex: 0, hooks: hooks, publish: publish)
     }
@@ -151,13 +151,21 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(value)
     }
 
-    // Plant: remove the mode/reuse/old-evidence eligibility guards.
-    func testOtherModesFreshCopiesAndIncompleteEvidenceAreIneligible() async throws {
-        for mode in [VerificationMode.quick, .thorough, .paranoid] {
-            let result = try await refresh(mode: mode)
-            XCTAssertNil(result, mode.rawValue)
+    func testNewCopiesAndStricterModesGetTheSameFreshProof() async throws {
+        for mode in [VerificationMode.standard, .thorough, .paranoid] {
+            for reused in [false, true] {
+                let result = try await refresh(row(wasReused: reused), mode: mode)
+                XCTAssertEqual(result?.verificationResult?.destinationReadIdentity, current, mode.rawValue)
+                XCTAssertEqual(result?.wasReused, reused)
+            }
         }
-        for value in [row(wasReused: false), row(success: false), row(fileSize: 1),
+    }
+
+    // Plant: remove the mode/old-evidence eligibility guards.
+    func testQuickModeAndIncompleteEvidenceAreIneligible() async throws {
+        let quick = try await refresh(mode: .quick)
+        XCTAssertNil(quick)
+        for value in [row(success: false), row(fileSize: 1),
                       row(hasSourceDigests: false), row(hasIdentity: false),
                       row(sourceSHA: "invalid"), row(compatibilityMD5: "invalid")] {
             let result = try await refresh(value)
@@ -165,7 +173,7 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    // Plant: make sameEmptyMetadata ignore any one of these fields.
+    // Plant: make isSameEmptyFile ignore any one of these fields.
     func testAdditionalMetadataChangesRemainFailuresWithoutReading() async throws {
         let changes = [identity(previous, device: current.device &+ 1), identity(previous, size: 1),
             identity(previous, msec: current.modificationSeconds + 1),
@@ -201,7 +209,7 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
     }
 
     func testMissingCurrentIdentityIsIneligible() async throws {
-        let result = try await DestinationWriter.refreshReusedEmptyExFATFile(row(),
+        let result = try await DestinationWriter.refreshEmptyFile(row(),
             currentIdentity: nil, pinnedRoot: pinned, relativePath: "nested/empty.bin", mode: .standard)
         XCTAssertNil(result)
     }
@@ -220,7 +228,7 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
         let opens = Mutex(0)
         let task = Task.detached {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await DestinationWriter.refreshReusedEmptyExFATFile(value,
+            return try await DestinationWriter.refreshEmptyFile(value,
                 currentIdentity: observed, pinnedRoot: pin, relativePath: "nested/empty.bin", mode: .standard,
                 hooks: .init(destinationDidOpenForRead: { _, _ in opens.withLock { $0 += 1 } }))
         }
@@ -418,10 +426,10 @@ final class EmptyIdentityRefreshPrepassTests: XCTestCase, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: host) }
         try Data().write(to: host.appendingPathComponent("empty.bin"), options: .withoutOverwriting)
         let root = try PinnedDestinationDirectory.open(destination: host, rootComponents: [])
-        XCTAssertFalse(try root.isActualExFAT())
+        XCTAssertNotEqual(try root.fileSystemType(), "exfat")
         let fresh = try XCTUnwrap(root.currentRegularFileIdentity(at: "empty.bin"))
         let value = row(old: identity(fresh, inode: fresh.inode &- 1))
-        let result = try await DestinationWriter.refreshReusedEmptyExFATFile(value,
+        let result = try await DestinationWriter.refreshEmptyFile(value,
             currentIdentity: fresh, pinnedRoot: root, relativePath: "empty.bin", mode: .standard)
         XCTAssertNil(result)
     }

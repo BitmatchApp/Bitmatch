@@ -321,13 +321,13 @@ public enum BackupTargetPolicy: Sendable {
         [canonicalPath(temporaryDirectory), "/private/var/folders", "/private/tmp", "/var/folders", "/tmp"]
     }
 
-    private static func mountDetails(_ path: String) -> (type: String, source: String)? {
+    static func mountDetails(_ path: String) -> (type: String, source: String, root: String)? {
         var info = statfs()
         guard statfs(path, &info) == 0 else { return nil }
         func text<T>(_ field: T) -> String {
             withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         }
-        return (text(info.f_fstypename), text(info.f_mntfromname))
+        return (text(info.f_fstypename), text(info.f_mntfromname), text(info.f_mntonname))
     }
 
     static func isCloudManagedPath(_ path: String) -> Bool {

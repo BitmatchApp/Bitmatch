@@ -43,6 +43,17 @@ All notable changes to this project will be documented in this file.
 - When a transfer could not start because of a backup, a later retry that verifies every file can say "Safe to erase". It always said to keep the card.
 - When a backup disconnected at the very end of a transfer, after every file was verified, a later retry that verifies every file can say "Safe to erase".
 - If BitMatch cannot save its list of planned files at the start of a transfer, for example because the Mac is full, it tries again during the copy. One failed save no longer ends a verified transfer with "Keep the card".
+- When a folder can't be made on one backup, only the files in it fail there. If the folder is empty, that backup is not called complete. Until now the whole transfer was discarded, including the backups that were fine.
+- On APFS and HFS+ backups, BitMatch asks the drive to save the last file name before it says a card is safe to erase. Unplugging at that moment could lose the name.
+- Two backup folders on the same drive must now fit there together. Each was checked on its own, so the drive could fill up during the copy. This includes separate volumes that share one drive's free space.
+- When making the ASC MHL record finds a copy that changed, that file now shows as failed on that backup. Until now it still showed as verified, though the card was never called safe to erase.
+- A file with a resource fork (extra contents some old Mac apps and custom file icons use) on an APFS or Mac OS Extended drive now keeps the source from being called safe to erase, because BitMatch doesn't copy that part. Finder tags, comments and folder icons are not copied either, and don't affect the result.
+- Reports can be saved when the first backup is a network (SMB) share. Such a share can refuse the kind of rename BitMatch uses to put a report in place, and the card then never became safe to erase. BitMatch now writes the report to a new name instead, and still never replaces a file.
+- An empty file on an exFAT card or backup whose file number changes on its own no longer makes BitMatch say it changed, neither at the end of the copy nor later. Its size, dates and drive must still be the same.
+- If that happens to an empty file on a backup during the copy, BitMatch reads the file again before it accepts the copy, now also for new files, in Thorough and Paranoid, and on iPhone and iPad.
+- Other accounts on a Mac can open copied clips on APFS and Mac OS Extended drives. Until now only the account that made the copy could. Clips already copied keep their permissions.
+- BitMatch asks the drive to save the finished reports before it says they are saved. Unplugging right away could lose them.
+- A folder with a custom Finder icon no longer stops the ASC MHL record, which kept the card from ever being safe to erase. The icon file is listed like every other file.
 
 ## [0.3.3] - 2026-12-20
 

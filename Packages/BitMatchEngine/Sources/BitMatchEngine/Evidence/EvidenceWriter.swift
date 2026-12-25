@@ -127,8 +127,8 @@ final class PinnedReportFile {
         } catch { throw ActionFailed(path: url.path, action: "withdrawn", underlying: error) }
     }
 
-    /// Publish to an exclusive file claim when a FAT volume refuses exclusive
-    /// rename. Keep the staged original as recovery proof until publication settles.
+    /// Publish to an exclusive file claim when a FAT or SMB volume refuses
+    /// exclusive rename. Keep the staged original as recovery proof until publication settles.
     func publish(to destination: URL) throws {
         do {
             try rename(to: destination)
@@ -140,13 +140,22 @@ final class PinnedReportFile {
 
     private func permitsExclusiveCopy(after error: ActionFailed) -> Bool {
         let underlying = error.underlying as NSError
-        guard underlying.domain == NSPOSIXErrorDomain, underlying.code == Int(ENOTSUP) else { return false }
+        guard underlying.domain == NSPOSIXErrorDomain else { return false }
         var filesystem = statfs()
         guard statfs(url.path, &filesystem) == 0 else { return false }
         let type = withUnsafeBytes(of: filesystem.f_fstypename) {
             String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
         }
-        return DirectPublicationFilesystems.exclusiveRenameMayBeRefused.contains(type.lowercased())
+        return Self.permitsExclusiveCopy(code: Int32(underlying.code), fileSystem: type)
+    }
+
+    /// rename(2): ENOTSUP means the file system does not support the flag, and
+    /// EINVAL that it does not know it. A report is a plain file that stays in
+    /// its folder, so EINVAL's other causes cannot apply. The copy creates its
+    /// name with O_EXCL, so it never replaces a file either.
+    static func permitsExclusiveCopy(code: Int32, fileSystem: String) -> Bool {
+        [ENOTSUP, EOPNOTSUPP, EINVAL].contains(code)
+            && DirectPublicationFilesystems.exclusiveRenameMayBeRefused.contains(fileSystem.lowercased())
     }
 
     /// Move a pinned report to a unique hidden name without replacing an occupant.
@@ -185,7 +194,7 @@ final class PinnedReportFile {
 
     /// Write only through the descriptor created by O_EXCL. A competing
     /// destination, including a symlink, is never opened for writing.
-    private func copyExclusively(to destination: URL) throws {
+    func copyExclusively(to destination: URL) throws {
         try requireUnchanged()
         let source = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard source >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
@@ -244,7 +253,7 @@ final class PinnedReportFile {
                 offset += written
             }
         }
-        guard fsync(target) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        try DurableJSONFile.flushToDrive(target, what: "the report")
         try requireUnchanged()
         let copy = try PinnedReportFile(url: destination)
         var owned = stat()
@@ -707,6 +716,7 @@ public enum EvidenceWriter: Sendable {
                                         beforeRollbackUnlinkAction: (@Sendable (URL) throws -> Void)? = nil,
                                         beforeReplacementAction: (@Sendable (URL) throws -> Void)? = nil,
                                         beforeStagingRemoval: (@Sendable (URL) throws -> Void)? = nil,
+                                        beforeFlush: (@Sendable (URL) throws -> Void)? = nil,
                                         reportNames: @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) }) async throws -> [URL] {
         try reportWriteLock.withLock {
         let fileName = reportFileName(finished: finished, pathExtension: "pdf")
@@ -824,7 +834,20 @@ public enum EvidenceWriter: Sendable {
         var previousFacts: [String: ReportFileFact] = [:]
         var stagedFiles: [String: PinnedReportFile] = [:]
         var stagedSourceChanged = false
+        func flush(_ file: URL) throws {
+            try beforeFlush?(file)
+            try DurableJSONFile.flushFile(file, what: "the report")
+        }
+        func flushNames(in folder: URL) throws {
+            try beforeFlush?(folder)
+            let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            defer { _ = close(fd) }
+            try PinnedDestinationDirectory.synchronizeDirectory(fd)
+        }
         func rememberStaged(_ url: URL) throws {
+            // The bytes reach the drive before the report gets its final name.
+            try flush(staged(url))
             beforeStagedReportRead?(staged(url))
             let pinned = try PinnedReportFile(url: staged(url))
             let fact = ReportFileFact(path: url.path, size: pinned.size, modificationDate: nil, sha256: pinned.sha256)
@@ -971,6 +994,14 @@ public enum EvidenceWriter: Sendable {
                 }
                 published.append(url)
             }
+
+            // Then the names, and the backup's own entry for a new Reports
+            // folder. The full flush of the last file takes them out of the
+            // drive's cache, so unplugging now cannot lose the reports.
+            try validatePublication?()
+            try flushNames(in: saveDirectory)
+            if kind == .copyAndVerify, let backupFolder = destinationURLs.first { try flushNames(in: backupFolder) }
+            try flush(jsonURL)
 
             // Cleanup is part of publication: a failed removal must not be
             // reported as success while provisional evidence remains behind.

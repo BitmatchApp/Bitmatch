@@ -128,19 +128,24 @@ public final class SafetyValidator {
         sourceSizeBytes: Int64,
         destinations: [URL],
         bytesAlreadyOnBackup: @Sendable (Int) async throws -> Int64 = { _ in 0 },
-        freeSpace: @Sendable (URL) -> Int64 = { SafetyValidator.getAvailableSpace(at: $0) }
+        freeSpace: @Sendable (URL) -> Int64 = { SafetyValidator.getAvailableSpace(at: $0) },
+        sharedSpace: @Sendable (URL) -> String? = { SafetyValidator.sharedSpaceKey(for: $0) }
     ) async throws {
         let wholeSource = try checkedRequiredSpace(
             sourceBytes: sourceSizeBytes,
             headroomBytes: requiredHeadroomBytes
         )
 
+        let available = destinations.map { freeSpace($0) }
+        var missingBytes: [Int: Int64] = [:]
         for (index, destination) in destinations.enumerated() {
-            let availableSpace = freeSpace(destination)
+            let availableSpace = available[index]
             if availableSpace > wholeSource { continue }
 
             let present = try await bytesAlreadyOnBackup(index)
-            let requiredSpace = wholeSource - min(max(0, present), sourceSizeBytes)
+            let missing = sourceSizeBytes - min(max(0, present), sourceSizeBytes)
+            missingBytes[index] = missing
+            let requiredSpace = missing + requiredHeadroomBytes
             guard availableSpace > requiredSpace else {
                 let availableGB = Double(availableSpace) / 1_000_000_000
                 let requiredGB = Double(requiredSpace) / 1_000_000_000
@@ -151,6 +156,64 @@ public final class SafetyValidator {
                 )
             }
         }
+
+        // Backups that draw on the same free space must fit there together.
+        for group in sharedSpaceGroups(destinations, key: sharedSpace) {
+            // APFS volumes in one container can report different amounts, for
+            // example with a quota. Each was checked against its own above.
+            let availableSpace = group.map { available[$0] }.max() ?? 0
+            let whole = try requiredSharedSpace(sourceBytes: sourceSizeBytes, backups: group.count)
+            if availableSpace > whole { continue }
+            var requiredSpace = requiredHeadroomBytes
+            for index in group {
+                if let missing = missingBytes[index] {
+                    requiredSpace += missing
+                } else {
+                    let present = try await bytesAlreadyOnBackup(index)
+                    requiredSpace += sourceSizeBytes - min(max(0, present), sourceSizeBytes)
+                }
+            }
+            guard availableSpace > requiredSpace else {
+                throw FileOperationError.insufficientSpace(
+                    destinations[group[0]].path,
+                    available: Double(availableSpace) / 1_000_000_000,
+                    required: Double(requiredSpace) / 1_000_000_000
+                )
+            }
+        }
+    }
+
+    /// One copy per backup, and the headroom once.
+    static func requiredSharedSpace(sourceBytes: Int64, backups: Int) throws -> Int64 {
+        try (0..<backups).reduce(requiredHeadroomBytes) { total, _ in
+            try checkedRequiredSpace(sourceBytes: sourceBytes, headroomBytes: total)
+        }
+    }
+
+    /// Positions of the backups that share free space, two or more each, in
+    /// the order they were chosen. An unknown volume is never grouped.
+    static func sharedSpaceGroups(_ destinations: [URL], key: (URL) -> String?) -> [[Int]] {
+        var groups: [String: [Int]] = [:]
+        for (index, destination) in destinations.enumerated() {
+            if let key = key(destination) { groups[key, default: []].append(index) }
+        }
+        return groups.values.filter { $0.count > 1 }.sorted { $0[0] < $1[0] }
+    }
+
+    /// Equal for folders that draw on the same free space.
+    public static func sharedSpaceKey(for url: URL) -> String? {
+        BackupTargetPolicy.mountDetails(url.path).map {
+            sharedSpaceKey(fileSystem: $0.type, device: $0.source, mountRoot: $0.root)
+        }
+    }
+
+    /// The volumes of an APFS container are all slices of one disk that macOS
+    /// makes for the container ("disk3s1", "disk3s5"). Partitions of any other
+    /// format also share a disk name but not their space, so there the volume
+    /// itself decides.
+    static func sharedSpaceKey(fileSystem: String, device: String, mountRoot: String) -> String {
+        guard fileSystem.lowercased() == "apfs", device.hasPrefix("/dev/disk") else { return mountRoot }
+        return "apfs:" + SystemPhysicalDiskIdentityProvider.wholeDiskName(String(device.dropFirst("/dev/".count)))
     }
 
     // MARK: - Network Drive Detection

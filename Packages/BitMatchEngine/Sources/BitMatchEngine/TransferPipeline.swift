@@ -358,7 +358,7 @@ private func safeMultiply(_ a: Int64, _ b: Int64) -> Int64 {
     return overflow ? Int64.max : result
 }
 
-private func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> String? {
+func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> String? {
     // Filesystem traversal produces one entry per relative path. Keep this
     // comparison non-trapping even if an unusual filesystem exposes two names
     // that Swift considers canonically equivalent.
@@ -369,10 +369,16 @@ private func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> S
     }
     let added = after.keys.filter { before[$0] == nil }.sorted()
     let removed = before.keys.filter { after[$0] == nil }.sorted()
+    // An HDE clip also announces no bytes, but it is not an empty file.
+    func sameFile(_ old: FileEntry, _ new: FileEntry) -> Bool {
+        if old.identity == new.identity { return true }
+        guard old.plannedStreamSize == nil, let before = old.identity, let after = new.identity else { return false }
+        return before.isSameEmptyFile(as: after)
+    }
     let changed = before.keys.filter { path in
         guard let old = before[path], let new = after[path] else { return false }
         return old.size != new.size || old.plannedStreamSize != new.plannedStreamSize || old.modificationDate != new.modificationDate
-            || old.identity != new.identity || !old.relativePath.utf8.elementsEqual(new.relativePath.utf8)
+            || !sameFile(old, new) || !old.relativePath.utf8.elementsEqual(new.relativePath.utf8)
     }.sorted()
     guard !added.isEmpty || !removed.isEmpty || !changed.isEmpty else { return nil }
 
@@ -416,7 +422,7 @@ private func taggingSourceReadFailure<T>(_ body: () async throws -> T) async thr
     }
 }
 
-private func completionGateError(_ message: String, reason: ResultFailureReason? = nil) -> NSError {
+func completionGateError(_ message: String, reason: ResultFailureReason? = nil) -> NSError {
     var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message]
     if let reason {
         userInfo[ResultFailureReason.userInfoKey] = reason.rawValue
@@ -1034,6 +1040,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         let workMeter = TransferWorkMeter(files: sourceManifest, destinationCount: destinationCount,
                                           mode: operation.verificationMode)
         let progressEmission = Mutex<RunLedger.Snapshot?>(nil)
+        // An empty card folder each backup could not make, by destination.
+        let missingEmptyFolders = Mutex<[Int: String]>([:])
         let emitProgress: @Sendable (ProgressStage, String?, RunLedger.Snapshot?, Date, Double?) -> Void = {
             stage, file, incoming, now, _ in
             // Serialize callbacks, not merely counter updates: independent
@@ -1433,6 +1441,9 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 onPublished: { destIndex, relativePath, file in
                     await publishedFiles.record(file, destinationIndex: destIndex, relativePath: relativePath)
                 },
+                onEmptyFolderFailure: { destIndex, folder in
+                    missingEmptyFolders.withLock { $0[destIndex] = folder }
+                },
                 onProgress: { destIndex, relativePath, fileSize, wasReused in
                     if wasReused { await reusedFileKeys.record(destinationIndex: destIndex, relativePath: relativePath) }
                     guard let pinnedDestination = pinnedByIndex[destIndex] else { return }
@@ -1649,13 +1660,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         // Settle each fresh empty-file proof and its result callback before
         // the existing source/destination/root completion gates.
         // The old recorded identity is never accepted without a real EOF read.
-        if operation.verificationMode == .standard {
+        if operation.verificationMode != .quick {
             for (destIndex, _) in operation.destinationURLs.enumerated() {
                 guard let pinned = pinnedDestinations[destIndex] else { continue }
                 for entry in sourceManifest where entry.size == 0 && entry.plannedStreamSize == nil {
                     try Task.checkCancellation()
                     guard var row = await ledger.result(relativePath: entry.relativePath, destination: destIndex),
-                          row.success, row.wasReused, let previous = row.verificationResult,
+                          row.success, let previous = row.verificationResult,
                           previous.isValid, let readIdentity = previous.destinationReadIdentity else { continue }
                     if let transform = fanOutHooks?.recordedIdentityBeforeFinalCoverage {
                         let injectedIdentity = transform(destIndex, entry.relativePath, readIdentity)
@@ -1681,7 +1692,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     let current = try? pinned.currentRegularFileIdentity(at: entry.relativePath)
                     guard current != row.verificationResult?.destinationReadIdentity else { continue }
                     do {
-                        _ = try await DestinationWriter.refreshReusedEmptyExFATFile(
+                        _ = try await DestinationWriter.refreshEmptyFile(
                             row, currentIdentity: current, pinnedRoot: pinned,
                             relativePath: entry.relativePath, mode: operation.verificationMode,
                             destinationIndex: destIndex, hooks: fanOutHooks,
@@ -1755,7 +1766,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 !skippedPaths.contains($0.relativePath) && !newFinderPaths.contains($0.relativePath)
             }
         if let reason = sourceChangeReason(initial: comparedInitial, current: comparedCurrent)
-            ?? (unsupportedChanged ? "The source's links, pipes or devices changed during the transfer" : nil) {
+            ?? (unsupportedChanged ? "The source's links, pipes, devices or resource forks changed during the transfer" : nil) {
             let error = completionGateError(reason, reason: .sourceUnstable)
             for (destIndex, destinationURL) in operation.destinationURLs.enumerated() {
                 let root = pinnedDestinations[destIndex]?.logicalRootURL
@@ -1971,6 +1982,60 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     destination: destIndex
                 )
                 await onFileResult?(failure)
+            }
+        }
+
+        // An empty folder has no file row to fail, but the backup is not the
+        // whole card without it.
+        for (destIndex, folder) in missingEmptyFolders.withLock({ $0 }) {
+            guard let pinned = pinnedDestinations[destIndex] else { continue }
+            let error = completionGateError(
+                "The empty folder \(folder) could not be made on \(operation.destinationURLs[destIndex].lastPathComponent). Keep the source.",
+                reason: .destinationCheckFailed
+            )
+            for entry in sourceManifest {
+                if await ledger.alreadyFailed(relativePath: entry.relativePath, destination: destIndex) { continue }
+                var row = FileOperationResult(
+                    sourceURL: entry.url,
+                    destinationURL: pinned.logicalRootURL.appendingPathComponent(entry.relativePath),
+                    success: false,
+                    error: error,
+                    fileSize: entry.size,
+                    verificationResult: nil,
+                    processingTime: 0
+                )
+                row.recordedChecksumBeforeFailure = await ledger.result(relativePath: entry.relativePath, destination: destIndex)?.verifiedChecksum
+                await ledger.record(row, relativePath: entry.relativePath, destination: destIndex)
+                await onFileResult?(row)
+            }
+        }
+
+        // Unplugging right after "Safe to erase" must not lose the last name.
+        for (destIndex, destinationURL) in operation.destinationURLs.enumerated() {
+            guard let pinned = pinnedDestinations[destIndex], !pinned.usesDirectFinalPublication else { continue }
+            do {
+                try fanOutHooks?.beforeFinalNameFlush?(destIndex)
+                try pinned.flushPublishedNames()
+            } catch {
+                let failure = completionGateError(
+                    "\(destinationURL.lastPathComponent)'s last files could not be saved on the drive: \(error.localizedDescription). Keep the source.",
+                    reason: .destinationCheckFailed
+                )
+                for entry in sourceManifest {
+                    if await ledger.alreadyFailed(relativePath: entry.relativePath, destination: destIndex) { continue }
+                    var row = FileOperationResult(
+                        sourceURL: entry.url,
+                        destinationURL: pinned.logicalRootURL.appendingPathComponent(entry.relativePath),
+                        success: false,
+                        error: failure,
+                        fileSize: entry.size,
+                        verificationResult: nil,
+                        processingTime: 0
+                    )
+                    row.recordedChecksumBeforeFailure = await ledger.result(relativePath: entry.relativePath, destination: destIndex)?.verifiedChecksum
+                    await ledger.record(row, relativePath: entry.relativePath, destination: destIndex)
+                    await onFileResult?(row)
+                }
             }
         }
 

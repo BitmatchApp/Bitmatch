@@ -118,6 +118,12 @@ Older History entries may not include the original selected-file plan. Their sav
 
 PDF, CSV, JSON and ASC MHL describe the recorded work. They don't perform another verification just because you export them. Master Report summarizes saved records; **Check** looks at the media again (Quick compares only names and sizes), and **Export report** there saves a CSV or JSON list of each file and its result. Some hidden macOS files, checksum records, reports and BitMatch status files are left out. Clip previews are optional report decoration and never proof of integrity.
 
+## Finder Information
+
+BitMatch copies what is inside each file. Finder tags, comments and custom folder icons are not copied, and they don't affect the result.
+
+Some files on APFS or Mac OS Extended drives also have a resource fork: extra contents kept beside the file, used by some old Mac apps and by custom file icons. BitMatch doesn't copy these either. When a file has one, the file is copied and checked, the resource fork is listed as not copied, and the card is not called safe to erase.
+
 ## AppleDouble Companions
 
 BitMatch ignores recognized AppleDouble `._` metadata companions by default. These can contain resource forks and Finder metadata, so turn off **Settings → File handling → Ignore AppleDouble metadata files** if you need to preserve them. An explicit saved choice is kept across launches.

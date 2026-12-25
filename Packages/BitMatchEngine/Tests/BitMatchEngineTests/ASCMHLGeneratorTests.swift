@@ -119,6 +119,39 @@ final class ASCMHLGeneratorTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: history.appendingPathComponent("ascmhl_chain.xml").path))
     }
 
+    /// Plant: refuse "\r" again, or write it without a character reference.
+    func testACustomFolderIconIsRecordedAndChecked() async throws {
+        let (root, file) = try fixture()
+        let folder = root.appendingPathComponent("Day 1", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data().write(to: folder.appendingPathComponent("Icon\r"))
+        let icon = ASCMHLGenerator.VerifiedFile(
+            relativePath: "Day 1/Icon\r", size: 0,
+            expectedSHA256: SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined())
+        let manifest = try ASCMHLGenerator.generateInitialHistory(
+            destinationURL: root, files: [file, icon], startTime: Date(), toolVersion: "test")
+        XCTAssertTrue(String(decoding: try Data(contentsOf: manifest), as: UTF8.self).contains("Day 1/Icon&#13;</path>"))
+        let checker = SavedChecksumCheck(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+        let discovery = try await checker.discover(under: root)
+        XCTAssertNotNil(discovery.expectedFiles["Day 1/Icon\r"])
+        let result = try await checker.check(discovery) { _ in }
+        XCTAssertTrue(result.isIntact)
+        XCTAssertEqual(result.recordedFileCount, 2)
+    }
+
+    func testOtherControlCharactersAreStillRefused() throws {
+        let (root, file) = try fixture()
+        for name in ["clip\n.txt", "clip\u{1}.txt"] {
+            let odd = ASCMHLGenerator.VerifiedFile(relativePath: name, size: file.size, expectedSHA256: file.expectedSHA256)
+            XCTAssertThrowsError(try ASCMHLGenerator.generateInitialHistory(
+                destinationURL: root, files: [odd], startTime: Date(), toolVersion: "test")) { error in
+                guard case ASCMHLGenerator.GenerationError.invalidPath = error else {
+                    return XCTFail("Expected an invalid path, got \(error)")
+                }
+            }
+        }
+    }
+
     func testDirectFATFallbackPublishesACompleteCheckableHistory() async throws {
         let (root, file) = try fixture()
         let manifest = try ASCMHLGenerator.generateInitialHistory(

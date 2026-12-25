@@ -265,7 +265,8 @@ public enum ASCMHLGenerator: Sendable {
             try Task.checkCancellation()
             let path = file.relativePath
             guard let parts = PathContainment.validatedRelativeComponents(path), !path.utf8.contains(0x5C),
-                  !path.unicodeScalars.contains(where: { $0.value < 32 }),
+                  // Finder keeps a folder's own icon in a file named "Icon\r".
+                  !path.unicodeScalars.contains(where: { $0.value < 32 && $0 != "\r" }),
                   parts.allSatisfy({ $0.lowercased() != "ascmhl" }) else {
                 throw GenerationError.invalidPath(path)
             }
@@ -374,7 +375,7 @@ public enum ASCMHLGenerator: Sendable {
             let action = compared.isEmpty ? "original" : "verified"
             if compared.isEmpty { compared = [("md5", digestsAndCount.md5)] }
             let hashes = compared.map { "<\($0.name) action=\"\(action)\" hashdate=\"\(date.string(from: Date()))\">\($0.value)</\($0.name)>" }.joined()
-            entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escape(actualParts.joined(separator: "/")))</path>\(hashes)</hash>")
+            entries.append("    <hash><path size=\"\(file.size)\"\(modified)>\(escapePath(actualParts.joined(separator: "/")))</path>\(hashes)</hash>")
         }
         comparedAll = true
         if let path = differing.first { throw GenerationError.differsFromRecord(path, count: differing.count) }
@@ -1344,6 +1345,12 @@ public enum ASCMHLGenerator: Sendable {
             default: UnicodeScalar(0xFFFD)!
             }
         }))
+    }
+
+    /// XML readers turn a bare carriage return into a line feed, which would
+    /// name another file. As a character reference it stays what it is.
+    private static func escapePath(_ path: String) -> String {
+        escape(path).replacingOccurrences(of: "\r", with: "&#13;")
     }
 
     private static func escape(_ string: String) -> String {
