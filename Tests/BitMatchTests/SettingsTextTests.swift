@@ -57,7 +57,8 @@ struct SettingsTextTests {
         (SettingsText.jobDetailsHelp, "Used for new copies and Master Reports until you clear it. Cards already in the queue keep theirs."),
         (SettingsText.clipPictures, "Include clip pictures in PDFs"),
         (SettingsText.clipPicturesHelp,
-         "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check.")
+         "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."),
+        (SettingsText.clipPicturesInQuick, "Quick doesn’t check clips, so there are no pictures.")
     ])
     func settingsSays(_ shown: String, _ expected: String) {
         #expect(shown == expected)

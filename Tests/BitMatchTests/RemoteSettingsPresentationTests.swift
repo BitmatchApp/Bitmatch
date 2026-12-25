@@ -55,6 +55,17 @@ struct RemoteSettingsPresentationTests {
         #expect(!shown(snapshot(), makesReport: true).clipPicturesAreLocked)
         #expect(!shown(snapshot(checksWhileCopying: false)).showsFilesChecked)
         #expect(shown(snapshot(checksWhileCopying: true)).showsFilesChecked)
+        #expect(shown(snapshot(checksWhileCopying: false)).showsCheckWhileCopying)
+        #expect(shown(snapshot()).clipPicturesLock == nil)
+    }
+
+    /// Plant: leave `isQuick` out of any of the four.
+    @Test func quickOffersNoChoiceAboutCheckingFiles() {
+        let quick = shown(snapshot(mode: .quick), makesReport: true)
+        #expect(quick.clipPicturesAreLocked)
+        #expect(quick.clipPicturesLock == SettingsText.clipPicturesInQuick)
+        #expect(!quick.showsCheckWhileCopying)
+        #expect(!quick.showsFilesChecked)
     }
 
     /// Plant: look only at `operationID`.

@@ -122,6 +122,7 @@ enum SettingsText {
     static let reportsHelp = "Saved in Reports on your first backup. If a report can’t be saved, the card won’t be called safe to erase."
     static let clipPictures = "Include clip pictures in PDFs"
     static let clipPicturesHelp = "Small frames from checked clips. Anyone with the PDF can see them. They aren’t proof of a check."
+    static let clipPicturesInQuick = "Quick doesn’t check clips, so there are no pictures."
 
     // MARK: Connections
 

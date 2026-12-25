@@ -11,6 +11,10 @@ struct RemoteSettingsPresentation: Equatable, Sendable {
     /// Why the ASC MHL switch is off.
     let ascMHLLock: String?
     let clipPicturesAreLocked: Bool
+    /// Why Quick adds no pictures.
+    let clipPicturesLock: String?
+    /// Quick checks sizes only, so there is nothing to check while copying.
+    let showsCheckWhileCopying: Bool
     let showsFilesChecked: Bool
     /// Why the whole group is off.
     let lock: String?
@@ -23,8 +27,11 @@ struct RemoteSettingsPresentation: Equatable, Sendable {
         companionFilesWarn = controls?.appleDoubleEnabled == true && controls?.appleDoublePaths?.isEmpty == false
         ascMHLLock = TransferOptionsPresentation.ascMHLEnabled(for: snapshot.verificationMode)
             ? nil : SettingsText.ascMHLInQuick
-        clipPicturesAreLocked = !makesReport
-        showsFilesChecked = snapshot.settings.verifyWhileCopying
+        let isQuick = snapshot.verificationMode == .quick
+        clipPicturesAreLocked = !makesReport || isQuick
+        clipPicturesLock = isQuick ? SettingsText.clipPicturesInQuick : nil
+        showsCheckWhileCopying = !isQuick
+        showsFilesChecked = !isQuick && snapshot.settings.verifyWhileCopying
         lock = snapshot.operationID != nil || controls?.runningQueue == true ? SettingsText.Remote.macIsBusy : nil
     }
 }

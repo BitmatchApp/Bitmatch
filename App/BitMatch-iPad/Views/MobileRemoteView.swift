@@ -304,7 +304,9 @@ struct RemoteTransferControls: View {
                             toggle(SettingsText.Remote.ejectWhenSafe, settings.autoEjectWhenSafe, from: snapshot) { RemoteSettingsPatch(autoEjectWhenSafe: $0) }
                         }
                         toggle(SettingsText.finderFiles, settings.skipFinderViewFiles ?? false, from: snapshot) { RemoteSettingsPatch(skipFinderViewFiles: $0) }
-                        toggle(SettingsText.Remote.checkWhileCopying, settings.verifyWhileCopying, from: snapshot) { RemoteSettingsPatch(verifyWhileCopying: $0) }
+                        if macSettings.showsCheckWhileCopying {
+                            toggle(SettingsText.Remote.checkWhileCopying, settings.verifyWhileCopying, from: snapshot) { RemoteSettingsPatch(verifyWhileCopying: $0) }
+                        }
                         workers(SettingsText.Remote.copyWorkers, settings.copyWorkers, from: snapshot) { RemoteSettingsPatch(copyWorkers: $0) }
                         if macSettings.showsFilesChecked {
                             workers(SettingsText.Remote.checkWorkers, settings.verifyWorkers, from: snapshot) { RemoteSettingsPatch(verifyWorkers: $0) }
@@ -315,12 +317,13 @@ struct RemoteTransferControls: View {
                                 new.makeReport = value
                                 return RemoteSettingsPatch(reportSettingsJSON: try? JSONEncoder().encode(new))
                             }
-                            toggle(SettingsText.clipPictures, prefs.includeThumbnails, from: snapshot) { value in
+                            SettingsToggle(title: SettingsText.clipPictures, consequence: macSettings.clipPicturesLock,
+                                           isLocked: macSettings.clipPicturesAreLocked,
+                                           isOn: setting(prefs.includeThumbnails, from: snapshot) { value in
                                 var new = prefs
                                 new.includeThumbnails = value
                                 return RemoteSettingsPatch(reportSettingsJSON: try? JSONEncoder().encode(new))
-                            }
-                            .disabled(macSettings.clipPicturesAreLocked)
+                            })
                         }
                     }.disabled(macSettings.lock != nil)
                 } footer: {

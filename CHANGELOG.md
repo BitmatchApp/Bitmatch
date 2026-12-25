@@ -14,7 +14,7 @@ All notable changes to this project will be documented in this file.
 - A "safe to erase" notice leaves Notification Center when BitMatch finds that the card changed or can no longer check it, and when you clear the card from the list or start a new transfer. A notice that says to keep a card stays when you do that.
 - With **Each card in a queue finishes** on, a queued card copied with Quick gets its notice too. It says not to erase the card.
 - A queued card that BitMatch refuses because of a problem with its backup folder now sends the notice that a card needs attention. The queue only paused.
-- On a paired iPad or iPhone, **Mac transfer settings** says how to get a card with `._` companion files called safe to erase, why Quick has no ASC MHL record, and why the settings are off while the Mac works. A choice that does nothing at the moment is off or hidden. The Mac keeps what you chose.
+- On a paired iPad or iPhone, **Mac transfer settings** says how to get a card with `._` companion files called safe to erase, why Quick has no ASC MHL record and no clip pictures, and why the settings are off while the Mac works. A choice that does nothing at the moment is off or hidden. The Mac keeps what you chose.
 - Mac: The new-device code has a sheet of its own. Closing it ends the code. When the network keeps devices from using the code, the sheet says why.
 - Pairing calls the code a code on every device, and the Mac says how to pair a removed device again.
 - Mac: Editing a waiting card while Settings is open no longer stops BitMatch from noticing new cards.
