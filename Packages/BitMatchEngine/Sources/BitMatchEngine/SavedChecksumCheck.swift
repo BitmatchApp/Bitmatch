@@ -97,7 +97,8 @@ public struct SavedChecksumCheck: Sendable {
         // when an ASC or classic inventory was chosen in the absence of reports.
         var reportEvidence: ReportEvidence?
         var listEvidence: ASCInventoryEvidence?
-        /// MHL records beside a report that BitMatch could not read.
+        /// Records BitMatch found but could not use. They may list files that
+        /// this check does not cover, so the result is never intact.
         var unreadRecords: [URL] = []
         /// Every record beside a report that adds nothing to this check, so it
         /// does not have to stay the same.
@@ -179,6 +180,12 @@ public struct SavedChecksumCheck: Sendable {
             self.recordedAlgorithms = recordedAlgorithms
             self.unreadRecords = unreadRecords
             self.unreadablePaths = unreadablePaths
+        }
+
+        /// `unreadRecords` as paths below the checked folder.
+        public var unreadRecordPaths: [String] {
+            let resolver = RelativePathResolver(base: root)
+            return unreadRecords.map { (try? resolver.resolve($0)) ?? $0.lastPathComponent }
         }
 
         public var hasIncompleteReport: Bool { records.contains(where: \.incompleteReport) }
@@ -264,12 +271,19 @@ public struct SavedChecksumCheck: Sendable {
         if history.entries.isEmpty {
             // Empty/unsupported ASC evidence must not be silently bypassed in
             // favour of a standalone inventory with a narrower selection.
-            guard !history.wasFound else { throw CheckError.notFound }
-            var discovery = try Self.discoverClassic(in: files, under: canonicalRoot,
-                                                     publicationStatuses: statuses)
+            // Records that could not be read are not the same as no records.
+            let nothingUsable = coverage.damaged.isEmpty ? CheckError.notFound : .unreadableEvidence
+            guard !history.wasFound else { throw nothingUsable }
+            var discovery: Discovery
+            do {
+                discovery = try Self.discoverClassic(in: files, under: canonicalRoot, publicationStatuses: statuses)
+            } catch CheckError.notFound {
+                throw nothingUsable
+            }
             // A report without usable entries must not turn an XXH64BE
             // inventory into an apparently complete substitute for that report.
-            if !reports.isEmpty, discovery.expectedFiles.values.contains(where: {
+            // Beside a damaged one the result is never intact anyway.
+            if reports.count > coverage.damaged.count, discovery.expectedFiles.values.contains(where: {
                 $0.requiredDigests.contains { $0.algorithm == .xxh64 }
             }) { throw CheckError.unsupportedEvidence }
             discovery.reportEvidence = reportEvidence
@@ -806,8 +820,11 @@ public struct SavedChecksumCheck: Sendable {
     private struct ReportCoverage {
         var incomplete: [(record: Record, failures: [ReportTarget?])] = []
         var otherVerifications: [Data: Date] = [:]
+        /// Reports cut short, for example by a drive pulled during the write.
+        var damaged: [URL] = []
 
         func includeWarnings(in discovery: inout Discovery) throws {
+            discovery.unreadRecords = (discovery.unreadRecords + damaged).sorted { $0.path < $1.path }
             guard !incomplete.isEmpty else { return }
             let contributing = Set(discovery.records.map(\.url))
             for report in incomplete where !contributing.contains(report.record.url) {
@@ -839,6 +856,12 @@ public struct SavedChecksumCheck: Sendable {
         let data = try boundedEvidenceData(url)
         evidence.reports[url] = Data(SHA256.hash(data: data))
         guard let payload = try? decoder.decode(ReportPayload.self, from: data) else {
+            // A file cut short is not JSON at all. It is named in the result,
+            // and does not stop the check of every other card on the drive.
+            if (try? JSONSerialization.jsonObject(with: data)) == nil {
+                coverage.damaged.append(url)
+                return []
+            }
             throw CheckError.unreadableEvidence
         }
         guard payload.mode == nil || payload.mode == "copy-and-verify" else { return [] }

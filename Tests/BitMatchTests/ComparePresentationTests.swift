@@ -136,7 +136,7 @@ struct ComparePresentationTests {
         let verdict = CompareVerdictPresentation.makeSaved(result)
         #expect(verdict.tone == .notVerified)
         #expect(verdict.title == "1 file matched, some not checked")
-        #expect(verdict.detail.contains("couldn’t be read"))
+        #expect(verdict.detail.contains("Couldn’t use “B001/card.mhl”."))
     }
 
     /// Plant: leave `unreadablePaths` out of `CompareStats.isClean`.

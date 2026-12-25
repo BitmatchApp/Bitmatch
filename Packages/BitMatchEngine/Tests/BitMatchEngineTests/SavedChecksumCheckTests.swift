@@ -107,6 +107,39 @@ struct SavedChecksumCheckTests {
         #expect(try Data(contentsOf: report) == saved)
     }
 
+    /// Plant: in `readReport`, throw for a report that is cut short, or leave
+    /// it out of `damaged`.
+    @Test(arguments: ["report", "ascmhl", "classic", "alone"], ["", "{\"timestamp\": \"2026-0"])
+    func aReportCutShortIsNamedAndTheRestIsChecked(other: String, contents: String) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let good = try writeFile("A001/good.mov", text: "good", under: root)
+        let bad = try writeFile("A001/bad.mov", text: "bad", under: root)
+        for (file, text) in [(good, "good"), (bad, "bad")] where other == "report" {
+            try writeReport(root: root.appendingPathComponent("A001"), target: file, checksum: sha256(text),
+                            date: date(2026, 2, 1), suffix: text)
+        }
+        if ["ascmhl", "classic"].contains(other) {
+            try writeRecord(other, card: root.appendingPathComponent("A001"), path: "bad.mov", text: "bad")
+        }
+        try Data("BAD".utf8).write(to: bad)
+        try writeFile("B001/Reports/BitMatch_Report_cut.json", text: contents, under: root)
+
+        if other == "alone" {
+            await #expect(throws: SavedChecksumCheck.CheckError.unreadableEvidence) {
+                _ = try await makeChecker().discover(under: root)
+            }
+            return
+        }
+        let result = try await run(root)
+        #expect(result.changedPaths == ["A001/bad.mov"])
+        #expect(result.matchingPaths == (other == "report" ? ["A001/good.mov"] : []))
+        #expect(result.unreadRecordPaths == ["B001/Reports/BitMatch_Report_cut.json"])
+
+        try Data("bad".utf8).write(to: bad)
+        #expect(try await !run(root).isIntact, "Nobody knows what the cut-short report listed")
+    }
+
     /// Plant: in `check`, rethrow `unreadableMedia` instead of adding the
     /// path to `unreadable`.
     @Test(arguments: ["report", "ascmhl", "classic"])

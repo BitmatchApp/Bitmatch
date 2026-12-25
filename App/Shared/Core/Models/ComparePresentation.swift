@@ -392,8 +392,10 @@ struct CompareVerdictPresentation: Equatable, Sendable {
             }
             scope = " " + warning + scope
         }
-        if !result.unreadRecords.isEmpty {
-            let note = "Some other checksum records here couldn’t be read. Files listed only there were not checked."
+        if let first = result.unreadRecordPaths.first {
+            let others = result.unreadRecords.count - 1
+            let more = others == 0 ? "" : " and \(others) other checksum \(others == 1 ? "record" : "records")"
+            let note = "Couldn’t use “\(first)”\(more). Files listed only there were not checked."
             if !result.hasProblemFiles {
                 return Self(title: "\(fileCount) \(fileWord) matched, some not checked", detail: note + scope,
                             symbol: "exclamationmark.triangle.fill", tone: .notVerified)

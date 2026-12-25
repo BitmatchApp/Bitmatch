@@ -289,7 +289,7 @@ struct CompareReportDocument: FileDocument {
             var rows = [["category", "path", "old-path"]]
             // A record with gaps cannot vouch for the whole folder.
             rows += result.records.filter(\.incompleteReport).map { ["record-incomplete", $0.url.lastPathComponent, ""] }
-            rows += result.unreadRecords.map { ["record-not-read", $0.lastPathComponent, ""] }
+            rows += result.unreadRecordPaths.map { ["record-not-read", $0, ""] }
             rows += result.changedPaths.map { ["changed", $0, ""] }
             rows += result.missingPaths.map { ["missing", $0, ""] }
             rows += result.unreadablePaths.map { ["not-readable", $0, ""] }
@@ -326,7 +326,7 @@ struct CompareReportDocument: FileDocument {
                 missing: result.missingPaths,
                 new: result.newPaths,
                 possibleMoves: result.possibleMoves,
-                recordsNotRead: result.unreadRecords.isEmpty ? nil : result.unreadRecords.map(\.lastPathComponent),
+                recordsNotRead: result.unreadRecords.isEmpty ? nil : result.unreadRecordPaths,
                 notReadable: result.unreadablePaths.isEmpty ? nil : result.unreadablePaths
             ))
         }
