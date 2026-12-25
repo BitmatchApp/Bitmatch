@@ -1659,7 +1659,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
 
         // Settle each fresh empty-file proof and its result callback before
         // the existing source/destination/root completion gates.
-        // The old recorded identity is never accepted without a real EOF read.
+        // A number that changes after this read is accepted at final coverage.
         if operation.verificationMode != .quick {
             for (destIndex, _) in operation.destinationURLs.enumerated() {
                 guard let pinned = pinnedDestinations[destIndex] else { continue }
@@ -1918,8 +1918,12 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     let currentIdentity: VerifiedFileIdentity?
                     do { currentIdentity = try pinned.currentRegularFileIdentity(at: entry.relativePath) }
                     catch { currentIdentity = nil; lookupError = error }
-                    if let verifiedIdentity, currentIdentity == verifiedIdentity {
-                        readback[destIndex].append(verifiedIdentity)
+                    // An empty file may get another number on exFAT, also since
+                    // the fresh read above. It has no contents that could differ.
+                    let isEmpty = entry.size == 0 && entry.plannedStreamSize == nil
+                    if let verifiedIdentity, let currentIdentity, currentIdentity == verifiedIdentity
+                        || (isEmpty && verifiedIdentity.isSameEmptyFile(as: currentIdentity)) {
+                        readback[destIndex].append(currentIdentity)
                     } else {
                         SharedLogger.destinationIdentityRejected(
                             run: TransferDiagnostics.runID ?? operation.id, destinationIndex: destIndex,

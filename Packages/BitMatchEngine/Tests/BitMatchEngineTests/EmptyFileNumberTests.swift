@@ -147,6 +147,22 @@ struct EmptyFileNumberTests {
         }
     }
 
+    /// The backup file gets its new number after the fresh read, which this
+    /// test's own drive never needs. Plant: at final coverage in
+    /// `TransferPipeline`, compare with `==` alone, or accept any difference.
+    @Test(arguments: [VerificationMode.standard, .thorough, .paranoid])
+    func finalCoverageAcceptsANewNumberOnAnEmptyBackupFile(mode: VerificationMode) async throws {
+        for seconds in [Int64(0), 1] {
+            var hooks = DestinationWriter.FanOutHooks()
+            hooks.recordedIdentityBeforeFinalCoverage = { _, _, recorded in self.moved(recorded, modifiedBy: seconds) }
+            let rows = try await run(mode, hooks: hooks)
+            let row = try #require(rows["EMPTY.BIN"])
+            #expect(row.success == (seconds == 0))
+            #expect(row.failureReason == (seconds == 0 ? nil : ResultFailureReason.destinationChangedAfterCheck.rawValue))
+            #expect(rows["clip.mov"]?.success == true)
+        }
+    }
+
     /// Real folders, but the drive gives one file a new number at every look.
     private struct Renumbering: FileAccess {
         let name: String
