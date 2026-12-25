@@ -10,14 +10,17 @@ struct PairDeviceSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            switch PairingSheetStep.make(code: station.invitation?.code, requestedName: station.requestedName) {
-            case .code(let code):
+            switch PairingSheetStep.make(code: station.invitation?.code, requestedName: station.requestedName,
+                                         networkMessage: station.networkMessage) {
+            case .code(let code, let problem):
                 Text(SettingsText.pairDeviceTitle).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 if let image = Self.qr(code) {
                     Image(decorative: image, scale: 1).interpolation(.none).resizable()
                         .frame(width: 180, height: 180).padding(12).background(.white)
                 }
                 Text(code).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                // Only here: closing the sheet ends the code and its reason.
+                if let problem { Label(problem, systemImage: "network.slash") }
                 Text(SettingsText.pairDeviceHelp).foregroundStyle(.secondary)
                 status
                 Button("Cancel") { dismiss() }

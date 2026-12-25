@@ -140,11 +140,48 @@ final class RemoteNetworkTests: XCTestCase {
         station.revoke(pairs[0])
         XCTAssertEqual(station.status, "")
         station.invite()
-        func step() -> PairingSheetStep { .make(code: station.invitation?.code, requestedName: station.requestedName) }
+        func step() -> PairingSheetStep {
+            .make(code: station.invitation?.code, requestedName: station.requestedName, networkMessage: station.networkMessage)
+        }
         let code = try XCTUnwrap(station.invitation).code
         XCTAssertEqual(step(), .code(code))
         // The two minutes, a decline and closing the sheet all end here.
         station.endInvitation()
+        XCTAssertEqual(step(), .ended)
+    }
+
+    /// The sheet is the only place that can say it: closing it ends the code,
+    /// and the reason goes with it.
+    /// Plant: leave `networkMessage` out of `PairingSheetStep.make`.
+    func testTheCodeSaysWhyNoDeviceCanUseItUntilTheSheetCloses() throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false)
+        var listeners: [NWListener] = []
+        let station = MacRemoteStation(coordinator: coordinator, volumes: volumes, loadPairs: { [] }, savePairs: { _ in },
+                                       retryScheduler: ManualRemoteScheduler(start: Date()),
+                                       startListener: { listeners.append($0) })
+        defer { station.disable() }
+        station.enable(alias: "Cart")
+        station.invite()
+        let code = try XCTUnwrap(station.invitation).code
+        func step() -> PairingSheetStep {
+            .make(code: station.invitation?.code, requestedName: station.requestedName, networkMessage: station.networkMessage)
+        }
+        XCTAssertEqual(step(), .code(code))
+        listeners.last?.stateUpdateHandler?(.waiting(.dns(Int32(kDNSServiceErr_PolicyDenied))))
+        let reason = try XCTUnwrap(station.networkMessage)
+        XCTAssertTrue(reason.contains("Local Network"))
+        XCTAssertEqual(step(), .code(code, problem: reason))
+        listeners.last?.stateUpdateHandler?(.ready)
+        XCTAssertEqual(step(), .code(code))
+        listeners.last?.stateUpdateHandler?(.waiting(.posix(.ENETDOWN)))
+        XCTAssertNotNil(station.networkMessage)
+        station.endInvitation()
+        XCTAssertNil(station.networkMessage)
         XCTAssertEqual(step(), .ended)
     }
 
