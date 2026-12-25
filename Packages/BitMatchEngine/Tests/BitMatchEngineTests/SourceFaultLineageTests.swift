@@ -168,6 +168,67 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: again, in: [again, stranger, first]) == .noFaultObserved)
     }
 
+    /// Adding a card again after a read fault, instead of pressing Retry.
+    /// Plant: return no faults from `unlinkedFaults`.
+    @Test func addingACardAgainDoesNotHideItsReadFault() throws {
+        let first = try record(rows: [faultRow(.sourceReadFailed)], state: .issues)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        let again = attempt(on: first, rows: [successRow()])
+        let fault = SourceFaultLineage.PriorFault(attemptID: first.id, reasons: ["sourceReadFailed"])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .priorFaultFound([fault]))
+        // The attempt after that one is no cleaner.
+        let third = attempt(on: first, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: third, in: [third, again, first]) == .priorFaultFound([fault]))
+        // The card failed before any file was read, so there are no rows.
+        var unread = attempt(on: first, rows: [], state: .failed)
+        unread.failureReason = ResultFailureReason.sourceReadFailed.rawValue
+        #expect(SourceFaultLineage.assess(for: again, in: [again, unread]).preventsSafeToEraseClaim)
+        // A card that waited longer can run later than one added after it.
+        var early = again, late = first
+        late.endedAt = Date(timeIntervalSince1970: 1_700_000_100)
+        early.startedAt = Date(timeIntervalSince1970: 1_700_000_200)
+        #expect(SourceFaultLineage.assess(for: early, in: [late, early]) == .priorFaultFound([fault]))
+        early.startedAt = Date(timeIntervalSince1970: 1_700_000_050)
+        #expect(SourceFaultLineage.assess(for: early, in: [late, early]) == .noFaultObserved)
+    }
+
+    /// Plant: in `unlinkedFaults`, leave out `stillHolds` or `isSameCard`, or
+    /// let `stillHolds` accept any one file.
+    @Test func aReusedCardIsNotHeldByAnOldReadFault() throws {
+        func row(_ path: String, _ size: Int64, _ reason: ResultFailureReason? = nil) -> ResultRow {
+            ResultRow(path: path, status: (reason == nil ? ResultOutcome.verified : .failed).statusText,
+                      size: size, checksum: reason == nil ? "abc" : nil, destination: "backup",
+                      failureReason: reason?.rawValue)
+        }
+        let old = try record(rows: [row("DCIM/C0001.MP4", 9_000, .sourceUnstable), row("STATUS.BIN", 28, .sourceUnstable)],
+                             state: .issues)
+        defer { try? FileManager.default.removeItem(at: old.source.url.deletingLastPathComponent()) }
+        // Formatted in a camera that kept the volume ID and starts again at C0001.
+        let reused = attempt(on: old, rows: [row("DCIM/C0001.MP4", 7_000), row("STATUS.BIN", 28)])
+        #expect(SourceFaultLineage.assess(for: reused, in: [reused, old]) == .noFaultObserved)
+        // New clips beside the one that could not be read change nothing.
+        let added = attempt(on: old, rows: [row("DCIM/C0001.MP4", 9_000), row("DCIM/C0002.MP4", 7_000)])
+        #expect(SourceFaultLineage.assess(for: added, in: [added, old]).preventsSafeToEraseClaim)
+        // Another card that holds a file with the same name and size.
+        let stranger = try record(rows: [row("DCIM/C0001.MP4", 9_000)])
+        defer { try? FileManager.default.removeItem(at: stranger.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: stranger, in: [stranger, old]) == .noFaultObserved)
+        // A backup problem in an attempt without a link says nothing about the card.
+        let full = attempt(on: old, rows: [row("DCIM/C0001.MP4", 9_000, .outOfSpace)], state: .issues)
+        #expect(SourceFaultLineage.assess(for: added, in: [added, full]) == .noFaultObserved)
+    }
+
+    /// A new attempt at the same card, without a retry link.
+    private func attempt(on other: LocalTransferRecord, rows: [ResultRow],
+                         state: LocalTransferState = .completed) -> LocalTransferRecord {
+        var record = LocalTransferRecord(
+            id: UUID(), createdAt: other.createdAt, source: other.source, destinations: other.destinations,
+            verificationMode: .standard, cameraSettings: .init(), reportSettings: ReportPrefs(), generateASCMHL: false)
+        record.state = state
+        record.results = rows
+        return record
+    }
+
     @Test func legacyProjectRetryCannotHideAnEarlierReadFailure() throws {
         let first = try record(state: .failed)
         defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }

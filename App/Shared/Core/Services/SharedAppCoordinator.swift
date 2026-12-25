@@ -3694,6 +3694,14 @@ class SharedAppCoordinator: ObservableObject {
                     SharedLogger.transferEvent(.authoritativeRefused, run: startID, code: 4)
                     throw error
                 }
+                // Whether an earlier attempt without a link read this same
+                // card shows only now that the files are known.
+                if !self.activeRunLineagePreventsSafeClaim,
+                   var finished = self.transferJournal.records.first(where: { $0.id == recordID }) {
+                    finished.results = allResults
+                    self.activeRunLineagePreventsSafeClaim = SourceFaultLineage
+                        .assess(for: finished, in: self.transferJournal.records).preventsSafeToEraseClaim
+                }
                 SharedLogger.transferEvent(.authoritativeAccepted, run: startID)
                 runResults.replace(with: allResults)
                 self.results = allResults
@@ -3844,7 +3852,9 @@ class SharedAppCoordinator: ObservableObject {
                     let reportPaths = copyVerifyExecutor.pendingPublishedReportPaths
                     if !reportPaths.isEmpty { try transferJournal.recordPendingReportPaths(id: recordID, paths: reportPaths, publicationID: recordID) }
                     try beforeFinalReportSettlement?()
-                    try await copyVerifyExecutor.settleReportAfterHistory(failure: nil, record: transferJournal.storedRecord(id: recordID))
+                    try await copyVerifyExecutor.settleReportAfterHistory(
+                        failure: nil, record: transferJournal.storedRecord(id: recordID),
+                        priorSourceFault: activeRunLineagePreventsSafeClaim)
                     let settledPaths = copyVerifyExecutor.pendingPublishedReportPaths
                     if !settledPaths.isEmpty {
                         try transferJournal.recordPendingReportPaths(id: recordID, paths: settledPaths, publicationID: recordID)

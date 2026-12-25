@@ -175,10 +175,14 @@ struct CartVerdictProbeTests {
             try #require(await waitUntil(timeout: .seconds(20)) {
                 app.transferReadiness.isReady && !app.isAnalysingSource
             })
+            // The card was added again, not retried. Its read failure still counts.
             await app.startOperation()
             app.sourceURL = root
-            try #require(await waitUntil(timeout: .seconds(10)) { claim()?.isSafeToErase == true })
-            #expect(claim()?.recordID != verified.id)
+            let again = try #require(journal.records.first)
+            try #require(again.id != verified.id && again.id != second && again.state == .completed)
+            #expect(TransferLibraryPresentation.safetyStateIgnoringLineage(for: again) == .safeToErase)
+            #expect(TransferLibraryPresentation.safetyState(for: again, in: journal.records) == .needsAttention)
+            #expect(claim()?.isSafeToErase != true)
             #expect(!journal.hasLiveCheck(verified.id))
         }
         if addClip { #expect(try Data(contentsOf: secondFile) == Data("not backed up".utf8)) }

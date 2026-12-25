@@ -37,6 +37,7 @@ All notable changes to this project will be documented in this file.
 - After you retry a project card, the next one-time card uses your usual choices again. It could be filed in that project's folder, with that project's report details.
 - Mac: Fixed a crash that some drives with unusual device numbers could cause.
 - If one retry finds a problem reading the card, retrying the first attempt again also says to keep the card. It could say "Safe to erase".
+- Adding a card again after BitMatch could not read it also says to keep the card, as Retry does. It could say "Safe to erase" and hide the failed attempt. A card that was formatted and used again is not held back.
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
 - Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.

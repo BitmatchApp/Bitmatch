@@ -3860,6 +3860,16 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
     /// The automatic report is durable evidence written during the run.
     /// After a card fault, a verified retry's JSON must not say safe to erase.
     func testLiveReportWrittenDuringRetryCarriesTheLineageDowngrade() async throws {
+        try await checkReportAfterAReadFault(retries: true)
+    }
+
+    /// Plant: in `executeOperation`, do not assess the lineage again with the
+    /// run's results, or drop `priorSourceFault` when the report is settled.
+    func testLiveReportAfterAddingAFaultedCardAgainIsNotSafe() async throws {
+        try await checkReportAfterAReadFault(retries: false)
+    }
+
+    private func checkReportAfterAReadFault(retries: Bool) async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)
@@ -3877,7 +3887,14 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             defaults: f.defaults
         )
         try journal.fail(id: originalID, summary: "The card could not be read", reason: .sourceReadFailed)
-        coordinator.retryTransfer(originalID)
+        if retries {
+            coordinator.retryTransfer(originalID)
+        } else {
+            _ = try journal.enqueue(
+                sourceURL: f.source, destinationURLs: [f.destination], verificationMode: .standard,
+                cameraSettings: CameraLabelSettings(), reportSettings: reports, generateASCMHL: false)
+            coordinator.startQueue()
+        }
         let finished = await waitUntil(timeout: .seconds(20)) { @MainActor in
             !coordinator.queueIsRunning && !coordinator.isOperationInProgress
                 && journal.records.contains(where: { $0.id != originalID && $0.state != .queued && $0.state != .running })

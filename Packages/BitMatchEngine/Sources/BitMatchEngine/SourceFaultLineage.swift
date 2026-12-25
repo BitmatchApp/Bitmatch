@@ -6,7 +6,9 @@ import Foundation
 /// If any earlier attempt linked by `retryOf` recorded a source fault, that
 /// warning survives the retry's success. An older attempt can be retried again
 /// after a newer one found a fault, so finished attempts on the other branches
-/// of the same retry tree count too. Only explicit `retryOf` links are
+/// of the same retry tree count too. So does an earlier attempt without a
+/// link that could not read files this card still holds: adding a card again
+/// must not say less than Retry. Only explicit `retryOf` links are
 /// traversed: a missing predecessor, a cycle, or a chain longer than the
 /// bound stops the walk, and what was found up to that point is all that is
 /// claimed — a broken chain is unknown territory, never proof that no
@@ -248,6 +250,72 @@ public enum SourceFaultLineage {
                 }
             }
         }
+        ordered += unlinkedFaults(before: record, in: records, linked: visited.union(ordered.map(\.attemptID)))
         return ordered.isEmpty ? .noFaultObserved : .priorFaultFound(ordered)
+    }
+
+    /// Earlier attempts at the same card that were not linked to this one,
+    /// because the card was added again instead of retried. Oldest first.
+    /// Without rows there is nothing to compare, so a new run is judged when
+    /// it has its results.
+    private static func unlinkedFaults(before record: LocalTransferRecord, in records: [LocalTransferRecord],
+                                       linked: Set<UUID>) -> [PriorFault] {
+        guard !record.results.isEmpty else { return [] }
+        let start = records.firstIndex { $0.id == record.id }
+            .map { records.index(after: $0) } ?? records.startIndex
+        var faults: [PriorFault] = []
+        for index in records.indices.reversed() {
+            let other = records[index]
+            guard !other.state.showsInQueue, other.state != .completed, !linked.contains(other.id),
+                  isSameCard(other.source, record.source) else { continue }
+            // Waiting cards can run in another order than they were added in.
+            let ranBefore = other.endedAt.flatMap { end in record.startedAt.map { end <= $0 } } ?? false
+            guard index >= start || ranBefore else { continue }
+            let reasons = sourceFaultReasons(in: other)
+            guard !reasons.isEmpty, stillHolds(filesOf: other, in: record) else { continue }
+            faults.append(PriorFault(attemptID: other.id, reasons: reasons))
+        }
+        return faults
+    }
+
+    /// A formatted card normally gets a new volume ID.
+    private static func isSameCard(_ first: LocalTransferResource, _ second: LocalTransferResource) -> Bool {
+        guard let volume = first.volumeID, volume == second.volumeID,
+              first.creationDate == second.creationDate else { return false }
+        if let one = first.fileID, let other = second.fileID { return one == other }
+        return true
+    }
+
+    private struct CardFile: Hashable {
+        let path: String
+        let size: Int64
+    }
+
+    /// Some cameras may keep the volume ID when they format a card, and they
+    /// reuse file names. So most of the bytes in question must still be there
+    /// under the same names and sizes. An attempt that never got to a file
+    /// leaves only the card's identity to go by.
+    private static func stillHolds(filesOf earlier: LocalTransferRecord, in record: LocalTransferRecord) -> Bool {
+        guard !earlier.results.isEmpty else { return true }
+        let unread = earlier.results.filter { row in
+            !row.isSuccessStatus
+                && row.failureReason.flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault == true
+        }
+        // Finder rewrites .DS_Store, always with the same few sizes.
+        let files = Set((unread.isEmpty ? earlier.results : unread).lazy
+            .filter { !$0.isOmittedBySelection && ($0.path as NSString).lastPathComponent != ".DS_Store" }
+            .map { cardFile($0, of: earlier) })
+        let sizes = Set(files.map(\.size))
+        let present = Set(record.results.lazy.filter { sizes.contains($0.size) }.map { cardFile($0, of: record) })
+        let found = files.intersection(present)
+        func bytes(_ files: Set<CardFile>) -> Double { files.reduce(0) { $0 + Double(max(0, $1.size)) } }
+        return !found.isEmpty && bytes(found) * 2 >= bytes(files)
+    }
+
+    private static func cardFile(_ row: ResultRow, of record: LocalTransferRecord) -> CardFile {
+        // The card can be mounted at another path this time.
+        let roots = [record.resolvedManifestRoot, record.runSourceURL, record.source.url].compactMap { $0?.path }
+        let relative = roots.lazy.compactMap { PathContainment.relativePath(row.path, under: $0) }.first
+        return CardFile(path: relative ?? row.path, size: row.size)
     }
 }

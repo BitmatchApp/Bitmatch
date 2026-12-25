@@ -1063,15 +1063,18 @@ final class CopyVerifyExecutor {
 
     /// Publish the final report before History settles. Keep its inputs until
     /// the journal write succeeds so a failed write can publish a warning.
-    func settleReportAfterHistory(failure: String?, record: LocalTransferRecord?) async throws {
+    /// `priorSourceFault` is what the files of this run revealed about earlier
+    /// attempts. The config was made before they were known.
+    func settleReportAfterHistory(failure: String?, record: LocalTransferRecord?, priorSourceFault: Bool = false) async throws {
         guard let pending = pendingReport else { return }
+        let heldBack = failure != nil || (priorSourceFault && pending.safetyState == .safeToErase)
         func export(replacing: [URL]?) async throws -> String? {
             try await generateReport(
             operation: pending.operation, results: pending.results, config: pending.config,
             photographerContext: failure == nil ? pending.photographerContext : Self.cautiousReportContext(pending.photographerContext),
             handoffSummary: pending.handoffSummary,
-            safetyState: failure == nil ? pending.safetyState : .needsAttention,
-            verifiedSelection: failure == nil ? pending.verifiedSelection : nil,
+            safetyState: heldBack ? .needsAttention : pending.safetyState,
+            verifiedSelection: heldBack || priorSourceFault ? nil : pending.verifiedSelection,
             phaseDurations: pending.phaseDurations, verdictMessage: pending.verdictMessage,
             skipsProven: pending.skipsProven,
             additionalNotes: failure.map { "\($0). Keep the card." },
