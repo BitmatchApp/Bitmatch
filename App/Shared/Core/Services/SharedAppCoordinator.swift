@@ -1662,6 +1662,9 @@ class SharedAppCoordinator: ObservableObject {
         IOSBackgroundTaskService.shared.isCopyPaused = { [weak self] in
             self?.operationState.isPaused ?? false
         }
+        IOSBackgroundTaskService.shared.pauseCopy = { [weak self] in
+            await self?.pauseForEndedBackgroundTime() ?? false
+        }
         liveProgress.$progress.compactMap { $0 }
             .throttle(for: .milliseconds(120), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] prog in self?.presentProgress(prog) }
@@ -4637,6 +4640,17 @@ class SharedAppCoordinator: ObservableObject {
         SharedLogger.info("Operation paused (\(reason))", category: .transfer)
     }
     
+    /// iOS ended the background time, or the person pressed Stop on its
+    /// banner. Returns whether the copy is paused, and tells the person only
+    /// about a pause made here.
+    func pauseForEndedBackgroundTime() async -> Bool {
+        guard canPause else { return operationState.isPaused }
+        await pauseOperation(reason: .backgrounded)
+        guard case .paused(let info) = operationState else { return false }
+        if info.reason == .backgrounded { transferNotifier.post(.copyPausedInBackground) }
+        return true
+    }
+
     func resumeOperation() async {
         guard stateService.currentState.canResume else { return }
         
@@ -4654,6 +4668,9 @@ class SharedAppCoordinator: ObservableObject {
             // Update capabilities
             stateService.updateCapabilities(canPause: true, canResume: false)
             SharedLogger.info("Operation resumed", category: .transfer)
+            if currentMode == .copyAndVerify {
+                backgroundTaskService.copyDidResume(totalFiles: progress?.totalFiles ?? 0)
+            }
         }
     }
     

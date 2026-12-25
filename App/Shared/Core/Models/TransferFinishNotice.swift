@@ -88,6 +88,11 @@ struct TransferFinishNotice: Equatable, Sendable {
         }
     }
 
+    /// iOS ended the background time during a copy.
+    static let copyPausedInBackground = TransferFinishNotice(
+        title: "Copy paused", body: "Open BitMatch and tap Resume to continue. Do not erase the card.", kind: .attention
+    )
+
     /// iPhone and iPad start the next card only while BitMatch is open.
     static let queuePausedInBackground = TransferFinishNotice(
         title: "Queue paused", body: "Open BitMatch to continue with the next card.", kind: .attention

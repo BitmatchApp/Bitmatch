@@ -190,6 +190,33 @@ struct OperationStateSingleSourceTests {
         #expect(engine.pauseCount == 1)
     }
 
+    /// When iOS ends the background time, the engine must pause and the
+    /// person must hear of it once. A copy they paused gets no notice.
+    @Test func endedBackgroundTimePausesTheEngineAndSaysSo() async {
+        let engine = PauseRecordingFileOperations()
+        let coordinator = SharedAppCoordinator(
+            platformManager: PauseRecordingPlatform(fileOperations: engine),
+            defaults: .isolatedWorkflowDefaults()
+        )
+        var notices: [TransferFinishNotice] = []
+        coordinator.transferNotifier.interceptNotice = { notices.append($0) }
+        #expect(await coordinator.pauseForEndedBackgroundTime() == false)
+        #expect(notices.isEmpty)
+
+        _ = start(coordinator.stateService)
+        #expect(await coordinator.pauseForEndedBackgroundTime())
+        #expect(engine.pauseCount == 1)
+        guard case .paused(let info) = coordinator.operationState else {
+            Issue.record("not paused: \(coordinator.operationState)")
+            return
+        }
+        #expect(info.reason == .backgrounded)
+        #expect(notices == [.copyPausedInBackground])
+
+        #expect(await coordinator.pauseForEndedBackgroundTime())
+        #expect(notices.count == 1)
+    }
+
     /// A run that finishes while Pause waits on the engine must stay
     /// finished, with no Resume offered. Fails if `pauseOperation` stops
     /// re-checking the state after the engine pause returns.

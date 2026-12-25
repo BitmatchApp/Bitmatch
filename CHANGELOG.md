@@ -34,6 +34,7 @@ All notable changes to this project will be documented in this file.
 - iPhone and iPad: When BitMatch refuses a card or backup folder, the reason also appears if the Files picker is still closing. It could be lost.
 - iPhone and iPad: Remote names the card that is safe to erase, and shows it with that card. "Safe to erase" and "Eject card" stood without a name under the progress of another card.
 - iPhone and iPad: If you leave BitMatch again while the same card copies, iOS gives it a short time to keep working again, and BitMatch warns again when that runs low. Once the time had run out, it got none for the rest of that card, and it warned only once per card. A paused copy no longer gets this warning.
+- iPhone and iPad: If iOS ends BitMatch's background time during a copy, or you press Stop on its banner while BitMatch is in the background, the copy pauses and a notice says so. Tap Resume in BitMatch to continue. Until now it just stopped without a word.
 
 ## [0.3.3] - 2026-12-20
 
