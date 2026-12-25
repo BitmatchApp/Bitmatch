@@ -156,6 +156,27 @@ struct SingleCardQueueNoticeTests {
         #expect(withdrawn == [id])
     }
 
+    /// Plant: in `withdrawWithoutAnswer`, drop `onChangedCard`, or in
+    /// `persistChangedCards`, look only at `changedIDs`.
+    @Test func aSafeNoticeGoesWhenALaterCheckHasNoAnswer() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = app(folders)
+        let journal = coordinator.transferJournal
+        coordinator.transferNotifier.interceptNotice = { _ in }
+        var withdrawn = Set<UUID>()
+        coordinator.transferNotifier.interceptWithdrawal = { withdrawn.formUnion($0) }
+        try await folders.runCard(in: coordinator, .direct)
+        let id = try #require(journal.records.first?.id)
+        try #require(await waitUntil(timeout: .seconds(20)) { journal.hasLiveCheck(id) })
+        #expect(withdrawn.isEmpty)
+        journal.liveChecks[id] = LiveCardCheck { _, _ in throw CancellationError() }
+        journal.refreshLiveChecks(using: coordinator.selectionWorker)
+        #expect(await waitUntil(timeout: .seconds(20)) { withdrawn == [id] })
+        #expect(!journal.changedIDs.contains(id))
+        #expect(journal.claimWasWithdrawn(id))
+    }
+
     /// How a check of a card ends. Without an answer the row asks to keep the
     /// card, as it does after a change.
     enum CheckEnd: CaseIterable, Sendable { case unchanged, changed, noAnswer }

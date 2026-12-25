@@ -4434,7 +4434,7 @@ class SharedAppCoordinator: ObservableObject {
 
     private func persistChangedCards() {
         // The row asks to keep the card now. An old notice must not disagree.
-        transferNotifier.withdrawSafeNotices(for: transferJournal.changedIDs)
+        transferNotifier.withdrawSafeNotices(for: transferJournal.changedIDs.union(transferJournal.unansweredIDs))
         persistQueueSession()
         do { try transferJournal.saveChangedCards() }
         catch { queueMessage = "Could not save that a card changed: \(error.localizedDescription)" }

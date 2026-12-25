@@ -363,6 +363,8 @@ extension LocalTransferJournal {
         guard liveChecks[id] != nil else { return }
         unansweredIDs.insert(id)
         retireCheck(id)
+        // An old notice may not go on calling the card safe.
+        onChangedCard?()
     }
 
     /// The saved verdict was good, but the row asks to keep the card now.
