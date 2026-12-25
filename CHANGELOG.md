@@ -33,7 +33,7 @@ All notable changes to this project will be documented in this file.
 - A result in Check keeps the age it had when the folder was checked. Left open for days, it could say "4 days after copying" for a check done on the first day.
 - Mac: A camera card or camera SSD of 1 TB or more is listed as a card, not as a backup drive, when the camera's own folders or clips are at its top level. A paired iPhone or iPad offered it as a backup, and it could not be sent to ParaShoot.
 - A Quick copy whose report could not be finished asks for review and pauses the queue. It could look like a clean copy.
-- Mac: "Safe to erase" no longer stays when another computer changes or deletes a backup on a network share. BitMatch looks again when you return to it, and otherwise after five minutes and then less and less often, so a sleeping server is seldom woken. If the server cannot be reached, the row says it is not connected.
+- Mac: "Safe to erase" no longer stays when another computer changes or deletes a backup on a network share. BitMatch looks again when you return to it, and otherwise after five minutes and then less and less often, so a sleeping server is seldom woken. If the server does not answer, for example just after the Mac wakes, BitMatch tries again for about a minute. Then the row says it is not connected.
 - When `._` files are left out, BitMatch also checks the card and backups once more before it says "Selected files verified".
 - Mac: A change to the card or a backup in the last moment of a transfer, while BitMatch checks it once more and saves the result, is noticed.
 

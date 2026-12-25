@@ -86,6 +86,10 @@ final class LocalTransferJournal: ObservableObject {
     var unansweredIDs: Set<UUID> = []
     /// Is the volume holding this selection unmounted? Tests replace it.
     var isUnmounted: @Sendable (URL, LocalTransferResource) -> Bool = { VolumePresence.isUnmounted($0, resource: $1) }
+    /// Has the server of a network share stopped answering? Tests replace it.
+    var isShareGone: @Sendable ([URL]) -> Bool = { VolumePresence.isShareGone($0) }
+    /// The waits before a failed check of a run on a share is tried again.
+    var sharePauses: [Duration] = [.seconds(5), .seconds(15), .seconds(30)]
     var pendingChecks: [UUID: UUID] = [:]
     var observations: [UUID: LiveCardObservation] = [:]
     /// Runs whose files changed after watching began and before their verdict

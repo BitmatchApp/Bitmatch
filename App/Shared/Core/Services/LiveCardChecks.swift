@@ -53,9 +53,7 @@ enum VolumePresence {
         guard parts.count > 1, parts[0] == "Volumes" else { return false }
         let key = "/Volumes/\(parts[1])"
         guard let mounted = mountPoints ?? currentMountPoints() else { return false }
-        guard mounted.contains(key) else { return true }
-        // A share stays in the table after its server has gone.
-        return isOnShare(url) && shareStoppedAnswering(at: key)
+        return !mounted.contains(key)
         #else
         // iPhone and iPad hide the mount table. A missing whole card or drive
         // was unplugged; a missing folder could have been deleted, so it is
@@ -74,15 +72,30 @@ enum VolumePresence {
 
     /// Asks the mount table only. Unknown counts as a local drive.
     static func isOnShare(_ url: URL, mounts: [String: Bool]? = nil) -> Bool {
+        shareMount(for: url, mounts: mounts) != nil
+    }
+
+    /// For the locations of a run that had a share among them. Either no share
+    /// is mounted there now, or one stays in the table after its server has gone.
+    static func isShareGone(_ urls: [URL]) -> Bool {
         #if os(macOS)
-        guard let localMounts = mounts ?? mountTable() else { return false }
+        let shares = Set(urls.compactMap { shareMount(for: $0) })
+        return shares.isEmpty || shares.contains { shareStoppedAnswering(at: $0) }
+        #else
+        return false
+        #endif
+    }
+
+    private static func shareMount(for url: URL, mounts: [String: Bool]? = nil) -> String? {
+        #if os(macOS)
+        guard let localMounts = mounts ?? mountTable() else { return nil }
         let path = url.standardizedFileURL.path
         let mount = localMounts.keys
             .filter { $0 == "/" || path == $0 || path.hasPrefix($0 + "/") }
             .max { $0.utf8.count < $1.utf8.count }
-        return mount.flatMap { localMounts[$0] } == false
+        return mount.flatMap { localMounts[$0] == false ? $0 : nil }
         #else
-        return false
+        return nil
         #endif
     }
 
@@ -178,7 +191,8 @@ extension LocalTransferJournal {
 
     /// Run a new check immediately before acting. Never trust an earlier UI
     /// probe. Earlier results arriving after a newer check cannot revive it.
-    func recheck(_ id: UUID, using worker: DriveAccessWorker, background: Bool = false) async -> Bool {
+    /// `attempt` counts the checks that already failed on a network share.
+    func recheck(_ id: UUID, using worker: DriveAccessWorker, background: Bool = false, attempt: Int = 0) async -> Bool {
         guard let validation = liveChecks[id],
               let record = records.first(where: { $0.id == id }), record.state == .completed else { return false }
         // Coalesce mount and file notifications on a slow volume. They
@@ -205,7 +219,20 @@ extension LocalTransferJournal {
             let gone = await wasUnplugged(record)
             // A newer check owns the answer now.
             guard liveChecks[id] != nil, pendingChecks[id] == hold else { return false }
-            if gone {
+            let watchesShare = observations[id]?.watchesShare == true
+            if !gone, watchesShare, attempt < sharePauses.count {
+                checkAgain(id, after: sharePauses[attempt], attempt: attempt + 1, using: worker)
+                return false
+            }
+            var lostShare = false
+            if !gone, watchesShare {
+                let urls = ([record.runSourceURL ?? record.source.url]
+                    + (record.runDestinationURLs ?? record.destinations.map(\.url)))
+                let isShareGone = isShareGone
+                lostShare = await Task.detached(operation: { isShareGone(urls) }).value
+                guard liveChecks[id] != nil, pendingChecks[id] == hold else { return false }
+            }
+            if gone || lostShare {
                 retireCheck(id, notConnected: true)
             } else {
                 #if os(iOS)
@@ -217,6 +244,31 @@ extension LocalTransferJournal {
             }
             return false
         }
+    }
+
+    /// A share needs a moment after sleep or a network drop. The row shows
+    /// that it is being checked, not "Safe to erase", until there is an answer.
+    private func checkAgain(_ id: UUID, after pause: Duration, attempt: Int, using worker: DriveAccessWorker) {
+        // A new ticket, so that whoever asked for the failed check leaves the
+        // row to this one.
+        let ticket = UUID()
+        pendingChecks[id] = ticket
+        objectWillChange.send()
+        Task { [weak self] in
+            // Time asleep does not count. The network is not back yet then.
+            try? await Task.sleep(for: pause, clock: .suspending)
+            await self?.finishPendingCheck(id, ticket: ticket, attempt: attempt, using: worker)
+        }
+    }
+
+    private func finishPendingCheck(_ id: UUID, ticket: UUID, attempt: Int = 0, using worker: DriveAccessWorker) async {
+        guard pendingChecks[id] == ticket else { return }
+        let valid = await recheck(id, using: worker, background: true, attempt: attempt)
+        guard pendingChecks[id] == ticket else { return }
+        // `recheck` already recorded a change. Anything left is unknown.
+        if !valid { withdrawWithoutAnswer(id) }
+        pendingChecks[id] = nil
+        objectWillChange.send()
     }
 
     /// `forGood` marks every later report too, even after the row was cleared.
@@ -305,15 +357,7 @@ extension LocalTransferJournal {
             let ticket = UUID()
             pendingChecks[id] = ticket
             objectWillChange.send()
-            Task { [weak self] in
-                guard let self, self.pendingChecks[id] == ticket else { return }
-                let valid = await self.recheck(id, using: worker, background: true)
-                guard self.pendingChecks[id] == ticket else { return }
-                // `recheck` already recorded a change. Anything left is unknown.
-                if !valid { self.withdrawWithoutAnswer(id) }
-                self.pendingChecks[id] = nil
-                self.objectWillChange.send()
-            }
+            Task { [weak self] in await self?.finishPendingCheck(id, ticket: ticket, using: worker) }
         }
     }
 }

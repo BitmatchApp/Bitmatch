@@ -44,6 +44,7 @@ final class LiveCardObservation {
         }
     }
     private var sharePoll: Poll?
+    @MainActor var watchesShare: Bool { sharePoll != nil }
 
     /// A look wakes a sleeping server, so they start five minutes apart and
     /// end an hour apart. Returning to BitMatch looks again.
@@ -53,6 +54,7 @@ final class LiveCardObservation {
     @MainActor
     init(record: LocalTransferRecord, sharePause: Duration = LiveCardObservation.sharePause,
          isOnShare: (URL) -> Bool = { VolumePresence.isOnShare($0) },
+         usesEvents: Bool = true, eventlessPause: Duration = .seconds(30),
          changed: @escaping @MainActor @Sendable (Bool) -> Void) {
         let poll = Poll(changed)
         #if os(macOS)
@@ -86,7 +88,7 @@ final class LiveCardObservation {
         }
         if let events {
             FSEventStreamSetDispatchQueue(events, .main)
-            if FSEventStreamStart(events) {
+            if usesEvents, FSEventStreamStart(events) {
                 stream = events
                 return
             }
@@ -95,8 +97,9 @@ final class LiveCardObservation {
         }
         #endif
         // iOS has no FSEvents. Also cover volumes where a stream cannot start.
-        guard fallback == nil else { return }
-        fallback = Task { await poll.run(first: .seconds(30), longest: .seconds(30)) }
+        // Then the card and the local backups need the short pause too.
+        fallback?.cancel()
+        fallback = Task { await poll.run(first: eventlessPause, longest: eventlessPause) }
     }
 
     /// Someone is looking at BitMatch again. Switching between apps must not
