@@ -216,6 +216,22 @@ struct AddedCardSettingsTests {
         #expect(added?.cameraSettings.labelIsAutomatic == (typed ? nil : true))
     }
 
+    /// Plant: in `enqueuePreparedSnapshot`, look only at `labelIsAutomatic`.
+    @Test func anAddedCardGetsACameraNameWhenTheFirstCardHadNone() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        #expect(coordinator.cameraLabelSettings.label.isEmpty)
+        let next = try card("second", clip: "BCAM_0001.mov", in: fixture.folders)
+        let run = try await startCopy(fixture)
+
+        try await coordinator.enqueueAutomaticallyDetectedCardPrepared(source: next)
+        let added = coordinator.transferJournal.records.first { $0.state == .queued }
+        await finish(fixture, run)
+
+        #expect(added?.cameraSettings.label == "second B-Cam")
+        #expect(added?.cameraSettings.labelIsAutomatic == true)
+    }
+
     /// Transfers saved by older versions have no such field.
     @Test func olderSettingsOpenWithoutTheAutomaticMark() throws {
         var settings = CameraLabelSettings(label: "FX6")

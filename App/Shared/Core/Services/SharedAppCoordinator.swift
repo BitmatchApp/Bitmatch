@@ -2276,9 +2276,11 @@ class SharedAppCoordinator: ObservableObject {
         cardsBeingAdded[addingID] = source
         defer { cardsBeingAdded[addingID] = nil }
         var settings = settings
-        // The template's camera name is about its own card.
-        if settings.labelIsAutomatic == true {
+        // The template's camera name is about its own card. Without a name,
+        // the new card gets one, as it would in Setup.
+        if settings.labelIsAutomatic == true || settings.label.isEmpty {
             settings.label = await cameraLabels.automaticLabel(for: source)
+            settings.labelIsAutomatic = settings.label.isEmpty ? nil : true
         }
         let newCardSettings = settings
         let key = driveJobNamespace + ".snapshot." + UUID().uuidString
