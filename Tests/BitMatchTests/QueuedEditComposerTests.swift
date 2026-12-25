@@ -236,4 +236,39 @@ struct QueuedEditComposerTests {
         }
         #expect(coordinator.transferJournal.records.map(\.id) == [id])
     }
+
+    /// Automatic adding and Setup can read the same card at the same moment.
+    /// Plant: in `refuseWaitingCard`, ignore `adding`.
+    @Test func aCardBeingAddedCannotBeAddedFromSetupToo() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        _ = try await coordinator.startSetupTransfersPrepared()
+        try #require(await waitUntil(timeout: .seconds(20)) { await fixture.operations.starts.count == 1 })
+        let next = fixture.folders.root.appendingPathComponent("next-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: next, withIntermediateDirectories: true)
+        try Data("next".utf8).write(to: next.appendingPathComponent("B.ARW"))
+        coordinator.sourceURL = next
+        try #require(await waitUntil(timeout: .seconds(20)) { coordinator.transferReadiness.isReady })
+        let worker = coordinator.selectionWorker
+        let gate = DriveWorkerGate()
+        defer { gate.release() }
+        let holdsCard = Task {
+            try await worker.perform(mountKey: DriveAccessWorker.mountKey(for: next), jobKey: "test.hold") { gate.wait() }
+        }
+        try #require(await waitUntil(timeout: .seconds(10)) { gate.didEnter })
+
+        let automatic = Task { try await coordinator.enqueueAutomaticallyDetectedCardPrepared(source: next) }
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.cardsBeingAdded.count == 1 })
+        let fromSetup = Task { try await coordinator.enqueueSelectionPrepared() }
+        try #require(await waitUntil(timeout: .seconds(10)) { coordinator.cardsBeingAdded.count == 2 })
+        gate.release()
+        try await holdsCard.value
+        try await automatic.value
+        await #expect(throws: FileOperationError.self) { _ = try await fromSetup.value }
+
+        #expect(coordinator.stagedSetupTransfers.map(\.source.url.lastPathComponent) == ["next-card"])
+        #expect(coordinator.cardsBeingAdded.isEmpty)
+        coordinator.cancelOperation()
+        await fixture.cleanup()
+    }
 }

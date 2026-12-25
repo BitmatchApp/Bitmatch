@@ -695,6 +695,8 @@ class SharedAppCoordinator: ObservableObject {
     @Published private(set) var isPreparingSelection = false
     @Published private(set) var selectionPreparationError: String?
     @Published private(set) var isCommittingSelection = false
+    /// Cards that are being read and have no row in the queue yet.
+    private(set) var cardsBeingAdded: [UUID: URL] = [:]
     private var cachedReadiness = TransferReadiness(status: .needsSource, blockers: [], warnings: [])
     @Published var sourceURL: URL? {
         didSet {
@@ -984,11 +986,15 @@ class SharedAppCoordinator: ObservableObject {
         let bytes = sourceFolderInfo?.totalSize
         let inUse = cardsInUse(except: editingID)
         let waiting = editingID == nil ? stagedSetupTransfers.map(\.source) : []
+        let adding = editingID == nil ? Array(cardsBeingAdded.values) : []
+        let addingID = UUID()
+        if editingID == nil { cardsBeingAdded[addingID] = source.url }
+        defer { cardsBeingAdded[addingID] = nil }
         try await driveAccessWorker.perform(
             mountKeys: Set(([source.url] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: driveJobNamespace + ".admission"
         ) {
             try Task.checkCancellation()
-            try TransferSelectionPreparation.refuseWaitingCard(source, waiting: waiting)
+            try TransferSelectionPreparation.refuseWaitingCard(source, waiting: waiting, adding: adding)
             try TransferSelectionPreparation.validate(sourceIdentity: source,
                 destinationIdentities: prepared.orderedDestinationIdentities,
                 settings: settings, requireNonempty: true, inUse: inUse)
@@ -2265,6 +2271,10 @@ class SharedAppCoordinator: ObservableObject {
         source: URL, destinations: [URL], originalDestinations: [LocalTransferResource] = [],
         mode: VerificationMode, settings: CameraLabelSettings, reports: ReportPrefs, mhl: Bool
     ) async throws -> (id: UUID, queueHadEnded: Bool) {
+        let adding = Array(cardsBeingAdded.values)
+        let addingID = UUID()
+        cardsBeingAdded[addingID] = source
+        defer { cardsBeingAdded[addingID] = nil }
         var settings = settings
         // The template's camera name is about its own card.
         if settings.labelIsAutomatic == true {
@@ -2282,7 +2292,7 @@ class SharedAppCoordinator: ObservableObject {
             let prepared = try TransferSelectionPreparation.prepare(source: source, destinations: destinations,
                 sourceIdentity: nil, destinationIdentities: originals)
             guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }
-            try TransferSelectionPreparation.refuseWaitingCard(identity, waiting: waiting)
+            try TransferSelectionPreparation.refuseWaitingCard(identity, waiting: waiting, adding: adding)
             try TransferSelectionPreparation.validate(sourceIdentity: identity,
                 destinationIdentities: prepared.orderedDestinationIdentities,
                 settings: newCardSettings, requireNonempty: true, inUse: inUse)

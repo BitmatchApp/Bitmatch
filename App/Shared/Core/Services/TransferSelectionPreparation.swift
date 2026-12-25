@@ -75,12 +75,15 @@ enum TransferSelectionPreparation {
 
     /// The rule for choosing a card in Setup, once more when it is added.
     /// Cards share names, so two known, different volume IDs outrank the path.
-    static func refuseWaitingCard(_ source: LocalTransferResource, waiting: [LocalTransferResource]) throws {
+    /// `adding` are cards that another path is still reading.
+    static func refuseWaitingCard(
+        _ source: LocalTransferResource, waiting: [LocalTransferResource], adding: [URL] = []
+    ) throws {
         let path = BackupTargetPolicy.canonicalPath(source.url)
         guard !waiting.contains(where: { other in
             if let id = source.volumeID, let otherID = other.volumeID, id != otherID { return false }
             return BackupTargetPolicy.canonicalPath(other.url) == path
-        }) else {
+        }), !adding.contains(where: { BackupTargetPolicy.canonicalPath($0) == path }) else {
             throw FileOperationError.unsafeOperation("This card is already in the queue.")
         }
     }
