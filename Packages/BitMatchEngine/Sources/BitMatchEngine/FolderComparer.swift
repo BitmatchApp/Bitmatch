@@ -142,7 +142,9 @@ public struct FolderComparer: Sendable {
         // is stale if either copy changed or a new clip arrived meanwhile.
         if mismatched.isEmpty, original.hasSamePaths {
             let current = try await inventory(left: left, right: right, run: nil)
-            guard try current.stillMatches(original) else { throw FoldersChanged() }
+            guard let rewritten = try current.rewrittenMetadata(since: original) else { throw FoldersChanged() }
+            // Nobody knows whether these still match, so they are named.
+            hiddenDiffer.formUnion(rewritten.subtracting(unreadable))
         }
         try Task.checkCancellation()
         await progress(OperationProgress(
@@ -226,7 +228,11 @@ public struct FolderComparer: Sendable {
     private static func isMacMetadata(_ file: FileEntry) throws -> Bool {
         guard isFinderMetadata(file.relativePath) else { return false }
         guard isAppleDoubleName(file.relativePath) else { return true }
-        do { return try !AppleDoubleSelection.companions(in: [file], allowsResourceFork: false).isEmpty }
+        // macOS may have rewritten it since the folder was listed.
+        var info = stat()
+        guard lstat(file.url.path, &info) == 0 else { return false }
+        let current = FileEntry(url: file.url, relativePath: file.relativePath, size: Int64(info.st_size))
+        do { return try !AppleDoubleSelection.companions(in: [current], allowsResourceFork: false).isEmpty }
         catch is CancellationError { throw CancellationError() }
         catch { return false }
     }
@@ -275,17 +281,26 @@ public struct FolderComparer: Sendable {
         let notCompared: Set<String>
         let hiddenOnlyInSource: Set<String>
         let hiddenOnlyInDest: Set<String>
+        /// The `._` files in `common` that were macOS's own on both sides.
+        let commonMetadata: Set<String>
 
         var hasSamePaths: Bool { onlyInSource.isEmpty && onlyInDest.isEmpty && notCompared.isEmpty }
 
-        func stillMatches(_ earlier: Self) throws -> Bool {
-            guard hasSamePaths, common == earlier.common else { return false }
-            for path in common {
+        /// Nil if anything changed since `earlier`, except macOS's own `._`
+        /// files. macOS may rewrite, add or remove those at any time, so the
+        /// compared ones that changed are returned instead.
+        func rewrittenMetadata(since earlier: Self) throws -> Set<String>? {
+            guard hasSamePaths else { return nil }
+            var rewritten = Set<String>()
+            for path in common.union(earlier.common) {
                 try Task.checkCancellation()
-                guard unchanged(source[path], earlier.source[path]),
-                      unchanged(destination[path], earlier.destination[path]) else { return false }
+                if unchanged(source[path], earlier.source[path]),
+                   unchanged(destination[path], earlier.destination[path]) { continue }
+                guard !common.contains(path) || commonMetadata.contains(path),
+                      !earlier.common.contains(path) || earlier.commonMetadata.contains(path) else { return nil }
+                if earlier.common.contains(path) { rewritten.insert(path) }
             }
-            return true
+            return rewritten
         }
 
         private func unchanged(_ current: FileEntry?, _ old: FileEntry?) -> Bool {
@@ -323,9 +338,16 @@ public struct FolderComparer: Sendable {
         // Finder's view settings say nothing about the footage.
         let common = sourceSet.intersection(destSet).filter { !Self.isFinderMetadata($0) || Self.isAppleDoubleName($0) }
 
+        let commonMetadata = try common.filter { path in
+            try Task.checkCancellation()
+            guard Self.isAppleDoubleName(path), let source = sourceMap[path], let destination = destMap[path] else { return false }
+            return try Self.isMacMetadata(source) && Self.isMacMetadata(destination)
+        }
+
         return Inventory(source: sourceMap, destination: destMap, common: common,
                          onlyInSource: onlyInSource, onlyInDest: onlyInDest, notCompared: notCompared,
-                         hiddenOnlyInSource: hiddenOnlyInSource, hiddenOnlyInDest: hiddenOnlyInDest)
+                         hiddenOnlyInSource: hiddenOnlyInSource, hiddenOnlyInDest: hiddenOnlyInDest,
+                         commonMetadata: commonMetadata)
     }
 
     /// The files only one folder has. macOS writes metadata into folders it

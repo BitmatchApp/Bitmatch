@@ -335,4 +335,57 @@ final class CompareUnseenEntriesTests: XCTestCase {
         XCTAssertEqual(stats.hiddenDifferPaths, [])
         XCTAssertFalse(stats.isClean)
     }
+
+    /// Compares two clips and a `._` file in both folders. `change` runs before
+    /// the first file is read.
+    private func compareWhileRewritingCompanion(
+        _ companion: Data, change: @escaping @Sendable (_ left: URL, _ right: URL) throws -> Void
+    ) async throws -> CompareStats {
+        let folders = try makeFolders()
+        defer { try? FileManager.default.removeItem(at: folders.root) }
+        for side in [folders.left, folders.right] {
+            for name in ["A.mov", "B.mov"] { try Data("clip".utf8).write(to: side.appendingPathComponent(name)) }
+            try companion.write(to: side.appendingPathComponent("._A.mov"))
+        }
+        return try await FolderComparer(fileAccess: LocalFileAccess(), checksum: ChecksumEngine.shared)
+            .compare(left: folders.left, right: folders.right, verificationMode: .standard) { progress in
+                guard progress.filesProcessed == 0 else { return }
+                do {
+                    try change(folders.left.appendingPathComponent("._A.mov"), folders.right.appendingPathComponent("._A.mov"))
+                } catch { XCTFail("Rewrite failed: \(error)") }
+            }
+    }
+
+    /// The first rewrite differs, the second only gives the file a new number.
+    /// Plant: in `rewrittenMetadata`, return nil for every change, or in
+    /// `isMacMetadata` use the listed size.
+    func testMacOSRewritingItsOwnFileDoesNotEndTheComparison() async throws {
+        let original = FinderMetadataFixtures.appleDouble()
+        for rewritten in [FinderMetadataFixtures.appleDouble(tail: 9) + Data([1, 2]), original] {
+            let stats = try await compareWhileRewritingCompanion(original) { _, right in
+                try rewritten.write(to: right, options: .atomic)
+            }
+            XCTAssertTrue(stats.isClean)
+            XCTAssertEqual(stats.matchingPaths, ["A.mov", "B.mov"])
+            XCTAssertEqual(stats.hiddenDifferPaths, ["._A.mov"])
+        }
+    }
+
+    /// Plant: in `rewrittenMetadata`, accept every `._` name, or look only at
+    /// what the file is now.
+    func testAChangedFileWithRealContentsStillEndsTheComparison() async throws {
+        let withResources = FinderMetadataFixtures.appleDouble(forkData: [0, 0, 0, 2, 7, 7])
+        let finderInfo = FinderMetadataFixtures.appleDouble()
+        for (original, rewritten) in [(withResources, withResources), (withResources, finderInfo),
+                                      (finderInfo, withResources), (Data("camera".utf8), Data("camera".utf8))] {
+            do {
+                _ = try await compareWhileRewritingCompanion(original) { left, right in
+                    for side in [left, right] { try rewritten.write(to: side, options: .atomic) }
+                }
+                XCTFail("The comparison missed a changed file")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("changed during comparison"), "\(error)")
+            }
+        }
+    }
 }
