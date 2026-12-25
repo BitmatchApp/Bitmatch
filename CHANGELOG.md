@@ -34,6 +34,7 @@ All notable changes to this project will be documented in this file.
 - Reports can be saved when the first backup is a network (SMB) share. Such a share can refuse the kind of rename BitMatch uses to put a report in place, and the card then never became safe to erase. BitMatch now writes the report to a new name instead, and still never replaces a file.
 - An empty file on an exFAT card whose file number changes on its own no longer makes BitMatch say the card changed. Its size, dates and drive must still be the same.
 - The same applies to an empty file on an exFAT backup. BitMatch reads it again before it accepts the copy, now also for new files, in Thorough and Paranoid, and on iPhone and iPad.
+- Other accounts on a Mac can open copied clips on APFS and Mac OS Extended drives. Until now only the account that made the copy could. Clips already copied keep their permissions.
 
 ## [0.3.3] - 2026-12-20
 

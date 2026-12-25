@@ -447,6 +447,10 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
         return false
     }
 
+    /// Other accounts may read a copied clip, as with a copy made in Finder.
+    /// The system takes the process's umask off this when it makes the file.
+    private static let clipPermissions: mode_t = 0o644
+
     /// The copy is written with the system cache off, so the pages are not
     /// left in memory: the verify pass then has to read the backup drive, not
     /// RAM (measured: with the cache on, a just-written file is 100% resident
@@ -454,7 +458,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// fails the file rather than verifying from memory.
     public static func createTemporaryFile(named name: String, relativeTo parentFD: Int32) throws -> Int32 {
         let flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
-        let fd = name.withCString { openat(parentFD, $0, flags, 0o600) }
+        let fd = name.withCString { openat(parentFD, $0, flags, clipPermissions) }
         guard fd >= 0 else { throw posixError("Unable to create temporary destination file") }
         guard fcntl(fd, F_NOCACHE, 1) != -1 else {
             let error = posixError("This drive would not let BitMatch bypass the system cache, so the copy could not be checked on the drive itself")
@@ -470,7 +474,7 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     /// evidence; it never pathname-unlinks that file.
     static func createDirectFinalFile(named name: String, relativeTo parentFD: Int32) throws -> Int32 {
         let fd = name.withCString {
-            openat(parentFD, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            openat(parentFD, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, clipPermissions)
         }
         guard fd >= 0 else {
             if errno == EEXIST {
