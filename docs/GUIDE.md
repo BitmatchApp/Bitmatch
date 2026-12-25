@@ -124,13 +124,13 @@ PDF, CSV, JSON and ASC MHL describe the recorded work. They don't perform anothe
 
 **Automatic** suits most drives. On a Mac it handles one file at a time when macOS reports the card or a backup as a spinning hard drive, so the drive reads and writes in order instead of jumping between files. Otherwise it copies up to 4 files at once and shares half your processor cores between the drives for checking. BitMatch never checks more than 16 files at once across all drives.
 
-**Files checked at once** counts per drive: backups on different drives are read back side by side, and two backups on one drive share its number. Thorough and Paranoid read the card again, so they check one file at a time on a spinning card. They do the same on a card whose type macOS doesn’t report if you set **Files checked at once** yourself.
+**Files checked at once** counts for each backup drive: backups on different drives are read back side by side, and two backups on one drive share the number. iPhone and iPad can’t see which backups share a drive, so there it counts for each backup. Thorough and Paranoid read the card again, so they check one file at a time on a spinning card. They do the same on a card whose type macOS doesn’t report if you set **Files checked at once** yourself.
 
-Some USB enclosures don’t report the drive type. If a hard drive still slows down, choose **Custom** and set both numbers to 1.
+Some USB enclosures don’t report the drive type. If a hard drive still slows down, choose **Custom** and set the numbers to 1.
 
-iPhone and iPad can’t tell a hard drive from an SSD. There, Automatic copies up to 4 files at once. If a backup is a hard drive, choose **Custom** and set both numbers to 1.
+iPhone and iPad can’t tell a hard drive from an SSD. There, Automatic copies up to 4 files at once. If a backup is a hard drive, choose **Custom** and set the numbers to 1.
 
-With **Check while copying** off, BitMatch checks each backup in one pass after all its files are copied, and **Files checked at once** doesn’t apply. On a hard drive this avoids reading back while it is still writing. Changes apply to the next copy.
+With **Check while copying** off, BitMatch checks each backup in one pass after all its files are copied, and **Files checked at once** is hidden because it does nothing. Quick checks no contents, so it hides both choices. Your saved choices stay. On a hard drive this avoids reading back while it is still writing. Changes apply to the next copy.
 
 ## AppleDouble Companions
 

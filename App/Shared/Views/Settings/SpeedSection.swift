@@ -1,10 +1,12 @@
 import SwiftUI
+import BitMatchEngine
 
 /// How fast BitMatch copies and checks, on Mac, iPad and iPhone. Automatic is
 /// the default; the engine decides from the storage it finds at the start of
 /// each run. The guide explains the rest.
 struct SpeedSection: View {
     @ObservedObject var settings: GeneralSettings
+    let mode: VerificationMode
     /// Choosing Custom saves nothing until one of its values changes.
     @State private var showsCustom = false
 
@@ -25,11 +27,14 @@ struct SpeedSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if showsCustom || settings.usesCustomSpeed {
-                SettingsToggle(title: SettingsText.checkWhileCopying, helper: SettingsText.checkWhileCopyingHelp,
-                               isOn: $settings.verifyWhileCopying.onlyChanges)
+                if SpeedChoice.showsCheckWhileCopying(mode) {
+                    SettingsToggle(title: SettingsText.checkWhileCopying, helper: SettingsText.checkWhileCopyingHelp,
+                                   isOn: $settings.verifyWhileCopying.onlyChanges)
+                }
                 workers(SettingsText.filesCopied, $settings.copyWorkers, settings.copyWorkerChoices)
-                workers(SettingsText.filesChecked, $settings.verifyWorkers, settings.verifyWorkerChoices)
-                    .disabled(!settings.verifyWhileCopying)
+                if SpeedChoice.showsFilesChecked(mode, checksWhileCopying: settings.verifyWhileCopying) {
+                    workers(SettingsText.filesChecked, $settings.verifyWorkers, settings.verifyWorkerChoices)
+                }
             }
         }
     }

@@ -102,13 +102,12 @@ enum SettingsText {
     static let checkWhileCopying = "Check while copying"
     static let checkWhileCopyingHelp = "Turn off if a hard drive slows down."
     static let filesCopied = "Files copied at once"
+    static let filesChecked = "Files checked at once"
     #if os(macOS)
     static let speedHelp = "Automatic suits most drives. Changes apply to the next copy."
-    static let filesChecked = "Files checked at once, per drive"
     #else
     // iPhone and iPad can't name the physical drive behind a backup.
-    static let speedHelp = "BitMatch can’t tell a hard drive from an SSD here. If a backup is a hard drive, choose Custom and set both to 1."
-    static let filesChecked = "Files checked at once, per backup"
+    static let speedHelp = "BitMatch can’t tell a hard drive from an SSD here. If a backup is a hard drive, choose Custom and set the numbers to 1. Changes apply to the next copy."
     #endif
 
     // MARK: Reports

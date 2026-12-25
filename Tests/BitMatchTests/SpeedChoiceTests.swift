@@ -38,6 +38,15 @@ struct SpeedChoiceTests {
         }
     }
 
+    /// Plant: ignore the mode, or ignore `checksWhileCopying`.
+    @Test func onlyChoicesThatDoSomethingShow() {
+        for mode in VerificationMode.allCases {
+            #expect(SpeedChoice.showsCheckWhileCopying(mode) == (mode != .quick))
+            #expect(SpeedChoice.showsFilesChecked(mode, checksWhileCopying: true) == (mode != .quick))
+            #expect(!SpeedChoice.showsFilesChecked(mode, checksWhileCopying: false))
+        }
+    }
+
     /// Plant: leave `verifyWorkers` out of `useAutomaticSpeed`.
     @Test func automaticIsWhatANewMacHas() throws {
         try withDefaults { defaults, suite in

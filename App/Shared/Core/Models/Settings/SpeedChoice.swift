@@ -1,4 +1,17 @@
 import Foundation
+import BitMatchEngine
+
+/// Which speed choices do something, here and on a paired device. A hidden
+/// one keeps its saved value.
+enum SpeedChoice {
+    /// Quick checks sizes only, so there is nothing to check while copying.
+    static func showsCheckWhileCopying(_ mode: VerificationMode) -> Bool { mode != .quick }
+
+    /// Checking after the copy takes one pass for each backup.
+    static func showsFilesChecked(_ mode: VerificationMode, checksWhileCopying: Bool) -> Bool {
+        mode != .quick && checksWhileCopying
+    }
+}
 
 /// Automatic or Custom is not saved: it follows from the three values.
 extension GeneralSettings {

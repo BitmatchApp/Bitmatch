@@ -28,8 +28,8 @@ struct SettingsSheetTests {
     /// Plant: show the Mac's sentence here too.
     @Test func hereSpeedNamesTheHardDrive() {
         #expect(SettingsText.speedHelp
-            == "BitMatch can’t tell a hard drive from an SSD here. If a backup is a hard drive, choose Custom and set both to 1.")
-        #expect(SettingsText.filesChecked == "Files checked at once, per backup")
+            == "BitMatch can’t tell a hard drive from an SSD here. If a backup is a hard drive, choose Custom and set the numbers to 1. Changes apply to the next copy.")
+        #expect(SettingsText.filesChecked == "Files checked at once")
     }
 
     /// Looking at Settings saves nothing.

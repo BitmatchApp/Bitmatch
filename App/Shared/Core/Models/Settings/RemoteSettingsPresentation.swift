@@ -13,7 +13,6 @@ struct RemoteSettingsPresentation: Equatable, Sendable {
     let clipPicturesAreLocked: Bool
     /// Why Quick adds no pictures.
     let clipPicturesLock: String?
-    /// Quick checks sizes only, so there is nothing to check while copying.
     let showsCheckWhileCopying: Bool
     let showsFilesChecked: Bool
     /// Why the whole group is off.
@@ -30,8 +29,9 @@ struct RemoteSettingsPresentation: Equatable, Sendable {
         let isQuick = snapshot.verificationMode == .quick
         clipPicturesAreLocked = !makesReport || isQuick
         clipPicturesLock = isQuick ? SettingsText.clipPicturesInQuick : nil
-        showsCheckWhileCopying = !isQuick
-        showsFilesChecked = !isQuick && snapshot.settings.verifyWhileCopying
+        showsCheckWhileCopying = SpeedChoice.showsCheckWhileCopying(snapshot.verificationMode)
+        showsFilesChecked = SpeedChoice.showsFilesChecked(snapshot.verificationMode,
+                                                          checksWhileCopying: snapshot.settings.verifyWhileCopying)
         lock = snapshot.operationID != nil || controls?.runningQueue == true ? SettingsText.Remote.macIsBusy : nil
     }
 }

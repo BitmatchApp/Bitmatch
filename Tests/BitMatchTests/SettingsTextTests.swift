@@ -40,7 +40,7 @@ struct SettingsTextTests {
         (SettingsText.copySpeed, "Copy and check speed"),
         (SettingsText.speedHelp, "Automatic suits most drives. Changes apply to the next copy."),
         (SettingsText.checkWhileCopyingHelp, "Turn off if a hard drive slows down."),
-        (SettingsText.filesChecked, "Files checked at once, per drive"),
+        (SettingsText.filesChecked, "Files checked at once"),
         (SettingsText.pluggedIn, "When a card is plugged in"),
         (SettingsText.chooseCard, "Choose it as the card to copy"),
         (SettingsText.chooseCardHelp, "Only when no card is chosen yet."),
