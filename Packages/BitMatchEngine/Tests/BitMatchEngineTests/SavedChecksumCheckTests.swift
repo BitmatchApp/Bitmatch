@@ -838,7 +838,7 @@ struct SavedChecksumCheckTests {
     @Test func daysSinceCopyingUsesNaturalWording() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        #expect(SavedChecksumCheck.agePhrase(since: date(2026, 2, 1), now: date(2026, 2, 1), calendar: calendar) == "copied today")
+        #expect(SavedChecksumCheck.agePhrase(since: date(2026, 2, 1), now: date(2026, 2, 1), calendar: calendar) == "on the day it was copied")
         #expect(SavedChecksumCheck.agePhrase(since: date(2026, 2, 1), now: date(2026, 2, 2), calendar: calendar) == "1 day after copying")
         #expect(SavedChecksumCheck.agePhrase(since: date(2026, 2, 1), now: date(2026, 2, 3), calendar: calendar) == "2 days after copying")
     }

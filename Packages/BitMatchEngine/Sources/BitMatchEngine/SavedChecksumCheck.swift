@@ -455,13 +455,14 @@ public struct SavedChecksumCheck: Sendable {
         )
     }
 
-    /// Calendar-day wording for the intact verdict.
+    /// Calendar-day wording for the intact verdict. It names no "today": a
+    /// result can stay on screen after the day it was checked.
     public static func agePhrase(since copied: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let start = calendar.startOfDay(for: copied)
         let end = calendar.startOfDay(for: now)
         let days = max(0, calendar.dateComponents([.day], from: start, to: end).day ?? 0)
         switch days {
-        case 0: return "copied today"
+        case 0: return "on the day it was copied"
         case 1: return "1 day after copying"
         default: return "\(days) days after copying"
         }

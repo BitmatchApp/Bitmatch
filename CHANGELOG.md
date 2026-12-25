@@ -30,6 +30,7 @@ All notable changes to this project will be documented in this file.
 - iPhone and iPad: another partition of the source card is refused as a backup, as on the Mac, when the system names the disk behind it.
 - Project reports no longer say "Locally Safe" when only a folder of the card was copied.
 - Setup no longer says "Backed up before" for a card that History says to keep because of an earlier attempt.
+- A result in Check keeps the age it had when the folder was checked. Left open for days, it could say "4 days after copying" for a check done on the first day.
 
 ## [0.3.3] - 2026-12-20
 

@@ -332,19 +332,20 @@ struct CompareScreen: View {
                 }
             }
         case .savedFinished(let result):
-            SavedChecksumResultsView(result: result, checkedAt: presentation.savedCheckedAt)
+            SavedChecksumResultsView(result: result, verdict: presentation.verdict, checkedAt: presentation.savedCheckedAt)
         }
     }
 }
 
 private struct SavedChecksumResultsView: View {
     let result: SavedChecksumCheck.Result
+    let verdict: CompareVerdictPresentation?
     /// When the check finished, not when this view appeared or was exported.
     let checkedAt: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            CompareVerdictHeader(verdict: CompareVerdictPresentation.makeSaved(result))
+            if let verdict { CompareVerdictHeader(verdict: verdict) }
             CheckPathGroup(title: "Changed", systemImage: "exclamationmark.triangle",
                            paths: result.changedPaths)
             CheckPathGroup(title: "Missing", systemImage: "questionmark.folder",

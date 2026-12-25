@@ -116,6 +116,25 @@ struct ComparePresentationTests {
         #expect(verdict.tone == .verified)
     }
 
+    /// A result left on screen for days was still checked on the first day.
+    /// Plant: in `ComparePresentation.verdict`, leave out `now`.
+    @Test func anOldSavedChecksumResultKeepsItsAge() {
+        let copied = Date(timeIntervalSince1970: 1_700_000_000)
+        let checked = copied.addingTimeInterval(24 * 60 * 60)
+        let record = SavedChecksumCheck.Record(
+            url: Self.card.appendingPathComponent("Reports/BitMatch_Report_test.json"),
+            date: copied, kind: .bitMatchReport)
+        let result = SavedChecksumCheck.Result(root: Self.card, matchingPaths: ["one.mov"],
+            changedPaths: [], missingPaths: [], newPaths: [], records: [record])
+        let presentation = ComparePresentation.make(
+            left: .make(url: Self.card, infoURL: nil, fileCount: nil, totalSize: nil, isFetching: false),
+            right: .make(url: nil, infoURL: nil, fileCount: nil, totalSize: nil, isFetching: false),
+            choice: .savedChecksums, savedAvailability: .found(fileCount: 1), mode: .standard, isRunning: false,
+            progress: nil, stats: nil, savedResult: result, savedCheckedAt: checked, end: .completed)
+
+        #expect(presentation.verdict?.title == "card still matches: 1 file intact, 1 day after copying")
+    }
+
     @Test func incompleteReportCannotProduceAnIntactVerdict() {
         let record = SavedChecksumCheck.Record(url: Self.card, date: Date(), kind: .bitMatchReport,
                                                incompleteReport: true)

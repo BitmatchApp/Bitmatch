@@ -532,7 +532,8 @@ struct ComparePresentation: Equatable, Sendable {
         case .finished(let outcome):
             return CompareVerdictPresentation.make(outcome, leftName: leftName, rightName: rightName, mode: mode, stats: stats, choice: choice)
         case .savedFinished(let result):
-            return CompareVerdictPresentation.makeSaved(result)
+            // A result says how old the copy was when it was checked.
+            return CompareVerdictPresentation.makeSaved(result, now: savedCheckedAt ?? Date())
         case .setup, .running:
             return nil
         }
