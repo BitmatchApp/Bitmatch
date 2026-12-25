@@ -506,9 +506,8 @@ struct TransferLibraryView: View {
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if journal.canMarkReportsHandled(id: record.id) {
-                    Button("Mark reports as handled") { reportsToMarkHandled = record }
+                    HistoryDetailButton("Mark reports as handled") { reportsToMarkHandled = record }
                         .disabled(journal.withdrawalRetryIsInFlight(id: record.id))
-                        .modifier(TouchTarget())
                     if journal.withdrawalRetryIsInFlight(id: record.id) {
                         Text("Wait for the report withdrawal retry to finish.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -532,11 +531,10 @@ struct TransferLibraryView: View {
             TransferRecoveryDetails(record: record, history: journal.records)
             evidenceActions(record, actions: actions)
             if actions.retryWithoutASCMHL {
-                Button("Retry without ASC MHL") {
+                HistoryDetailButton("Retry without ASC MHL") {
                     retry(record.id, generateASCMHL: false)
                 }
                 .disabled(retryTask != nil)
-                .modifier(TouchTarget())
                 Text("Rechecks copies and retries unfinished work. Existing ASC MHL histories are preserved; this attempt won’t create new ones.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -676,6 +674,25 @@ struct TransferLibraryView: View {
             }
             onBack?()
         }
+    }
+}
+
+/// A button inside an expanded History entry. On iPhone and iPad a List
+/// gives a button without an explicit style the whole row, so a tap on the
+/// text around it would run the action.
+struct HistoryDetailButton: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.bordered)
+            .modifier(TouchTarget())
     }
 }
 
