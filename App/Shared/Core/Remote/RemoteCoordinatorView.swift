@@ -32,6 +32,14 @@ enum RemoteStartConfirmation: Equatable {
     }
 }
 
+/// The Mac's current verdict on one card, always with that card's name.
+struct RemoteCardVerdict: Equatable {
+    let recordID: UUID
+    let text: String
+    /// Set only while the card is safe to erase.
+    let ejectTitle: String?
+}
+
 /// The client's mirror of a Mac's coordinator: what the installed snapshot
 /// says, and intents that become commands at the revisions it carries. It
 /// decides no verdict; a safety claim is shown only while the lease says the
@@ -132,6 +140,14 @@ final class RemoteCoordinatorView: ObservableObject {
 
     func currentSafetyClaim(at now: Date) -> RemoteSafetyClaim? {
         lease.currentClaim(at: now)
+    }
+
+    /// Nil for every card except the selected one the claim is about.
+    func cardVerdict(for card: RemoteCardSummary, at now: Date) -> RemoteCardVerdict? {
+        guard card.id == snapshot?.selectedCardID, let claim = currentSafetyClaim(at: now),
+              claim.media == card.media else { return nil }
+        return RemoteCardVerdict(recordID: claim.recordID, text: card.name + ": " + claim.wording,
+                                 ejectTitle: claim.isSafeToErase ? "Eject " + card.name : nil)
     }
 
     // MARK: - Incoming

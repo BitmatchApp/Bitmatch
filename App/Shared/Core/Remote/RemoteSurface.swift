@@ -26,6 +26,8 @@ protocol RemoteSurface: AnyObject, ObservableObject {
     /// The queue session's run order, including nonwaiting cards.
     var queueSessionRecordOrder: [UUID] { get }
     var queuePausedRecordID: UUID? { get }
+    /// The queue is paused on a problem that nobody has reviewed yet.
+    var hasUnresolvedQueueRecords: Bool { get }
     var reportSettings: ReportPrefs { get set }
     var generateASCMHL: Bool { get set }
     var usesProjectWorkflow: Bool { get }

@@ -137,11 +137,23 @@ final class TransferNotifier: ObservableObject {
         return content
     }
 
-    private static var appIsInFront: Bool {
-        #if os(macOS)
-        NSApp?.isActive ?? false
-        #else
-        UIApplication.shared.applicationState == .active
-        #endif
+    #if os(macOS)
+    /// The window that shows the verdict, set by the app delegate.
+    static weak var mainWindow: NSWindow?
+
+    static var appIsInFront: Bool {
+        isInFront(appIsActive: NSApp?.isActive ?? false, window: mainWindow)
     }
+
+    /// The Mac app stays active after its window is closed or minimized, and
+    /// then nothing on screen shows the verdict.
+    static func isInFront(appIsActive: Bool, window: NSWindow?) -> Bool {
+        guard appIsActive, let window else { return false }
+        return window.isVisible && !window.isMiniaturized
+    }
+    #else
+    private static var appIsInFront: Bool {
+        UIApplication.shared.applicationState == .active
+    }
+    #endif
 }

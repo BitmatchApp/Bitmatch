@@ -179,6 +179,26 @@ struct ReportScannerTests {
         #expect(cards.first.map { MasterReportPresentation.statusText(for: $0).contains("mode not recorded") } == true)
     }
 
+    /// Plants: in `ReportScanner.transferCard`, leave out `jobID`; in
+    /// `EvidenceReader.Snapshot`, make `jobId` a `UUID`.
+    @Test func aReportNamesItsTransferAndAnOlderOneStillOpens() throws {
+        let root = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var report = try #require(try JSONSerialization.jsonObject(
+            with: reportData(mode: .standard, root: root, finished: Date())) as? [String: Any])
+        func scanned() throws -> TransferCard {
+            try #require(ReportScanner.transferCard(
+                reportData: JSONSerialization.data(withJSONObject: report), reportURL: root))
+        }
+        let id = try #require((report["jobId"] as? String).flatMap(UUID.init(uuidString:)))
+        #expect(try scanned().jobID == id)
+        for older in [nil, "job-12"] as [String?] {
+            report["jobId"] = older
+            #expect(try scanned().jobID == nil)
+            #expect(try scanned().verified)
+        }
+    }
+
     @Test func explicitThoroughScopeSurvivesMasterReportScan() throws {
         let root = try makeTemporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }

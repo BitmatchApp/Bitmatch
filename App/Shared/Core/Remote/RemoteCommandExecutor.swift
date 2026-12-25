@@ -129,6 +129,9 @@ final class RemoteCommandExecutor {
                 guard await coordinator.startRemoteProject() else { return refused(coordinator.queueMessage ?? "Review the project setup on the Mac.") }
                 return done(request)
             }
+            // The Mac's own Start is off here. Going on would add the card
+            // without copying it.
+            guard !surface.hasUnresolvedQueueRecords else { return refused(StartButtonPresentation.pausedCardBlocker) }
             let enqueued: UUID?
             do {
                 enqueued = try await surface.startSetupTransfersPrepared()

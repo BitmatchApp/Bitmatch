@@ -82,6 +82,53 @@ struct BackgroundCopyRequestTests {
         #expect(IOSBackgroundTaskService.continuedUnits(1) == 999)
     }
 
+    @MainActor private final class Pauses { var count = 0 }
+
+    /// Fails if the end of the extended time no longer pauses the copy, or
+    /// pauses one that is still on screen.
+    @Test(arguments: [UIApplication.State.background, .inactive, .active])
+    func endedExtendedTimePausesTheCopyUnlessBitMatchIsInFront(state: UIApplication.State) async {
+        let service = IOSBackgroundTaskService()
+        let pauses = Pauses()
+        service.pauseCopy = { pauses.count += 1; return .copyPaused }
+        service.system.state = { state }
+        service.continuedTaskIdentifier = "current"
+        service.continuedProcessingState = .running
+
+        await service.continuedTaskDidExpire(identifier: "earlier")
+        #expect(pauses.count == 0)
+        #expect(service.continuedProcessingState == .running)
+
+        await service.continuedTaskDidExpire(identifier: "current")
+        #expect(pauses.count == (state == .active ? 0 : 1))
+        #expect(service.continuedProcessingState == .expired)
+    }
+
+    /// Without `@Sendable` on the handler this does not compile, or stops
+    /// the app when the handler runs off the main thread.
+    @Test func theEndOfExtendedTimeMayArriveOnAnyThread() async throws {
+        let service = IOSBackgroundTaskService()
+        let pauses = Pauses()
+        service.pauseCopy = { pauses.count += 1; return .copyPaused }
+        service.system.state = { .background }
+        service.continuedTaskIdentifier = "current"
+        service.continuedProcessingState = .running
+
+        DispatchQueue.global().async(execute: service.expirationHandler(for: "current"))
+
+        for _ in 0..<500 where pauses.count == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(pauses.count == 1)
+        #expect(service.continuedProcessingState == .expired)
+    }
+
+    @Test func aPausedCopyIsNotReportedAsDone() {
+        let end = IOSBackgroundTaskService.continuedCompletion(.copyPaused)
+        #expect(!end.success)
+        #expect(end.subtitle == "Copy paused. Open BitMatch to resume.")
+    }
+
     @Test func subtitleCountsFiles() {
         #expect(IOSBackgroundTaskService.continuedSubtitle(done: 0, total: 1) == "0 of 1 file")
         #expect(IOSBackgroundTaskService.continuedSubtitle(done: 9, total: 4) == "4 of 4 files")

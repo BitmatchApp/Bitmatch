@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - When Check cannot read a clip, it names the clip. It could say that the saved checksums were damaged, also when the drive was unplugged.
 - In Check, choosing the same second folder again clears the old result, as it already did for the first folder.
 - A PDF, CSV or JSON exported later, from the queue, History or a paired device, now says to keep the card if BitMatch has since found that the card or a backup changed. It remembers this after **Clear finished** and a restart. On the Mac this includes a connected drive it could no longer read. Until now the CSV and JSON could still say "Safe to erase".
+- The Master Report now says "Keep the card" for a card that this device found changed after its transfer, and no longer counts it as verified. The same goes for a changed backup. A report that is open or being made changes too.
 - BitMatch announces a finished card only after its last check of it has ended. If a file on the card or a backup changed, the notice says to keep the card, and the Mac plays its attention sound.
 - A clip too large for a backup's format, such as 4 GB or more on FAT32, now gets its own explanation instead of advice to check the drive's connection. The other backups finish.
 - BitMatch no longer accepts a cloud drive that is mounted like a disk as a backup. Its files can wait on this Mac before they upload, so a card could have been called safe to erase too early. Drives, disk images and network shares work as before.
@@ -63,6 +64,23 @@ All notable changes to this project will be documented in this file.
 - Other accounts on a Mac can open copied clips on APFS and Mac OS Extended drives. Until now only the account that made the copy could. Clips already copied keep their permissions.
 - BitMatch asks the drive to save the finished reports before it says they are saved. Unplugging right away could lose them.
 - A folder with a custom Finder icon no longer stops the ASC MHL record, which kept the card from ever being safe to erase. The icon file is listed like every other file.
+- iPad: BitMatch now uses one window. A second window showed no history or queue, and cancelling a check there could stop a copy in the first. Split View beside other apps works as before.
+- iPhone and iPad: If iOS closes BitMatch's window in the background during a copy, the copy, queue and history are still there when you return.
+- Remote: Start says to review, skip or remove the paused card first when the Mac's queue is stopped at a problem. Until now it added the card without copying it, and only said to check the Mac.
+- iPhone and iPad: In an open History entry, only the button itself starts "Retry without ASC MHL" or "Mark reports as handled". A tap on the text around it could do so.
+- iPhone and iPad: When BitMatch refuses a card or backup folder, the reason also appears if the Files picker is still closing. It could be lost.
+- iPhone and iPad: Remote names the card that is safe to erase, and shows it with that card. "Safe to erase" and "Eject card" stood without a name under the progress of another card.
+- iPhone and iPad: If you leave BitMatch again while the same card copies, iOS gives it a short time to keep working again, and BitMatch warns again when that runs low. Once the time had run out, it got none for the rest of that card, and it warned only once per card. A paused copy no longer gets this warning.
+- iPhone and iPad with iOS 26 or later: If iOS ends the longer background time it gave a copy, or you press Stop on its banner while BitMatch is in the background, the copy pauses and a notice says so. Tap Resume in BitMatch to continue. While BitMatch writes ASC MHL records or reports it cannot pause, so the notice says the copy is not finished. Until now it just stopped without a word. On earlier versions, or when iOS gives no longer time, the copy is not paused: BitMatch warns when the short time runs low, and the copy continues when you return.
+- Mac: Notifications now arrive when the BitMatch window is closed or minimized during a copy.
+- The offer to turn on notifications now appears beside the first result. It was hidden until you set up another card. BitMatch asks once.
+- Mac: When "Queue new cards automatically" cannot add a card you plug in, BitMatch now says so in the window and in a notification. If drive checks are busy, it first tries again for a few seconds.
+- Mac: A card already waiting in the queue is no longer chosen again when it reconnects. Start could copy it twice.
+- A camera name that BitMatch guessed no longer replaces a camera label you typed when that camera's next card is chosen. A label typed for one camera still gives way when you choose a card from another camera that BitMatch named before.
+- Project setup no longer says a card "appears to have already been ingested" when the earlier attempt failed, was cancelled or never started. It says the card was not confirmed safe, and so does the report.
+- That note about an earlier card leaves the screen when you choose another card or cancel the setup.
+- A project made after a restart, or after **Show earlier ingest**, shows its own cards again. Setup could name the earlier project and list its cards instead. The list now says which project it shows.
+- BitMatch no longer freezes when a card starts while another card in the queue uses a network drive that has stopped answering. The start itself still waits for that drive.
 
 ## [0.3.3] - 2026-12-20
 

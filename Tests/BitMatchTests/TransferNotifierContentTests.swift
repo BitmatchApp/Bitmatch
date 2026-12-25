@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import UserNotifications
@@ -12,5 +13,43 @@ struct TransferNotifierContentTests {
         #expect(content.title == "A001")
         #expect(content.body == "Done")
         #expect(content.sound == .default)
+    }
+
+    private final class FakeWindow: NSWindow {
+        var visible = true
+        var minimized = false
+        override var isVisible: Bool { visible }
+        override var isMiniaturized: Bool { minimized }
+    }
+
+    /// Plant: return `appIsActive` alone from `TransferNotifier.isInFront`.
+    @Test func aClosedOrMinimizedWindowDoesNotHoldNoticesBack() {
+        let window = FakeWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        #expect(TransferNotifier.isInFront(appIsActive: true, window: window))
+        #expect(!TransferNotifier.isInFront(appIsActive: false, window: window))
+
+        window.visible = false
+        #expect(!TransferNotifier.isInFront(appIsActive: true, window: window))
+        window.visible = true
+        window.minimized = true
+        #expect(!TransferNotifier.isInFront(appIsActive: true, window: window))
+        #expect(!TransferNotifier.isInFront(appIsActive: true, window: nil))
+    }
+
+    /// Plant: delete the `mainWindow` line in `registerContentWindow`.
+    @Test func theMainWindowDecidesWhetherNoticesAreHeldBack() {
+        let previous = TransferNotifier.mainWindow
+        defer { TransferNotifier.mainWindow = previous }
+        let window = FakeWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        AppDelegate().registerContentWindow(window)
+        #expect(TransferNotifier.mainWindow === window)
+    }
+
+    /// Plant: return `[]` from `optionsWhileActive`. That `willPresent` passes
+    /// the options on needs a check by hand: a test cannot make its notification.
+    @Test func aPostedNoticeIsShownWhileTheAppIsActive() {
+        #expect(NotificationDelegate.optionsWhileActive == [.banner, .list, .sound])
     }
 }

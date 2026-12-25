@@ -42,17 +42,14 @@ final class IOSPlatformManager: PlatformManager, Sendable {
     // MARK: - Platform-specific UI Methods
     
     func presentAlert(title: String, message: String) async {
-        await MainActor.run {
-            // The transfer queue itself is a sheet. Present above it and
-            // never suspend settlement on an alert UIKit could decline.
-            let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                .first { $0.activationState == .foregroundActive && $0.keyWindow != nil }?.keyWindow
-            guard var presenter = window?.rootViewController else { return }
-            while let presented = presenter.presentedViewController {
-                guard !presented.isBeingDismissed else { return }
-                presenter = presented
-            }
-            guard presenter.viewIfLoaded?.window != nil, !(presenter is UIAlertController) else { return }
+        // Return at once: a transfer must never wait for an alert that UIKit
+        // could decline.
+        Task { @MainActor in
+            // The transfer queue itself is a sheet, so present above it. A
+            // folder can be refused while the Files picker is still closing;
+            // wait until it has gone, or the reason is never shown.
+            guard let presenter = await IOSDriverScanner.settledPresenter(),
+                  presenter.viewIfLoaded?.window != nil, !(presenter is UIAlertController) else { return }
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "OK", style: .default))
             presenter.present(alert, animated: true)

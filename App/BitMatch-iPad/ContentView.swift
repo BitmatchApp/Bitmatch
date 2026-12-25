@@ -45,7 +45,10 @@ struct RemoteLaunchPolicy {
 
 // MARK: - Main ContentView using Modular Architecture
 struct ContentView: View {
-    @StateObject private var coordinator: SharedAppCoordinator
+    /// Belongs to the app, not the window. iOS may drop the window in the
+    /// background while a copy runs; a new window must find that same copy.
+    private static let appCoordinator = SharedAppCoordinator()
+    @StateObject var coordinator: SharedAppCoordinator
     @StateObject private var queueState: MobileQueueState
     // One session per window, even when an iPad resizes across the
     // compact breakpoint with an unacknowledged Start on the Mac.
@@ -73,7 +76,7 @@ struct ContentView: View {
          initiallyExpandedQueueRows: Set<UUID> = []) {
         restoresRemote = coordinator == nil && !initiallyShowingTransfers
             && !initiallyShowingQueue
-        _coordinator = StateObject(wrappedValue: coordinator ?? SharedAppCoordinator())
+        _coordinator = StateObject(wrappedValue: coordinator ?? Self.appCoordinator)
         let queue = MobileQueueState()
         if initiallyShowingQueue, let coordinator {
             queue.openQueue(rows: coordinator.queuePresentation.rows, expanded: !initiallyExpandedQueueRows.isEmpty)

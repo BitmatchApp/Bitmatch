@@ -1690,6 +1690,12 @@ class SharedAppCoordinator: ObservableObject {
         IOSBackgroundTaskService.shared.attentionNoticesEnabled = { [weak self] in
             self?.generalSettings.notifyWhenCardNeedsAttention ?? true
         }
+        IOSBackgroundTaskService.shared.isCopyPaused = { [weak self] in
+            self?.operationState.isPaused ?? false
+        }
+        IOSBackgroundTaskService.shared.pauseCopy = { [weak self] in
+            await self?.pauseForEndedBackgroundTime()
+        }
         liveProgress.$progress.compactMap { $0 }
             .throttle(for: .milliseconds(120), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] prog in self?.presentProgress(prog) }
@@ -4690,6 +4696,26 @@ class SharedAppCoordinator: ObservableObject {
         SharedLogger.info("Operation paused (\(reason))", category: .transfer)
     }
     
+    /// iOS ended the background time, or the person pressed Stop on its
+    /// banner. Returns what the banner should say, and tells the person,
+    /// but not about a pause made earlier. ASC MHL records and reports cannot
+    /// be paused; iOS may still suspend BitMatch while it writes them.
+    /// The background time outlives a card by a few seconds, so a Check may
+    /// be running by now. It is not paused.
+    func pauseForEndedBackgroundTime() async -> BackgroundCopyEnd? {
+        guard currentMode == .copyAndVerify else { return nil }
+        let pausesNow = canPause
+        if pausesNow { await pauseOperation(reason: .backgrounded) }
+        if case .paused(let info) = operationState {
+            if pausesNow, info.reason == .backgrounded { transferNotifier.post(.copyPausedInBackground) }
+            return .copyPaused
+        }
+        // Still running, in a stage that cannot pause.
+        guard operationState.canPause else { return nil }
+        transferNotifier.post(.copyUnfinishedInBackground)
+        return .notFinished
+    }
+
     func resumeOperation() async {
         guard stateService.currentState.canResume else { return }
         
@@ -4707,6 +4733,9 @@ class SharedAppCoordinator: ObservableObject {
             // Update capabilities
             stateService.updateCapabilities(canPause: true, canResume: false)
             SharedLogger.info("Operation resumed", category: .transfer)
+            if currentMode == .copyAndVerify {
+                backgroundTaskService.copyDidResume(totalFiles: progress?.totalFiles ?? 0)
+            }
         }
     }
     

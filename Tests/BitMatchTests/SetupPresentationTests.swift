@@ -723,6 +723,23 @@ struct SetupProjectGateCoordinatorTests {
         #expect(presentation.start.nextStep == .prepareCard)
         #expect(!presentation.start.canStart)
     }
+
+    /// Plant: in `SetupPresentation.make(coordinator:)`, take `projectName`
+    /// from `jobs.dashboardJob`.
+    @Test func setupNamesTheProjectCardsGoToWhileAnEarlierOneIsShown() async throws {
+        let fixture = try await SharedProjectFixture.make()
+        defer { fixture.folders.cleanup() }
+        let earlierID = try #require(fixture.jobs.activeCard?.id)
+        fixture.jobs.createWeddingJob(clientName: "Jones", jobName: "Jones Wedding",
+                                      eventDate: Date(timeIntervalSince1970: 100))
+        fixture.jobs.focusCardIngest(id: earlierID)
+        fixture.coordinator.usesProjectWorkflow = true
+
+        let presentation = SetupPresentation.make(coordinator: fixture.coordinator)
+
+        #expect(fixture.jobs.dashboardJob?.jobName == "Smith Wedding")
+        #expect(presentation.modeDescription.contains("Jones Wedding"))
+    }
 }
 
 @Suite struct ProjectRunSetupLockTests {

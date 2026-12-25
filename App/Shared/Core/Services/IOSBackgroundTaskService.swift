@@ -10,6 +10,8 @@ enum BackgroundCopyEnd: Sendable {
     case copiedNotVerified
     /// Failed, cancelled, interrupted, or ended early for any reason.
     case notFinished
+    /// The system ended the background time, so the copy was paused.
+    case copyPaused
     /// The last card ended, but others wait until BitMatch is open again.
     case queuePaused
 
@@ -64,6 +66,18 @@ final class DisplayWakeRequests {
     }
 }
 
+/// UIKit's short allowance for finishing work after the app leaves the screen.
+@MainActor
+struct BackgroundTimeSystem {
+    var center = NotificationCenter.default
+    var state: @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }
+    var remaining: @MainActor () -> TimeInterval = { UIApplication.shared.backgroundTimeRemaining }
+    var begin: @MainActor (@escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier = {
+        UIApplication.shared.beginBackgroundTask(withName: "BitMatchFileTransfer", expirationHandler: $0)
+    }
+    var end: @MainActor (UIBackgroundTaskIdentifier) -> Void = { UIApplication.shared.endBackgroundTask($0) }
+}
+
 /// Service that manages iOS background execution, screen dimming, and Live Activities
 @MainActor
 final class IOSBackgroundTaskService: ObservableObject {
@@ -77,6 +91,18 @@ final class IOSBackgroundTaskService: ObservableObject {
     /// `SharedAppCoordinator`). Running out of background time is one case.
     var attentionNoticesEnabled: (@MainActor () -> Bool)?
 
+    /// Whether the copy is paused (set by `SharedAppCoordinator`). A paused
+    /// copy gets no warning that its time is running out.
+    var isCopyPaused: (@MainActor () -> Bool)?
+
+    /// Pauses the copy, if it can, when iOS ends its extended background time.
+    /// Returns what the banner should say, or nil when no copy is open (set
+    /// by `SharedAppCoordinator`).
+    var pauseCopy: (@MainActor () async -> BackgroundCopyEnd?)?
+
+    /// Tests replace this to play the system's part.
+    var system = BackgroundTimeSystem()
+
     // MARK: - Published State
     @Published private(set) var backgroundTimeRemainingSeconds: Double?
     @Published private(set) var isInBackground: Bool = false
@@ -85,7 +111,7 @@ final class IOSBackgroundTaskService: ObservableObject {
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     private let displayOwner = UUID()
     private var previousBrightness: CGFloat?
-    private var warnedLowBackgroundTime = false
+    private(set) var warnedLowBackgroundTime = false
     private var backgroundTimer: Timer?
     private var backgroundMonitorID: UUID?
     private var foregroundObserver: NSObjectProtocol?
@@ -99,11 +125,12 @@ final class IOSBackgroundTaskService: ObservableObject {
         case submitted
         case running
         case refused(String)
-        /// The system or the user ended it; the copy stops when the app is suspended.
+        /// The system or the person ended it. The copy is paused unless
+        /// BitMatch was in front or the copy was past the point of pausing.
         case expired
     }
-    @Published private(set) var continuedProcessingState: ContinuedProcessingState = .notRequested
-    private var continuedTaskIdentifier: String?
+    @Published var continuedProcessingState: ContinuedProcessingState = .notRequested
+    var continuedTaskIdentifier: String?
     private var continuedTaskBox: Any?
     private var continuedTaskLinger: Task<Void, Never>?
     private var lastOperationEnd: BackgroundCopyEnd = .notFinished
@@ -190,46 +217,68 @@ final class IOSBackgroundTaskService: ObservableObject {
 
     // MARK: - Background Task Management
 
-    private func beginBackgroundTask() {
-        if backgroundTaskId == .invalid {
-            requestedInForeground = UIApplication.shared.applicationState != .background
-            backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "BitMatchFileTransfer") { [weak self] in
-                self?.endBackgroundTask()
-            }
-        }
-        warnedLowBackgroundTime = false
+    func beginBackgroundTask() {
         stopBackgroundTimeMonitor()
-        guard backgroundTaskId != .invalid, requestedInForeground else { return }
+        warnedLowBackgroundTime = false
+        requestBackgroundTime()
         let id = UUID()
         backgroundMonitorID = id
-        foregroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        // Kept until the operation ends: iOS grants a new short allowance
+        // each time the person leaves, but only to a task that is still open.
+        foregroundObserver = system.center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.backgroundMonitorID == id else { return }
-                self.clearBackgroundEstimate()
+                self.returnedToFront()
             }
         }
         backgroundTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.backgroundMonitorID == id else { return }
-                let remaining = self.gracePeriodRemaining()
-                self.isInBackground = UIApplication.shared.applicationState == .background
-                self.backgroundTimeRemainingSeconds = remaining
-                if let remaining, remaining < 60, !self.warnedLowBackgroundTime {
-                    self.warnedLowBackgroundTime = true
-                    self.notifyLowBackgroundTime(monitorID: id)
-                }
+                self.checkBackgroundTime()
             }
         }
     }
 
-    private func endBackgroundTask() {
-        stopBackgroundTimeMonitor()
-        if backgroundTaskId != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTaskId)
-            backgroundTaskId = .invalid
+    private func requestBackgroundTime() {
+        guard backgroundTaskId == .invalid else { return }
+        requestedInForeground = system.state() != .background
+        backgroundTaskId = system.begin { [weak self] in
+            // The allowance ran out. Keep watching for the person's return.
+            self?.releaseBackgroundTime()
         }
+    }
+
+    private func returnedToFront() {
+        clearBackgroundEstimate()
+        warnedLowBackgroundTime = false
+        requestBackgroundTime()
+        requestedInForeground = true
+    }
+
+    func checkBackgroundTime() {
+        guard let monitorID = backgroundMonitorID else { return }
+        let remaining = gracePeriodRemaining()
+        isInBackground = system.state() == .background
+        backgroundTimeRemainingSeconds = remaining
+        // Returning does not continue a copy that is paused.
+        if let remaining, remaining < 60, !warnedLowBackgroundTime, !(isCopyPaused?() ?? false) {
+            warnedLowBackgroundTime = true
+            notifyLowBackgroundTime(monitorID: monitorID)
+        }
+    }
+
+    private func releaseBackgroundTime() {
+        clearBackgroundEstimate()
+        guard backgroundTaskId != .invalid else { return }
+        system.end(backgroundTaskId)
+        backgroundTaskId = .invalid
+    }
+
+    func endBackgroundTask() {
+        stopBackgroundTimeMonitor()
+        releaseBackgroundTime()
     }
 
     /// The short background allowance is meaningful only for a task
@@ -246,10 +295,10 @@ final class IOSBackgroundTaskService: ObservableObject {
     }
 
     private func gracePeriodRemaining() -> TimeInterval? {
-        Self.gracePeriodRemaining(state: UIApplication.shared.applicationState,
+        Self.gracePeriodRemaining(state: system.state(),
             hasForegroundRequest: requestedInForeground && backgroundTaskId != .invalid,
             continuedRunning: continuedProcessingState == .running) {
-                UIApplication.shared.backgroundTimeRemaining
+                system.remaining()
             }
     }
 
@@ -262,7 +311,7 @@ final class IOSBackgroundTaskService: ObservableObject {
         backgroundMonitorID = nil
         backgroundTimer?.invalidate()
         backgroundTimer = nil
-        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
+        if let foregroundObserver { system.center.removeObserver(foregroundObserver) }
         foregroundObserver = nil
         clearBackgroundEstimate()
     }
@@ -306,6 +355,13 @@ final class IOSBackgroundTaskService: ObservableObject {
     /// `BGTaskSchedulerPermittedIdentifiers` (Config/BitMatch-iPad-Info.plist).
     static var continuedTaskIdentifierPrefix: String {
         (Bundle.main.bundleIdentifier ?? "BitMatch") + ".transfer"
+    }
+
+    /// Resuming is a new request by the person, so extended time may be
+    /// asked for again after the system or the person ended it.
+    func copyDidResume(totalFiles: Int) {
+        guard continuedProcessingState == .expired else { return }
+        beginContinuedProcessing(estimatedFiles: totalFiles)
     }
 
     /// Asks the system to keep the copy running after the app leaves the
@@ -368,24 +424,40 @@ final class IOSBackgroundTaskService: ObservableObject {
             return
         }
         task.progress.totalUnitCount = Self.continuedProgressUnits
-        task.expirationHandler = {
-            Task { @MainActor in
-                IOSBackgroundTaskService.shared.continuedTaskDidExpire(identifier: identifier)
-            }
-        }
+        task.expirationHandler = expirationHandler(for: identifier)
         continuedTaskBox = task
         continuedProcessingState = .running
     }
 
-    private func continuedTaskDidExpire(identifier: String) {
-        guard identifier == continuedTaskIdentifier else { return }
-        if #available(iOS 26.0, *), let task = continuedTaskBox as? BGContinuedProcessingTask {
-            task.setTaskCompleted(success: false)
+    /// iOS does not promise to call this on the main thread. `@Sendable`
+    /// keeps Swift from stopping the app if it does not.
+    func expirationHandler(for identifier: String) -> @Sendable () -> Void {
+        return {
+            Task { @MainActor in
+                await self.continuedTaskDidExpire(identifier: identifier)
+            }
         }
+    }
+
+    /// iOS does not say whether it ran out of time or the person pressed
+    /// Stop, so both pause the copy. In front it goes on: the app needs no
+    /// background time there, and its own Pause and Cancel are on screen.
+    func continuedTaskDidExpire(identifier: String) async {
+        guard identifier == continuedTaskIdentifier else { return }
+        let ended = continuedTaskBox
         continuedTaskBox = nil
         continuedTaskIdentifier = nil
         continuedProcessingState = .expired
         SharedLogger.warning("Background copy: the system ended the background task", category: .transfer)
+        // Pause first: iOS may suspend the app once the task is completed.
+        var end: BackgroundCopyEnd?
+        if system.state() != .active, let pauseCopy { end = await pauseCopy() }
+        if #available(iOS 26.0, *), let task = ended as? BGContinuedProcessingTask {
+            if let end {
+                task.updateTitle(Self.continuedTaskTitle, subtitle: Self.continuedCompletion(end).subtitle)
+            }
+            task.setTaskCompleted(success: false)
+        }
     }
     #endif
 
@@ -414,6 +486,7 @@ final class IOSBackgroundTaskService: ObservableObject {
         case .verified: ("Verified. Open BitMatch for the result.", true)
         case .selectedFilesVerified: ("Selected files verified. Keep the card.", true)
         case .copiedNotVerified: ("Copied, not verified. Open BitMatch for the result.", true)
+        case .copyPaused: ("Copy paused. Open BitMatch to resume.", false)
         case .queuePaused: ("Queue paused. Open BitMatch to continue.", false)
         case .notFinished: ("Not finished. Open BitMatch to see what happened.", false)
         }
@@ -581,7 +654,10 @@ final class IOSBackgroundTaskService: ObservableObject {
     /// Whether the person wants to hear when a card needs attention (set by
     /// `SharedAppCoordinator`). Running out of background time is one case.
     var attentionNoticesEnabled: (@MainActor () -> Bool)?
+    var isCopyPaused: (@MainActor () -> Bool)?
+    var pauseCopy: (@MainActor () async -> BackgroundCopyEnd?)?
 
+    func copyDidResume(totalFiles: Int) {}
     func beginOperation(estimatedFiles: Int) {}
     func endOperation(_ end: BackgroundCopyEnd = .notFinished) {}
     func updateProgress(_ progress: OperationProgress) {}

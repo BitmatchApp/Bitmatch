@@ -62,6 +62,13 @@ final class MasterReportModel: ObservableObject {
     @Published var detailsExpanded = false
     @Published var collapsedCameras: Set<String> = []
 
+    /// True for a transfer whose card or backup this device found changed
+    /// after its report was written.
+    var hasChanged: @MainActor (UUID) -> Bool = { _ in false }
+    /// Kept here, not on the screen, so a report that History covers for a
+    /// while still hears of a change.
+    private var historyWatch: AnyCancellable?
+
     private let calendar: Calendar
     private let scanner: ScanFunction
     private let renderer: Renderer
@@ -159,6 +166,7 @@ final class MasterReportModel: ObservableObject {
             release()
             guard let self, self.activeScanID == scanID else { return }
             self.cards = result.cards
+            self.withholdChangedCards()
             self.skipped = result.skipped
             // Everything found is included until the person says otherwise.
             self.selection = Set(result.cards.map(\.id))
@@ -168,6 +176,25 @@ final class MasterReportModel: ObservableObject {
         }
         scanTask = task
         return task
+    }
+
+    /// Asks this device's History now, and again whenever it changes.
+    func follow(_ platform: MasterReportPlatform) {
+        hasChanged = platform.hasChanged
+        historyWatch = platform.historyChanges?.sink { [weak self] _ in self?.withholdChangedCards() }
+    }
+
+    /// The report file still says verified; this device knows better.
+    private func withholdChangedCards() {
+        for index in cards.indices where isOutdated(cards[index]) {
+            cards[index] = cards[index].withheld()
+            // The report just saved or shared still says verified.
+            if case .delivered = generation, selection.contains(cards[index].id) { generation = .idle }
+        }
+    }
+
+    private func isOutdated(_ card: TransferCard) -> Bool {
+        card.verified && card.jobID.map(hasChanged) == true
     }
 
     /// Stops the scan and shows nothing from it.
@@ -216,18 +243,26 @@ final class MasterReportModel: ObservableObject {
         configuration: SharedReportGenerationService.ReportConfiguration,
         deliver: Deliver
     ) async {
-        let chosen = selectedCards
+        // A check may have finished since the scan.
+        if !isGenerating, !isScanning { withholdChangedCards() }
+        var chosen = selectedCards
         guard !chosen.isEmpty, !isGenerating, !isScanning else { return }
         generation = .generating
         var configuration = configuration
         configuration.reportDay = day
         do {
-            let result = try await renderer(chosen, configuration)
+            var result = try await renderer(chosen, configuration)
+            // A check may have found a card changed while the report was made.
+            while chosen.contains(where: { isOutdated($0) }) {
+                chosen = chosen.map { isOutdated($0) ? $0.withheld() : $0 }
+                result = try await renderer(chosen, configuration)
+            }
             guard let delivery = try await deliver(result, MasterReportPresentation.fileName(for: day, calendar: calendar)) else {
                 generation = .idle
                 return
             }
-            generation = .delivered(delivery)
+            // Nor is it a success if that happened during the save or share.
+            generation = chosen.contains(where: { isOutdated($0) }) ? .idle : .delivered(delivery)
         } catch {
             SharedLogger.error("Master Report failed: \(error)", category: .transfer)
             generation = .failed(error.localizedDescription)

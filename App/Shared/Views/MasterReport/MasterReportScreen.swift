@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import Accessibility
 import BitMatchEngine
 
@@ -18,6 +19,10 @@ struct MasterReportPlatform {
     var deliver: MasterReportModel.Deliver
     /// Shows a saved report in the file browser, where the platform has one.
     var reveal: ((URL) -> Void)?
+    /// Asks this device's History whether a transfer was found changed.
+    var hasChanged: @MainActor (UUID) -> Bool = { _ in false }
+    /// Fires when that answer may have changed.
+    var historyChanges: ObservableObjectPublisher? = nil
 }
 
 /// What a Master Report screen hands up to a bottom bar that owns its
@@ -253,6 +258,7 @@ private struct MasterReportContent: View {
     private func chooseLocation() {
         Task { @MainActor in
             if let url = await platform.chooseLocation() {
+                model.follow(platform)
                 model.choose(url)
             }
         }

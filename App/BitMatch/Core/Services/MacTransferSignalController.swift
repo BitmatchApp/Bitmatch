@@ -33,7 +33,7 @@ final class MacTransferSignalController {
                 sound.play()
             }
         }
-        if signal == .attention, NSApp?.isActive == false {
+        if signal == .attention, !TransferNotifier.appIsInFront {
             NSApp?.requestUserAttention(.criticalRequest)
         }
     }

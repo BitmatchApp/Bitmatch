@@ -91,6 +91,86 @@ struct CameraLabelNextCardTests {
         #expect(model.settings.label == "A7SIII")
     }
 
+    /// Plant: in `settingsDidChange`, delete `!labelIsAutomatic`.
+    @Test func aGuessedNameIsNotRemembered() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let card = try fixture.fx6()
+        let model = fixture.model()
+        await detect(card, serial: "FX6-0001", in: model)
+        #expect(model.settings.label == "FX6")
+
+        let camera = try #require(model.currentFingerprint)
+        #expect(fixture.memory.getRememberedLabel(for: camera) == nil)
+    }
+
+    /// Earlier versions saved the guess as if it had been typed.
+    /// Plant: in `detectCameraWithMemory`, delete the
+    /// `guesses` condition.
+    @Test func aGuessSavedByAnOlderVersionDoesNotReplaceATypedLabel() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let card = try fixture.fx6()
+        let model = fixture.model()
+        await detect(card, serial: "FX6-0001", in: model)
+        fixture.memory.rememberLabel("FX6", for: try #require(model.currentFingerprint))
+        model.clearCameraLabel()
+        model.settings.label = "A-Cam"
+
+        await detect(card, serial: "FX6-0001", in: model)
+
+        #expect(model.settings.label == "A-Cam")
+    }
+
+    /// A name typed for the A7S does not end up on the FX6's next card,
+    /// which BitMatch named before. An older version saved that name.
+    /// Plant: in `detectCameraWithMemory`, drop `labelBelongsToAnotherCamera`.
+    @Test(arguments: [false, true], [false, true])
+    func aNameTypedForOneCameraDoesNotReplaceAnothersGuess(savedByOlderVersion: Bool, relaunches: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let fx6 = try fixture.fx6()
+        let a7s = try fixture.a7s()
+        var model = fixture.model()
+        await detect(fx6, serial: "FX6-0001", in: model)
+        #expect(model.settings.label == "FX6")
+        if savedByOlderVersion {
+            fixture.memory.rememberLabel("FX6", for: try #require(model.currentFingerprint))
+            fixture.defaults.removeObject(forKey: CameraLabelModel.guessedCamerasKey)
+        }
+        // Start clears the source but keeps the settings for the next card.
+        model.clearDetectionPreservingSettings()
+        await detect(a7s, serial: "A7S-0002", in: model)
+        model.settings.label = "B-Cam"
+        model.clearDetectionPreservingSettings()
+        if relaunches { model = fixture.model() }
+
+        await detect(fx6, serial: "FX6-0001", in: model)
+        #expect(model.settings.label == "FX6")
+        model.clearDetectionPreservingSettings()
+        await detect(a7s, serial: "A7S-0002", in: model)
+        #expect(model.settings.label == "B-Cam")
+    }
+
+    /// Typed between two cards, with no card chosen: it is for the next one.
+    /// Plant: in `labelBelongsToAnotherCamera`, ignore `typedLabel.label`.
+    @Test func aNameTypedBetweenCardsStaysForAGuessedCamera() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let fx6 = try fixture.fx6()
+        let model = fixture.model()
+        await detect(fx6, serial: "FX6-0001", in: model)
+        model.clearDetectionPreservingSettings()
+        await detect(try fixture.a7s(), serial: "A7S-0002", in: model)
+        model.settings.label = "B-Cam"
+        model.clearDetectionPreservingSettings()
+        model.settings.label = "A-Cam"
+
+        await detect(fx6, serial: "FX6-0001", in: model)
+
+        #expect(model.settings.label == "A-Cam")
+    }
+
     @Test func aRememberedLabelStillComesBack() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
