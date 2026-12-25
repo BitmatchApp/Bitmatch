@@ -884,6 +884,8 @@ public final class DestinationWriter {
         // CancellationError always means the whole operation was cancelled.
         public var beforeSourceOpen: (@Sendable (URL) throws -> Void)?
         public var sourceDidOpen: (@Sendable (URL) -> Void)?
+        /// Test hook: whether the card's volume is gone.
+        var sourceIsGone: (@Sendable () -> Bool)?
         /// Stands in for a CODEX HDE clip: file, offset, most bytes to return.
         var readStream: (@Sendable (URL, Int64, Int) throws -> Data)?
         /// Test hook for a card that misreads during the copy itself.

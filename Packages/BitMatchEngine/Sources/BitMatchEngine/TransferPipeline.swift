@@ -403,10 +403,70 @@ func sourceChangeReason(initial: [FileEntry], current: [FileEntry]) -> String? {
     return "The card changed during the copy: " + changes.joined(separator: "; ") + ". Run it again."
 }
 
-/// A source enumeration that fails (the card went away, a folder could not
-/// be read) is a source read failure. Tag it so the saved attempt and its
-/// lineage carry the reason; a cancellation stays a cancellation.
-private func taggingSourceReadFailure<T>(_ body: () async throws -> T) async throws -> T {
+/// Tells a card that went away from one that could not be read. Only the
+/// second is a fault of the card, and it holds every later attempt.
+private final class SourcePresence: Sendable {
+    private let source: URL
+    private let mountPoint: String?
+    private let testAnswer: (@Sendable () -> Bool)?
+    /// A read failed and the card was still there after the longer look.
+    private let hasFault = Mutex(false)
+
+    init(source: URL, testAnswer: (@Sendable () -> Bool)?) async {
+        self.source = source
+        self.testAnswer = testAnswer
+        mountPoint = try? await BoundedBlockingExecutor.transfer.performCancellable { _ in
+            HDEVolume.mount(of: source)?.path
+        }
+    }
+
+    /// A read failure while the card is gone becomes "not connected".
+    func explaining(_ error: any Error) async -> any Error {
+        let original = error as NSError
+        guard original.userInfo[ResultFailureReason.userInfoKey] as? String == ResultFailureReason.sourceReadFailed.rawValue,
+              await isGone() else { return error }
+        var info = original.userInfo
+        info[ResultFailureReason.userInfoKey] = ResultFailureReason.sourceNotConnected.rawValue
+        return NSError(domain: original.domain, code: original.code, userInfo: info)
+    }
+
+    /// Reads can fail a moment before the system lists the card as gone, so
+    /// look again briefly. Once is enough: a card with many unreadable files
+    /// must not wait for each of them.
+    private func isGone() async -> Bool {
+        for attempt in 0..<4 {
+            if await look() { return true }
+            guard attempt < 3, !hasFault.withLock({ $0 }),
+                  (try? await Task.sleep(for: .milliseconds(500))) != nil else { break }
+        }
+        hasFault.withLock { $0 = true }
+        return false
+    }
+
+    private func look() async -> Bool {
+        if let testAnswer { return testAnswer() }
+        guard let mountPoint else { return false }
+        let source = source
+        return (try? await BoundedBlockingExecutor.transfer.performCancellable { _ in
+            Self.isGone(source, from: mountPoint)
+        }) ?? false
+    }
+
+    /// Without a clear answer the card counts as still there. A deleted folder
+    /// on a drive that is still mounted has not gone away either.
+    private static func isGone(_ source: URL, from mountPoint: String) -> Bool {
+        if let mount = HDEVolume.mount(of: source) { return mount.path != mountPoint }
+        if let mount = HDEVolume.mount(of: URL(fileURLWithPath: mountPoint, isDirectory: true)) { return mount.path != mountPoint }
+        var info = stat()
+        guard lstat(mountPoint, &info) != 0 else { return false }
+        return [ENOENT, ENXIO, ENODEV].contains(errno)
+    }
+}
+
+/// A source enumeration that fails (a folder could not be read) is a source
+/// read failure, unless the card went away. Tag it so the saved attempt and
+/// its lineage carry the reason; a cancellation stays a cancellation.
+private func taggingSourceReadFailure<T>(_ presence: SourcePresence, _ body: () async throws -> T) async throws -> T {
     do {
         return try await body()
     } catch is CancellationError {
@@ -423,7 +483,7 @@ private func taggingSourceReadFailure<T>(_ body: () async throws -> T) async thr
         if info[ResultFailureReason.userInfoKey] == nil {
             info[ResultFailureReason.userInfoKey] = ResultFailureReason.sourceReadFailed.rawValue
         }
-        throw NSError(domain: original.domain, code: original.code, userInfo: info)
+        throw await presence.explaining(NSError(domain: original.domain, code: original.code, userInfo: info))
     }
 }
 
@@ -830,7 +890,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         // outer defer at once, while this enumeration may still be running.
         let sourceURL = operation.sourceURL
         let fileSystem = self.fileSystem
-        let sourceEnumeration = try await taggingSourceReadFailure {
+        let sourcePresence = await SourcePresence(source: sourceURL, testAnswer: fanOutHooks?.sourceIsGone)
+        let sourceEnumeration = try await taggingSourceReadFailure(sourcePresence) {
             try await BoundedBlockingExecutor.transfer.performCancellable { check in
                 let scoped = fileSystem.startAccessing(url: sourceURL)
                 defer { if scoped { fileSystem.stopAccessing(url: sourceURL) } }
@@ -1203,7 +1264,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     sourceURL: job.source,
                     destinationURL: job.destination,
                     success: false,
-                    error: verifyReadbackError(error),
+                    error: await sourcePresence.explaining(verifyReadbackError(error)),
                     fileSize: job.fileSize,
                     verificationResult: nil,
                     processingTime: Date().timeIntervalSince(verificationStarted)
@@ -1500,7 +1561,8 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 },
                 onError: { destIndex, relativePath, error in
                     guard let pinnedDestination = pinnedByIndex[destIndex] else { return }
-                    let nsError = error as NSError
+                    let failure = await sourcePresence.explaining(error)
+                    let nsError = failure as NSError
                     SharedLogger.error("Copy error on dest #\(destIndex + 1): \(relativePath) – \(nsError.domain)(\(nsError.code)): \(nsError.localizedDescription)", category: .transfer)
                     let srcURL = manifestURLByRelativePath[relativePath]
                         ?? operation.sourceURL.appendingPathComponent(relativePath)
@@ -1509,7 +1571,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                         sourceURL: srcURL,
                         destinationURL: dstURL,
                         success: false,
-                        error: error,
+                        error: failure,
                         fileSize: manifestSizeByRelativePath[relativePath] ?? 0,
                         verificationResult: nil,
                         processingTime: 0
@@ -1637,7 +1699,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                                     sourceURL: fileURL,
                                     destinationURL: destinationFileURL,
                                     success: false,
-                                    error: verifyReadbackError(error),
+                                    error: await sourcePresence.explaining(verifyReadbackError(error)),
                                     fileSize: entry.size,
                                     verificationResult: nil,
                                     processingTime: Date().timeIntervalSince(fileStartTime)
@@ -1730,7 +1792,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         // Re-read only source metadata. Any path, size, or modification-time
         // change invalidates the whole run, including a file added after the
         // initial manifest was captured.
-        let finalSourceEnumeration = try await taggingSourceReadFailure {
+        let finalSourceEnumeration = try await taggingSourceReadFailure(sourcePresence) {
             try await BoundedBlockingExecutor.transfer.performCancellable { [fileSystem] check in
                 let sourceURL = operation.sourceURL
                 let scoped = fileSystem.startAccessing(url: sourceURL)
@@ -1755,7 +1817,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 $0.url.lastPathComponent == ".DS_Store" && !initialPaths.contains($0.relativePath)
             }
             if !candidates.isEmpty {
-                newFinderPaths = Set(try await taggingSourceReadFailure {
+                newFinderPaths = Set(try await taggingSourceReadFailure(sourcePresence) {
                     try await BoundedBlockingExecutor.transfer.performCancellable { [fileSystem] check in
                         let sourceURL = operation.sourceURL
                         let scoped = fileSystem.startAccessing(url: sourceURL)
@@ -1810,7 +1872,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         // classifier is ordinary data this run never copied.
         var skippedNoLongerFinderFiles: [String] = []
         if !skipped.isEmpty {
-            let noLongerFinderFiles = try await taggingSourceReadFailure {
+            let noLongerFinderFiles = try await taggingSourceReadFailure(sourcePresence) {
                 try await BoundedBlockingExecutor.transfer.performCancellable { [fileSystem] check in
                     let sourceURL = operation.sourceURL
                     let scoped = fileSystem.startAccessing(url: sourceURL)

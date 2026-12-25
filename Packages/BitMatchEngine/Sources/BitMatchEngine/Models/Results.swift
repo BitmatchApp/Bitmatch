@@ -44,8 +44,9 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
     case companionConflict
     case sourceUnstable
     case sourceReadFailed
-    /// The attempt never read the card: it was not connected when the
-    /// queue reached it.
+    /// The card was not connected when the queue reached it, or it went away
+    /// during the copy, for example because a reader cable slipped. That says
+    /// nothing against the card.
     case sourceNotConnected
     /// The attempt never started: a backup was refused by policy.
     case backupRefused

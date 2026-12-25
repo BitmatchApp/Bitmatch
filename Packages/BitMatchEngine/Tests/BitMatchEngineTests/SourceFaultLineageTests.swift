@@ -192,6 +192,18 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: early, in: [late, early]) == .noFaultObserved)
     }
 
+    /// Plant: count `sourceNotConnected` as a source fault.
+    @Test func aCardThatWentAwayDuringTheCopyCanBecomeSafe() throws {
+        var first = try record(rows: [faultRow(.sourceNotConnected)], state: .interrupted)
+        defer { try? FileManager.default.removeItem(at: first.source.url.deletingLastPathComponent()) }
+        first.failureReason = ResultFailureReason.sourceNotConnected.rawValue
+        let again = attempt(on: first, rows: [successRow()])
+        #expect(SourceFaultLineage.assess(for: again, in: [again, first]) == .noFaultObserved)
+        let retry = try record(retryOf: first.id, rows: [successRow()])
+        defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+    }
+
     /// Plant: leave out `stillHolds` or `isSameCard`, or let `stillHolds`
     /// accept any one file.
     @Test func aReusedCardIsNotHeldByAnOldReadFault() throws {
