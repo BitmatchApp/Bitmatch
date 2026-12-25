@@ -2287,7 +2287,7 @@ class SharedAppCoordinator: ObservableObject {
         let originals = try TransferSelectionPreparation.indexDestinations(originalDestinations)
         let inUse = cardsInUse()
         let waiting = stagedSetupTransfers.map(\.source)
-        let (prepared, cardSettings) = try await driveAccessWorker.perform(
+        let prepared = try await driveAccessWorker.perform(
             mountKeys: Set(([source] + destinations).map { DriveAccessWorker.mountKey(for: $0) }), jobKey: key
         ) {
             try Task.checkCancellation()
@@ -2298,7 +2298,14 @@ class SharedAppCoordinator: ObservableObject {
             try TransferSelectionPreparation.validate(sourceIdentity: identity,
                 destinationIdentities: prepared.orderedDestinationIdentities,
                 settings: newCardSettings, requireNonempty: true, inUse: inUse)
-            return (prepared, newCardSettings.reviewingAppleDoubles(on: source))
+            return prepared
+        }
+        // Lists the whole card, so it must not hold the backup drives, which
+        // the queue needs for its next card.
+        let cardSettings = try await driveAccessWorker.perform(
+            mountKey: DriveAccessWorker.mountKey(for: source), jobKey: key + ".metadata"
+        ) {
+            newCardSettings.reviewingAppleDoubles(on: source)
         }
         try Task.checkCancellation()
         guard let identity = prepared.sourceIdentity else { throw LocalTransferJournalError.invalidState }

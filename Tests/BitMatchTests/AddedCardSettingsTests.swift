@@ -63,8 +63,8 @@ struct AddedCardSettingsTests {
         await fixture.cleanup()
     }
 
-    /// Plant: in `enqueuePreparedSnapshot`, return `settings` instead of
-    /// `settings.reviewingAppleDoubles(on: source)`.
+    /// Plant: in `enqueuePreparedSnapshot`, save `newCardSettings` instead of
+    /// `cardSettings`.
     @Test(arguments: [true, false])
     func anAddedCardGetsItsOwnListOfMetadataFiles(automatic: Bool) async throws {
         let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
@@ -80,6 +80,40 @@ struct AddedCardSettingsTests {
                 source: next, destinations: [fixture.folders.primary],
                 verificationMode: .standard, generateASCMHL: false)
         }
+        let added = coordinator.transferJournal.records.first { $0.state == .queued }
+        await finish(fixture, run)
+
+        #expect(added?.cameraSettings.excludedAppleDoublePaths == ["._B.ARW"])
+    }
+
+    /// Listing a slow card must not hold the backup drives, so it is a drive
+    /// job of its own. A file written between the two jobs shows that.
+    /// Plant: in `enqueuePreparedSnapshot`, make the list in the first job.
+    @Test func theMetadataListIsMadeAfterTheBackupsAreFreeAgain() async throws {
+        let fixture = try await SharedProjectFixture.make(blocked: true, prepareCard: false)
+        let coordinator = fixture.coordinator
+        coordinator.cameraLabelSettings.label = "Typed"
+        let next = try card("next-card", clip: "B.ARW", in: fixture.folders)
+        let mount = DriveAccessWorker.mountKey(for: next)
+        let worker = coordinator.selectionWorker
+        let run = try await startCopy(fixture)
+        try #require(await waitUntil(timeout: .seconds(10)) { worker.runningCount == 0 && worker.queuedCount == 0 })
+        let before = DriveWorkerGate(), between = DriveWorkerGate()
+        defer { before.release(); between.release() }
+        let holdsFirstJob = Task { try await worker.perform(mountKey: mount, jobKey: "test.before") { before.wait() } }
+        try #require(await waitUntil(timeout: .seconds(10)) { before.didEnter })
+
+        let add = Task { try await coordinator.enqueueAutomaticallyDetectedCardPrepared(source: next) }
+        try #require(await waitUntil(timeout: .seconds(10)) { worker.queuedCount == 1 })
+        let holdsSecondJob = Task { try await worker.perform(mountKey: mount, jobKey: "test.between") { between.wait() } }
+        try #require(await waitUntil(timeout: .seconds(10)) { worker.queuedCount == 2 })
+        before.release()
+        try #require(await waitUntil(timeout: .seconds(10)) { between.didEnter })
+        try writeAppleDouble("._B.ARW", in: next)
+        between.release()
+        try await holdsFirstJob.value
+        try await holdsSecondJob.value
+        try await add.value
         let added = coordinator.transferJournal.records.first { $0.state == .queued }
         await finish(fixture, run)
 
