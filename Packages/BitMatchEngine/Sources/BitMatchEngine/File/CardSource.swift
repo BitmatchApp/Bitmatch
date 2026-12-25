@@ -342,15 +342,20 @@ public enum CardSource: Sendable {
     /// Whether a file has a resource fork that holds something. Finder tags,
     /// comments and flags are other attributes and never count. Nor do an
     /// empty fork, or the "Icon\r" file that only draws a folder's icon.
-    static func hasResourceFork(_ file: URL) throws -> Bool {
+    /// `readSize` is a test hook: the fork's size, or -1 with `errno` set.
+    static func hasResourceFork(_ file: URL, readSize: ((String) -> Int)? = nil) throws -> Bool {
 #if canImport(Darwin)
         guard file.lastPathComponent != "Icon\r" else { return false }
         let name = "com.apple.ResourceFork"
-        let size = getxattr(file.path, name, nil, 0, 0, XATTR_NOFOLLOW)
+        let size = readSize?(file.path) ?? getxattr(file.path, name, nil, 0, 0, XATTR_NOFOLLOW)
         guard size >= 0 else {
             let code = errno
             // No fork, or a file the copy itself will report.
             if [ENOATTR, ENOTSUP, EPERM, EACCES, ENOENT].contains(code) { return false }
+            // One unreadable fork must not refuse the whole card: it is listed
+            // as not copied. A card that went away is still an error.
+            var info = stat()
+            if lstat(file.path, &info) == 0 { return true }
             throw posixError("Could not inspect \(file.lastPathComponent)", code: code)
         }
         guard size > 0 else { return false }

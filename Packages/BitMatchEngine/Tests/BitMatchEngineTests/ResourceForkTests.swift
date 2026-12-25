@@ -76,6 +76,18 @@ struct ResourceForkTests {
         }
     }
 
+    /// Plant: throw for every other error in `hasResourceFork`.
+    @Test func anUnreadableForkIsListedAndDoesNotRefuseTheCard() throws {
+        let (root, card, _) = try folders()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let unreadable: (String) -> Int = { _ in errno = EIO; return -1 }
+        #expect(try CardSource.hasResourceFork(card.appendingPathComponent("clip.mov"), readSize: unreadable))
+        // The card itself went away.
+        #expect(throws: (any Error).self) {
+            try CardSource.hasResourceFork(root.appendingPathComponent("GONE/clip.mov"), readSize: unreadable)
+        }
+    }
+
     /// exFAT and FAT show a "._" file as a fork, and that file is copied.
     @Test func onlyDrivesThatStoreForksAreAsked() throws {
         let (root, card, _) = try folders()
