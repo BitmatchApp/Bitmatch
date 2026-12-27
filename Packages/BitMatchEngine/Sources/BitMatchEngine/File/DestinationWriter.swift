@@ -470,8 +470,8 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
     }
 
     /// Called only after the visible status marker and its root directory are
-    /// durable. An error leaves any created final file in place as incomplete
-    /// evidence; it never pathname-unlinks that file.
+    /// durable. An error never unlinks the created file: `setAsideDirectFinalFile`
+    /// keeps its bytes under another name.
     static func createDirectFinalFile(named name: String, relativeTo parentFD: Int32) throws -> Int32 {
         let fd = name.withCString {
             openat(parentFD, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, clipPermissions)
@@ -488,6 +488,19 @@ public final class PinnedDestinationDirectory: @unchecked Sendable {
             throw error
         }
         return fd
+    }
+
+    /// Moves a half copy away from the clip's name, so that a retry can copy
+    /// the clip there and nobody takes the half copy for the clip. FAT and
+    /// exFAT refuse an exclusive rename, so the new name is a fresh UUID that
+    /// no other file has. The caller checks first that the name still is its
+    /// own file; a file swapped in after that check is moved, never lost.
+    static func setAsideDirectFinalFile(named name: String, relativeTo parentFD: Int32) {
+        let mark = UUID().uuidString + ".bitmatch-failed"
+        let aside = name.utf8.count + 1 + mark.utf8.count <= 255 ? name + "." + mark : mark
+        let moved = name.withCString { old in aside.withCString { renameat(parentFD, old, parentFD, $0) } }
+        guard moved == 0 else { return }
+        try? synchronizeDirectory(parentFD)
     }
 
     static func namedFileMatchesOpenFile(_ fd: Int32, named name: String, relativeTo parentFD: Int32) throws {
@@ -1379,7 +1392,24 @@ public final class DestinationWriter {
             )
         }
 
+        /// The half copy of a failed attempt. When its drive is gone, or the
+        /// app stopped, it stays at the clip's name and a retry reports it.
+        private func setAsideHalfCopy() {
+            guard directFinal, !published, parentFD >= 0 else { return }
+            do {
+                if temporaryFD >= 0 {
+                    try PinnedDestinationDirectory.namedFileMatchesOpenFile(
+                        temporaryFD, named: filename, relativeTo: parentFD)
+                } else {
+                    guard flushedIdentity != nil else { return }
+                    try checkDirectFinalName()
+                }
+            } catch { return }
+            PinnedDestinationDirectory.setAsideDirectFinalFile(named: filename, relativeTo: parentFD)
+        }
+
         func cleanup() {
+            setAsideHalfCopy()
             if temporaryFD >= 0 {
                 _ = Darwin.close(temporaryFD)
                 temporaryFD = -1
@@ -1424,7 +1454,7 @@ public final class DestinationWriter {
     private static func classifyingOutOfSpace(_ error: Error) -> Error {
         guard isOutOfSpace(error) else { return error }
         let failure = error as NSError
-        var userInfo = failure.userInfo
+        var userInfo = ResultFailureReason.details(of: error)
         userInfo[ResultFailureReason.userInfoKey] = ResultFailureReason.outOfSpace.rawValue
         return NSError(domain: failure.domain, code: failure.code, userInfo: userInfo)
     }
@@ -2146,7 +2176,7 @@ public final class DestinationWriter {
 
     private static func sourceReadError(_ error: Error) -> NSError {
         let original = error as NSError
-        var info = original.userInfo
+        var info = ResultFailureReason.details(of: error)
         if info[ResultFailureReason.userInfoKey] == nil {
             let changedDuringChecksum = original.domain == "ChecksumEngine" && [-10, -11].contains(original.code)
             info[ResultFailureReason.userInfoKey] = changedDuringChecksum
@@ -2222,7 +2252,7 @@ public final class DestinationWriter {
 
     private static func sourceInstabilityError(_ error: Error) -> NSError {
         let original = error as NSError
-        var info = original.userInfo
+        var info = ResultFailureReason.details(of: error)
         info[ResultFailureReason.userInfoKey] = ResultFailureReason.sourceUnstable.rawValue
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
@@ -2232,7 +2262,7 @@ public final class DestinationWriter {
     static let sourceLookupFailedKey = "BitMatchSourceLookupFailed"
 
     private static func sourceLookupFailure(_ error: NSError) -> NSError {
-        var info = error.userInfo
+        var info = ResultFailureReason.details(of: error)
         info[sourceLookupFailedKey] = true
         return NSError(domain: error.domain, code: error.code, userInfo: info)
     }

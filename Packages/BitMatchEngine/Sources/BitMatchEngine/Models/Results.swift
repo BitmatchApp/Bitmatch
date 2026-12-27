@@ -106,6 +106,14 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         }
     }
 
+    /// What a copy of this error must carry. A Swift error keeps its message
+    /// outside `userInfo`, so a copy made from its code alone reads "error 1".
+    static func details(of error: any Error) -> [String: Any] {
+        var info = (error as NSError).userInfo
+        if info[NSLocalizedDescriptionKey] == nil { info[NSLocalizedDescriptionKey] = error.localizedDescription }
+        return info
+    }
+
     /// Tag a system I/O error raised by an operation on a backup. Call this
     /// only where the card is not being read: a classified backup failure
     /// tells retry lineage nothing went wrong with the card. A reason already
@@ -117,7 +125,7 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
               // Another file took the name: not a fault of the drive.
               !(original.domain == NSPOSIXErrorDomain && original.code == Int(EEXIST)) else { return error }
         let tooLarge = original.domain == NSPOSIXErrorDomain && original.code == Int(EFBIG)
-        var info = original.userInfo
+        var info = details(of: error)
         info[userInfoKey] = (tooLarge ? Self.fileTooLargeForBackup : reason).rawValue
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }
@@ -146,8 +154,7 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
     static func explainingCardFault(_ error: any Error) -> any Error {
         let original = error as NSError
         guard !(error is CancellationError), !(error is HDEVolumeError), original.userInfo[userInfoKey] == nil else { return error }
-        var info = original.userInfo
-        info[NSLocalizedDescriptionKey] = error.localizedDescription
+        var info = details(of: error)
         info[userInfoKey] = Self.sourceReadFailed.rawValue
         return NSError(domain: original.domain, code: original.code, userInfo: info)
     }

@@ -93,8 +93,15 @@ name with `openat(O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC)` below a pinned parent.
 Keep that descriptor through the copy; set `F_NOCACHE`, write chunks, preserve
 required metadata, flush the file, and sync its parent directory. Never
 plain-rename a temporary file over a claimed final name. Never pathname-unlink
-the final file after an error or cancellation. Leave uncertain partial bytes
-in place, marked by the attempt status and an unsafe History result. A
+the final file after an error or cancellation. Keep uncertain partial bytes,
+marked by the attempt status and an unsafe History result. When the name still
+identifies the attempt's own file, rename it to
+`<name>.<UUID>.bitmatch-failed`, so that Retry can copy the clip into the same
+folder. These filesystems refuse an exclusive rename; the fresh UUID is what
+keeps the move from replacing another file. The ownership check and the
+rename are two steps: a file that another program swaps in between them would
+be renamed too, never overwritten or deleted. After a crash, or when the backup
+itself is gone, the partial file stays at the final name and Retry reports it. A
 replacement of the final name while the descriptor is open must fail the
 attempt's identity/coverage checks; BitMatch must not delete or replace the
 new occupant. APFS's current hard-link publication path remains separate.
@@ -153,7 +160,8 @@ while no-overwrite of media names holds through O_EXCL.
 | Claim swapped just before old cleanup | Red on current code; replacement bytes survive new code. |
 | Marker creation/flush fails | No normal final media name created. |
 | Crash/cancel after durable marker, before final create | Marker remains incomplete; no final file. |
-| Crash/cancel during direct final write | Partial file and incomplete marker remain; no green result. |
+| Error/cancel during direct final write | Partial file is renamed `.bitmatch-failed`, incomplete marker remains; no green result; Retry completes in the same folder. |
+| Crash or lost backup during direct final write | Partial file and incomplete marker remain; no green result. |
 | Crash after file flush, before readback/status | Existing file is rechecked, not silently treated as complete. |
 | Final name swapped during direct write/readback | Other writer's bytes survive; result fails closed. |
 | Existing mismatched or short file | No overwrite or delete; clear unsafe History/retry guidance. |

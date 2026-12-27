@@ -113,7 +113,64 @@ final class DirectFinalPublicationTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testInterruptedSecondChunkLeavesPartialFinalFileAndIncompleteWarning() async throws {
+    /// The one file an attempt set aside: its bytes stay, under a name that
+    /// cannot be taken for the clip.
+    private func setAside(_ name: String = "clip.bin") throws -> URL {
+        let found = try FileManager.default.contentsOfDirectory(at: outputRoot, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(name + ".") && $0.pathExtension == "bitmatch-failed" }
+        XCTAssertEqual(found.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outputRoot.appendingPathComponent(name).path))
+        return try XCTUnwrap(found.first)
+    }
+
+    /// A card was pulled out on Dec 26, 2026 while copying to an exFAT drive.
+    /// Retry then refused four clips because BitMatch's own half copies had
+    /// their names. Plant: leave the half copy at the clip's name.
+    func testRetryAfterAPulledCardCompletesInTheSameFolder() async throws {
+        try await FileOperationsTestLock.shared.run {
+            let bytes = Data(repeating: 0x64, count: 4 * 1024 * 1024 + 97)
+            try writeSource(bytes)
+            let reads = Mutex(0)
+            let first = try await perform(hooks: .init(
+                sourceDidRead: { _, data in
+                    if reads.withLock({ $0 += 1; return $0 }) == 2 { throw POSIXError(.ENXIO) }
+                    return data
+                },
+                forceDirectFinalPublication: { _ in true }
+            ))
+            XCTAssertFalse(first.results[0].success)
+            let half = try setAside()
+            XCTAssertEqual(try Data(contentsOf: half), bytes.prefix(4 * 1024 * 1024))
+
+            let second = try await perform()
+            XCTAssertEqual(second.results.map(\.success), [true])
+            XCTAssertEqual(second.results[0].verificationResult?.isValid, true)
+            XCTAssertEqual(try Data(contentsOf: outputRoot.appendingPathComponent("clip.bin")), bytes)
+            XCTAssertEqual(try Data(contentsOf: half).count, 4 * 1024 * 1024)
+        }
+    }
+
+    /// Plant: rename without checking that the name still is this attempt's file.
+    func testAFileThatTookTheNameDuringAFailedCopyIsNotMoved() async throws {
+        try await FileOperationsTestLock.shared.run {
+            try writeSource(Data(repeating: 0x65, count: 4 * 1024 * 1024 + 97))
+            let clip = outputRoot.appendingPathComponent("clip.bin")
+            let outsider = Data("someone else's file".utf8)
+            let operation = try await perform(hooks: .init(
+                beforeWrite: { _, _, chunk in
+                    guard chunk == 1 else { return }
+                    try FileManager.default.removeItem(at: clip)
+                    try outsider.write(to: clip, options: .withoutOverwriting)
+                    throw NSError(domain: "InjectedWrite", code: 1)
+                },
+                forceDirectFinalPublication: { _ in true }
+            ))
+            XCTAssertFalse(operation.results[0].success)
+            XCTAssertEqual(try Data(contentsOf: clip), outsider)
+        }
+    }
+
+    func testInterruptedSecondChunkSetsTheHalfCopyAsideAndKeepsTheWarning() async throws {
         try await FileOperationsTestLock.shared.run {
             let bytes = Data(repeating: 0x62, count: 4 * 1024 * 1024 + 97)
             try writeSource(bytes)
@@ -126,7 +183,7 @@ final class DirectFinalPublicationTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(operation.results.count, 1)
             XCTAssertFalse(operation.results[0].success)
             XCTAssertEqual(try markers().first?.status, .incomplete)
-            XCTAssertEqual(try Data(contentsOf: outputRoot.appendingPathComponent("clip.bin")).count, 4 * 1024 * 1024)
+            XCTAssertEqual(try Data(contentsOf: setAside()).count, 4 * 1024 * 1024)
         }
     }
 
@@ -148,12 +205,11 @@ final class DirectFinalPublicationTests: XCTestCase, @unchecked Sendable {
             XCTAssertFalse(operation.results[0].success)
             XCTAssertTrue(operation.results[0].error?.localizedDescription.contains("partial file") == true)
             XCTAssertEqual(try markers().first?.status, .incomplete)
-            XCTAssertEqual(try Data(contentsOf: outputRoot.appendingPathComponent("clip.bin")).count,
-                           4 * 1024 * 1024)
+            XCTAssertEqual(try Data(contentsOf: setAside()).count, 4 * 1024 * 1024)
         }
     }
 
-    func testFlushFailureRetainsFinalBytesAndIncompleteWarning() async throws {
+    func testFlushFailureSetsTheUnprovenCopyAsideAndKeepsTheWarning() async throws {
         try await FileOperationsTestLock.shared.run {
             let bytes = Data(repeating: 0x5c, count: 8193)
             try writeSource(bytes)
@@ -163,7 +219,7 @@ final class DirectFinalPublicationTests: XCTestCase, @unchecked Sendable {
             ))
             XCTAssertFalse(operation.results[0].success)
             XCTAssertEqual(try markers().first?.status, .incomplete)
-            XCTAssertEqual(try Data(contentsOf: outputRoot.appendingPathComponent("clip.bin")), bytes)
+            XCTAssertEqual(try Data(contentsOf: setAside()), bytes)
         }
     }
 
@@ -266,7 +322,7 @@ final class DirectFinalPublicationTests: XCTestCase, @unchecked Sendable {
             ))
             XCTAssertTrue(operation.results.allSatisfy { !$0.success })
             let partial = try FileManager.default.attributesOfItem(
-                atPath: root.appendingPathComponent("clip.bin").path
+                atPath: setAside().path
             )
             XCTAssertEqual((partial[.size] as? NSNumber)?.intValue, boundary)
         }

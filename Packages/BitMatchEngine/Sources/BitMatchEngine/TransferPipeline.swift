@@ -5,7 +5,7 @@ import Synchronization
 
 private func verifyReadbackError(_ error: Error) -> NSError {
     let original = error as NSError
-    var info = original.userInfo
+    var info = ResultFailureReason.details(of: error)
     let sourceFault = (info[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))?.isSourceFault == true
     if info[ResultFailureReason.userInfoKey] == nil { info[ResultFailureReason.userInfoKey] = ResultFailureReason.destinationReadbackFailed.rawValue }
     let phase = sourceFault ? "verify source read" : "verify readback"
@@ -426,7 +426,7 @@ private final class SourcePresence: Sendable {
     /// only changed.
     func explaining(_ error: any Error) async -> any Error {
         let original = error as NSError
-        var info = original.userInfo
+        var info = ResultFailureReason.details(of: error)
         let reason = (info[ResultFailureReason.userInfoKey] as? String).flatMap(ResultFailureReason.init(rawValue:))
         let gaveNoAnswer = reason == .sourceReadFailed
             || (reason == .sourceUnstable && info[DestinationWriter.sourceLookupFailedKey] as? Bool == true)
@@ -489,11 +489,18 @@ private func taggingSourceReadFailure<T>(_ presence: SourcePresence, _ body: () 
         throw error
     } catch {
         let original = error as NSError
-        var info = original.userInfo
+        var info = ResultFailureReason.details(of: error)
         if info[ResultFailureReason.userInfoKey] == nil {
             info[ResultFailureReason.userInfoKey] = ResultFailureReason.sourceReadFailed.rawValue
         }
-        throw await presence.explaining(NSError(domain: original.domain, code: original.code, userInfo: info))
+        let explained = await presence.explaining(NSError(domain: original.domain, code: original.code, userInfo: info)) as NSError
+        guard explained.userInfo[ResultFailureReason.userInfoKey] as? String == ResultFailureReason.sourceNotConnected.rawValue else {
+            throw explained
+        }
+        // This ends the run, so it is the message people see.
+        var shown = explained.userInfo
+        shown[NSLocalizedDescriptionKey] = "The card was disconnected before the copy finished. Reconnect it and try again."
+        throw NSError(domain: explained.domain, code: explained.code, userInfo: shown)
     }
 }
 

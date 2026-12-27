@@ -42,6 +42,11 @@ final class ReconnectPublicationTests: XCTestCase {
             destinationURLs: [f.destinationFolder], verificationMode: .standard, settings: settings,
             progressCallback: { _ in }, onFileResult: nil)
         XCTAssertTrue(op.results.contains { $0.sourceURL.lastPathComponent == name && !$0.success })
+        // The writer set its half copy aside. A process that died mid-write
+        // could not: put it back where that process would have left it.
+        let aside = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: first, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix(name + ".") && $0.pathExtension == "bitmatch-failed" })
+        try FileManager.default.moveItem(at: aside, to: stale)
         try requireIncomplete()
 
         // No finish or interrupt call. A process that died mid-write must recover

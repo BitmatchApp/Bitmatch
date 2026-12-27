@@ -1711,6 +1711,36 @@ struct FanOutTests {
         }
     }
 
+    /// A card was pulled out mid-copy on Dec 26, 2026, and BitMatch only said
+    /// "BitMatchError error 1". Plant: copy the error from its code alone.
+    @Test(arguments: [true, false])
+    func aCardThatVanishesIsExplainedInWords(disconnected: Bool) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let fixture = try FanOutFixture(name: "card-vanished")
+            let source = fixture.source
+            let away = source.deletingLastPathComponent().appendingPathComponent("away-\(UUID())")
+            defer {
+                try? FileManager.default.moveItem(at: away, to: source)
+                fixture.cleanup()
+            }
+            try fixture.write(Data(repeating: 0x2a, count: 4097), to: "clip.bin")
+            var hooks = DestinationWriter.FanOutHooks()
+            hooks.sourceIsGone = { disconnected }
+            var message: String?
+            do {
+                _ = try await TransferPipeline(
+                    fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared, fanOutHooks: hooks
+                ).performFileOperation(
+                    sourceURL: source, destinationURLs: [fixture.destinations[0]], verificationMode: .standard,
+                    settings: CameraLabelSettings(), progressCallback: { _ in },
+                    onFileResult: { _ in try? FileManager.default.moveItem(at: source, to: away) })
+            } catch { message = error.localizedDescription }
+            #expect(message == (disconnected
+                ? "The card was disconnected before the copy finished. Reconnect it and try again."
+                : "File not found: \(source.lastPathComponent)"))
+        }
+    }
+
     /// The cable slipped after a clip's last read, so only the look at the
     /// file fails. A clip that read differently stays a fault of the card.
     /// Plant: in `sourceIdentity(at:)`, leave out `sourceLookupFailure`, or in

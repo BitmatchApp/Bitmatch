@@ -243,7 +243,7 @@ No app analytics uploads.
 
 ## Before You Trust It With Your Footage
 
-BitMatch reads the source without writing to it and never overwrites existing destination files. Checksum modes reuse an existing file only after verifying that it matches. On exFAT and FAT, unfinished copies keep their partial bytes and a visible incomplete-transfer warning.
+BitMatch reads the source without writing to it and never overwrites existing destination files. Checksum modes reuse an existing file only after verifying that it matches. On exFAT and FAT, an unfinished copy keeps its partial bytes under a name ending in `.bitmatch-failed`, beside a visible incomplete-transfer warning, and Retry copies the clip again. If BitMatch quit or the backup was disconnected, the partial file may still have the clip’s usual name.
 
 Source scanning rejects unreadable metadata, unsafe paths, and portable filename collisions. BitMatch preserves hidden files and empty folders, subject to the metadata settings and designated macOS metadata folders at a volume root. It never follows symbolic links in the source tree. It reports links and other unsupported entries as failures. Verification rejects files that change size or identity while being read. Completion screens and reports count failures and sidecars too.
 
