@@ -126,8 +126,9 @@ public enum SourceFaultLineage {
                 // macOS makes and removes these itself.
                 let name = (file.path as NSString).lastPathComponent
                 if name == ".DS_Store" || (name.hasPrefix("._") && file.size < smallestClip) { return false }
-                // Cameras rewrite and remove their small index files.
-                if file.size < smallestClip { return isLinked && sizes[file.path] == nil }
+                // Cameras add to their small index files, and remove them. One
+                // that is shorter now may have been cut off.
+                if file.size < smallestClip { return isLinked && (sizes[file.path] ?? -1) < file.size }
                 return !present.contains(file)
             }
             // Only a backup made since then is one of this recording.

@@ -200,7 +200,7 @@ struct SourceFaultLineageTests {
         #expect(try after(clip("B.mov", .sourceNotConnected), [clip("B.mov", size: 170_000)]), "another recording")
         #expect(try after(clip("._B.wav", .sourceNotConnected), []))
         // Files that the camera or macOS rewrites and removes.
-        #expect(try !after(clip("MEDIAPRO.XML", .sourceNotConnected, size: 900), [clip("MEDIAPRO.XML", size: 700)]))
+        #expect(try !after(clip("MEDIAPRO.XML", .sourceNotConnected, size: 900), [clip("MEDIAPRO.XML", size: 1_100)]))
         #expect(try !after(clip("._B.mov", .sourceNotConnected, size: 4_096), []))
         #expect(try !after(clip(".DS_Store", .sourceNotConnected), []))
     }
@@ -283,6 +283,18 @@ struct SourceFaultLineageTests {
             let full = run.run([changed, clip("B.mov", .outOfSpace)], .issues)
             let next = run.run([clip("A.mov")] + (returns ? [clip("B.mov")] : []), retryOf: full.id)
             #expect(run.holds(next) == !returns)
+        }
+    }
+
+    /// A small file next to a clip came back cut short. A camera's own index
+    /// files grow, and those do not matter.
+    /// Plant: accept a small file of any size.
+    @Test func aSmallFileThatCameBackShorterHoldsARetry() throws {
+        for (size, holds) in [(Int64(12_000), true), (40_000, false), (50_000, false)] {
+            var run = try pulledCard()
+            let pulled = run.run([clip("A.mov"), clip("A.srt", .sourceNotConnected, size: 40_000)], .interrupted)
+            let next = run.run([clip("A.mov"), clip("A.srt", size: size)], retryOf: pulled.id)
+            #expect(run.holds(next) == holds)
         }
     }
 
