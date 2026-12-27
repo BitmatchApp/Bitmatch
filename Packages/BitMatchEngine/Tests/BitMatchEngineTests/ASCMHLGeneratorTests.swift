@@ -27,6 +27,20 @@ final class ASCMHLGeneratorTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: manifest), bytes)
     }
 
+    func testHostNameIsTheDevicesOwnNameAndNeedsNoNetworkLookup() throws {
+        var system = utsname()
+        XCTAssertEqual(uname(&system), 0)
+        let own = withUnsafeBytes(of: &system.nodename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let (root, file) = try fixture()
+        let started = ContinuousClock.now
+        let manifest = try ASCMHLGenerator.generateInitialHistory(
+            destinationURL: root, files: [file], startTime: Date(), toolVersion: "test")
+        // Waiting for a DNS reply that never comes takes about 30 seconds.
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        let document = try XMLDocument(contentsOf: manifest)
+        XCTAssertEqual(try document.nodes(forXPath: "//*[local-name()='hostname']").first?.stringValue, own)
+    }
+
     func testBlankCreatorDetailsKeepOriginalComment() throws {
         let (root, file) = try fixture()
         let manifest = try ASCMHLGenerator.generateInitialHistory(

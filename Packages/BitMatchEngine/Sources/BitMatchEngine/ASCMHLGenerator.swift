@@ -402,7 +402,7 @@ public enum ASCMHLGenerator: Sendable {
         <hashlist xmlns="urn:ASC:MHL:v2.0" version="2.0">
           <creatorinfo>
             <creationdate>\(date.string(from: startTime))</creationdate>
-            <hostname>\(escape(ProcessInfo.processInfo.hostName))</hostname>
+            <hostname>\(escape(localHostName()))</hostname>
             <tool version="\(escape(toolVersion))">BitMatch</tool>
             <comment>\(escape(creatorComment(extending: existing != nil, operatorName: operatorName, notes: notes)))</comment>
           </creatorinfo>
@@ -1339,6 +1339,15 @@ public enum ASCMHLGenerator: Sendable {
 
     /// Keep user-entered context in the schema's existing free-text comment.
     /// Replace characters XML 1.0 cannot represent; never insert raw XML markup.
+    /// This device's own name, read without the network. `ProcessInfo.hostName`
+    /// looks the address up in DNS and can wait about 30 seconds for a reply.
+    static func localHostName() -> String {
+        var name = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN) + 1)
+        guard gethostname(&name, name.count - 1) == 0 else { return "unknown" }
+        let value = String(decoding: name.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        return value.isEmpty ? "unknown" : value
+    }
+
     private static func creatorComment(extending: Bool, operatorName: String, notes: String) -> String {
         var parts = [extending
             ? "Generation added after an offload. Every file was checked against the transfer SHA-256 and, where the earlier record lists it, against that record. No directory hashes."
