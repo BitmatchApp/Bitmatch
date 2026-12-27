@@ -256,6 +256,35 @@ struct SourceFaultLineageTests {
         #expect(two.holds(next))
     }
 
+    /// The card stayed in, but a backup failed. The reason clears the card,
+    /// so the clip it stopped has to be there for the retry.
+    /// Plant: look only at attempts during which the card came out.
+    @Test(arguments: [ResultFailureReason.destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup])
+    func aClipThatABackupCouldNotTakeHasToBeThere(reason: ResultFailureReason) throws {
+        for returns in [true, false] {
+            var run = try pulledCard()
+            let failed = run.run([clip("A.mov"), clip("B.mov", reason)], .issues)
+            let next = run.run([clip("A.mov")] + (returns ? [clip("B.mov")] : []), retryOf: failed.id)
+            #expect(run.holds(next) == !returns)
+            #expect((run.names(next)?.contains("B.mov") == true) == !returns)
+        }
+        // Stopped before C had its turn: a retry can't tell whether it is there.
+        var run = try pulledCard()
+        let stopped = run.run([clip("A.mov"), clip("B.mov", reason)], .cancelled, planned: 3)
+        #expect(run.holds(run.run([clip("A.mov"), clip("B.mov"), clip("D.mov")], retryOf: stopped.id)))
+    }
+
+    /// A full backup, or a person who stops the copy, was explained before.
+    /// Plant: hold every retry of an attempt that did not finish.
+    @Test func aCancelledCopyOrAFullBackupDoesNotHoldARetry() throws {
+        for rows in [[clip("A.mov")], [clip("A.mov"), clip("B.mov", .outOfSpace)]] {
+            var run = try pulledCard()
+            let stopped = run.run(rows, .cancelled, planned: 3)
+            let next = run.run([clip("A.mov"), clip("B.mov"), clip("C.mov")], retryOf: stopped.id)
+            #expect(!run.holds(next))
+        }
+    }
+
     /// Many cards carry one. A run that was cut short has no list of the files
     /// it proved to be Finder's, and the retry looks at it again.
     /// Plant: count the skipped row as a failure nobody explained.

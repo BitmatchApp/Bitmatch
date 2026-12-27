@@ -64,17 +64,16 @@ public enum SourceFaultLineage {
         guard let first = missing.names.min() else {
             return record.retryOf == nil
                 ? "The card lists fewer files than before it came out, and not all of them had been copied. Keep the card."
-                : "An earlier attempt was stopped after the card came out, so BitMatch cannot tell whether every file is still on it. Keep the card, or add it again."
+                : "An earlier attempt stopped before every file had its turn, so BitMatch cannot tell whether they are all still on the card. Keep the card, or add it again."
         }
         return missing.names.count == 1
-            ? "\(first) was not copied before the card came out, and it is no longer on the card. Keep the card."
-            : "\(missing.names.count) files were not copied before the card came out, and they are no longer on the card, such as \(first). Keep the card."
+            ? "\(first) was not backed up by an earlier attempt, and it is no longer on the card. Keep the card."
+            : "\(missing.names.count) files were not backed up by an earlier attempt, and they are no longer on the card, such as \(first). Keep the card."
     }
 
-    /// Files an earlier attempt had yet to copy when the card came out, and that
-    /// the card no longer lists now that it is back. Coming out says nothing
-    /// against a card, but a clip that did not come back with it was never
-    /// backed up. Every earlier attempt at the card counts, whether the card was
+    /// Files that an earlier attempt could not back up because the card came
+    /// out or a backup failed, and that the card no longer lists. Neither says
+    /// anything against a card, but a clip that is gone was never backed up. Every earlier attempt at the card counts, whether the card was
     /// retried or added again, unless a later one verified the clip on all of
     /// its backups.
     private static func missingAfterReconnect(from record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Missing {
@@ -109,14 +108,14 @@ public enum SourceFaultLineage {
 
     /// `earlier` is newest first.
     private static func findMissing(from record: LocalTransferRecord, earlier: [LocalTransferRecord], tree: Set<UUID>) -> Missing {
-        guard earlier.contains(where: { $0.state != .completed && cardCameOut($0) }) else { return Missing() }
+        guard earlier.contains(where: { $0.state != .completed && leftFilesBehind($0) }) else { return Missing() }
         let present = Set(record.results.map { cardFile($0, of: record) })
         let sizes = Dictionary(present.map { ($0.path, $0.size) }, uniquingKeysWith: max)
         var found = Missing()
-        for (index, attempt) in earlier.enumerated() where attempt.state != .completed && cardCameOut(attempt) {
+        for (index, attempt) in earlier.enumerated() where attempt.state != .completed && leftFilesBehind(attempt) {
             let isLinked = tree.contains(attempt.id)
             // A card that was formatted and used again is another shoot.
-            guard isLinked || stillHolds(attempt.results, of: attempt, in: record) else { continue }
+            guard isLinked || cardCameOut(attempt) && stillHolds(attempt.results, of: attempt, in: record) else { continue }
             // Whatever kept a file from being verified, it has to be back.
             var lost = Set(attempt.results.lazy.filter {
                 $0.isInSelectedPlan && ResultOutcome(statusText: $0.status)?.isVerified != true
@@ -184,6 +183,19 @@ public enum SourceFaultLineage {
     /// During the last look at the card, only the attempt itself says so.
     private static func cardCameOut(_ record: LocalTransferRecord) -> Bool {
         record.failureReason == ResultFailureReason.sourceNotConnected.rawValue || record.results.contains(where: cameOut)
+    }
+
+    /// The attempt failed for a reason that clears the card. That is only true
+    /// of the files that are still on it.
+    private static func leftFilesBehind(_ record: LocalTransferRecord) -> Bool {
+        func clearsCard(_ reason: String?) -> Bool {
+            switch reason.flatMap(ResultFailureReason.init(rawValue:)) {
+            case .sourceNotConnected, .destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup: true
+            default: false
+            }
+        }
+        return clearsCard(record.failureReason)
+            || record.results.contains { !$0.isSuccessStatus && $0.isInSelectedPlan && clearsCard($0.failureReason) }
     }
 
     private static func cameOut(_ row: ResultRow) -> Bool {

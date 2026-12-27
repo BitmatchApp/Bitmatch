@@ -14,8 +14,9 @@ All notable changes to this project will be documented in this file.
 - Mac: The note that a connected card can't be read waits two seconds and ignores disk images. It could flash on screen for a moment.
 - Saving an ASC MHL record no longer waits for the network to answer with this device's name.
 - The green ring beside a verified card is always complete. It stayed almost empty when the copy ended while another app was in front.
-- If a clip still had to be copied when the card came out, and it is no longer on the card when you retry or add the card again, BitMatch names it and says to keep the card.
+- If a clip was not backed up because the card came out or a backup failed, and it is no longer on the card when you retry, BitMatch names it and says to keep the card.
 - A `.DS_Store` file on a card that came out no longer keeps a complete retry from being safe to erase.
+- A `.DS_Store` file that BitMatch skipped is no longer listed as a clip that failed.
 - Mac: Saving a Master Report no longer replaces another JSON file with the same name.
 - If a drive fails while BitMatch adds its entry to a card's ASC MHL record, the new entry is no longer removed when the record may already list it.
 - Mac: Opening History while it shows a long message no longer stretches the window far below the screen.

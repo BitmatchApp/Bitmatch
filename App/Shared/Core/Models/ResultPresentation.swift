@@ -285,7 +285,7 @@ enum ResultPresentation {
             candidates.append(URL(fileURLWithPath: row.path))
         }
         var failedPaths = Set<String>()
-        for row in rows where !row.isSuccessStatus {
+        for row in rows where !row.isSuccessStatus && !row.isOmittedBySelection {
             failedPaths.insert(row.path)
         }
 
