@@ -286,6 +286,17 @@ struct SourceFaultLineageTests {
         }
     }
 
+    /// The first clip filled the backup, so no file got as far as another reason.
+    /// Plant: leave out a full backup.
+    @Test func aClipThatDidNotFitHasToBeThere() throws {
+        for returns in [true, false] {
+            var run = try pulledCard()
+            let full = run.run([clip("A.mov", .outOfSpace), clip("B.mov", .outOfSpace)], .issues)
+            let next = run.run([clip("A.mov")] + (returns ? [clip("B.mov")] : []), retryOf: full.id)
+            #expect(run.holds(next) == !returns)
+        }
+    }
+
     /// Cancelled when only the fast one of two backups had the clip.
     /// Plant: look only at files with a failed row.
     @Test func aClipOnOneOfTwoBackupsHasToBeThere() throws {

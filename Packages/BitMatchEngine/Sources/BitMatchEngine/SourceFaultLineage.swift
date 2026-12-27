@@ -146,7 +146,7 @@ public enum SourceFaultLineage {
             // card again copied all of it, and the number of files shows it.
             let had = Set(attempt.results.lazy.filter(\.isInSelectedPlan).map { cardFile($0, of: attempt).path }).count
             let planned = attempt.plannedFileCounts?.max() ?? had
-            if had < planned, isLinked
+            if had < planned, isLinked && leftFilesBehind(attempt, countingFullBackup: false)
                 || Set(record.results.lazy.filter(\.isInSelectedPlan).map { cardFile($0, of: record).path }).count < planned {
                 found.hasUnnamed = true
             }
@@ -190,10 +190,13 @@ public enum SourceFaultLineage {
 
     /// The attempt failed for a reason that clears the card, or the card only
     /// changed. That is only true of the files that are still on it.
-    private static func leftFilesBehind(_ record: LocalTransferRecord) -> Bool {
+    /// After a full backup, only files with a row of their own are looked for:
+    /// people stop such a copy to make room.
+    private static func leftFilesBehind(_ record: LocalTransferRecord, countingFullBackup: Bool = true) -> Bool {
         func clearsCard(_ reason: String?) -> Bool {
             switch reason.flatMap(ResultFailureReason.init(rawValue:)) {
             case .sourceNotConnected, .sourceUnstable, .destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup: true
+            case .outOfSpace: countingFullBackup
             default: false
             }
         }
