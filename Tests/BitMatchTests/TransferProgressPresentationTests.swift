@@ -591,6 +591,27 @@ struct TransferProgressPresentationTests {
         #expect(model.measuredSecondsRemaining == 45)
     }
 
+    /// A slow drive stopped for a while, then finished one tiny file. The row
+    /// said "18709h 41m · 33 bytes/s". Plant: let the samples from before the
+    /// stop expire, or show the speed of the last interval.
+    @Test(arguments: [15.0, 40.0])
+    func aTinyFileAfterAStallDoesNotSetTheSpeed(stall: Double) {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let model = ProgressPresentationModel(clock: { now })
+        model.reset()
+        model.setFileCountTotal(26)
+        model.setPlannedTotalBytes(737_000_000)
+        for _ in 0..<10 {
+            now.addTimeInterval(1)
+            model.updateBytesProcessed(1_300_000)
+        }
+        now.addTimeInterval(stall)
+        model.fileCountCompleted += 1
+        model.updateBytesProcessed(500)
+        #expect((model.measuredSecondsRemaining ?? .infinity) < 2 * 3600)
+        #expect((model.averageBytesPerSecond ?? 0) > 100_000)
+    }
+
     @Test func impossibleByteUpdatesAndUnrepresentableTimeDoNotReachTheDisplay() {
         var now = Date(timeIntervalSince1970: 1_000)
         let model = ProgressPresentationModel(clock: { now })

@@ -39,10 +39,8 @@ final class ProgressPresentationModel: ObservableObject {
     // Rolling average window for bytes/sec
     private var byteSamples: [(time: Date, bytes: Int64)] = []
     private var rateSamples: [(time: Date, bytesDelta: Int64, files: Int, duration: TimeInterval)] = []
-    private let rollingWindowSeconds: TimeInterval = 10
-    // Exponential moving average (EMA) for smoother speed display
-    private var emaBytesPerSecond: Double? = nil
-    private let emaSmoothingSeconds: TimeInterval = 3.0 // ~Finder-like responsiveness
+    /// Long enough to span the moments a slow drive stops to catch up.
+    private let rollingWindowSeconds: TimeInterval = 30
     
     // Planned total bytes (overall across all destinations)
     private var plannedTotalBytes: Int64?
@@ -97,7 +95,6 @@ final class ProgressPresentationModel: ObservableObject {
         lastUpdateTime = clock()
         lastProgressUpdate = clock()
         pausedAt = nil
-        emaBytesPerSecond = nil
         lastFileCount = 0
         lastBytesProcessed = 0
         isCountingFiles = false
@@ -225,32 +222,23 @@ final class ProgressPresentationModel: ObservableObject {
         let instantaneousBps = Double(bytesDelta) / timeDelta
         bytesPerSecond = instantaneousBps
 
-        // Update EMA with time-aware alpha to keep smooth but responsive
-        let alpha = 1 - exp(-timeDelta / emaSmoothingSeconds)
-        if lastBytesProcessed == 0 {
-            // This interval includes preparation. Seed the displayed rate
-            // with the same first copy-only interval used for time remaining.
-            emaBytesPerSecond = nil
-        } else if let prev = emaBytesPerSecond {
-            emaBytesPerSecond = prev + alpha * (instantaneousBps - prev)
-        } else {
-            emaBytesPerSecond = instantaneousBps
-        }
-
         // Update rolling average samples. The interval that ends with the
         // first bytes also spans the preparation before copying began, so it
         // is not a copy-speed sample.
         if lastBytesProcessed > 0 {
-            // Expiring old samples must not discard the newest clip. Large
-            // files can each take longer than the whole rolling window.
-            if timeDelta >= rollingWindowSeconds { rateSamples.removeAll(keepingCapacity: true) }
-            if timeDelta < 30 || filesDelta > 0 {
+            // Large files can each take longer than the whole rolling window.
+            // A long stop without a finished file says nothing about speed.
+            if timeDelta >= rollingWindowSeconds, filesDelta == 0 {
+                rateSamples.removeAll(keepingCapacity: true)
+            } else {
                 rateSamples.append((time: now, bytesDelta: bytesDelta, files: filesDelta, duration: timeDelta))
             }
         }
         byteSamples.append((time: now, bytes: totalBytesProcessed))
-        // Drop samples older than window
-        let cutoff = now.addingTimeInterval(-rollingWindowSeconds)
+        // Drop samples older than the window. It ends where the newest
+        // interval began: after a stop, one tiny file must not be all that
+        // is left to judge the speed by.
+        let cutoff = lastUpdateTime.addingTimeInterval(-rollingWindowSeconds)
         while let first = rateSamples.first, first.time < cutoff { rateSamples.removeFirst() }
         while let first = byteSamples.first, first.time < cutoff { byteSamples.removeFirst() }
 
@@ -271,10 +259,10 @@ extension ProgressPresentationModel {
     func setPlannedTotalBytes(_ total: Int64?) {
         plannedTotalBytes = total
     }
-    /// The one copy speed shown on every platform: an EMA over active time
-    /// (pauses excluded), then rolling averages, then the last sample.
+    /// The one copy speed shown on every platform, from the same samples as
+    /// the time left (pauses excluded), then the last sample.
     var averageBytesPerSecond: Double? {
-        let rate = (emaBytesPerSecond ?? rollingActiveBytesPerSecond ?? rollingBytesPerSecond ?? bytesPerSecond)
+        let rate = (rollingActiveBytesPerSecond ?? rollingBytesPerSecond ?? bytesPerSecond)
         return rate > 0 ? rate : nil
     }
 
