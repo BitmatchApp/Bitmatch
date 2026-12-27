@@ -42,7 +42,7 @@ struct AppleDoubleReviewModelTests {
         #expect(coordinator.appleDoubleSelection.skipsFinderFiles)
     }
 
-    private static let companion: Data = {
+    static let companion: Data = {
         var bytes = [UInt8](repeating: 0, count: 70)
         bytes.replaceSubrange(0..<8, with: [0, 5, 0x16, 7, 0, 2, 0, 0])
         bytes[25] = 1

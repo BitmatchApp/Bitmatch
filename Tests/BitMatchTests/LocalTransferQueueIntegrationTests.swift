@@ -1088,9 +1088,14 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         defer { f.cleanup() }
         let second = f.root.appendingPathComponent("shuttle")
         try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        // As on an exFAT card that Finder has opened.
+        try CopyVerifyExecutorIntegrityTests.finderViewFile().write(to: f.source.appendingPathComponent(".DS_Store"))
+        try AppleDoubleReviewModelTests.companion.write(to: f.source.appendingPathComponent("._.DS_Store"))
+        var settings = CameraLabelSettings()
+        settings.excludedAppleDoublePaths = []
         let journal = LocalTransferJournal(fileURL: f.journalURL)
         let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination, second], verificationMode: .standard,
-            cameraSettings: .init(), reportSettings: ReportPrefs(makeReport: true), generateASCMHL: true)
+            cameraSettings: settings.reviewingAppleDoubles(on: f.source), reportSettings: ReportPrefs(makeReport: true), generateASCMHL: true)
         // The second backup is gone while the first attempt checks its copy.
         let gone = Mutex(true)
         let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(
@@ -1121,6 +1126,7 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         let retry = try XCTUnwrap(journal.storedRecord(id: retryID))
         XCTAssertEqual(retry.state, .completed, retry.summary)
         XCTAssertTrue(retry.generateASCMHL)
+        XCTAssertEqual(retry.skippedFinderMetadataPaths?.sorted(), ["._.DS_Store", ".DS_Store"].sorted())
         XCTAssertEqual(TransferLibraryPresentation.safetyState(for: retry, in: journal.records), .safeToErase)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: history.path).sorted(), before)
         XCTAssertTrue(FileManager.default.fileExists(atPath: SafetyValidator.resolvedDestinationRoot(
