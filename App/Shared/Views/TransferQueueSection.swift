@@ -157,6 +157,16 @@ struct TransferQueueSection: View {
             ejectFailures.updateConnectedVolumes(ids)
         }
         #endif
+        #if os(iOS)
+        // iPadOS and iOS don't report a card being connected, so look for one.
+        .task(id: scenePhase == .active && coordinator.isWaitingForPulledCard) {
+            guard scenePhase == .active, coordinator.isWaitingForPulledCard else { return }
+            while !Task.isCancelled {
+                coordinator.checkReturnedCards()
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            }
+        }
+        #endif
         .onChange(of: reduceMotion) { _, reduced in
             if reduced { cancelCommitEffects() }
         }
@@ -557,7 +567,7 @@ struct TransferQueueSection: View {
         #endif
     }
 
-    private enum RowPrimary { case pause, resume, eject, review, markReviewed }
+    private enum RowPrimary { case pause, resume, eject, review, retry, markReviewed }
 
     /// A paused card is settled for the user even while its journal record is
     /// still `.running`: it can be reviewed, skipped or removed.
@@ -591,7 +601,7 @@ struct TransferQueueSection: View {
                   !expandedIDs.contains(row.id) else { return nil }
             return .eject
         case .some(.review):
-            guard expandedIDs.contains(row.id) else { return .review }
+            guard expandedIDs.contains(row.id) else { return row.offersRetry ? .retry : .review }
             // Disclosure alone never acknowledges an issue. After an explicit
             // review, leave the warning visible and give Retry the emphasis.
             return coordinator.reviewedQueueAttentionIDs.contains(row.id) ? nil : .markReviewed
@@ -605,6 +615,7 @@ struct TransferQueueSection: View {
         case .resume: Task { await coordinator.resumeOperation() }
         case .eject: eject(row.id)
         case .markReviewed: coordinator.markQueueTransferReviewed(row.id)
+        case .retry: retry(row.id)
         case .review:
             coordinator.markQueueTransferReviewed(row.id)
             expand(row.id)
@@ -617,6 +628,7 @@ struct TransferQueueSection: View {
         case .resume: "Resume"
         case .eject: "Eject"
         case .review: "Review"
+        case .retry: "Retry"
         case .markReviewed: "Mark reviewed"
         }
     }
@@ -629,6 +641,12 @@ struct TransferQueueSection: View {
                 case .review:
                     Button(primaryName(kind)) { runPrimary(kind, for: row) }
                         .buttonStyle(.borderedProminent)
+                case .retry:
+                    Button(primaryName(kind)) { runPrimary(kind, for: row) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(retryTask != nil)
+                        .modifier(AttentionGlow())
+                        .accessibilityLabel("Retry \(row.cardName)")
                 case .eject:
                     Button(primaryName(kind)) { runPrimary(kind, for: row) }
                         .buttonStyle(.bordered)
@@ -1468,5 +1486,26 @@ struct QueuePauseBanner: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(CardSafetyTint.amber.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
         }
+    }
+}
+
+/// Draws the eye to a button that has just become the next step: a few soft
+/// pulses, then a steady glow. With Reduce Motion it is steady from the start.
+struct AttentionGlow: ViewModifier {
+    @State private var isDim = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .shadow(color: .accentColor.opacity(isDim ? 0.15 : 0.7), radius: 7)
+            .task {
+                guard !reduceMotion else { return }
+                for _ in 0..<4 {
+                    for dim in [true, false] {
+                        withAnimation(.easeInOut(duration: 0.6)) { isDim = dim }
+                        do { try await Task.sleep(for: .milliseconds(600)) } catch { isDim = false; return }
+                    }
+                }
+            }
     }
 }

@@ -72,10 +72,28 @@ final class SourceAvailabilityModel: ObservableObject {
     func update(resources: [UUID: LocalTransferResource]) {
         let resourceKeys = resources.mapValues(ResourceKey.init)
         guard resourceKeys != currentResourceKeys else { return }
+        start(resources, keys: resourceKeys, keeping: [])
+    }
+
+    /// Checks again without forgetting what is known, so a button that
+    /// depends on it doesn't blink on every drive event.
+    func recheck(resources: [UUID: LocalTransferResource]) {
+        let resourceKeys = resources.mapValues(ResourceKey.init)
+        start(resources, keys: resourceKeys,
+              keeping: availableIDs.filter { resourceKeys[$0] != nil && resourceKeys[$0] == currentResourceKeys[$0] })
+    }
+
+    /// Starts a recheck only when the cards to look for are different ones.
+    func recheckIfChanged(resources: [UUID: LocalTransferResource]) {
+        guard resources.mapValues(ResourceKey.init) != currentResourceKeys else { return }
+        recheck(resources: resources)
+    }
+
+    private func start(_ resources: [UUID: LocalTransferResource], keys: [UUID: ResourceKey], keeping known: Set<UUID>) {
         retireCurrentWork()
         generation &+= 1
-        if !availableIDs.isEmpty { availableIDs = [] }
-        currentResourceKeys = resourceKeys
+        if availableIDs != known { availableIDs = known }
+        currentResourceKeys = keys
 
         let grouped = Dictionary(grouping: resources.map { Entry(id: $0.key, resource: $0.value) }) {
             DriveAccessWorker.mountKey(for: $0.resource.url)

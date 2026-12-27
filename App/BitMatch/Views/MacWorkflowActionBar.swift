@@ -23,6 +23,8 @@ struct MacWorkflowActionBar: View {
     var jumpTarget: JumpTarget?
     var jump: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
+    @State private var retryTask: Task<Void, Never>?
+    @State private var retryRefusal: String?
 
     var body: some View {
         VStack(spacing: Spacing.row) {
@@ -42,6 +44,15 @@ struct MacWorkflowActionBar: View {
                             }
                         } else {
                             sessionSummary(queue)
+                            // The row carries Retry too, but it may be below the fold.
+                            if jumpTarget == .transfers, let row = queue.rows.first(where: \.offersRetry) {
+                                Button("Retry") { retry(row.id, in: session) }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(retryTask != nil)
+                                    .modifier(AttentionGlow())
+                                    .fixedSize()
+                                    .accessibilityLabel("Retry \(row.cardName)")
+                            }
                         }
                         if let jumpTarget {
                             let count = queue.tally.notStarted
@@ -67,10 +78,21 @@ struct MacWorkflowActionBar: View {
         .frame(maxWidth: .infinity)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { retryRefusal != nil }, set: { if !$0 { retryRefusal = nil } }),
+               presenting: retryRefusal) { _ in Button("OK") {} } message: { Text($0) }
         .background {
             GeometryReader { proxy in
                 Color.clear.preference(key: MacActionBarHeightKey.self, value: proxy.size.height)
             }
+        }
+    }
+
+    private func retry(_ id: UUID, in session: SharedAppCoordinator) {
+        guard retryTask == nil else { return }
+        retryTask = Task { @MainActor in
+            defer { retryTask = nil }
+            if await session.retryTransferPrepared(id) == nil { retryRefusal = session.takeRetryRefusal() }
         }
     }
 

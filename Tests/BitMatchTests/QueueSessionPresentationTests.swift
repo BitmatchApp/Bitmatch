@@ -1529,7 +1529,7 @@ struct QueueSessionPresentationTests {
 
 }
 
-private final class QueuePresentationFixture {
+final class QueuePresentationFixture {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let backup: URL
 

@@ -40,6 +40,14 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
     /// Which stage a failed transfer stopped in; nil unless `safetyState == .failed`.
     var failureStage: FailureStage? = nil
 
+    /// The card that was pulled out mid-copy is connected again.
+    fileprivate(set) var cardReturned = false
+
+    /// Retry sits on the row itself. The verdict is unchanged: keep the card.
+    var offersRetry: Bool {
+        cardReturned && action == .review && safetyState != .safeToErase && outcome?.canRetry == true
+    }
+
     enum FailureStage: Equatable, Sendable { case copy, verify }
 
     /// Queue wording: says what to do with the card. History keeps `safetyState.title`.
@@ -77,6 +85,10 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         if isRunning { return oneLineStatus(timeRemaining: nil) }
         let word: String
         var needsReason = false
+        if offersRetry {
+            return ["Unfinished", "The card is back. Retry to finish the copy", evidenceSize]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         switch isNeutralResult ? CardSafetyState.safeToErase : safetyState {
         case .safeToErase: word = "Verified"
         case .copiedNotVerified: word = "Copied"
@@ -102,11 +114,11 @@ struct QueueSessionRow: Identifiable, Equatable, Sendable {
         let middle = needsReason
             ? cause.map(QueueSessionPresentation.plainCause) ?? ""
             : (destinationsShownBelow ? "" : destinationNames.joined(separator: ", "))
-        let size = evidence.flatMap { text -> String? in
-            guard let range = text.range(of: " · ") else { return nil }
-            return String(text[range.upperBound...])
-        } ?? ""
-        return [lead, middle, size].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [lead, middle, evidenceSize].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var evidenceSize: String {
+        evidence.flatMap { text in text.range(of: " · ").map { String(text[$0.upperBound...]) } } ?? ""
     }
 
     private static let timeFormatters = TimeFormatterCache()
@@ -427,6 +439,8 @@ struct QueueSessionPresentation: Equatable, Sendable {
         /// Unconfirmed only because something is unplugged or the app reopened.
         notConnectedIDs: Set<UUID> = [],
         recheckingIDs: Set<UUID> = [],
+        /// Cards pulled mid-copy that are connected again.
+        returnedCardIDs: Set<UUID> = [],
         completedRows: [UUID: QueueSessionRow] = [:],
         onCompletedRowBuilt: (() -> Void)? = nil
     ) -> Self {
@@ -487,6 +501,12 @@ struct QueueSessionPresentation: Equatable, Sendable {
             )
         }
         let rows = results.map { row in
+            if returnedCardIDs.contains(row.id),
+               let record = recordsByID[row.id], canRetryWhenCardReturns(record, in: records) {
+                var row = row
+                row.cardReturned = true
+                return row
+            }
             if row.action == .ejected || row.action == .removed {
                 return row.withholdingLiveClaim(.ejected)
             }
@@ -567,8 +587,20 @@ struct QueueSessionPresentation: Equatable, Sendable {
                 return "Queue paused — \(row.cardName) \(state)"
             },
             pausedCause: paused?.cause.map(deduplicatedCause),
-            pausedStripText: paused.map { "Paused at \($0.cardName). Keep that card until you review it." }
+            pausedStripText: paused.map {
+                $0.offersRetry ? "\($0.cardName) is back. Retry to finish the copy."
+                    : "Paused at \($0.cardName). Keep that card until you review it."
+            }
         )
+    }
+
+    /// Only a card that was pulled out, with nothing else wrong, can be
+    /// retried without a review.
+    static func canRetryWhenCardReturns(_ record: LocalTransferRecord, in history: [LocalTransferRecord]) -> Bool {
+        guard TransferLibraryPresentation.actions(for: record, history: history).retry else { return false }
+        let problems = record.results.filter { !$0.isSuccessStatus && !$0.isOmittedBySelection && !$0.isSkippedFinderMetadata }
+        return !problems.isEmpty
+            && problems.allSatisfy { $0.failureReason == ResultFailureReason.sourceNotConnected.rawValue }
     }
 
     /// The card a record belongs to: its volume and folder identity when known,

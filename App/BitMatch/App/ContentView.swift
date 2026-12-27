@@ -240,13 +240,21 @@ struct MacMainView: View {
                 )
             } else {
                 VStack(spacing: 0) {
-                    noticeRow
+                    // The edge under the toolbar. Without it the scroll view
+                    // reaches the window's top and slides under the buttons.
+                    VStack(spacing: 0) {
+                        noticeRow
+                        Rectangle()
+                            .fill(Color(nsColor: .separatorColor).opacity(hasScrolledSetup ? 1 : 0))
+                            .frame(height: 1)
+                            .accessibilityHidden(true)
+                    }
                         .background {
                             GeometryReader { proxy in
                                 Color.clear.preference(key: MacNoticeHeightKey.self, value: proxy.size.height)
                             }
                         }
-                    mainScrollView
+                    mainScrollView.clipped()
                 }
             }
         }

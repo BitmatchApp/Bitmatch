@@ -712,6 +712,10 @@ class SharedAppCoordinator: ObservableObject {
     private let queuedSourceScanWorker = DriveAccessWorker(maxConcurrent: 2, maxQueued: 2, useBlockingThreads: true)
     private let driveJobNamespace = UUID().uuidString
     private let sourceAvailability: SourceAvailabilityModel
+    /// Cards pulled mid-copy, watched until they are connected again. Any
+    /// reader or folder counts, not only ones that can be ejected.
+    private let returnedCards: SourceAvailabilityModel
+    private var returnedCardsTask: Task<Void, Never>?
     /// Counts changes to the chosen folders. A new look at the same folders
     /// has its own count, so it never cancels a start that is under way.
     private var selectionGeneration = 0
@@ -918,6 +922,7 @@ class SharedAppCoordinator: ObservableObject {
         transferJournal.refreshLiveChecks(using: driveAccessWorker)
         sourceAvailability.invalidate()
         scheduleSourceAvailability()
+        checkReturnedCards()
         // A mount change can replace or remove a selected destination. Re-prepare
         // the selection on the bounded worker so identities, names, capacities and
         // readiness are rechecked; the worker coalesces this with any
@@ -928,7 +933,25 @@ class SharedAppCoordinator: ObservableObject {
         }
     }
 
+    private var cardsToRetry: [UUID: LocalTransferResource] {
+        let records = transferJournal.records
+        return Dictionary(uniqueKeysWithValues: records.filter {
+            queueSessionRecordIDs.contains($0.id)
+                && QueueSessionPresentation.canRetryWhenCardReturns($0, in: records)
+        }.map { ($0.id, $0.source) })
+    }
+
+    var isWaitingForPulledCard: Bool { !cardsToRetry.isEmpty }
+
+    func checkReturnedCards() { returnedCards.recheck(resources: cardsToRetry) }
+
     private func scheduleSourceAvailability() {
+        returnedCardsTask?.cancel()
+        returnedCardsTask = Task { [weak self] in
+            await Task.yield()
+            guard let self, !Task.isCancelled else { return }
+            self.returnedCards.recheckIfChanged(resources: self.cardsToRetry)
+        }
         sourceAvailabilityTask?.cancel()
         sourceAvailabilityTask = Task { [weak self] in
             await Task.yield()
@@ -1544,6 +1567,7 @@ class SharedAppCoordinator: ObservableObject {
             maxConcurrent: 1, maxQueued: 1, useBlockingThreads: true))
         #endif
         self.sourceAvailability = SourceAvailabilityModel(worker: worker, ejectabilityProbe: sourceEjectability)
+        self.returnedCards = SourceAvailabilityModel(worker: worker, ejectabilityProbe: { _ in true })
         self.sourceEjectability = sourceEjectability
         self.physicalDiskIdentityProvider = physicalDiskIdentityProvider
         self.connectionProvider = connectionProvider
@@ -1634,6 +1658,8 @@ class SharedAppCoordinator: ObservableObject {
         self.photographerJobViewModel.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         sourceAvailability.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        returnedCards.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         selectedJournal.onChangedCard = { [weak self] in self?.persistChangedCards() }
         recoverPendingTransferSettingsImport()
@@ -2942,6 +2968,7 @@ class SharedAppCoordinator: ObservableObject {
             ejectingSourceIDs: ejectingQueueSourceIDs,
             removedSourceIDs: removedQueueSourceIDs,
             pausedRecordID: queuePausedRecordID,
+            returnedCardIDs: returnedCards.availableIDs,
             requireLiveChecks: true
         )
     }

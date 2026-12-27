@@ -420,6 +420,7 @@ final class LocalTransferJournal: ObservableObject {
         ejectingSourceIDs: Set<UUID> = [],
         removedSourceIDs: Set<UUID> = [],
         pausedRecordID: UUID? = nil,
+        returnedCardIDs: Set<UUID> = [],
         requireLiveChecks: Bool = false,
         now: Date = Date()
     ) -> QueueSessionPresentation {
@@ -458,6 +459,7 @@ final class LocalTransferJournal: ObservableObject {
             unconfirmedIDs: requireLiveChecks ? sessionIDs.filter { !hasLiveCheck($0) || busySourceIDs.contains($0) } : [],
             notConnectedIDs: requireLiveChecks ? notConnectedIDs : [],
             recheckingIDs: requireLiveChecks ? Set(pendingChecks.keys.filter { canRecheck($0) && !busySourceIDs.contains($0) }) : [],
+            returnedCardIDs: returnedCardIDs,
             completedRows: isRefreshingRecords ? [:] : completedQueueRows,
             onCompletedRowBuilt: { self.completedQueueRowBuildCount += 1 }
         )
