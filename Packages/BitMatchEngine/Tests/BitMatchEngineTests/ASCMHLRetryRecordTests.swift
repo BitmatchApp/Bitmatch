@@ -91,6 +91,57 @@ import Testing
         }
     }
 
+    /// Plant: go by the file's name.
+    @Test func aRecordAnotherToolWroteUnderBitMatchsNameDoesNotStand() throws {
+        try backup { root in
+            let folder = root.appendingPathComponent("ascmhl")
+            let name = try #require(try history(root).keys.first { $0.hasSuffix(".mhl") })
+            let text = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
+                .replacingOccurrences(of: ">BitMatch</tool>", with: ">Other</tool>")
+            try Data(text.utf8).write(to: folder.appendingPathComponent(name))
+            try Data(ASCMHLGenerator.initialChain(name: name, manifest: Data(text.utf8)).utf8)
+                .write(to: folder.appendingPathComponent("ascmhl_chain.xml"))
+            #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try record(root) }
+        }
+    }
+
+    /// The finished backup relies on that record, so BitMatch looks at it once
+    /// more before it calls the card safe.
+    /// Plant: watch only records that the card brought.
+    @Test(arguments: [nil, "ascmhl_chain.xml", ".mhl"] as [String?])
+    func aRecordThatIsLostBeforeTheEndIsNoticed(lost: String?) async throws {
+        try await FileOperationsTestLock.shared.run {
+            let root = try FinderMetadataFixtures.makeTree()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let card = root.appendingPathComponent("card"), drive = root.appendingPathComponent("drive")
+            for folder in [card, drive] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+            try Data("first clip".utf8).write(to: card.appendingPathComponent("A001.mov"))
+            func run() async throws -> FileOperation {
+                var operation = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared)
+                    .performFileOperation(sourceURL: card, destinationURLs: [drive], verificationMode: .standard, settings: CameraLabelSettings(),
+                                          estimatedTotalBytes: nil, progressCallback: { _ in }, onFileResult: nil)
+                let plan = TransferCompletion.ascmhlPlan(results: operation.results, sourceFiles: operation.sourceManifest,
+                                                         destinations: [drive], source: card, settings: operation.settings)
+                var kept: [ASCMHLChainExtension] = []
+                let issues = try TransferCompletion.writeASCMHL(plan.jobs, planIssues: plan.issues, startTime: Date(), source: card,
+                                                                toolVersion: "test", chainExtended: { kept.append($0) })
+                #expect(issues.isEmpty, "\(issues)")
+                operation.accept(kept)
+                return operation
+            }
+            _ = try await run()
+            let retry = try await run()
+            let folder = drive.appendingPathComponent("card/ascmhl")
+            if let lost {
+                let name = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path).first { $0.hasSuffix(lost) })
+                try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            }
+            let same = try? retry.liveEvidence?.unchanged(source: LocalTransferResource(url: card),
+                                                          destinations: [LocalTransferResource(url: drive)], checkCancellation: {})
+            #expect((same == true) == (lost == nil))
+        }
+    }
+
     /// Plant: skip the completion record, or the chain's own check.
     @Test(arguments: ["unfinished", "damaged manifest", "second record inside"])
     func aRecordThatIsNotWholeDoesNotStand(kind: String) throws {

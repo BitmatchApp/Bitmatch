@@ -49,7 +49,7 @@ public enum FinderMetadataSelection {
         guard size <= maximumSize else { return false }
         do {
             return try AppleDoubleSelection.isMetadataOnlyCompanion(
-                fd: fd, size: size, allowsResourceFork: false, checkCancellation: checkCancellation)
+                fd: fd, size: size, allowsResourceFork: false, accountsForEveryByte: true, checkCancellation: checkCancellation)
         } catch is FileOperationError {
             throw MetadataChanged()
         }

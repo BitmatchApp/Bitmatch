@@ -89,9 +89,13 @@ import Testing
     }
 
     /// Plant: judge it by its name.
-    @Test(arguments: ["ordinary bytes", "resource fork"])
+    @Test(arguments: ["ordinary bytes", "resource fork", "bytes nothing accounts for"])
     func onlyMacOSsOwnCompanionIsSkipped(kind: String) async throws {
-        let bytes = kind == "ordinary bytes" ? Data(repeating: 7, count: 4096) : FinderMetadataFixtures.appleDouble(forkData: [1, 2, 3])
+        let bytes = switch kind {
+        case "ordinary bytes": Data(repeating: 7, count: 4096)
+        case "resource fork": FinderMetadataFixtures.appleDouble(forkData: [1, 2, 3])
+        default: FinderMetadataFixtures.appleDouble() + Data("footage".utf8)
+        }
         try await card(companion: bytes) { card in
             var settings = CameraLabelSettings()
             settings.excludedAppleDoublePaths = nil
@@ -101,7 +105,7 @@ import Testing
             #expect(try Data(contentsOf: card.backups[0].appendingPathComponent("card/._.DS_Store")) == bytes)
         }
         // One that holds a fork is still left out by the other setting, and then keeps the card.
-        guard kind == "resource fork" else { return }
+        guard kind != "ordinary bytes" else { return }
         try await card(companion: bytes) { card in
             let settings = reviewed(card)
             #expect(settings.excludedAppleDoublePaths == ["._.DS_Store"])
@@ -166,6 +170,52 @@ import Testing
         try await card(companion: wasThere ? FinderMetadataFixtures.appleDouble() : nil) { card in
             let operation = try await run(card, reviewed(card)) { try? Data(repeating: 7, count: 4096).write(to: card.companion) }
             #expect(!verdict(card, operation).success)
+        }
+    }
+
+    /// The same after the copy, while the reports are written.
+    /// Plant: let any companion pass the last look at the card.
+    @Test(arguments: [true, false])
+    func aCompanionThatAppearsAfterTheCopyNeedsItsFile(hasFile: Bool) async throws {
+        try await card(companion: nil) { card in
+            let operation = try await run(card, reviewed(card))
+            #expect(verdict(card, operation).success)
+            let folder = card.source.appendingPathComponent("DCIM")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try FinderMetadataFixtures.appleDouble().write(to: folder.appendingPathComponent("._.DS_Store"))
+            if hasFile { try FinderMetadataFixtures.bud1(size: 6148).write(to: folder.appendingPathComponent(".DS_Store")) }
+            let evidence = try #require(operation.liveEvidence)
+            #expect(try evidence.unchanged(source: LocalTransferResource(url: card.source),
+                                           destinations: card.backups.map { try LocalTransferResource(url: $0) },
+                                           checkCancellation: {}) == hasFile)
+        }
+    }
+
+    /// A card queued by an older version lists both kinds of companion. Its
+    /// clip companion still holds the card, and the queue still goes on.
+    /// Plant: compare the older list as it is.
+    @Test func anOlderListStillLetsTheQueueGoOn() async throws {
+        try await card { card in
+            try FinderMetadataFixtures.appleDouble().write(to: card.source.appendingPathComponent("._A001.mov"))
+            var settings = CameraLabelSettings()
+            settings.excludedAppleDoublePaths = ["._.DS_Store", "._A001.mov"]
+            let operation = try await run(card, settings)
+            let result = verdict(card, operation)
+            #expect(!result.success)
+            let gate = TransferCompletion.ProjectGate(didPersist: true, locallySafe: nil, allowsQueueContinuationForExpectedExclusions: true,
+                                                      expectedExclusionQueueIdentity: .ordinaryTransfer)
+            let qualification = TransferCompletion.expectedExclusionQueueQualification(
+                operation: operation, expectedMode: .standard, handoffIssues: [], reportIssue: nil, project: gate)
+            #expect(qualification == .ordinaryTransfer)
+            let journal = TransferJournal(fileURL: card.root.appendingPathComponent("history.json"))
+            let id = try journal.enqueue(sourceURL: card.source, destinationURLs: card.backups, verificationMode: .standard,
+                                         cameraSettings: settings, reportSettings: ReportPrefs(makeReport: false), generateASCMHL: false)
+            try journal.markRunning(id: id)
+            try journal.recordPlan(id: id, fileCounts: [1, 1])
+            try journal.finish(id: id, results: TransferCompletion.rows(from: operation), summary: result.message, hadIssues: true,
+                               expectedExclusionQueueQualification: qualification,
+                               sourceFingerprint: operation.sourceFingerprint, skippedFinderMetadataPaths: operation.skippedFinderMetadataPaths)
+            #expect(TransferJournal.permitsExpectedExclusionQueueContinuation(try #require(journal.records.first)))
         }
     }
 

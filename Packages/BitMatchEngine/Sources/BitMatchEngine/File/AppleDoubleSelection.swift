@@ -13,6 +13,8 @@ public enum AppleDoubleSelection {
         13: 0, 14: 4, 15: 4
     ]
 
+    private static let emptyResourceForkLength = 286
+
     /// `allowsResourceFork: false` leaves out a file whose resource fork holds
     /// something, except for the "Icon\r" file that only draws a folder's icon.
     public static func companions(in manifest: [FileEntry], allowsResourceFork: Bool = true, checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> [FileEntry] {
@@ -37,7 +39,9 @@ public enum AppleDoubleSelection {
     /// filesystem-created companions beside a directly published FAT history.
     /// The caller owns the descriptor, which can be opened relative to a
     /// pinned directory without following the companion's pathname.
-    static func isMetadataOnlyCompanion(fd: Int32, size: Int64, allowsResourceFork: Bool = true,
+    /// `accountsForEveryByte` also refuses a file with bytes that no entry
+    /// describes, or a resource fork larger than the empty one macOS writes.
+    static func isMetadataOnlyCompanion(fd: Int32, size: Int64, allowsResourceFork: Bool = true, accountsForEveryByte: Bool = false,
                                         checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> Bool {
         guard size >= 26 else { return false }
         var before = stat()
@@ -88,11 +92,20 @@ public enum AppleDoubleSelection {
                 guard length >= 16, CardSource.isEmptyResourceFork(header: try read(16, at: Int64(offset)), size: Int(length))
                 else { return false }
             }
+            if accountsForEveryByte, id == 2, length > UInt64(emptyResourceForkLength) { return false }
             ranges.append((offset, offset + length))
         }
         let ordered = ranges.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
         for index in ordered.indices.dropFirst() {
             guard ordered[index - 1].1 <= ordered[index].0 else { return false }
+        }
+        if accountsForEveryByte {
+            var end = UInt64(26 + count * 12)
+            for range in ordered + [(UInt64(size), UInt64(size))] {
+                // Zeros between entries are padding.
+                guard range.0 - end <= 4096, try read(Int(range.0 - end), at: Int64(end)).allSatisfy({ $0 == 0 }) else { return false }
+                end = range.1
+            }
         }
         var after = stat()
         guard fstat(fd, &after) == 0, before.st_size == after.st_size,

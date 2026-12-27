@@ -333,6 +333,11 @@ public enum CardCoverage {
         var finderFiles = Set<Data>()
         var empty = Set<Data>()
         var added = 0
+        let onCard = Set(scan.files.map { Data($0.relativePath.utf8) })
+        func hasItsFile(_ path: String) -> Bool {
+            guard let file = FinderMetadataSelection.path(besideCompanion: path).map({ Data($0.utf8) }) else { return true }
+            return onCard.contains(file) && !recorded.contains(file)
+        }
         for item in scan.files {
             try check()
             let key = Data(item.relativePath.utf8)
@@ -343,7 +348,7 @@ public enum CardCoverage {
             } else if !recorded.contains(key) {
                 if reviewedExclusions.contains(key) {
                     issues.append(.init(path: item.relativePath, reason: .excluded))
-                } else if record.cameraSettings.skipFinderViewFiles, try isFinderFile(item, card: card, check: check) {
+                } else if record.cameraSettings.skipFinderViewFiles, hasItsFile(item.relativePath), try isFinderFile(item, card: card, check: check) {
                     finderFiles.insert(key)
                 } else {
                     issues.append(.init(path: item.relativePath, reason: .unrecorded))

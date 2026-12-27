@@ -172,7 +172,7 @@ enum SettingsText {
     static let companionFilesOff = "APFS and Mac OS Extended backups can hold these files. On exFAT and FAT they usually fail, and the card won’t be called safe to erase."
     static func leftOut(_ count: Int) -> String { "Left out (\(count))" }
     static let finderFiles = "Leave out Finder view files"
-    static let finderFilesHelp = "Only .DS_Store files that hold window layout. A card can still be safe to erase."
+    static let finderFilesHelp = "Only .DS_Store files that hold window layout, with the “._” file macOS keeps beside them. A card can still be safe to erase."
     static let finderFilesOff = "If Finder changes one on a backup during the copy, the card won’t be called safe to erase."
 
     // MARK: Setup, about the chosen card

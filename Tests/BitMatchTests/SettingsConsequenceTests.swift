@@ -51,7 +51,7 @@ struct SettingsConsequenceTests {
         #expect(isSafe(rows, provenFinderFiles: [".DS_Store"]))
         #expect(!isSafe([row("A.MXF"), row(".DS_Store", .failed)]))
         #expect(SettingsText.finderFilesHelp
-            == "Only .DS_Store files that hold window layout. A card can still be safe to erase.")
+            == "Only .DS_Store files that hold window layout, with the “._” file macOS keeps beside them. A card can still be safe to erase.")
         #expect(SettingsText.finderFilesOff
             == "If Finder changes one on a backup during the copy, the card won’t be called safe to erase.")
     }

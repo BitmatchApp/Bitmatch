@@ -2246,7 +2246,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             completed.liveEvidence = LiveTransferEvidence(
                 files: sourceManifest, readback: readback, destinations: operation.destinationURLs,
                 roots: pinnedDestinations.compactMap { $0?.logicalRootURL },
-                skipFinderFiles: operation.settings.skipFinderViewFiles, excluded: excluded)
+                skipFinderFiles: operation.settings.skipFinderViewFiles, excluded: excluded, skipped: skipped)
         }
         completed.reviewedAppleDoubleExclusionPaths = excluded.map(\.relativePath)
         completed.skippedFinderMetadataPaths = operation.settings.skipFinderViewFiles ? skipped.map(\.relativePath) : nil

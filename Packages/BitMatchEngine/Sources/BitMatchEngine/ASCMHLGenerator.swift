@@ -957,12 +957,13 @@ public enum ASCMHLGenerator: Sendable {
                   try publicationIsSettled(snapshot) else { throw GenerationError.existingHistory }
             // The chain has to be the exact bytes BitMatch writes for this manifest.
             let manifest = try ClassicMHLFile(url: directory.appendingPathComponent(name)).boundedData(maxBytes: EvidenceReader.maxReportBytes)
-            guard hex(SHA256.hash(data: manifest)) == snapshot.evidence[name]?.sha256,
+            guard manifest.range(of: Data("\">BitMatch</tool>\n".utf8)) != nil,
+                  hex(SHA256.hash(data: manifest)) == snapshot.evidence[name]?.sha256,
                   hex(SHA256.hash(data: Data(initialChain(name: name, manifest: manifest).utf8))) == snapshot.evidence[chainName]?.sha256
             else { throw GenerationError.existingHistory }
             let files = try SavedChecksumCheck.recordedFiles(in: snapshot, root: root).flatMap { $0 }
             guard files.count == paths.count, Set(files.map(\.path)) == paths,
-                  files.allSatisfy({ $0.size != nil && !$0.digests.isEmpty }) else { throw GenerationError.existingHistory }
+                  files.allSatisfy({ $0.size != nil && $0.digests.map(\.algorithm) == [.md5] }) else { throw GenerationError.existingHistory }
             return CardHistory(snapshot: snapshot, recorded: [:], added: merged([files]), latest: paths)
         } catch is SavedChecksumCheck.CheckError {
             throw GenerationError.existingHistory

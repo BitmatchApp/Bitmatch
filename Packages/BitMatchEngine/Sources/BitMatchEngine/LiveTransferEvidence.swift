@@ -27,9 +27,11 @@ public struct LiveTransferEvidence: Sendable {
     /// Reviewed `._` files that were left out. They were never verified, so
     /// they may stay on the card, and nothing is said about them.
     private let excluded: Set<String>
+    /// Finder's own files that were skipped, and proven, at Start.
+    private let skipped: Set<String>
 
     init?(files: [FileEntry], readback: [[VerifiedFileIdentity]], destinations: [URL],
-          roots: [URL], skipFinderFiles: Bool, excluded: [FileEntry] = []) {
+          roots: [URL], skipFinderFiles: Bool, excluded: [FileEntry] = [], skipped: [FileEntry] = []) {
         guard !files.isEmpty, !destinations.isEmpty, destinations.count == roots.count,
               readback.count == roots.count, readback.allSatisfy({ $0.count == files.count }) else { return nil }
         var identities = [String: VerifiedFileIdentity]()
@@ -52,15 +54,21 @@ public struct LiveTransferEvidence: Sendable {
         self.added = roots.map { _ in [:] }
         self.skipFinderFiles = skipFinderFiles
         self.excluded = Set(excluded.map(\.relativePath))
+        self.skipped = Set(skipped.map(\.relativePath))
     }
 
     /// BitMatch itself just added its entry to the card's ASC MHL chain on this
     /// backup and proved the result. Only that file's identity moves on, and
-    /// the new manifest is watched from here too.
+    /// the new manifest is watched from here too. A record of its own that an
+    /// earlier attempt wrote, and this run relies on, is watched the same way.
     mutating func acceptExtendedChain(_ item: ASCMHLChainExtension) {
         guard let backup = rootPaths.firstIndex(of: ResultPathMatch.comparablePath(item.root.path)),
-              let file = paths.firstIndex(of: "ascmhl/ascmhl_chain.xml") else { return }
-        readback[backup][file] = item.identity
+              readback.indices.contains(backup) else { return }
+        if let file = paths.firstIndex(of: "ascmhl/ascmhl_chain.xml") {
+            readback[backup][file] = item.identity
+        } else {
+            added[backup]["ascmhl/ascmhl_chain.xml"] = item.identity
+        }
         added[backup][item.manifestPath] = item.manifestIdentity
     }
 
@@ -203,6 +211,9 @@ public struct LiveTransferEvidence: Sendable {
         let scan = try CardSource.enumerateSource(base: card, checkCancellation: checkCancellation)
         guard scan.unsupported.isEmpty else { return .changed }
         var seen = Set<String>()
+        // A new companion counts only beside a `.DS_Store` that was not copied.
+        // The loop proves that file itself.
+        let newFiles = Set(scan.files.map(\.relativePath)).subtracting(source.keys)
         for file in scan.files {
             try checkCancellation()
             if let stored = source.index(forKey: file.relativePath) {
@@ -214,6 +225,8 @@ public struct LiveTransferEvidence: Sendable {
                       seen.insert(file.relativePath).inserted else { return .changed }
             } else if !excluded.contains(file.relativePath) {
                 guard skipFinderFiles, FinderMetadataSelection.isFinderName(file.url.lastPathComponent),
+                      skipped.contains(file.relativePath)
+                        || FinderMetadataSelection.path(besideCompanion: file.relativePath).map(newFiles.contains) ?? true,
                       try TransferPipeline.isStillFinderViewFile(file, checkCancellation: checkCancellation)
                 else { return .changed }
             }

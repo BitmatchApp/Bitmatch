@@ -23,7 +23,8 @@ public extension TransferCompletion {
               operation.sourceFingerprint?.isEmpty == false,
               let reviewed = operation.reviewedAppleDoubleExclusionPaths,
               !reviewed.isEmpty,
-              let requested = operation.settings.excludedAppleDoublePaths,
+              let requested = operation.settings.excludedAppleDoublePaths?
+                .filter({ operation.skippedFinderMetadataPaths?.contains($0) != true }),
               reviewed.count == requested.count,
               Set(reviewed).count == reviewed.count,
               Set(reviewed) == Set(requested),
@@ -82,7 +83,13 @@ public extension TransferCompletion {
               !reviewed.isEmpty,
               Set(reviewed).count == reviewed.count else { return false }
         let sourcePath = PathContainment.comparablePath(source.path)
-        guard let excluded = excludedSourcePaths(source: source, reviewedRelativePaths: reviewed) else { return false }
+        guard var excluded = excludedSourcePaths(source: source, reviewedRelativePaths: reviewed) else { return false }
+        // A list from an older version also names companions of Finder's files.
+        // Those were skipped, and proven, instead.
+        excluded.subtract(rows.filter {
+            $0.isSkippedFinderMetadata && FinderMetadataSelection.path(besideCompanion: $0.path) != nil
+        }.map { PathContainment.comparablePath($0.path) })
+        guard !excluded.isEmpty else { return false }
         let components = SafetyValidator.destinationRootComponents(source: rootSource ?? source, settings: settings)
         let roots = destinations.map {
             PathContainment.comparablePath(
