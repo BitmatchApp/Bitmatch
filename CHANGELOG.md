@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-26
+
+- Mac 0.3.4 (40) and iPhone/iPad TestFlight 0.3.1 (40).
 - When a card is pulled out during a copy and connected again, its row says so and shows **Retry**. You no longer have to open the review first. On the Mac the button is also in the bar at the bottom while the list is out of view. If anything else went wrong with that copy, the row still says **Review**. The card stays "Keep the card" until every file is verified.
 - When a card is pulled out, BitMatch says that it was disconnected and to reconnect it. It could show an error number instead.
 - On exFAT and FAT backups, a file that was half copied when the card or drive dropped out no longer blocks **Retry**. BitMatch renames it so it ends in `.bitmatch-failed`, and never deletes it.
