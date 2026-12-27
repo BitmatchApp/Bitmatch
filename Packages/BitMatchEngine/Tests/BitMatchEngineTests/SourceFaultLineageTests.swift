@@ -130,9 +130,9 @@ struct SourceFaultLineageTests {
     }
 
     private func clip(_ name: String, _ failure: ResultFailureReason? = nil, size: Int64 = 100_000,
-                      status: ResultOutcome = .verified) -> ResultRow {
+                      status: ResultOutcome = .verified, detail: String? = nil) -> ResultRow {
         ResultRow(path: name, status: (failure == nil ? status : .failed).statusText, size: size,
-                  checksum: nil, destination: "backup", failureReason: failure?.rawValue)
+                  checksum: nil, destination: "backup", failureReason: failure?.rawValue, failureDetail: detail)
     }
 
     /// Adding the card again instead of pressing Retry must not hide it.
@@ -272,6 +272,29 @@ struct SourceFaultLineageTests {
         var run = try pulledCard()
         let stopped = run.run([clip("A.mov"), clip("B.mov", reason)], .cancelled, planned: 3)
         #expect(run.holds(run.run([clip("A.mov"), clip("B.mov"), clip("D.mov")], retryOf: stopped.id)))
+    }
+
+    /// The backup was full, and the card changed during the same copy.
+    /// Plant: leave out a card that changed.
+    @Test func aClipLeftOutWhileTheCardChangedHasToBeThere() throws {
+        for returns in [true, false] {
+            var run = try pulledCard()
+            let changed = clip("A.mov", .sourceUnstable, detail: SourceFaultLineage.cardChangedDetail)
+            let full = run.run([changed, clip("B.mov", .outOfSpace)], .issues)
+            let next = run.run([clip("A.mov")] + (returns ? [clip("B.mov")] : []), retryOf: full.id)
+            #expect(run.holds(next) == !returns)
+        }
+    }
+
+    /// Cancelled when only the fast one of two backups had the clip.
+    /// Plant: look only at files with a failed row.
+    @Test func aClipOnOneOfTwoBackupsHasToBeThere() throws {
+        for returns in [true, false] {
+            var run = try pulledCard(backups: 2)
+            let failed = run.run([clip("A.mov", .destinationUnavailable), clip("A.mov", .destinationUnavailable), clip("B.mov")], .cancelled)
+            let next = run.run([clip("A.mov"), clip("A.mov")] + (returns ? [clip("B.mov"), clip("B.mov")] : []), retryOf: failed.id)
+            #expect(run.holds(next) == !returns)
+        }
     }
 
     /// A full backup, or a person who stops the copy, was explained before.

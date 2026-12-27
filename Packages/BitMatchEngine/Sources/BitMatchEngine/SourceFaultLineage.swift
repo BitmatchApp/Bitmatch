@@ -116,10 +116,13 @@ public enum SourceFaultLineage {
             let isLinked = tree.contains(attempt.id)
             // A card that was formatted and used again is another shoot.
             guard isLinked || cardCameOut(attempt) && stillHolds(attempt.results, of: attempt, in: record) else { continue }
-            // Whatever kept a file from being verified, it has to be back.
-            var lost = Set(attempt.results.lazy.filter {
-                $0.isInSelectedPlan && ResultOutcome(statusText: $0.status)?.isVerified != true
-            }.map { cardFile($0, of: attempt) }).filter { file in
+            // Whatever kept a file from being verified on every backup, it has
+            // to be back.
+            var onBackups: [CardFile: Int] = [:]
+            for row in attempt.results where row.isInSelectedPlan {
+                onBackups[cardFile(row, of: attempt), default: 0] += ResultOutcome(statusText: row.status)?.isVerified == true ? 1 : 0
+            }
+            var lost = Set(onBackups.lazy.filter { $0.value < attempt.destinations.count }.map(\.key)).filter { file in
                 // macOS makes and removes these itself.
                 let name = (file.path as NSString).lastPathComponent
                 if name == ".DS_Store" || (name.hasPrefix("._") && file.size < smallestClip) { return false }
@@ -185,12 +188,12 @@ public enum SourceFaultLineage {
         record.failureReason == ResultFailureReason.sourceNotConnected.rawValue || record.results.contains(where: cameOut)
     }
 
-    /// The attempt failed for a reason that clears the card. That is only true
-    /// of the files that are still on it.
+    /// The attempt failed for a reason that clears the card, or the card only
+    /// changed. That is only true of the files that are still on it.
     private static func leftFilesBehind(_ record: LocalTransferRecord) -> Bool {
         func clearsCard(_ reason: String?) -> Bool {
             switch reason.flatMap(ResultFailureReason.init(rawValue:)) {
-            case .sourceNotConnected, .destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup: true
+            case .sourceNotConnected, .sourceUnstable, .destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup: true
             default: false
             }
         }
