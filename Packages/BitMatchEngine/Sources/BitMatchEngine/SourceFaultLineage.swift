@@ -109,11 +109,11 @@ public enum SourceFaultLineage {
 
     /// `earlier` is newest first.
     private static func findMissing(from record: LocalTransferRecord, earlier: [LocalTransferRecord], tree: Set<UUID>) -> Missing {
-        guard earlier.contains(where: { $0.state != .completed && $0.results.contains(where: cameOut) }) else { return Missing() }
+        guard earlier.contains(where: { $0.state != .completed && cardCameOut($0) }) else { return Missing() }
         let present = Set(record.results.map { cardFile($0, of: record) })
         let sizes = Dictionary(present.map { ($0.path, $0.size) }, uniquingKeysWith: max)
         var found = Missing()
-        for (index, attempt) in earlier.enumerated() where attempt.state != .completed && attempt.results.contains(where: cameOut) {
+        for (index, attempt) in earlier.enumerated() where attempt.state != .completed && cardCameOut(attempt) {
             let isLinked = tree.contains(attempt.id)
             // A card that was formatted and used again is another shoot.
             guard isLinked || stillHolds(attempt.results, of: attempt, in: record) else { continue }
@@ -136,7 +136,7 @@ public enum SourceFaultLineage {
                     guard lost.contains(file) else { continue }
                     if ResultOutcome(statusText: row.status)?.isVerified == true { verified[file, default: 0] += 1 } else { failed.insert(file) }
                 }
-                lost.subtract(verified.filter { $0.value >= later.destinations.count && !failed.contains($0.key) }.keys)
+                lost.subtract(verified.filter { $0.value >= max(later.destinations.count, attempt.destinations.count) && !failed.contains($0.key) }.keys)
             }
             found.names.formUnion(lost.map(\.path))
             // Stopped before every file had its turn: those have no row, so
@@ -180,6 +180,11 @@ public enum SourceFaultLineage {
 
     /// Views ask on every redraw, as for `knownDoubts`.
     private static let knownMissing = Mutex<[[AttemptVersion]: Missing]>([:])
+
+    /// During the last look at the card, only the attempt itself says so.
+    private static func cardCameOut(_ record: LocalTransferRecord) -> Bool {
+        record.failureReason == ResultFailureReason.sourceNotConnected.rawValue || record.results.contains(where: cameOut)
+    }
 
     private static func cameOut(_ row: ResultRow) -> Bool {
         !row.isSuccessStatus && row.isInSelectedPlan
@@ -247,10 +252,9 @@ public enum SourceFaultLineage {
         // whose contents differ) explains nothing about the card.
         // A run that the card left early has no list of the Finder view files
         // it skipped. Every retry looks at those again.
-        let cardCameOut = record.failureReason == ResultFailureReason.sourceNotConnected.rawValue
-            || record.results.contains(where: cameOut)
+        let cameOut = cardCameOut(record)
         let anyUnexplainedRow = unsuccessful.contains { row in
-            if row.isSkippedFinderMetadata, cardCameOut { return false }
+            if row.isSkippedFinderMetadata, cameOut { return false }
             return row.isSkippedFinderMetadata || rowLeavesCardUnproven(row)
                 || row.failureReason.flatMap(ResultFailureReason.init(rawValue:)) == nil
         }

@@ -231,6 +231,31 @@ struct SourceFaultLineageTests {
         }
     }
 
+    /// The card came out during the last look at it, after every file had its
+    /// turn. Only the attempt says so, not a file.
+    /// Plant: look only at the files' own reasons.
+    @Test func aCardThatCameOutAtTheEndIsCheckedToo() throws {
+        for returns in [true, false] {
+            var run = try pulledCard()
+            _ = run.run([clip("A.mov"), clip("BIG.mov", .fileTooLargeForBackup)], .interrupted)
+            run.records[0].failureReason = ResultFailureReason.sourceNotConnected.rawValue
+            let next = run.run([clip("A.mov")] + (returns ? [clip("BIG.mov")] : []), retryOf: run.records[0].id)
+            #expect(run.holds(next) == !returns)
+        }
+    }
+
+    /// Two backups were asked for. A later run to one drive is not enough.
+    /// Plant: compare with the later run's own number of backups only.
+    @Test func oneBackupDoesNotSettleAClipMeantForTwo() throws {
+        var two = try pulledCard(backups: 2)
+        let pulled = two.run([clip("A.mov"), clip("A.mov"), clip("B.mov", .sourceNotConnected), clip("B.mov", .sourceNotConnected)], .interrupted)
+        var one = PulledCard(card: two.card, backups: [two.backups[0]], records: two.records)
+        _ = one.run([clip("A.mov"), clip("B.mov")])
+        two.records = one.records
+        let next = two.run([clip("A.mov"), clip("A.mov")], retryOf: pulled.id)
+        #expect(two.holds(next))
+    }
+
     /// Many cards carry one. A run that was cut short has no list of the files
     /// it proved to be Finder's, and the retry looks at it again.
     /// Plant: count the skipped row as a failure nobody explained.
