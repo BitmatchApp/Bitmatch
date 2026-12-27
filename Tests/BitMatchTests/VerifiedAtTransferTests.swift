@@ -270,6 +270,10 @@ struct VerifiedAtTransferTests {
             status: ResultOutcome.verified.statusText, size: size, checksum: nil, destination: nil))
         #expect(LocalTransferJournal.isFinderMetadata("._interview.wav", in: record) == (size < 65_536))
         #expect(!LocalTransferJournal.isFinderMetadata("A.ARW", in: record))
+        // Finder's view files can be large, and nobody records one.
+        record.results.append(ResultRow(path: run.card.appendingPathComponent(".DS_Store").path,
+            status: ResultOutcome.verified.statusText, size: size, checksum: nil, destination: nil))
+        #expect(LocalTransferJournal.isFinderMetadata(".DS_Store", in: record))
     }
 
     /// Why a verified card stops being safe to erase.

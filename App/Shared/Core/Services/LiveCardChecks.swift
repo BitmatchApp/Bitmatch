@@ -359,10 +359,10 @@ extension LocalTransferJournal {
         onChangedCard?()
     }
 
-    /// Finder's own files are small. A recording can have such a name too.
+    /// Finder's "._" files are small. A recording can have such a name too.
     static func isFinderMetadata(_ path: String, in record: LocalTransferRecord) -> Bool {
         BackupRecoveryPlan.isFinderFile(path)
-            && !record.results.contains { $0.size >= 65_536 && ($0.path == path || $0.path.hasSuffix("/" + path)) }
+            && !((path as NSString).lastPathComponent.hasPrefix("._") && record.results.contains { $0.size >= 65_536 && ($0.path == path || $0.path.hasSuffix("/" + path)) })
     }
 
     private func withdrawWithoutAnswer(_ id: UUID) {

@@ -60,24 +60,27 @@ public enum SourceFaultLineage {
 
     private static func missingClips(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> String? {
         let missing = missingAfterReconnect(from: record, in: records)
-        guard let first = missing.first else { return nil }
-        return missing.count == 1
+        guard !missing.isEmpty else { return nil }
+        guard let first = missing.names.min() else {
+            return "The card lists fewer files than before it came out, and not all of them had been copied. Keep the card."
+        }
+        return missing.names.count == 1
             ? "\(first) was not copied before the card came out, and it is no longer on the card. Keep the card."
-            : "\(missing.count) files were not copied before the card came out, and they are no longer on the card, such as \(first). Keep the card."
+            : "\(missing.names.count) files were not copied before the card came out, and they are no longer on the card, such as \(first). Keep the card."
     }
 
     /// Files an earlier attempt had yet to copy when the card came out, and that
     /// the card no longer lists now that it is back. Coming out says nothing
     /// against a card, but a clip that did not come back with it was never
     /// backed up. Every earlier attempt at the card counts, whether the card was
-    /// retried or added again, unless one of them verified the clip on all of
+    /// retried or added again, unless a later one verified the clip on all of
     /// its backups.
-    private static func missingAfterReconnect(from record: LocalTransferRecord, in records: [LocalTransferRecord]) -> [String] {
+    private static func missingAfterReconnect(from record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Missing {
         // Compare only with a run that got as far as listing the whole card.
-        guard !record.results.isEmpty else { return [] }
+        guard !record.results.isEmpty else { return Missing() }
         if record.state != .completed, record.state != .issues {
             guard let planned = record.plannedFileCounts?.reduce(0, { $0 &+ $1 }), record.results.count >= planned,
-                  record.results.lazy.filter(\.isInSelectedPlan).count == planned else { return [] }
+                  record.results.lazy.filter(\.isInSelectedPlan).count == planned else { return Missing() }
         }
         let tree = retryTree(of: record, in: records)
         let start = records.firstIndex { $0.id == record.id }
@@ -88,7 +91,7 @@ public enum SourceFaultLineage {
                   tree.contains(other.id) || isSameCard(other.source, record.source) else { return false }
             return index >= start || other.endedAt.flatMap { end in record.startedAt.map { end <= $0 } } ?? false
         }.map { records[$0] }
-        guard earlier.contains(where: { $0.state != .completed }) else { return [] }
+        guard earlier.contains(where: { $0.state != .completed }) else { return Missing() }
         let versions = ([record] + earlier).map(AttemptVersion.init)
         let key = versions.contains(nil) ? nil : versions.compactMap { $0 }
         if let key, let known = knownMissing.withLock({ $0[key] }) { return known }
@@ -102,34 +105,51 @@ public enum SourceFaultLineage {
         return found
     }
 
-    private static func findMissing(from record: LocalTransferRecord, earlier: [LocalTransferRecord], tree: Set<UUID>) -> [String] {
-        var lost = Set<CardFile>()
-        for attempt in earlier where attempt.state != .completed && attempt.results.contains(where: cameOut) {
+    /// `earlier` is newest first.
+    private static func findMissing(from record: LocalTransferRecord, earlier: [LocalTransferRecord], tree: Set<UUID>) -> Missing {
+        guard earlier.contains(where: { $0.state != .completed && $0.results.contains(where: cameOut) }) else { return Missing() }
+        let present = Set(record.results.map { cardFile($0, of: record) })
+        let sizes = Dictionary(present.map { ($0.path, $0.size) }, uniquingKeysWith: max)
+        var found = Missing()
+        for (index, attempt) in earlier.enumerated() where attempt.state != .completed && attempt.results.contains(where: cameOut) {
+            let isLinked = tree.contains(attempt.id)
             // A card that was formatted and used again is another shoot.
-            guard tree.contains(attempt.id) || stillHolds(attempt.results, of: attempt, in: record) else { continue }
-            lost.formUnion(attempt.results.lazy.filter(cameOut).map { cardFile($0, of: attempt) }.filter { file in
+            guard isLinked || stillHolds(attempt.results, of: attempt, in: record) else { continue }
+            var lost = Set(attempt.results.lazy.filter(cameOut).map { cardFile($0, of: attempt) }).filter { file in
                 // macOS makes and removes these itself.
                 let name = (file.path as NSString).lastPathComponent
-                return name != ".DS_Store" && !(name.hasPrefix("._") && file.size < smallestClip)
-            })
-        }
-        guard !lost.isEmpty else { return [] }
-        let sizes = Dictionary(record.results.map { cardFile($0, of: record) }.map { ($0.path, $0.size) }, uniquingKeysWith: max)
-        lost = lost.filter { file in
-            guard let size = sizes[file.path] else { return true }
-            // Cameras rewrite their small index files. A clip never shrinks.
-            return file.size >= smallestClip && size < file.size
-        }
-        for attempt in earlier where !lost.isEmpty {
-            var verified: [CardFile: Int] = [:], failed = Set<CardFile>()
-            for row in attempt.results {
-                let file = cardFile(row, of: attempt)
-                guard lost.contains(file) else { continue }
-                if ResultOutcome(statusText: row.status)?.isVerified == true { verified[file, default: 0] += 1 } else { failed.insert(file) }
+                if name == ".DS_Store" || (name.hasPrefix("._") && file.size < smallestClip) { return false }
+                // Cameras rewrite and remove their small index files.
+                if file.size < smallestClip { return isLinked && sizes[file.path] == nil }
+                return !present.contains(file)
             }
-            lost.subtract(verified.filter { $0.value >= attempt.destinations.count && !failed.contains($0.key) }.keys)
+            // Only a backup made since then is one of this recording.
+            for later in earlier[..<index] where !lost.isEmpty {
+                var verified: [CardFile: Int] = [:], failed = Set<CardFile>()
+                for row in later.results {
+                    let file = cardFile(row, of: later)
+                    guard lost.contains(file) else { continue }
+                    if ResultOutcome(statusText: row.status)?.isVerified == true { verified[file, default: 0] += 1 } else { failed.insert(file) }
+                }
+                lost.subtract(verified.filter { $0.value >= later.destinations.count && !failed.contains($0.key) }.keys)
+            }
+            found.names.formUnion(lost.map(\.path))
+            // Stopped before every file had its turn: those have no row.
+            let had = Set(attempt.results.lazy.filter(\.isInSelectedPlan).map { cardFile($0, of: attempt).path }).count
+            let planned = attempt.plannedFileCounts?.max() ?? had
+            if had < planned, lost.isEmpty,
+               Set(record.results.lazy.filter(\.isInSelectedPlan).map { cardFile($0, of: record).path }).count < planned {
+                found.hasUnnamed = true
+            }
         }
-        return lost.map(\.path).sorted()
+        return found
+    }
+
+    private struct Missing: Sendable {
+        var names = Set<String>()
+        /// The card lists fewer files than before, and it is not known which.
+        var hasUnnamed = false
+        var isEmpty: Bool { names.isEmpty && !hasUnnamed }
     }
 
     /// Every attempt joined to this one by retries, in any direction.
@@ -152,7 +172,7 @@ public enum SourceFaultLineage {
     private static let smallestClip: Int64 = 65_536
 
     /// Views ask on every redraw, as for `knownDoubts`.
-    private static let knownMissing = Mutex<[[AttemptVersion]: [String]]>([:])
+    private static let knownMissing = Mutex<[[AttemptVersion]: Missing]>([:])
 
     private static func cameOut(_ row: ResultRow) -> Bool {
         !row.isSuccessStatus && row.isInSelectedPlan

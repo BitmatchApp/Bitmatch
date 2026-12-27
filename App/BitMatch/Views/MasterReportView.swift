@@ -81,7 +81,7 @@ struct MasterReportView: View {
         do {
             try pdf.write(to: url, options: .atomic)
         } catch {
-            try? FileManager.default.removeItem(at: jsonURL)
+            if (try? Data(contentsOf: jsonURL)) == json { try? FileManager.default.removeItem(at: jsonURL) }
             throw error
         }
     }

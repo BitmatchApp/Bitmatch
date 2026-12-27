@@ -1340,11 +1340,8 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
             transferJournal: journal, defaults: f.defaults, beforeFinalReportSettlement: {
                 guard unplugs else { return }
                 unplugs = false
-                // The folder itself stays the same one for the retry.
-                try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
-                for item in try FileManager.default.contentsOfDirectory(at: f.destination, includingPropertiesForKeys: nil) {
-                    try FileManager.default.moveItem(at: item, to: copies.appendingPathComponent(item.lastPathComponent))
-                }
+                // It comes back as the same folder for the retry.
+                try FileManager.default.moveItem(at: f.destination, to: copies)
             })
         coordinator.startQueue()
         let stopped = await waitUntil(timeout: .seconds(20)) {
@@ -1353,11 +1350,10 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         }
         XCTAssertTrue(stopped)
         let interrupted = try XCTUnwrap(journal.records.first { $0.id == first })
-        XCTAssertEqual(interrupted.failureReason, ResultFailureReason.destinationCheckFailed.rawValue, interrupted.summary)
+        XCTAssertEqual(interrupted.failureReason, ResultFailureReason.destinationUnavailable.rawValue, interrupted.summary)
 
-        for item in try FileManager.default.contentsOfDirectory(at: copies, includingPropertiesForKeys: nil) {
-            try FileManager.default.moveItem(at: item, to: f.destination.appendingPathComponent(item.lastPathComponent))
-        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.destination.path))
+        try FileManager.default.moveItem(at: copies, to: f.destination)
         coordinator.retryTransfer(first)
         let finished = await waitUntil(timeout: .seconds(25)) {
             journal.records.contains { $0.retryOf == first && $0.state == .completed } && !coordinator.isOperationInProgress

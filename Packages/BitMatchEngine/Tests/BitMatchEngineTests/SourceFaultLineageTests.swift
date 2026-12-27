@@ -197,11 +197,47 @@ struct SourceFaultLineageTests {
             return run.holds(next)
         }
         #expect(try after(clip("B.mov", .sourceNotConnected), [clip("B.mov", size: 70_000)]))
+        #expect(try after(clip("B.mov", .sourceNotConnected), [clip("B.mov", size: 170_000)]), "another recording")
         #expect(try after(clip("._B.wav", .sourceNotConnected), []))
         // Files that the camera or macOS rewrites and removes.
         #expect(try !after(clip("MEDIAPRO.XML", .sourceNotConnected, size: 900), [clip("MEDIAPRO.XML", size: 700)]))
         #expect(try !after(clip("._B.mov", .sourceNotConnected, size: 4_096), []))
         #expect(try !after(clip(".DS_Store", .sourceNotConnected), []))
+    }
+
+    /// Stopped after the card came out, before every file had its turn. Those
+    /// have no row, so only the number of files tells that one is gone.
+    /// Plant: leave out the count.
+    @Test func aClipThatNeverHadItsTurnIsMissedToo() throws {
+        for (now, holds) in [(["A.mov", "B.mov"], true), (["A.mov", "B.mov", "C.mov"], false)] {
+            var run = try pulledCard()
+            let pulled = run.run([clip("A.mov"), clip("B.mov", .sourceNotConnected)], .cancelled, planned: 3)
+            let next = run.run(now.map { clip($0) }, retryOf: pulled.id)
+            #expect(run.holds(next) == holds)
+            #expect((run.names(next) != nil) == holds)
+        }
+    }
+
+    /// The camera used the name before. That backup is of another recording.
+    /// Plant: let any attempt that verified the name and size settle it.
+    @Test func anEarlierShootDoesNotSettleALostClip() throws {
+        var run = try pulledCard()
+        _ = run.run([clip("A.mov"), clip("C0001.mov")])
+        let pulled = run.run([clip("A.mov"), clip("C0001.mov", .sourceNotConnected)], .interrupted)
+        let next = run.run([clip("A.mov")], retryOf: pulled.id)
+        #expect(run.holds(next))
+    }
+
+    /// A camera removes and rewrites small index files. A card that was added
+    /// again is not held for one.
+    /// Plant: treat every file alike.
+    @Test func aLostIndexFileOnlyHoldsARetry() throws {
+        for linked in [true, false] {
+            var run = try pulledCard()
+            let pulled = run.run([clip("A.mov"), clip("A.XML", .sourceNotConnected, size: 900)], .interrupted)
+            let next = run.run([clip("A.mov")], retryOf: linked ? pulled.id : nil)
+            #expect(run.holds(next) == linked)
+        }
     }
 
     /// A retry that was stopped early has not listed the whole card.
