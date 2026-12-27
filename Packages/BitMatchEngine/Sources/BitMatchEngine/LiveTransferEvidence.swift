@@ -6,6 +6,8 @@ public struct ASCMHLChainExtension: Sendable {
     let identity: VerifiedFileIdentity
     let manifestPath: String
     let manifestIdentity: VerifiedFileIdentity
+    /// The completion record of a history written directly to a drive.
+    let statusIdentity: VerifiedFileIdentity?
     let published: ExtendedChainFile
 }
 
@@ -70,6 +72,8 @@ public struct LiveTransferEvidence: Sendable {
             added[backup]["ascmhl/ascmhl_chain.xml"] = item.identity
         }
         added[backup][item.manifestPath] = item.manifestIdentity
+        let status = "ascmhl/" + ASCMHLGenerator.publicationStatusName
+        if let identity = item.statusIdentity, !paths.contains(status) { added[backup][status] = identity }
     }
 
     public enum Finding: Sendable {

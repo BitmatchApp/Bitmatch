@@ -330,6 +330,7 @@ public enum CardCoverage {
         let recorded = Set(baseline.map { Data($0.path.utf8) })
         var issues = scan.unsupported.map { Difference(path: $0.relativePath, reason: .unsupported) }
         let reviewedExclusions = Set((record.cameraSettings.excludedAppleDoublePaths ?? []).map { Data($0.utf8) })
+            .subtracting((record.skippedFinderMetadataPaths ?? []).map { Data($0.utf8) })
         var finderFiles = Set<Data>()
         var empty = Set<Data>()
         var added = 0

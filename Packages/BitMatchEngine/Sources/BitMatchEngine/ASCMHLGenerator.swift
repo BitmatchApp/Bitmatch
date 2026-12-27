@@ -957,7 +957,9 @@ public enum ASCMHLGenerator: Sendable {
                   try publicationIsSettled(snapshot) else { throw GenerationError.existingHistory }
             // The chain has to be the exact bytes BitMatch writes for this manifest.
             let manifest = try ClassicMHLFile(url: directory.appendingPathComponent(name)).boundedData(maxBytes: EvidenceReader.maxReportBytes)
-            guard manifest.range(of: Data("\">BitMatch</tool>\n".utf8)) != nil,
+            guard let text = String(data: manifest, encoding: .utf8), !text.contains("<!--"), !text.contains("<![CDATA["),
+                  let tool = text.range(of: "<tool"), let end = text.range(of: ">\n", range: tool.lowerBound..<text.endIndex),
+                  text[tool.lowerBound..<end.upperBound].hasSuffix("\">BitMatch</tool>\n"),
                   hex(SHA256.hash(data: manifest)) == snapshot.evidence[name]?.sha256,
                   hex(SHA256.hash(data: Data(initialChain(name: name, manifest: manifest).utf8))) == snapshot.evidence[chainName]?.sha256
             else { throw GenerationError.existingHistory }
@@ -1061,6 +1063,7 @@ public enum ASCMHLGenerator: Sendable {
         }
         return ASCMHLChainExtension(
             root: root, identity: try identity(chainName), manifestPath: "ascmhl/" + name, manifestIdentity: try identity(name),
+            statusIdentity: snapshot.evidence[publicationStatusName] == nil ? nil : try identity(publicationStatusName),
             published: ExtendedChainFile(size: chain.size, sha256: chain.sha256))
     }
 

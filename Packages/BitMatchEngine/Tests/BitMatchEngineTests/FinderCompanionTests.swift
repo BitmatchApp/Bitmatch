@@ -88,13 +88,32 @@ import Testing
         }
     }
 
+    /// Finder info followed by attributes, as macOS lays them out.
+    private static func companion(attributes: Data) -> Data {
+        var bytes = FinderMetadataFixtures.appleDouble() + attributes
+        let length = 32 + attributes.count
+        for index in 0..<4 { bytes[34 + index] = UInt8(truncatingIfNeeded: length >> (24 - 8 * index)) }
+        return bytes
+    }
+
+    /// The layout macOS writes when a `.DS_Store` has an attribute.
+    @Test func aCompanionWithAttributesIsSkipped() async throws {
+        try await card(companion: Self.companion(attributes: Data("\0\0ATTR".utf8) + Data(repeating: 0, count: 3000))) { card in
+            let operation = try await run(card, reviewed(card))
+            #expect(operation.skippedFinderMetadataPaths?.count == 2)
+            #expect(verdict(card, operation).success)
+        }
+    }
+
     /// Plant: judge it by its name.
-    @Test(arguments: ["ordinary bytes", "resource fork", "bytes nothing accounts for"])
+    @Test(arguments: ["ordinary bytes", "resource fork", "bytes nothing accounts for", "bytes an entry claims", "more than attributes need"])
     func onlyMacOSsOwnCompanionIsSkipped(kind: String) async throws {
         let bytes = switch kind {
         case "ordinary bytes": Data(repeating: 7, count: 4096)
         case "resource fork": FinderMetadataFixtures.appleDouble(forkData: [1, 2, 3])
-        default: FinderMetadataFixtures.appleDouble() + Data("footage".utf8)
+        case "bytes nothing accounts for": FinderMetadataFixtures.appleDouble() + Data("footage".utf8)
+        case "bytes an entry claims": Self.companion(attributes: Data("  footage".utf8))
+        default: Self.companion(attributes: Data("\0\0ATTR".utf8) + Data(repeating: 7, count: 70_000))
         }
         try await card(companion: bytes) { card in
             var settings = CameraLabelSettings()

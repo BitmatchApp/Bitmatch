@@ -92,12 +92,13 @@ import Testing
     }
 
     /// Plant: go by the file's name.
-    @Test func aRecordAnotherToolWroteUnderBitMatchsNameDoesNotStand() throws {
+    @Test(arguments: ["", "<!-- <tool version=\"1\">BitMatch</tool>\n -->"])
+    func aRecordAnotherToolWroteUnderBitMatchsNameDoesNotStand(comment: String) throws {
         try backup { root in
             let folder = root.appendingPathComponent("ascmhl")
             let name = try #require(try history(root).keys.first { $0.hasSuffix(".mhl") })
             let text = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
-                .replacingOccurrences(of: ">BitMatch</tool>", with: ">Other</tool>")
+                .replacingOccurrences(of: ">BitMatch</tool>", with: ">Other</tool>" + comment)
             try Data(text.utf8).write(to: folder.appendingPathComponent(name))
             try Data(ASCMHLGenerator.initialChain(name: name, manifest: Data(text.utf8)).utf8)
                 .write(to: folder.appendingPathComponent("ascmhl_chain.xml"))
@@ -108,7 +109,7 @@ import Testing
     /// The finished backup relies on that record, so BitMatch looks at it once
     /// more before it calls the card safe.
     /// Plant: watch only records that the card brought.
-    @Test(arguments: [nil, "ascmhl_chain.xml", ".mhl"] as [String?])
+    @Test(arguments: [nil, "ascmhl_chain.xml", ".mhl", "STATUS.txt"] as [String?])
     func aRecordThatIsLostBeforeTheEndIsNoticed(lost: String?) async throws {
         try await FileOperationsTestLock.shared.run {
             let root = try FinderMetadataFixtures.makeTree()
@@ -116,12 +117,20 @@ import Testing
             let card = root.appendingPathComponent("card"), drive = root.appendingPathComponent("drive")
             for folder in [card, drive] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
             try Data("first clip".utf8).write(to: card.appendingPathComponent("A001.mov"))
-            func run() async throws -> FileOperation {
+            func run(first: Bool) async throws -> FileOperation {
                 var operation = try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared)
                     .performFileOperation(sourceURL: card, destinationURLs: [drive], verificationMode: .standard, settings: CameraLabelSettings(),
                                           estimatedTotalBytes: nil, progressCallback: { _ in }, onFileResult: nil)
                 let plan = TransferCompletion.ascmhlPlan(results: operation.results, sourceFiles: operation.sourceManifest,
                                                          destinations: [drive], source: card, settings: operation.settings)
+                if first {
+                    // A drive like exFAT gets a completion record too.
+                    let job = try #require(plan.jobs.first)
+                    _ = try ASCMHLGenerator.generateInitialHistory(
+                        destinationURL: job.root, files: job.files, startTime: Date(), sourceURL: card, toolVersion: "test",
+                        readHooks: .init(fileSystemType: { "exfat" }))
+                    return operation
+                }
                 var kept: [ASCMHLChainExtension] = []
                 let issues = try TransferCompletion.writeASCMHL(plan.jobs, planIssues: plan.issues, startTime: Date(), source: card,
                                                                 toolVersion: "test", chainExtended: { kept.append($0) })
@@ -129,8 +138,8 @@ import Testing
                 operation.accept(kept)
                 return operation
             }
-            _ = try await run()
-            let retry = try await run()
+            _ = try await run(first: true)
+            let retry = try await run(first: false)
             let folder = drive.appendingPathComponent("card/ascmhl")
             if let lost {
                 let name = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path).first { $0.hasSuffix(lost) })

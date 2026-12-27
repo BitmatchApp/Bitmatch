@@ -46,10 +46,9 @@ public enum FinderMetadataSelection {
         guard name.utf8.elementsEqual(companionName.utf8) else {
             return try name.utf8.elementsEqual(fileName.utf8) && isFinderViewFile(fd: fd, size: size, checkCancellation: checkCancellation)
         }
-        guard size <= maximumSize else { return false }
         do {
             return try AppleDoubleSelection.isMetadataOnlyCompanion(
-                fd: fd, size: size, allowsResourceFork: false, accountsForEveryByte: true, checkCancellation: checkCancellation)
+                fd: fd, size: size, allowsResourceFork: false, onlyAsMacOSWritesIt: true, checkCancellation: checkCancellation)
         } catch is FileOperationError {
             throw MetadataChanged()
         }

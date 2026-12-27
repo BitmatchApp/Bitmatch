@@ -14,6 +14,8 @@ public enum AppleDoubleSelection {
     ]
 
     private static let emptyResourceForkLength = 286
+    /// Smaller than any clip.
+    private static let largestSkippedCompanion: Int64 = 65_536
 
     /// `allowsResourceFork: false` leaves out a file whose resource fork holds
     /// something, except for the "Icon\r" file that only draws a folder's icon.
@@ -39,11 +41,11 @@ public enum AppleDoubleSelection {
     /// filesystem-created companions beside a directly published FAT history.
     /// The caller owns the descriptor, which can be opened relative to a
     /// pinned directory without following the companion's pathname.
-    /// `accountsForEveryByte` also refuses a file with bytes that no entry
-    /// describes, or a resource fork larger than the empty one macOS writes.
-    static func isMetadataOnlyCompanion(fd: Int32, size: Int64, allowsResourceFork: Bool = true, accountsForEveryByte: Bool = false,
+    /// `onlyAsMacOSWritesIt` accepts nothing but Finder info, attributes and an
+    /// empty resource fork in a small file, with no byte left unexplained.
+    static func isMetadataOnlyCompanion(fd: Int32, size: Int64, allowsResourceFork: Bool = true, onlyAsMacOSWritesIt: Bool = false,
                                         checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> Bool {
-        guard size >= 26 else { return false }
+        guard size >= 26, !onlyAsMacOSWritesIt || size <= largestSkippedCompanion else { return false }
         var before = stat()
         guard fstat(fd, &before) == 0, (before.st_mode & S_IFMT) == S_IFREG,
               Int64(before.st_size) == size else {
@@ -92,14 +94,23 @@ public enum AppleDoubleSelection {
                 guard length >= 16, CardSource.isEmptyResourceFork(header: try read(16, at: Int64(offset)), size: Int(length))
                 else { return false }
             }
-            if accountsForEveryByte, id == 2, length > UInt64(emptyResourceForkLength) { return false }
+            if onlyAsMacOSWritesIt {
+                switch id {
+                case 2: guard length <= UInt64(emptyResourceForkLength) else { return false }
+                case 9 where length > 32:
+                    // Two bytes of padding, then the attributes.
+                    guard length >= 38, try read(6, at: Int64(offset) + 32) == [0, 0] + Array("ATTR".utf8) else { return false }
+                case 9: break
+                default: return false
+                }
+            }
             ranges.append((offset, offset + length))
         }
         let ordered = ranges.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
         for index in ordered.indices.dropFirst() {
             guard ordered[index - 1].1 <= ordered[index].0 else { return false }
         }
-        if accountsForEveryByte {
+        if onlyAsMacOSWritesIt {
             var end = UInt64(26 + count * 12)
             for range in ordered + [(UInt64(size), UInt64(size))] {
                 // Zeros between entries are padding.
