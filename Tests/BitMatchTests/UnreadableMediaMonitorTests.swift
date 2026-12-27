@@ -20,6 +20,42 @@ final class UnreadableMediaMonitorTests: XCTestCase {
         return (process.terminationStatus, text)
     }
 
+    private func unreadable(model: String = "Card Reader", kind: String? = nil) -> UnreadableMediaNotice.Media {
+        .init(bsdName: "disk98", vendor: nil, model: model, mediaName: nil, volumeKind: kind,
+              isLeaf: true, isRemovable: true, isInternal: false)
+    }
+
+    /// A disk that comes and goes made the warning blink during a copy.
+    /// Plant: raise the notice as soon as the disk appears.
+    func testADiskThatOnlyPassesByNeverRaisesANotice() async {
+        let monitor = UnreadableMediaMonitor(settleTime: .milliseconds(200))
+        monitor.diskAppeared(unreadable())
+        XCTAssertTrue(monitor.notices.isEmpty)
+        monitor.diskDisappeared("disk98")
+        // Formatting: the disk is readable by the second time it appears.
+        monitor.diskAppeared(unreadable())
+        monitor.diskAppeared(unreadable(kind: "exfat"))
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(monitor.notices.isEmpty)
+
+        monitor.diskAppeared(unreadable())
+        let raised = await waitUntil(timeout: .seconds(5)) { !monitor.notices.isEmpty }
+        XCTAssertTrue(raised)
+        // Reported again: the warning stays instead of blinking.
+        monitor.diskAppeared(unreadable())
+        XCTAssertEqual(monitor.notices.map(\.id), ["disk98"])
+        monitor.diskDisappeared("disk98")
+        XCTAssertTrue(monitor.notices.isEmpty)
+    }
+
+    /// Plant: drop the disk image check.
+    func testADiskImageIsNotACard() async {
+        let monitor = UnreadableMediaMonitor(settleTime: .zero)
+        monitor.diskAppeared(unreadable(model: "Disk Image"))
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(monitor.notices.isEmpty)
+    }
+
     /// Fails if the monitor stops registering the disk-appeared callback,
     /// or if `Media(description:)` stops reading the disk's properties.
     func testBlankCardRaisesANoticeAndEjectClearsIt() async throws {
@@ -31,7 +67,7 @@ final class UnreadableMediaMonitorTests: XCTestCase {
             throw XCTSkip("hdiutil could not create a blank image")
         }
 
-        let monitor = UnreadableMediaMonitor()
+        let monitor = UnreadableMediaMonitor(ignoresDiskImages: false)
         monitor.start()
         defer { monitor.stop() }
 

@@ -105,6 +105,17 @@ extension UnreadableMediaNotice.Media {
 final class UnreadableMediaMonitor: ObservableObject {
     @Published private(set) var notices: [UnreadableMediaNotice] = []
     private var session: DASession?
+    private let settleTime: Duration
+    private let ignoresDiskImages: Bool
+    /// Disks that may still turn out to be readable, or leave again.
+    private var settling: [String: Task<Void, Never>] = [:]
+
+    /// - Parameter ignoresDiskImages: False only in tests, where a blank disk
+    ///   image stands in for a card.
+    init(settleTime: Duration = .seconds(2), ignoresDiskImages: Bool = true) {
+        self.settleTime = settleTime
+        self.ignoresDiskImages = ignoresDiskImages
+    }
     /// What Disk Arbitration holds as the callback context: a retained box
     /// with a weak reference. A monitor freed without `stop()` (a torn-down
     /// view) is then ignored, instead of Disk Arbitration calling into freed
@@ -150,15 +161,31 @@ final class UnreadableMediaMonitor: ObservableObject {
         context.release()
         self.context = nil
         self.session = nil
+        settling.values.forEach { $0.cancel() }
+        settling = [:]
         notices = []
     }
 
     func diskAppeared(_ media: UnreadableMediaNotice.Media) {
-        notices.removeAll { $0.id == media.bsdName }
-        if let notice = UnreadableMediaNotice.make(for: media) { notices.append(notice) }
+        let id = media.bsdName
+        guard !(ignoresDiskImages && media.model == "Disk Image"),
+              let notice = UnreadableMediaNotice.make(for: media) else { return diskDisappeared(id) }
+        if let index = notices.firstIndex(where: { $0.id == id }) {
+            if notices[index] != notice { notices[index] = notice }
+            return
+        }
+        // A disk that is being formatted, or only passes by, must not make
+        // the window jump.
+        settling[id]?.cancel()
+        settling[id] = Task { [weak self, settleTime] in
+            guard (try? await Task.sleep(for: settleTime)) != nil, !Task.isCancelled, let self else { return }
+            self.settling[id] = nil
+            self.notices.append(notice)
+        }
     }
 
     func diskDisappeared(_ bsdName: String) {
-        notices.removeAll { $0.id == bsdName }
+        settling.removeValue(forKey: bsdName)?.cancel()
+        if notices.contains(where: { $0.id == bsdName }) { notices.removeAll { $0.id == bsdName } }
     }
 }
