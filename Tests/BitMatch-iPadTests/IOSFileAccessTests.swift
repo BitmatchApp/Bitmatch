@@ -90,22 +90,31 @@ struct IOSFileAccessTests {
             let records = try String(contentsOf: marker, encoding: .utf8).split(separator: "\n")
             let expected = index == 0 ? "Record: 1 filesVerified " : "Record: 0 incomplete "
             #expect(records.last?.hasPrefix(expected) == true)
-            #expect(try access.getFileSize(for: outputs[index]) == Int64(index == 0 ? bytes.count : blockSize))
         }
         #expect(try Data(contentsOf: outputs[0]) == bytes)
-        #expect(try Data(contentsOf: outputs[1]) == bytes.prefix(blockSize))
+        // The half copy leaves the clip's name free for a retry, with its bytes kept.
+        #expect(!fm.fileExists(atPath: outputs[1].path))
+        let asides = try fm.contentsOfDirectory(at: outputs[1].deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".bitmatch-failed") }
+        #expect(asides.count == 1)
+        let aside = try #require(asides.first)
+        #expect(aside.lastPathComponent.hasPrefix("A016C001.mxf."))
+        #expect(try Data(contentsOf: aside) == bytes.prefix(blockSize))
         let fresh = base.appendingPathComponent("Reconnected")
         try access.createDirectory(at: fresh)
-        let retry = try await TransferPipeline(fileSystem: access, checksum: ChecksumEngine.shared,
-            pipelinedVerification: pipelined, fanOutHooks: .init(forceDirectFinalPublication: { _ in true }))
-            .performFileOperation(sourceURL: source, destinationURLs: [fresh], verificationMode: .standard,
-                                  settings: settings, progressCallback: { _ in }, onFileResult: nil)
-        #expect(retry.results.count == 1)
-        #expect(retry.results.first?.success == true)
-        #expect(retry.results.first?.verificationResult?.isValid == true)
-        let newRoot = SafetyValidator.resolvedDestinationRoot(source: source, destination: fresh, settings: settings)
-        #expect(try Data(contentsOf: newRoot.appendingPathComponent("DCIM/100CAM/A016C001.mxf")) == bytes)
-        #expect(try Data(contentsOf: outputs[1]) == bytes.prefix(blockSize))
+        // The same backup again, and another one.
+        for target in [backups[1], fresh] {
+            let retry = try await TransferPipeline(fileSystem: access, checksum: ChecksumEngine.shared,
+                pipelinedVerification: pipelined, fanOutHooks: .init(forceDirectFinalPublication: { _ in true }))
+                .performFileOperation(sourceURL: source, destinationURLs: [target], verificationMode: .standard,
+                                      settings: settings, progressCallback: { _ in }, onFileResult: nil)
+            #expect(retry.results.count == 1)
+            #expect(retry.results.first?.success == true)
+            #expect(retry.results.first?.verificationResult?.isValid == true)
+            let newRoot = SafetyValidator.resolvedDestinationRoot(source: source, destination: target, settings: settings)
+            #expect(try Data(contentsOf: newRoot.appendingPathComponent("DCIM/100CAM/A016C001.mxf")) == bytes)
+        }
+        #expect(try Data(contentsOf: aside) == bytes.prefix(blockSize))
         #expect(try Data(contentsOf: clip) == bytes)
     }
 

@@ -1421,7 +1421,7 @@ private struct AttentionEdge: View {
     }
 }
 
-private struct SafeTransferHero: View {
+struct SafeTransferHero: View {
     let outcome: TransferOutcomePresentation
     let animate: Bool
     @Environment(\.colorScheme) private var scheme
@@ -1449,8 +1449,9 @@ private struct SafeTransferHero: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
-            guard animate else { return }
-            withAnimation(Motion.commitRing(reduceMotion: false)) { closesRing = true }
+            // Closed either way: `animate` can turn true later, when the
+            // window comes to the front, and must not reopen the ring.
+            withAnimation(animate ? Motion.commitRing(reduceMotion: false) : nil) { closesRing = true }
         }
         .accessibilityAddTraits(.isHeader)
     }
