@@ -991,7 +991,7 @@ public enum ASCMHLGenerator: Sendable {
             // Never take back a manifest the chain in place already lists, nor
             // when a failing drive no longer shows which chain is in place.
             let inPlace = try? boundedFile(chainName, directoryFD: historyFD, maxBytes: ASCMHLChainValidator.maxChainBytes)
-            if inPlace != chain, inPlace != nil || !mayBeReplaced {
+            if inPlace.map({ $0.range(of: Data(name.utf8)) == nil }) ?? !mayBeReplaced {
                 // Last the staged chain, so stopping here is recognized too.
                 for (name, info) in written where name != stagedChain { removeOwnFile(name, info, directoryFD: historyFD) }
                 if let info = written[stagedChain] { removeOwnFile(stagedChain, info, directoryFD: historyFD) }

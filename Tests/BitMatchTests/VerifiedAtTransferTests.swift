@@ -258,6 +258,20 @@ struct VerifiedAtTransferTests {
         #expect(csv.contains("\"savedSafeToErase\",\"false\"") == kept)
     }
 
+    /// Finder's own files are small. A recording can have such a name too.
+    /// Plant: in `noteFailedBackupCheck`, go by the name alone.
+    @Test(arguments: [Int64(4_096), 900_000])
+    func aDamagedRecordingNamedLikeAFinderFileIsRemembered(size: Int64) async throws {
+        let run = try await verifiedRun()
+        defer { run.folders.cleanup() }
+        let index = try #require(run.journal.records.firstIndex { $0.id == run.id })
+        var record = run.journal.records[index]
+        record.results.append(ResultRow(path: run.card.appendingPathComponent("._interview.wav").path,
+            status: ResultOutcome.verified.statusText, size: size, checksum: nil, destination: nil))
+        #expect(LocalTransferJournal.isFinderMetadata("._interview.wav", in: record) == (size < 65_536))
+        #expect(!LocalTransferJournal.isFinderMetadata("A.ARW", in: record))
+    }
+
     /// Why a verified card stops being safe to erase.
     enum Cause: CaseIterable, Sendable {
         case newClip, reusedCard, changedBackup, missingBackupClip

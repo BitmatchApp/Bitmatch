@@ -324,7 +324,7 @@ extension LocalTransferJournal {
         switch error {
         case BackupRecoveryError.changed(let path):
             // The check names one of these only when every other file matched.
-            guard !BackupRecoveryPlan.isFinderFile(path) else { return }
+            guard let record = records.first(where: { $0.id == id }), !Self.isFinderMetadata(path, in: record) else { return }
             forGood = true
         case is BackupRecoveryError, is LocalTransferJournalError, is CancellationError:
             // These say nothing against a file.
@@ -357,6 +357,12 @@ extension LocalTransferJournal {
         retireCheck(id)
         objectWillChange.send()
         onChangedCard?()
+    }
+
+    /// Finder's own files are small. A recording can have such a name too.
+    static func isFinderMetadata(_ path: String, in record: LocalTransferRecord) -> Bool {
+        BackupRecoveryPlan.isFinderFile(path)
+            && !record.results.contains { $0.size >= 65_536 && ($0.path == path || $0.path.hasSuffix("/" + path)) }
     }
 
     private func withdrawWithoutAnswer(_ id: UUID) {

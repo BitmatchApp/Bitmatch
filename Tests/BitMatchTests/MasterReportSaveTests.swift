@@ -20,9 +20,16 @@ struct MasterReportSaveTests {
         // Saved again over itself, which the panel asked about.
         let day = folder.appendingPathComponent("Day.pdf"), dayJSON = folder.appendingPathComponent("Day.json")
         for text in ["one", "two"] {
-            try MasterReportView.write(pdf: Data(text.utf8), json: Data(text.utf8), to: day)
+            let report = Data(#"{"cameras":[],"generatedAt":"\#(text)","totalTransfers":0,"verificationRate":0}"#.utf8)
+            try MasterReportView.write(pdf: Data(text.utf8), json: report, to: day)
             #expect(try Data(contentsOf: day) == Data(text.utf8))
-            #expect(try Data(contentsOf: dayJSON) == Data(text.utf8))
+            #expect(try Data(contentsOf: dayJSON) == report)
         }
+
+        // The panel asked about the PDF, not about somebody else's JSON.
+        try Data("old".utf8).write(to: pdf)
+        #expect(throws: (any Error).self) { try MasterReportView.write(pdf: Data("p".utf8), json: Data("j".utf8), to: pdf) }
+        #expect(try Data(contentsOf: json) == Data("camera".utf8))
+        #expect(try Data(contentsOf: pdf) == Data("old".utf8))
     }
 }

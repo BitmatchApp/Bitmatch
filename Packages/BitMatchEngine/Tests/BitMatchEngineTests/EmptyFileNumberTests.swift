@@ -45,7 +45,7 @@ struct EmptyFileNumberTests {
     /// The check after the reports, and every later one, has its own comparison.
     /// Real folders with one clip and one empty file; only the recorded
     /// identities are altered, as if the drive gave out other numbers since.
-    private func laterCheck(streamed: Int64? = nil,
+    private func laterCheck(streamed: Int64? = nil, losesFolder: Bool = false,
                             card alterCard: (VerifiedFileIdentity) -> VerifiedFileIdentity = { $0 },
                             backup alterBackup: (VerifiedFileIdentity) -> VerifiedFileIdentity = { $0 },
                             of altered: String = "EMPTY.BIN") throws -> LiveTransferEvidence.Finding {
@@ -77,8 +77,15 @@ struct EmptyFileNumberTests {
         }
         let evidence = try #require(LiveTransferEvidence(
             files: files, readback: [readback], destinations: [backup], roots: [copy], skipFinderFiles: true))
-        return try evidence.check(source: LocalTransferResource(url: card),
-                                  destinations: [LocalTransferResource(url: backup)], checkCancellation: {})
+        let resources = try (LocalTransferResource(url: card), LocalTransferResource(url: backup))
+        if losesFolder { try FileManager.default.removeItem(at: copy) }
+        return try evidence.check(source: resources.0, destinations: [resources.1], checkCancellation: {})
+    }
+
+    /// Its files are gone as surely as when each was deleted.
+    /// Plant: let the failure to open the folder end the check.
+    @Test func aDeletedBackupFolderIsAChangedBackup() throws {
+        #expect(try laterCheck(losesFolder: true) == .backupChanged)
     }
 
     private func moved(_ old: VerifiedFileIdentity, modifiedBy seconds: Int64 = 0) -> VerifiedFileIdentity {

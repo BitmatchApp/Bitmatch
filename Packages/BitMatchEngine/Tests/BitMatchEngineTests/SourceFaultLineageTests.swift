@@ -96,6 +96,123 @@ struct SourceFaultLineageTests {
         #expect(SourceFaultLineage.assess(for: waiting, in: [waiting, pulled]) == .noFaultObserved)
     }
 
+    /// One card and its attempts, newest first in `records`.
+    private struct PulledCard {
+        let card: LocalTransferResource, backups: [LocalTransferResource]
+        var records: [LocalTransferRecord] = []
+
+        mutating func run(_ rows: [ResultRow], retryOf: UUID? = nil, _ state: LocalTransferState = .completed,
+                          planned: Int? = nil) -> LocalTransferRecord {
+            let start = Date(timeIntervalSince1970: 1_700_000_000 + Double(records.count) * 100)
+            var record = LocalTransferRecord(id: UUID(), createdAt: start, source: card, destinations: backups,
+                verificationMode: .standard, cameraSettings: .init(), reportSettings: ReportPrefs(),
+                generateASCMHL: false, retryOf: retryOf)
+            record.state = state
+            record.startedAt = start
+            record.endedAt = start.addingTimeInterval(50)
+            record.results = rows
+            record.plannedFileCounts = backups.map { _ in planned ?? Set(rows.map(\.path)).count }
+            records.insert(record, at: 0)
+            return record
+        }
+
+        func holds(_ record: LocalTransferRecord) -> Bool {
+            SourceFaultLineage.assess(for: record, in: records).preventsSafeToEraseClaim
+        }
+        func names(_ record: LocalTransferRecord) -> String? { SourceFaultLineage.mediaConcern(for: record, in: records) }
+    }
+
+    private func pulledCard(backups: Int = 1) throws -> PulledCard {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PulledCard-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        return PulledCard(card: try resource(root.appendingPathComponent("card")),
+                          backups: try (0..<backups).map { try resource(root.appendingPathComponent("backup\($0)")) })
+    }
+
+    private func clip(_ name: String, _ failure: ResultFailureReason? = nil, size: Int64 = 100_000,
+                      status: ResultOutcome = .verified) -> ResultRow {
+        ResultRow(path: name, status: (failure == nil ? status : .failed).statusText, size: size,
+                  checksum: nil, destination: "backup", failureReason: failure?.rawValue)
+    }
+
+    /// Adding the card again instead of pressing Retry must not hide it.
+    /// Plant: look only at the attempts linked by `retryOf`.
+    @Test func aLostClipHoldsACardThatWasAddedAgain() throws {
+        var run = try pulledCard()
+        _ = run.run([clip("A.mov"), clip("B.mov", .sourceNotConnected)], .interrupted)
+        let whole = run.run([clip("A.mov"), clip("B.mov")])
+        #expect(!run.holds(whole))
+        run = try pulledCard()
+        _ = run.run([clip("A.mov"), clip("B.mov", .sourceNotConnected)], .interrupted)
+        let short = run.run([clip("A.mov")])
+        #expect(run.holds(short))
+        #expect(run.names(short)?.contains("B.mov") == true)
+        // Formatted and used again with the same names: another shoot.
+        run = try pulledCard()
+        _ = run.run([clip("A.mov"), clip("B.mov", .sourceNotConnected)], .interrupted)
+        let reused = run.run([clip("A.mov", size: 90_000)])
+        #expect(!run.holds(reused))
+        #expect(run.names(reused) == nil)
+    }
+
+    /// The clip was lost on another branch of the retries.
+    /// Plant: look only at the direct chain.
+    @Test func aLostClipHoldsARetryOfAnOlderAttempt() throws {
+        var run = try pulledCard()
+        let first = run.run([clip("A.mov", .destinationUnavailable)], .issues)
+        let branch = run.run([clip("A.mov"), clip("NEW.mov", .sourceNotConnected)], retryOf: first.id, .interrupted)
+        let again = run.run([clip("A.mov")], retryOf: first.id)
+        #expect(run.holds(again))
+        // An attempt that was over before the clip was there is not blamed.
+        run = try pulledCard()
+        let early = run.run([clip("A.mov")])
+        _ = run.run([clip("A.mov"), clip("NEW.mov", .sourceNotConnected)], retryOf: early.id, .interrupted)
+        #expect(!run.holds(early))
+        _ = branch
+    }
+
+    /// Stopped before the second backup had it, or before it was read back.
+    /// Plant: count any successful row as a backup of the clip.
+    @Test func aStoppedRetryDoesNotSettleALostClip() throws {
+        for stopped in [[clip("B.mov")], [clip("B.mov", status: .copiedUnverified), clip("B.mov", status: .copiedUnverified)]] {
+            var run = try pulledCard(backups: 2)
+            let pulled = run.run([clip("A.mov"), clip("A.mov"), clip("B.mov", .sourceNotConnected), clip("B.mov", .sourceNotConnected)], .interrupted)
+            let middle = run.run([clip("A.mov"), clip("A.mov")] + stopped, retryOf: pulled.id, .cancelled)
+            let last = run.run([clip("A.mov"), clip("A.mov")], retryOf: middle.id)
+            #expect(run.holds(last))
+        }
+        var run = try pulledCard(backups: 2)
+        let pulled = run.run([clip("A.mov"), clip("A.mov"), clip("B.mov", .sourceNotConnected), clip("B.mov", .sourceNotConnected)], .interrupted)
+        let middle = run.run([clip("A.mov"), clip("A.mov"), clip("B.mov"), clip("B.mov")], retryOf: pulled.id, .cancelled)
+        let last = run.run([clip("A.mov"), clip("A.mov")], retryOf: middle.id)
+        #expect(!run.holds(last), "it is on both backups")
+    }
+
+    /// Plant: compare paths alone, or skip every name that starts with "._".
+    @Test func aSmallerClipUnderTheSameNameIsNotTheLostOne() throws {
+        func after(_ before: ResultRow, _ now: [ResultRow]) throws -> Bool {
+            var run = try pulledCard()
+            let pulled = run.run([clip("A.mov"), before], .interrupted)
+            let next = run.run([clip("A.mov")] + now, retryOf: pulled.id)
+            return run.holds(next)
+        }
+        #expect(try after(clip("B.mov", .sourceNotConnected), [clip("B.mov", size: 70_000)]))
+        #expect(try after(clip("._B.wav", .sourceNotConnected), []))
+        // Files that the camera or macOS rewrites and removes.
+        #expect(try !after(clip("MEDIAPRO.XML", .sourceNotConnected, size: 900), [clip("MEDIAPRO.XML", size: 700)]))
+        #expect(try !after(clip("._B.mov", .sourceNotConnected, size: 4_096), []))
+        #expect(try !after(clip(".DS_Store", .sourceNotConnected), []))
+    }
+
+    /// A retry that was stopped early has not listed the whole card.
+    /// Plant: take any rows for the whole card.
+    @Test func aRetryStoppedEarlyDoesNotCallClipsLost() throws {
+        var run = try pulledCard()
+        let pulled = run.run([clip("A.mov"), clip("B.mov", .sourceNotConnected)], .interrupted)
+        let stopped = run.run([clip("A.mov")], retryOf: pulled.id, .cancelled, planned: 2)
+        #expect(run.names(stopped) == nil)
+    }
+
     private func failedRowWithoutReason() -> ResultRow {
         ResultRow(path: "CLIPS/clip.MOV", status: ResultOutcome.failed.statusText,
                   size: 4, checksum: nil, destination: "backup")

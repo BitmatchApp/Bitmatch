@@ -66,8 +66,8 @@ struct MasterReportView: View {
     static func write(pdf: Data, json: Data, to url: URL) throws {
         let jsonURL = url.deletingPathExtension().appendingPathExtension("json")
         // The panel asked about replacing this PDF, and its JSON goes with it.
-        // Beside a new PDF, a JSON of that name belongs to something else.
-        if FileManager.default.fileExists(atPath: url.path) {
+        // Any other JSON of that name belongs to something else.
+        if FileManager.default.fileExists(atPath: url.path), isMasterReport(jsonURL) {
             try pdf.write(to: url, options: .atomic)
             try json.write(to: jsonURL, options: .atomic)
             return
@@ -84,5 +84,11 @@ struct MasterReportView: View {
             try? FileManager.default.removeItem(at: jsonURL)
             throw error
         }
+    }
+
+    private static func isMasterReport(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return ["cameras", "generatedAt", "totalTransfers", "verificationRate"].allSatisfy { report[$0] != nil }
     }
 }

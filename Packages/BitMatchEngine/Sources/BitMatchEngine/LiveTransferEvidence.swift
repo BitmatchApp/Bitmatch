@@ -158,8 +158,18 @@ public struct LiveTransferEvidence: Sendable {
                 try checkCancellation()
                 let access = try destination.beginReadAccess()
                 defer { access.release() }
-                let directory = try PinnedDestinationDirectory.open(
-                    destination: access.url, rootComponents: roots[index], createMissing: false)
+                let directory: PinnedDestinationDirectory
+                do {
+                    directory = try PinnedDestinationDirectory.open(
+                        destination: access.url, rootComponents: roots[index], createMissing: false)
+                } catch {
+                    // The folder was deleted or moved, and every file with it.
+                    var info = stat()
+                    let folder = roots[index].reduce(access.url) { $0.appendingPathComponent($1) }
+                    guard lstat(folder.path, &info) != 0, errno == ENOENT else { throw error }
+                    try destination.validateIdentity(at: access.url)
+                    return .backupChanged
+                }
                 for (path, expected) in Array(zip(paths, readback[index])) + added[index].map({ ($0.key, $0.value) }) {
                     try checkCancellation()
                     // An empty file may get another number on exFAT. It still has

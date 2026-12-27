@@ -39,52 +39,60 @@ public enum SourceFaultLineage {
     public static func mediaConcern(for record: LocalTransferRecord,
                                     in records: [LocalTransferRecord]) -> String? {
         if let concern = record.sourceMediaConcern { return concern }
+        return earlierConcern(for: record, in: records) ?? missingClips(for: record, in: records)
+    }
+
+    private static func earlierConcern(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> String? {
         guard record.retryOf != nil else { return nil }
         let byID = uniqueIndices(in: records)
         guard byID[record.id] != -1 else { return nil }
         var seen: Set<UUID> = [record.id]
         var next = record.retryOf
-        var chain: [LocalTransferRecord] = []
         for _ in 0..<maximumLinks {
             guard let id = next, seen.insert(id).inserted,
                   let index = byID[id], index >= 0 else { break }
             let parent = records[index]
             if let concern = parent.sourceMediaConcern { return "Earlier attempt — " + concern }
-            chain.append(parent)
             next = parent.retryOf
         }
-        let missing = missingAfterReconnect(from: record, chain: chain)
+        return nil
+    }
+
+    private static func missingClips(for record: LocalTransferRecord, in records: [LocalTransferRecord]) -> String? {
+        let missing = missingAfterReconnect(from: record, in: records)
         guard let first = missing.first else { return nil }
         return missing.count == 1
             ? "\(first) was not copied before the card came out, and it is no longer on the card. Keep the card."
             : "\(missing.count) files were not copied before the card came out, and they are no longer on the card, such as \(first). Keep the card."
     }
 
-    /// Files an attempt had yet to copy when the card came out, and that the
-    /// card no longer lists now that it is back. Coming out says nothing
+    /// Files an earlier attempt had yet to copy when the card came out, and that
+    /// the card no longer lists now that it is back. Coming out says nothing
     /// against a card, but a clip that did not come back with it was never
-    /// backed up. A clip that a retry in between copied to every backup is
-    /// settled. `chain` is this record's predecessors, newest first.
-    private static func missingAfterReconnect(from record: LocalTransferRecord, chain: [LocalTransferRecord]) -> [String] {
-        // Without rows there is nothing to compare yet.
-        guard !record.results.isEmpty, chain.contains(where: { $0.results.contains(where: cameOut) }) else { return [] }
-        let versions = ([record] + chain).map(AttemptVersion.init)
+    /// backed up. Every earlier attempt at the card counts, whether the card was
+    /// retried or added again, unless one of them verified the clip on all of
+    /// its backups.
+    private static func missingAfterReconnect(from record: LocalTransferRecord, in records: [LocalTransferRecord]) -> [String] {
+        // Compare only with a run that got as far as listing the whole card.
+        guard !record.results.isEmpty else { return [] }
+        if record.state != .completed, record.state != .issues {
+            guard let planned = record.plannedFileCounts?.reduce(0, { $0 &+ $1 }), record.results.count >= planned,
+                  record.results.lazy.filter(\.isInSelectedPlan).count == planned else { return [] }
+        }
+        let tree = retryTree(of: record, in: records)
+        let start = records.firstIndex { $0.id == record.id }
+            .map { records.index(after: $0) } ?? records.startIndex
+        let earlier = records.indices.lazy.filter { index in
+            let other = records[index]
+            guard other.id != record.id, !other.state.showsInQueue,
+                  tree.contains(other.id) || isSameCard(other.source, record.source) else { return false }
+            return index >= start || other.endedAt.flatMap { end in record.startedAt.map { end <= $0 } } ?? false
+        }.map { records[$0] }
+        guard earlier.contains(where: { $0.state != .completed }) else { return [] }
+        let versions = ([record] + earlier).map(AttemptVersion.init)
         let key = versions.contains(nil) ? nil : versions.compactMap { $0 }
         if let key, let known = knownMissing.withLock({ $0[key] }) { return known }
-        var settled = Set(record.results.map { cardFile($0, of: record).path })
-        var missing = Set<String>()
-        for earlier in chain {
-            var copied = Set<String>(), failed = Set<String>()
-            for row in earlier.results {
-                let path = cardFile(row, of: earlier).path
-                if row.isSuccessStatus { copied.insert(path) } else { failed.insert(path) }
-                // macOS makes and removes these itself.
-                let name = (path as NSString).lastPathComponent
-                if cameOut(row), !settled.contains(path), name != ".DS_Store", !name.hasPrefix("._") { missing.insert(path) }
-            }
-            settled.formUnion(copied.subtracting(failed))
-        }
-        let found = missing.sorted()
+        let found = findMissing(from: record, earlier: Array(earlier), tree: tree)
         if let key {
             knownMissing.withLock {
                 if $0.count >= 500 { $0.removeAll() }
@@ -93,6 +101,55 @@ public enum SourceFaultLineage {
         }
         return found
     }
+
+    private static func findMissing(from record: LocalTransferRecord, earlier: [LocalTransferRecord], tree: Set<UUID>) -> [String] {
+        var lost = Set<CardFile>()
+        for attempt in earlier where attempt.state != .completed && attempt.results.contains(where: cameOut) {
+            // A card that was formatted and used again is another shoot.
+            guard tree.contains(attempt.id) || stillHolds(attempt.results, of: attempt, in: record) else { continue }
+            lost.formUnion(attempt.results.lazy.filter(cameOut).map { cardFile($0, of: attempt) }.filter { file in
+                // macOS makes and removes these itself.
+                let name = (file.path as NSString).lastPathComponent
+                return name != ".DS_Store" && !(name.hasPrefix("._") && file.size < smallestClip)
+            })
+        }
+        guard !lost.isEmpty else { return [] }
+        let sizes = Dictionary(record.results.map { cardFile($0, of: record) }.map { ($0.path, $0.size) }, uniquingKeysWith: max)
+        lost = lost.filter { file in
+            guard let size = sizes[file.path] else { return true }
+            // Cameras rewrite their small index files. A clip never shrinks.
+            return file.size >= smallestClip && size < file.size
+        }
+        for attempt in earlier where !lost.isEmpty {
+            var verified: [CardFile: Int] = [:], failed = Set<CardFile>()
+            for row in attempt.results {
+                let file = cardFile(row, of: attempt)
+                guard lost.contains(file) else { continue }
+                if ResultOutcome(statusText: row.status)?.isVerified == true { verified[file, default: 0] += 1 } else { failed.insert(file) }
+            }
+            lost.subtract(verified.filter { $0.value >= attempt.destinations.count && !failed.contains($0.key) }.keys)
+        }
+        return lost.map(\.path).sorted()
+    }
+
+    /// Every attempt joined to this one by retries, in any direction.
+    private static func retryTree(of record: LocalTransferRecord, in records: [LocalTransferRecord]) -> Set<UUID> {
+        var next = [UUID: [UUID]]()
+        for other in records + [record] {
+            guard let parent = other.retryOf else { continue }
+            next[parent, default: []].append(other.id)
+            next[other.id, default: []].append(parent)
+        }
+        var seen: Set<UUID> = [record.id]
+        var pending = [record.id]
+        while let id = pending.popLast() {
+            for other in next[id] ?? [] where seen.insert(other).inserted { pending.append(other) }
+        }
+        return seen
+    }
+
+    /// Anything smaller can be an index file that a camera or macOS rewrites.
+    private static let smallestClip: Int64 = 65_536
 
     /// Views ask on every redraw, as for `knownDoubts`.
     private static let knownMissing = Mutex<[[AttemptVersion]: [String]]>([:])
@@ -272,7 +329,6 @@ public enum SourceFaultLineage {
         var current = record
         var chainCompleted = false
         var unclassifiedPredecessorFound = false
-        var chain: [LocalTransferRecord] = []
         for _ in 0...maximumLinks {
             guard let predecessorID = current.retryOf else {
                 chainCompleted = true
@@ -282,7 +338,6 @@ public enum SourceFaultLineage {
                   let index = byID[predecessorID], index >= 0 else { break }
             let predecessor = records[index]
             visited.insert(predecessorID)
-            chain.append(predecessor)
             let reasons = sourceFaultReasons(in: predecessor)
             if !reasons.isEmpty {
                 faults.append(PriorFault(attemptID: predecessor.id, reasons: reasons))
@@ -304,7 +359,7 @@ public enum SourceFaultLineage {
             }
         }
         guard chainCompleted, !unclassifiedPredecessorFound, !otherBranchLeavesCardUnproven,
-              missingAfterReconnect(from: record, chain: chain).isEmpty else {
+              missingAfterReconnect(from: record, in: records).isEmpty else {
             return .lineageIncomplete(ordered)
         }
         // Through 0.3.2 a project retry could reuse the same ingest without

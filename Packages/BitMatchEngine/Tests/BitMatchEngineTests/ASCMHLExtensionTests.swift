@@ -446,6 +446,18 @@ import Testing
             try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: chain.path)
             #expect(try ASCMHLChainValidator.validate(directory: folder).names.count == 2)
         }
+        // Another program has already added to the new chain.
+        try await copiedCard { root in
+            let chain = root.appendingPathComponent(Self.chain)
+            #expect(throws: Stop.self) {
+                _ = try extend(root, hooks: .init(didReplaceChain: {
+                    try (Data(contentsOf: chain) + Data("<!-- more -->\n".utf8)).write(to: chain)
+                    throw Stop()
+                }))
+            }
+            let left = try manifests(root).filter { $0.hasPrefix("0002_BitMatch") }
+            #expect(left.count == 1)
+        }
     }
 
     @Test func anUnlistedRecordSomeoneElseLeftIsNeverTouched() async throws {
