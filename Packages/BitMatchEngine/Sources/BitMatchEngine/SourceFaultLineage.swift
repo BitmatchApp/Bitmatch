@@ -62,7 +62,9 @@ public enum SourceFaultLineage {
         let missing = missingAfterReconnect(from: record, in: records)
         guard !missing.isEmpty else { return nil }
         guard let first = missing.names.min() else {
-            return "The card lists fewer files than before it came out, and not all of them had been copied. Keep the card."
+            return record.retryOf == nil
+                ? "The card lists fewer files than before it came out, and not all of them had been copied. Keep the card."
+                : "An earlier attempt was stopped after the card came out, so BitMatch cannot tell whether every file is still on it. Keep the card, or add it again."
         }
         return missing.names.count == 1
             ? "\(first) was not copied before the card came out, and it is no longer on the card. Keep the card."
@@ -115,7 +117,10 @@ public enum SourceFaultLineage {
             let isLinked = tree.contains(attempt.id)
             // A card that was formatted and used again is another shoot.
             guard isLinked || stillHolds(attempt.results, of: attempt, in: record) else { continue }
-            var lost = Set(attempt.results.lazy.filter(cameOut).map { cardFile($0, of: attempt) }).filter { file in
+            // Whatever kept a file from being verified, it has to be back.
+            var lost = Set(attempt.results.lazy.filter {
+                $0.isInSelectedPlan && ResultOutcome(statusText: $0.status)?.isVerified != true
+            }.map { cardFile($0, of: attempt) }).filter { file in
                 // macOS makes and removes these itself.
                 let name = (file.path as NSString).lastPathComponent
                 if name == ".DS_Store" || (name.hasPrefix("._") && file.size < smallestClip) { return false }
@@ -134,11 +139,13 @@ public enum SourceFaultLineage {
                 lost.subtract(verified.filter { $0.value >= later.destinations.count && !failed.contains($0.key) }.keys)
             }
             found.names.formUnion(lost.map(\.path))
-            // Stopped before every file had its turn: those have no row.
+            // Stopped before every file had its turn: those have no row, so
+            // a retry can't tell whether they are back. A run that added the
+            // card again copied all of it, and the number of files shows it.
             let had = Set(attempt.results.lazy.filter(\.isInSelectedPlan).map { cardFile($0, of: attempt).path }).count
             let planned = attempt.plannedFileCounts?.max() ?? had
-            if had < planned, lost.isEmpty,
-               Set(record.results.lazy.filter(\.isInSelectedPlan).map { cardFile($0, of: record).path }).count < planned {
+            if had < planned, isLinked
+                || Set(record.results.lazy.filter(\.isInSelectedPlan).map { cardFile($0, of: record).path }).count < planned {
                 found.hasUnnamed = true
             }
         }
@@ -147,7 +154,7 @@ public enum SourceFaultLineage {
 
     private struct Missing: Sendable {
         var names = Set<String>()
-        /// The card lists fewer files than before, and it is not known which.
+        /// Files may be missing, and it is not known which.
         var hasUnnamed = false
         var isEmpty: Bool { names.isEmpty && !hasUnnamed }
     }
@@ -238,8 +245,13 @@ public enum SourceFaultLineage {
         // one explained row never explains another.
         // A reason that leaves the card unproven (an existing backup file
         // whose contents differ) explains nothing about the card.
+        // A run that the card left early has no list of the Finder view files
+        // it skipped. Every retry looks at those again.
+        let cardCameOut = record.failureReason == ResultFailureReason.sourceNotConnected.rawValue
+            || record.results.contains(where: cameOut)
         let anyUnexplainedRow = unsuccessful.contains { row in
-            row.isSkippedFinderMetadata || rowLeavesCardUnproven(row)
+            if row.isSkippedFinderMetadata, cardCameOut { return false }
+            return row.isSkippedFinderMetadata || rowLeavesCardUnproven(row)
                 || row.failureReason.flatMap(ResultFailureReason.init(rawValue:)) == nil
         }
         switch record.state {

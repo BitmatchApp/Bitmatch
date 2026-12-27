@@ -206,16 +206,41 @@ struct SourceFaultLineageTests {
     }
 
     /// Stopped after the card came out, before every file had its turn. Those
-    /// have no row, so only the number of files tells that one is gone.
-    /// Plant: leave out the count.
-    @Test func aClipThatNeverHadItsTurnIsMissedToo() throws {
-        for (now, holds) in [(["A.mov", "B.mov"], true), (["A.mov", "B.mov", "C.mov"], false)] {
+    /// have no row, so nothing says which they were. Adding the card again
+    /// copies all of it, and the number of files tells whether one is gone.
+    /// Plant: leave out the files without a row.
+    @Test func filesThatNeverHadTheirTurnHoldARetry() throws {
+        for (linked, now, holds) in [(true, ["A.mov", "B.mov", "C.mov"], true), (false, ["A.mov", "B.mov"], true),
+                                     (false, ["A.mov", "B.mov", "C.mov"], false)] {
             var run = try pulledCard()
             let pulled = run.run([clip("A.mov"), clip("B.mov", .sourceNotConnected)], .cancelled, planned: 3)
-            let next = run.run(now.map { clip($0) }, retryOf: pulled.id)
+            let next = run.run(now.map { clip($0) }, retryOf: linked ? pulled.id : nil)
             #expect(run.holds(next) == holds)
             #expect((run.names(next) != nil) == holds)
         }
+    }
+
+    /// The backup could not take one clip, and then the card came out.
+    /// Plant: look only for the clips the disconnect itself stopped.
+    @Test func aClipThatFailedForAnotherReasonHasToComeBackToo() throws {
+        for returns in [true, false] {
+            var run = try pulledCard()
+            let pulled = run.run([clip("BIG.mov", .fileTooLargeForBackup), clip("B.mov", .sourceNotConnected)], .interrupted)
+            let next = run.run([clip("B.mov")] + (returns ? [clip("BIG.mov")] : []), retryOf: pulled.id)
+            #expect(run.holds(next) == !returns)
+        }
+    }
+
+    /// Many cards carry one. A run that was cut short has no list of the files
+    /// it proved to be Finder's, and the retry looks at it again.
+    /// Plant: count the skipped row as a failure nobody explained.
+    @Test func aFinderViewFileDoesNotHoldAPulledCard() throws {
+        var run = try pulledCard()
+        let skipped = clip("DCIM/.DS_Store", status: .skippedFinderMetadata)
+        let pulled = run.run([clip("A.mov"), skipped, clip("B.mov", .sourceNotConnected)], .interrupted, planned: 2)
+        let next = run.run([clip("A.mov"), clip("B.mov")], retryOf: pulled.id)
+        #expect(!run.holds(next))
+        #expect(run.names(next) == nil)
     }
 
     /// The camera used the name before. That backup is of another recording.
