@@ -59,8 +59,30 @@ struct MasterReportView: View {
             return panel.runModal() == .OK ? panel.url : nil
         }
         guard let url = chosen else { return nil }
-        try result.pdfData.write(to: url, options: .atomic)
-        try result.jsonData.write(to: url.deletingPathExtension().appendingPathExtension("json"), options: .atomic)
+        try write(pdf: result.pdfData, json: result.jsonData, to: url)
         return .saved(url)
+    }
+
+    static func write(pdf: Data, json: Data, to url: URL) throws {
+        let jsonURL = url.deletingPathExtension().appendingPathExtension("json")
+        // The panel asked about replacing this PDF, and its JSON goes with it.
+        // Beside a new PDF, a JSON of that name belongs to something else.
+        if FileManager.default.fileExists(atPath: url.path) {
+            try pdf.write(to: url, options: .atomic)
+            try json.write(to: jsonURL, options: .atomic)
+            return
+        }
+        do {
+            try json.write(to: jsonURL, options: .withoutOverwriting)
+        } catch CocoaError.fileWriteFileExists {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSLocalizedDescriptionKey:
+                "\(jsonURL.lastPathComponent) is already in that folder, and BitMatch won't replace it. Save the report under another name."])
+        }
+        do {
+            try pdf.write(to: url, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: jsonURL)
+            throw error
+        }
     }
 }

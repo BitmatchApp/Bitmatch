@@ -45,7 +45,7 @@ struct MacWorkflowActionBar: View {
                         } else {
                             sessionSummary(queue)
                             // The row carries Retry too, but it may be below the fold.
-                            if jumpTarget == .transfers, let row = queue.rows.first(where: \.offersRetry) {
+                            if jumpTarget == .transfers, let row = queue.barRow, row.offersRetry {
                                 Button("Retry") { retry(row.id, in: session) }
                                     .buttonStyle(.borderedProminent)
                                     .disabled(retryTask != nil)
@@ -98,10 +98,7 @@ struct MacWorkflowActionBar: View {
 
     @ViewBuilder
     private func sessionSummary(_ queue: QueueSessionPresentation) -> some View {
-        let latest = queue.rows.filter(\.isFinished).max { ($0.endedAt ?? .distantPast) < ($1.endedAt ?? .distantPast) }
-        if let row = queue.rows.first(where: { $0.id == queue.pausedCardID })
-            ?? queue.rows.first(where: { $0.action == .review })
-            ?? queue.rows.first(where: \.isEditable) ?? latest {
+        if let row = queue.barRow {
             Text(row.cardName).font(.headline).lineLimit(1).truncationMode(.middle)
             Label(row.pinnedStatus, systemImage: row.queueSymbol)
                 .font(.callout.weight(.semibold))

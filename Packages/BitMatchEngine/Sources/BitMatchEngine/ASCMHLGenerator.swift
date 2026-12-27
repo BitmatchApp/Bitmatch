@@ -111,6 +111,7 @@ public enum ASCMHLGenerator: Sendable {
         var beforeExclusiveRename: (@Sendable () throws -> Void)?
         var didStageEntry: (@Sendable () throws -> Void)?
         var beforeReplacingChain: (@Sendable () throws -> Void)?
+        var didReplaceChain: (@Sendable () throws -> Void)?
     }
 
     public enum GenerationError: LocalizedError, Sendable {
@@ -964,6 +965,7 @@ public enum ASCMHLGenerator: Sendable {
         let id = UUID().uuidString
         let stagedManifest = stagedManifestPrefix + id, stagedChain = stagedChainPrefix + id
         var written: [String: stat] = [:]
+        var mayBeReplaced = false
         do {
             // The chain goes first. It is what shows a later run whose the rest is.
             try write(chain, name: stagedChain, directoryFD: historyFD, durable: true) { written[stagedChain] = $0 }
@@ -980,12 +982,16 @@ public enum ASCMHLGenerator: Sendable {
             try Task.checkCancellation()
             try requireCurrentHistory(rootFD: rootFD, historyFD: historyFD)
             guard let staged = written[stagedChain] else { throw GenerationError.existingHistory }
+            mayBeReplaced = true
             try replaceChain(with: stagedChain, staged: staged, new: chain, old: bytes, directoryFD: historyFD) {
                 try requireWrittenFile(manifest, name: name, directoryFD: historyFD)
             }
+            try readHooks?.didReplaceChain?()
         } catch {
-            // Never take back a manifest the chain in place already lists.
-            if (try? boundedFile(chainName, directoryFD: historyFD, maxBytes: ASCMHLChainValidator.maxChainBytes)) != chain {
+            // Never take back a manifest the chain in place already lists, nor
+            // when a failing drive no longer shows which chain is in place.
+            let inPlace = try? boundedFile(chainName, directoryFD: historyFD, maxBytes: ASCMHLChainValidator.maxChainBytes)
+            if inPlace != chain, inPlace != nil || !mayBeReplaced {
                 // Last the staged chain, so stopping here is recognized too.
                 for (name, info) in written where name != stagedChain { removeOwnFile(name, info, directoryFD: historyFD) }
                 if let info = written[stagedChain] { removeOwnFile(stagedChain, info, directoryFD: historyFD) }

@@ -50,6 +50,7 @@ final class SourceAvailabilityModel: ObservableObject {
     private let ejectabilityProbe: EjectabilityProbe?
     private let namespace = UUID().uuidString
     private var generation: UInt64 = 0
+    private var startedAt = ContinuousClock.now
     private var currentResourceKeys: [UUID: ResourceKey] = [:]
     private var pendingGroups: [Group] = []
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
@@ -89,11 +90,21 @@ final class SourceAvailabilityModel: ObservableObject {
         recheck(resources: resources)
     }
 
+    /// For looking again and again: a check still under way gets to answer
+    /// first, however slow the reader is. One that hangs is given up on.
+    func recheckWhenIdle(resources: [UUID: LocalTransferResource]) {
+        let isChecking = !activeTasks.isEmpty || !pendingGroups.isEmpty || busyRetryTask != nil
+        guard !isChecking || resources.mapValues(ResourceKey.init) != currentResourceKeys
+            || startedAt.duration(to: .now) > .seconds(30) else { return }
+        recheck(resources: resources)
+    }
+
     private func start(_ resources: [UUID: LocalTransferResource], keys: [UUID: ResourceKey], keeping known: Set<UUID>) {
         retireCurrentWork()
         generation &+= 1
         if availableIDs != known { availableIDs = known }
         currentResourceKeys = keys
+        startedAt = .now
 
         let grouped = Dictionary(grouping: resources.map { Entry(id: $0.key, resource: $0.value) }) {
             DriveAccessWorker.mountKey(for: $0.resource.url)

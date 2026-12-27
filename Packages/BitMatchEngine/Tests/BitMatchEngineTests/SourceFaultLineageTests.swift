@@ -56,6 +56,46 @@ struct SourceFaultLineageTests {
         return record
     }
 
+    /// The card came out while two clips were still to be copied. Back in, one
+    /// of them is no longer listed: the copy is good, but that clip is nowhere.
+    /// Plant: leave `missingAfterReconnect` out of `assess` or `mediaConcern`.
+    @Test func aClipThatDidNotComeBackWithTheCardHoldsIt() throws {
+        func row(_ name: String, _ failure: ResultFailureReason? = nil, on backup: String = "one") -> ResultRow {
+            ResultRow(path: name, status: (failure == nil ? ResultOutcome.verified : .failed).statusText, size: 100_000,
+                      checksum: nil, destination: backup, failureReason: failure?.rawValue)
+        }
+        func attempt(_ rows: [ResultRow], retryOf: UUID? = nil, _ state: LocalTransferState = .completed) throws -> LocalTransferRecord {
+            let made = try record(retryOf: retryOf, rows: rows, state: state)
+            try? FileManager.default.removeItem(at: made.source.url.deletingLastPathComponent())
+            return made
+        }
+        let pulled = try attempt([row("A.mov"), row("B.mov", .sourceNotConnected), row("C.mov", .sourceNotConnected),
+                                  row(".DS_Store", .sourceNotConnected)], .interrupted)
+        let whole = try attempt([row("A.mov"), row("B.mov"), row("C.mov")], retryOf: pulled.id)
+        #expect(SourceFaultLineage.assess(for: whole, in: [whole, pulled]) == .noFaultObserved)
+        #expect(SourceFaultLineage.mediaConcern(for: whole, in: [whole, pulled]) == nil)
+
+        let short = try attempt([row("A.mov"), row("B.mov")], retryOf: pulled.id)
+        #expect(SourceFaultLineage.assess(for: short, in: [short, pulled]).preventsSafeToEraseClaim)
+        #expect(SourceFaultLineage.mediaConcern(for: short, in: [short, pulled])?.contains("C.mov") == true)
+        // Another retry does not make it forget.
+        let later = try attempt([row("A.mov"), row("B.mov")], retryOf: short.id)
+        #expect(SourceFaultLineage.assess(for: later, in: [later, short, pulled]).preventsSafeToEraseClaim)
+
+        // Copied to every backup by a retry in between, then deleted.
+        let between = try attempt([row("A.mov"), row("B.mov", .sourceNotConnected), row("C.mov")], retryOf: pulled.id, .interrupted)
+        let last = try attempt([row("A.mov"), row("B.mov")], retryOf: between.id)
+        #expect(SourceFaultLineage.assess(for: last, in: [last, between, pulled]) == .noFaultObserved)
+        // Copied to only one of two backups by the retry in between.
+        let half = try attempt([row("A.mov"), row("B.mov"), row("C.mov"), row("C.mov", .destinationUnavailable, on: "two")],
+                               retryOf: pulled.id, .issues)
+        let after = try attempt([row("A.mov"), row("B.mov")], retryOf: half.id)
+        #expect(SourceFaultLineage.assess(for: after, in: [after, half, pulled]).preventsSafeToEraseClaim)
+        // Before the run has results there is nothing to compare.
+        let waiting = try attempt([], retryOf: pulled.id, .running)
+        #expect(SourceFaultLineage.assess(for: waiting, in: [waiting, pulled]) == .noFaultObserved)
+    }
+
     private func failedRowWithoutReason() -> ResultRow {
         ResultRow(path: "CLIPS/clip.MOV", status: ResultOutcome.failed.statusText,
                   size: 4, checksum: nil, destination: "backup")

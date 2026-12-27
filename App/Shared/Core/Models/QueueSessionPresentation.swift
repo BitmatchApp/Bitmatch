@@ -382,6 +382,14 @@ struct QueueSessionPresentation: Equatable, Sendable {
     let ejectableCardIDs: [UUID]
     let showsExportReport: Bool
     let pausedCardID: UUID?
+
+    /// The one card the Mac's bottom bar names. Its Retry is for this card only.
+    var barRow: QueueSessionRow? {
+        rows.first { $0.id == pausedCardID } ?? rows.first(where: \.offersRetry)
+            ?? rows.first { $0.action == .review } ?? rows.first(where: \.isEditable)
+            ?? rows.filter(\.isFinished).max { ($0.endedAt ?? .distantPast) < ($1.endedAt ?? .distantPast) }
+    }
+
     let pausedTitle: String?
     let pausedCause: String?
     /// One line for the amber strip; the actions live on the paused row.

@@ -44,14 +44,62 @@ public enum SourceFaultLineage {
         guard byID[record.id] != -1 else { return nil }
         var seen: Set<UUID> = [record.id]
         var next = record.retryOf
+        var chain: [LocalTransferRecord] = []
         for _ in 0..<maximumLinks {
             guard let id = next, seen.insert(id).inserted,
                   let index = byID[id], index >= 0 else { break }
             let parent = records[index]
             if let concern = parent.sourceMediaConcern { return "Earlier attempt — " + concern }
+            chain.append(parent)
             next = parent.retryOf
         }
-        return nil
+        let missing = missingAfterReconnect(from: record, chain: chain)
+        guard let first = missing.first else { return nil }
+        return missing.count == 1
+            ? "\(first) was not copied before the card came out, and it is no longer on the card. Keep the card."
+            : "\(missing.count) files were not copied before the card came out, and they are no longer on the card, such as \(first). Keep the card."
+    }
+
+    /// Files an attempt had yet to copy when the card came out, and that the
+    /// card no longer lists now that it is back. Coming out says nothing
+    /// against a card, but a clip that did not come back with it was never
+    /// backed up. A clip that a retry in between copied to every backup is
+    /// settled. `chain` is this record's predecessors, newest first.
+    private static func missingAfterReconnect(from record: LocalTransferRecord, chain: [LocalTransferRecord]) -> [String] {
+        // Without rows there is nothing to compare yet.
+        guard !record.results.isEmpty, chain.contains(where: { $0.results.contains(where: cameOut) }) else { return [] }
+        let versions = ([record] + chain).map(AttemptVersion.init)
+        let key = versions.contains(nil) ? nil : versions.compactMap { $0 }
+        if let key, let known = knownMissing.withLock({ $0[key] }) { return known }
+        var settled = Set(record.results.map { cardFile($0, of: record).path })
+        var missing = Set<String>()
+        for earlier in chain {
+            var copied = Set<String>(), failed = Set<String>()
+            for row in earlier.results {
+                let path = cardFile(row, of: earlier).path
+                if row.isSuccessStatus { copied.insert(path) } else { failed.insert(path) }
+                // macOS makes and removes these itself.
+                let name = (path as NSString).lastPathComponent
+                if cameOut(row), !settled.contains(path), name != ".DS_Store", !name.hasPrefix("._") { missing.insert(path) }
+            }
+            settled.formUnion(copied.subtracting(failed))
+        }
+        let found = missing.sorted()
+        if let key {
+            knownMissing.withLock {
+                if $0.count >= 500 { $0.removeAll() }
+                $0[key] = found
+            }
+        }
+        return found
+    }
+
+    /// Views ask on every redraw, as for `knownDoubts`.
+    private static let knownMissing = Mutex<[[AttemptVersion]: [String]]>([:])
+
+    private static func cameOut(_ row: ResultRow) -> Bool {
+        !row.isSuccessStatus && row.isInSelectedPlan
+            && row.failureReason == ResultFailureReason.sourceNotConnected.rawValue
     }
 
     /// Ambiguous IDs are unusable even when the first occurrence was clean.
@@ -224,6 +272,7 @@ public enum SourceFaultLineage {
         var current = record
         var chainCompleted = false
         var unclassifiedPredecessorFound = false
+        var chain: [LocalTransferRecord] = []
         for _ in 0...maximumLinks {
             guard let predecessorID = current.retryOf else {
                 chainCompleted = true
@@ -233,6 +282,7 @@ public enum SourceFaultLineage {
                   let index = byID[predecessorID], index >= 0 else { break }
             let predecessor = records[index]
             visited.insert(predecessorID)
+            chain.append(predecessor)
             let reasons = sourceFaultReasons(in: predecessor)
             if !reasons.isEmpty {
                 faults.append(PriorFault(attemptID: predecessor.id, reasons: reasons))
@@ -253,7 +303,8 @@ public enum SourceFaultLineage {
                 otherBranchLeavesCardUnproven = true
             }
         }
-        guard chainCompleted, !unclassifiedPredecessorFound, !otherBranchLeavesCardUnproven else {
+        guard chainCompleted, !unclassifiedPredecessorFound, !otherBranchLeavesCardUnproven,
+              missingAfterReconnect(from: record, chain: chain).isEmpty else {
             return .lineageIncomplete(ordered)
         }
         // Through 0.3.2 a project retry could reuse the same ingest without

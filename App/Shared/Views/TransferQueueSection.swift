@@ -162,7 +162,7 @@ struct TransferQueueSection: View {
         .task(id: scenePhase == .active && coordinator.isWaitingForPulledCard) {
             guard scenePhase == .active, coordinator.isWaitingForPulledCard else { return }
             while !Task.isCancelled {
-                coordinator.checkReturnedCards()
+                coordinator.pollReturnedCards()
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }

@@ -430,6 +430,24 @@ import Testing
         }
     }
 
+    /// The chain is in place, then the drive fails and cannot even be read. The
+    /// manifest that the chain lists must stay.
+    /// Plant: take an unreadable chain for one that was never replaced.
+    @Test func aDriveFailureAfterTheLastStepNeverDeletesTheListedManifest() async throws {
+        struct Stop: Error {}
+        try await copiedCard { root in
+            let folder = root.appendingPathComponent("ascmhl"), chain = root.appendingPathComponent(Self.chain)
+            #expect(throws: Stop.self) {
+                _ = try extend(root, hooks: .init(didReplaceChain: {
+                    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: chain.path)
+                    throw Stop()
+                }))
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: chain.path)
+            #expect(try ASCMHLChainValidator.validate(directory: folder).names.count == 2)
+        }
+    }
+
     @Test func anUnlistedRecordSomeoneElseLeftIsNeverTouched() async throws {
         try await copiedCard { root in
             let other = root.appendingPathComponent("ascmhl/0002_BitMatch_2026.mhl")

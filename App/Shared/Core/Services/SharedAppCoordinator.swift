@@ -943,7 +943,10 @@ class SharedAppCoordinator: ObservableObject {
 
     var isWaitingForPulledCard: Bool { !cardsToRetry.isEmpty }
 
-    func checkReturnedCards() { returnedCards.recheck(resources: cardsToRetry) }
+    private func checkReturnedCards() { returnedCards.recheck(resources: cardsToRetry) }
+
+    /// For iPhone and iPad, which have to keep looking.
+    func pollReturnedCards() { returnedCards.recheckWhenIdle(resources: cardsToRetry) }
 
     private func scheduleSourceAvailability() {
         returnedCardsTask?.cancel()

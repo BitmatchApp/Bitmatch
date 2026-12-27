@@ -85,4 +85,47 @@ struct CardReturnedRetryTests {
         try FileManager.default.removeItem(at: away)
         #expect(await settles([]))
     }
+
+    /// The bar names one card. Its Retry may only be for that card.
+    /// Plant: offer the first returned card's Retry whatever the bar names.
+    @Test func theBarOnlyRetriesTheCardItNames() throws {
+        let fixture = try QueuePresentationFixture(); defer { fixture.cleanup() }
+        let returned = try fixture.record(name: "A001", state: .interrupted, results: [.failed], failureReason: pulled)
+        let paused = try fixture.record(name: "A002", state: .issues, results: [.failed])
+        func queue(paused id: UUID?) -> QueueSessionPresentation {
+            QueueSessionPresentation.make(records: [paused, returned], sessionIDs: [returned.id, paused.id], progress: nil,
+                mountedSourceIDs: [], pausedRecordID: id, returnedCardIDs: [returned.id])
+        }
+        let other = queue(paused: paused.id)
+        #expect(other.barRow?.id == paused.id)
+        #expect(other.barRow?.offersRetry == false)
+        let offers = other.rows.filter(\.offersRetry).map(\.id)
+        #expect(offers == [returned.id], "its own row still offers it")
+        #expect(queue(paused: returned.id).barRow?.id == returned.id)
+        #expect(queue(paused: returned.id).barRow?.offersRetry == true)
+    }
+
+    /// iPhone and iPad look every three seconds. A reader slower than that must
+    /// still get to answer.
+    /// Plant: in `recheckWhenIdle`, start again while a check is running.
+    @Test func aSlowReaderIsNotInterruptedByTheNextLook() async throws {
+        let card = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("card-slow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: card) }
+        let id = UUID()
+        let resources = [id: try LocalTransferResource(url: card)]
+        let model = SourceAvailabilityModel(worker: DriveAccessWorker(maxConcurrent: 1, maxQueued: 2)) { _ in
+            Thread.sleep(forTimeInterval: 0.4)
+            return true
+        }
+        for _ in 0..<15 where model.availableIDs.isEmpty {
+            model.recheckWhenIdle(resources: resources)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(model.availableIDs == [id])
+        // A card that is no longer waited for is dropped at once.
+        model.recheckWhenIdle(resources: [:])
+        #expect(model.availableIDs.isEmpty)
+    }
 }
