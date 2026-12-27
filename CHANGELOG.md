@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - Mac: The note that a connected card can't be read waits two seconds and ignores disk images. It could flash on screen for a moment.
 - Saving an ASC MHL record no longer waits for the network to answer with this device's name.
 - The green ring beside a verified card is always complete. It stayed almost empty when the copy ended while another app was in front.
+- Mac: Opening History while it shows a long message no longer stretches the window far below the screen.
 - Mac: Scrolled content ends below the toolbar. It could slide under the window buttons.
 - Settings are easier to read. The Mac has five pages instead of seven, and iPhone and iPad have a list with four pages. A picture shows what each verification mode reads, folder names are chosen by example, and a switch that can keep a card from being called safe to erase says so beside it. A control that is off says why. Your saved choices stay as they are.
 - Mac: Where the settings went. **Verification**, with ASC MHL and the number of files copied and checked at once, is in **Transfers**. So are the hidden Mac files and what happens after a card is verified, which were in General, and **ParaShoot**. **Cameras** is now **Cards**, together with adding new cards to the queue. **Remote** is now **Connections**. The numbers are under **Speed**, when you choose **Custom**.

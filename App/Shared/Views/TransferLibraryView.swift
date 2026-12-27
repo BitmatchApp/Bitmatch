@@ -175,14 +175,11 @@ struct TransferLibraryView: View {
             if !journal.historyAvailable, let message = journal.persistenceError {
                 historyRecovery(message)
             } else if let message = coordinator.queueMessage ?? journal.persistenceError ?? errorMessage {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.callout)
-                        .foregroundStyle(ResultStatusTone.warning.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 12)
+                HistoryMessage(text: message)
+                    .font(.callout)
+                    .foregroundStyle(ResultStatusTone.warning.color)
+                    .padding(.horizontal)
+                    .padding(.vertical, 12)
             } else if let message = coordinator.activeOutputFolderMessage {
                 Label(message, systemImage: "folder")
                     .font(.callout)
@@ -316,8 +313,7 @@ struct TransferLibraryView: View {
 
     private func historyRecovery(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(message, systemImage: "exclamationmark.triangle")
-                .fixedSize(horizontal: false, vertical: true)
+            HistoryMessage(text: message)
             if journal.repairingHistory {
                 ProgressView("Archiving original History…")
             } else if let plan = journal.repairPlan {
@@ -1187,5 +1183,18 @@ struct TransferMeasurementsView: View {
             .font(.callout)
             .accessibilityElement(children: .combine)
         }
+    }
+}
+
+/// A message above the History list, always shown in full.
+struct HistoryMessage: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle")
+            .fixedSize(horizontal: false, vertical: true)
+            // macOS asks for the height at no width to find the window's
+            // smallest size. One letter to a line, that is thousands of points.
+            .frame(minWidth: 260, alignment: .leading)
     }
 }
