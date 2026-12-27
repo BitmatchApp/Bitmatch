@@ -213,7 +213,7 @@ public struct LiveTransferEvidence: Sendable {
                       expected == file.identity || sameEmptyFile,
                       seen.insert(file.relativePath).inserted else { return .changed }
             } else if !excluded.contains(file.relativePath) {
-                guard skipFinderFiles, file.url.lastPathComponent == ".DS_Store",
+                guard skipFinderFiles, FinderMetadataSelection.isFinderName(file.url.lastPathComponent),
                       try TransferPipeline.isStillFinderViewFile(file, checkCancellation: checkCancellation)
                 else { return .changed }
             }

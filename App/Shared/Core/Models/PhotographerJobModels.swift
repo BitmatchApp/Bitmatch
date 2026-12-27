@@ -670,7 +670,7 @@ struct PhotographerReportPayload: Codable, Equatable, Sendable {
             if row.isSkippedFinderMetadata {
                 let relative = String(identity.output.dropFirst(identity.root.count))
                 guard skipped.contains(row.path), row.path.hasPrefix("/"),
-                      relative.hasSuffix("/.DS_Store"),
+                      relative.hasSuffix("/.DS_Store") || relative.hasSuffix("/._.DS_Store"),
                       PathContainment.comparablePath(row.path).hasSuffix(relative),
                       row.size >= 0, row.failureReason == nil, row.recordedChecksumBeforeFailure == nil,
                       row.recopyOutcome == nil, row.checksum == nil,

@@ -223,7 +223,7 @@ extension TransferPipeline {
         }
     }
 
-    /// The final gate's check of a `.DS_Store` on the card: one skipped at
+    /// The final gate's check of a `.DS_Store`, or its companion, on the card: one skipped at
     /// Start that is still there, or one that appeared during the run.
     /// Vanishing between the scan and this open is not a change; anything
     /// that cannot be proven a Finder view file again is. A file that changed
@@ -269,7 +269,8 @@ extension TransferPipeline {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         do {
-            return try FinderMetadataSelection.isFinderViewFile(fd: fd, size: Int64(status.st_size), checkCancellation: checkCancellation)
+            return try FinderMetadataSelection.isFinderFile(named: entry.url.lastPathComponent, fd: fd, size: Int64(status.st_size),
+                                                            checkCancellation: checkCancellation)
         } catch is CancellationError {
             throw CancellationError()
         } catch let changed as FinderMetadataSelection.MetadataChanged {
@@ -956,10 +957,6 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         // its row.
         try SafetyValidator.validatePortableRelativePaths(
             completeSourceManifest.map(\.relativePath) + unsupportedEntries.map(\.relativePath))
-        let excluded = try AppleDoubleSelection.excluded(in: completeSourceManifest, reviewedPaths: operation.settings.excludedAppleDoublePaths)
-        if !excluded.isEmpty {
-            SharedLogger.transferEvent(.appleDoubleExcluded, run: TransferDiagnostics.runID ?? operation.id, code: excluded.count)
-        }
         // Finder view files (`.DS_Store`) proven by their Bud1 header are
         // skipped when the setting is on: Finder rewrites them whenever a
         // folder is browsed, so copying them only invites a false failure.
@@ -989,8 +986,13 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         if !skipped.isEmpty {
             SharedLogger.transferEvent(.finderMetadataSkipped, run: TransferDiagnostics.runID ?? operation.id, code: skipped.count)
         }
-        let excludedPaths = Set(excluded.map(\.relativePath))
         let skippedPaths = Set(skipped.map(\.relativePath))
+        let excluded = try AppleDoubleSelection.excluded(in: completeSourceManifest, reviewedPaths: operation.settings.excludedAppleDoublePaths,
+                                                         skipped: skippedPaths)
+        if !excluded.isEmpty {
+            SharedLogger.transferEvent(.appleDoubleExcluded, run: TransferDiagnostics.runID ?? operation.id, code: excluded.count)
+        }
+        let excludedPaths = Set(excluded.map(\.relativePath))
         let sourceManifest = excluded.isEmpty && skipped.isEmpty ? completeSourceManifest
             : completeSourceManifest.filter { !excludedPaths.contains($0.relativePath) && !skippedPaths.contains($0.relativePath) }
         guard !sourceManifest.isEmpty else {
@@ -1833,7 +1835,7 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         if operation.settings.skipFinderViewFiles {
             let initialPaths = Set(completeSourceManifest.map(\.relativePath))
             let candidates = finalSourceEnumeration.files.filter {
-                $0.url.lastPathComponent == ".DS_Store" && !initialPaths.contains($0.relativePath)
+                FinderMetadataSelection.isFinderName($0.url.lastPathComponent) && !initialPaths.contains($0.relativePath)
             }
             if !candidates.isEmpty {
                 newFinderPaths = Set(try await taggingSourceReadFailure(sourcePresence) {
@@ -1841,8 +1843,11 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                         let sourceURL = operation.sourceURL
                         let scoped = fileSystem.startAccessing(url: sourceURL)
                         defer { if scoped { fileSystem.stopAccessing(url: sourceURL) } }
-                        return try candidates.filter { try Self.isStillFinderViewFile($0, checkCancellation: check) }
+                        let found = try candidates.filter { try Self.isStillFinderViewFile($0, checkCancellation: check) }
                             .map(\.relativePath)
+                        // A new companion counts only beside a file that is skipped too.
+                        let known = skippedPaths.union(found)
+                        return found.filter { FinderMetadataSelection.path(besideCompanion: $0).map(known.contains) ?? true }
                     }
                 })
             }

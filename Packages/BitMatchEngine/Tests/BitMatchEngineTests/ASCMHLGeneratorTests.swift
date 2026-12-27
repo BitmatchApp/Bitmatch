@@ -21,9 +21,9 @@ final class ASCMHLGeneratorTests: XCTestCase {
         let chain = try XMLDocument(contentsOf: manifest.deletingLastPathComponent().appendingPathComponent("ascmhl_chain.xml"))
         XCTAssertEqual(try chain.nodes(forXPath: "//*[local-name()='c4']").first?.stringValue,
                        ASCMHLGenerator.c4(bytes))
-        XCTAssertThrowsError(try ASCMHLGenerator.generateInitialHistory(
+        _ = try ASCMHLGenerator.generateInitialHistory(
             destinationURL: root, files: [file], startTime: Date(), toolVersion: "test",
-            operatorName: "Someone else", notes: "Replacement"))
+            operatorName: "Someone else", notes: "Replacement")
         XCTAssertEqual(try Data(contentsOf: manifest), bytes)
     }
 
@@ -108,7 +108,8 @@ final class ASCMHLGeneratorTests: XCTestCase {
         let originalChain = try Data(contentsOf: chain)
         XCTAssertTrue(String(decoding: original, as: UTF8.self).contains(#"<tool version="test">BitMatch</tool>"#),
                       "the manifest names the app version it was given")
-        XCTAssertThrowsError(try ASCMHLGenerator.generateInitialHistory(destinationURL: root, files: [file], startTime: Date(), toolVersion: "test"))
+        XCTAssertEqual(try ASCMHLGenerator.generateInitialHistory(destinationURL: root, files: [file], startTime: Date(), toolVersion: "test")
+            .lastPathComponent, manifest.lastPathComponent, "the same files need no second record")
         XCTAssertEqual(try Data(contentsOf: manifest), original)
         XCTAssertEqual(try Data(contentsOf: chain), originalChain)
     }

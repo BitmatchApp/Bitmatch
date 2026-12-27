@@ -1080,6 +1080,53 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertFalse(safe.contains(true), "\(safe)")
     }
 
+    /// One backup finishes and gets its ASC MHL record, the other drops out.
+    /// The retry finds everything in place on both.
+    /// Plant: refuse the record the first attempt wrote.
+    func testRetryAfterABackupDroppedOutIsSafeToEraseWithASCMHL() async throws {
+        let f = try QueueFixture()
+        defer { f.cleanup() }
+        let second = f.root.appendingPathComponent("shuttle")
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        let journal = LocalTransferJournal(fileURL: f.journalURL)
+        let id = try journal.enqueue(sourceURL: f.source, destinationURLs: [f.destination, second], verificationMode: .standard,
+            cameraSettings: .init(), reportSettings: ReportPrefs(makeReport: true), generateASCMHL: true)
+        // The second backup is gone while the first attempt checks its copy.
+        let gone = Mutex(true)
+        let coordinator = SharedAppCoordinator(platformManager: QueuePlatformManager(
+            fileOperations: TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared,
+                fanOutHooks: .init(beforeDestinationRead: { backup, _ in
+                    if backup == 1, gone.withLock({ $0 }) { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENXIO)) }
+                }))),
+            transferJournal: journal, defaults: f.defaults)
+        func finish() async -> Bool {
+            await waitUntil(timeout: .seconds(20)) { @MainActor in !coordinator.queueIsRunning && !coordinator.isOperationInProgress }
+        }
+        coordinator.startQueue()
+        let first = await finish()
+        gone.withLock { $0 = false }
+        XCTAssertTrue(first)
+        let failed = try XCTUnwrap(journal.storedRecord(id: id))
+        XCTAssertNotEqual(failed.state, .completed)
+        let history = SafetyValidator.resolvedDestinationRoot(source: f.source, destination: f.destination, settings: .init())
+            .appendingPathComponent("ascmhl")
+        let before = try FileManager.default.contentsOfDirectory(atPath: history.path).sorted()
+        XCTAssertEqual(before.count, 2, failed.summary)
+
+        let retried = await coordinator.retryTransferPrepared(id)
+        let retryID = try XCTUnwrap(retried, coordinator.queueMessage ?? "")
+        if !coordinator.queueIsRunning { coordinator.startQueue() }
+        let done = await finish()
+        XCTAssertTrue(done)
+        let retry = try XCTUnwrap(journal.storedRecord(id: retryID))
+        XCTAssertEqual(retry.state, .completed, retry.summary)
+        XCTAssertTrue(retry.generateASCMHL)
+        XCTAssertEqual(TransferLibraryPresentation.safetyState(for: retry, in: journal.records), .safeToErase)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: history.path).sorted(), before)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: SafetyValidator.resolvedDestinationRoot(
+            source: f.source, destination: second, settings: .init()).appendingPathComponent("ascmhl/ascmhl_chain.xml").path))
+    }
+
     func testSecondaryRebuildsHistoryAfterLosingFirstDriveAndCard() async throws {
         let f = try QueueFixture()
         defer { f.cleanup() }

@@ -4,7 +4,9 @@ import Darwin
 
 /// Writes an initial ASC MHL 2.0 file inventory and its C4-protected chain.
 /// A complete history the card brought with it, copied and verified by the same
-/// run, gets one new generation. Any other existing history is left alone. SHA-256 remains
+/// run, gets one new generation. BitMatch's own record of exactly these files,
+/// from an earlier attempt, stands as it is once every checksum in it matches.
+/// Any other existing history is left alone. SHA-256 remains
 /// the copy-verification algorithm; an independent MD5 digest provides ASC compatibility.
 /// No directory/root hashes are claimed: only the supplied files are inventoried.
 public enum ASCMHLGenerator: Sendable {
@@ -42,6 +44,14 @@ public enum ASCMHLGenerator: Sendable {
     private static func isGeneratedFATManifestName(_ name: String) -> Bool {
         let match = name.range(
             of: #"^0001_BitMatch_(FAT|DIRECT)_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}Z\.mhl$"#,
+            options: .regularExpression
+        )
+        return match == name.startIndex..<name.endIndex
+    }
+
+    private static func isInitialManifestName(_ name: String) -> Bool {
+        let match = name.range(
+            of: #"^0001_BitMatch_((FAT|DIRECT)_)?[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}Z\.mhl$"#,
             options: .regularExpression
         )
         return match == name.startIndex..<name.endIndex
@@ -127,7 +137,7 @@ public enum ASCMHLGenerator: Sendable {
             switch self {
             case .sourceOverlap: return "ASC MHL cannot write inside the source or to a destination containing the source."
             case .emptyInventory: return "ASC MHL needs at least one verified file."
-            case .existingHistory: return "The existing ASC MHL record was kept as it is. BitMatch can’t add to it; it may be from an earlier attempt. To finish without a new record, choose Retry without ASC MHL in History. For a project card, turn off ASC MHL handoff record under Advanced before you start the retry."
+            case .existingHistory: return "The existing ASC MHL record was kept as it is. BitMatch can’t add to it; it may be from an earlier attempt with other files. To finish without a new record, choose Retry without ASC MHL in History. For a project card, turn off ASC MHL handoff record under Advanced before you start the retry."
             case .invalidPath(let path): return "Unsafe ASC MHL file path: \(path)"
             case .duplicatePath(let path): return "Duplicate ASC MHL file path: \(path)"
             case .changedFile(let path): return "File changed or did not match its verified copy: \(path)"
@@ -890,7 +900,7 @@ public enum ASCMHLGenerator: Sendable {
     /// run copied and verified the card's part of it.
     private static func cardHistory(_ root: URL, files: [VerifiedFile]) throws -> CardHistory? {
         let copied = files.filter { $0.relativePath.hasPrefix("ascmhl/") }
-        guard !copied.isEmpty else { try rejectExistingHistory(root); return nil }
+        guard !copied.isEmpty else { return try earlierHistory(root, listing: Set(files.map(\.relativePath))) }
         let directory = root.appendingPathComponent("ascmhl", isDirectory: true)
         try rejectExistingHistory(root, except: directory)
         guard let chain = copied.first(where: { $0.relativePath == "ascmhl/ascmhl_chain.xml" }) else { throw GenerationError.existingHistory }
@@ -924,6 +934,36 @@ public enum ASCMHLGenerator: Sendable {
             let added = generations.dropFirst(cardItems.count)
             return CardHistory(snapshot: snapshot, recorded: merged(generations.prefix(cardItems.count)),
                                added: merged(added), latest: added.last.map { Set($0.map(\.path)) })
+        } catch is SavedChecksumCheck.CheckError {
+            throw GenerationError.existingHistory
+        }
+    }
+
+    /// The record an earlier attempt wrote on this backup, when another backup
+    /// then dropped out. It stands only if BitMatch wrote it, whole, for exactly
+    /// these files; the caller still compares every checksum in it. Anything
+    /// else in the way throws, and nothing is ever added to it.
+    private static func earlierHistory(_ root: URL, listing paths: Set<String>) throws -> CardHistory? {
+        let directory = root.appendingPathComponent("ascmhl", isDirectory: true)
+        try rejectExistingHistory(root, except: directory)
+        var info = stat()
+        guard lstat(directory.path, &info) == 0 else {
+            guard errno == ENOENT else { throw posixError() }
+            return nil
+        }
+        do {
+            let snapshot = try ASCMHLChainValidator.validate(directory: directory)
+            guard snapshot.names.count == 1, let name = snapshot.names.first, isInitialManifestName(name),
+                  try publicationIsSettled(snapshot) else { throw GenerationError.existingHistory }
+            // The chain has to be the exact bytes BitMatch writes for this manifest.
+            let manifest = try ClassicMHLFile(url: directory.appendingPathComponent(name)).boundedData(maxBytes: EvidenceReader.maxReportBytes)
+            guard hex(SHA256.hash(data: manifest)) == snapshot.evidence[name]?.sha256,
+                  hex(SHA256.hash(data: Data(initialChain(name: name, manifest: manifest).utf8))) == snapshot.evidence[chainName]?.sha256
+            else { throw GenerationError.existingHistory }
+            let files = try SavedChecksumCheck.recordedFiles(in: snapshot, root: root).flatMap { $0 }
+            guard files.count == paths.count, Set(files.map(\.path)) == paths,
+                  files.allSatisfy({ $0.size != nil && !$0.digests.isEmpty }) else { throw GenerationError.existingHistory }
+            return CardHistory(snapshot: snapshot, recorded: [:], added: merged([files]), latest: paths)
         } catch is SavedChecksumCheck.CheckError {
             throw GenerationError.existingHistory
         }

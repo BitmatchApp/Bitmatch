@@ -53,7 +53,10 @@ public enum AppleDoubleSelection {
                 let received = buffer.withUnsafeMutableBytes { bytes in
                     pread(fd, bytes.baseAddress!.advanced(by: done), count - done, offset + Int64(done))
                 }
-                if received < 0 && errno == EINTR { continue }
+                if received < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
                 guard received > 0 else {
                     throw FileOperationError.unsafeOperation("Unable to read source metadata while reviewing exclusions.")
                 }
@@ -100,9 +103,32 @@ public enum AppleDoubleSelection {
         return true
     }
 
-    public static func review(source: URL, checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> [String] {
-        try companions(in: CardSource.enumerateRegularFiles(base: source, checkCancellation: checkCancellation),
-                       checkCancellation: checkCancellation).map(\.relativePath)
+    /// What `reviewCard` finds: the companions to leave out, and those of them
+    /// that belong to a Finder view file.
+    public struct Review: Sendable {
+        let all: [String]
+        let besideFinderFiles: Set<String>
+
+        /// A companion of a `.DS_Store` that is skipped is skipped with it. It
+        /// is not left out by this setting, which keeps a card from being safe.
+        public func paths(skippingFinderFiles skips: Bool) -> [String] {
+            skips ? all.filter { !besideFinderFiles.contains($0) } : all
+        }
+    }
+
+    public static func reviewCard(_ source: URL, checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> Review {
+        let files = try CardSource.enumerateRegularFiles(base: source, checkCancellation: checkCancellation)
+        let all = try companions(in: files, checkCancellation: checkCancellation).map(\.relativePath)
+        guard all.contains(where: { FinderMetadataSelection.path(besideCompanion: $0) != nil }) else {
+            return Review(all: all, besideFinderFiles: [])
+        }
+        let finder = try FinderMetadataSelection.skipped(in: files, checkCancellation: checkCancellation, onUnclassified: { _, _ in })
+        return Review(all: all, besideFinderFiles: Set(finder.map(\.relativePath)))
+    }
+
+    public static func review(source: URL, skipsFinderFiles: Bool = false,
+                              checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> [String] {
+        try reviewCard(source, checkCancellation: checkCancellation).paths(skippingFinderFiles: skipsFinderFiles)
     }
 
     /// Saved as the attempt's summary, and recognised there by
@@ -111,11 +137,13 @@ public enum AppleDoubleSelection {
 
     /// Re-prove the classification at Start. A stale review must never silently
     /// omit a new file or a file whose contents are no longer AppleDouble.
-    public static func excluded(in manifest: [FileEntry], reviewedPaths: [String]?) throws -> [FileEntry] {
+    /// `skipped` files are already accounted for. An older list may name the
+    /// companions among them.
+    public static func excluded(in manifest: [FileEntry], reviewedPaths: [String]?, skipped: Set<String> = []) throws -> [FileEntry] {
         guard let reviewedPaths else { return [] }
-        let entries = try companions(in: manifest)
+        let entries = try companions(in: manifest).filter { !skipped.contains($0.relativePath) }
         guard Set(reviewedPaths).count == reviewedPaths.count,
-              entries.map(\.relativePath) == reviewedPaths.sorted() else {
+              entries.map(\.relativePath) == reviewedPaths.filter({ !skipped.contains($0) }).sorted() else {
             throw FileOperationError.unsafeOperation(refusal)
         }
         return entries
@@ -130,7 +158,7 @@ public extension CameraLabelSettings {
         guard excludedAppleDoublePaths != nil else { return self }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        guard let paths = try? AppleDoubleSelection.review(source: source) else { return self }
+        guard let paths = try? AppleDoubleSelection.review(source: source, skipsFinderFiles: skipFinderViewFiles) else { return self }
         var settings = self
         settings.excludedAppleDoublePaths = paths
         return settings

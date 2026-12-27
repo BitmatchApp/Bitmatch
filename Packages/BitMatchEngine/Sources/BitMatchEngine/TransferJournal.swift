@@ -2836,7 +2836,7 @@ public final class TransferJournal: Sendable {
         let fallback = record.runSourceURL ?? record.source.url
         guard let first = proven.first else { return fallback }
         let candidateRows = record.results.filter {
-            $0.isSkippedFinderMetadata || (!$0.isSuccessStatus && ($0.path as NSString).lastPathComponent == ".DS_Store")
+            $0.isSkippedFinderMetadata || (!$0.isSuccessStatus && FinderMetadataSelection.isFinderName(($0.path as NSString).lastPathComponent))
                 || ResultOutcome(statusText: $0.status) == .excludedAppleDouble
         }
         // Every possible root must have a row for the first proven path.
@@ -2862,7 +2862,7 @@ public final class TransferJournal: Sendable {
     private static func isFailedProvenSkip(_ row: ResultRow, source: URL, proven: Set<Data>) -> Bool {
         guard !row.isSuccessStatus, !row.isOmittedBySelection,
               let relative = PathContainment.relativePath(row.path, under: source.path),
-              PathContainment.validatedRelativeComponents(relative)?.last == ".DS_Store" else { return false }
+              PathContainment.validatedRelativeComponents(relative)?.last.map(FinderMetadataSelection.isFinderName) == true else { return false }
         return proven.contains(Data(relative.utf8))
     }
 

@@ -142,13 +142,13 @@ import Testing
         #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root) }
     }
 
-    /// A retry meets this when its first attempt already wrote a record on one
-    /// backup. Every file verifies, so the person needs to know what to press.
+    /// A retry meets this when its first attempt wrote a record of other files
+    /// on one backup. Every file verifies, so the person needs to know what to press.
     /// Plant: say only that the record was kept.
     @Test func aHistoryThisRunDidNotCopyIsLeftAlone() async throws {
         try await copiedCard { root in
-            let media = try everyFile(in: root).filter { !$0.relativePath.hasPrefix("ascmhl/") }
-            let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root, media) }
+            let media = try everyFile(in: root).filter { !$0.relativePath.hasPrefix("ascmhl/") }.dropLast()
+            let error = #expect(throws: ASCMHLGenerator.GenerationError.self) { _ = try extend(root, Array(media)) }
             let text = try #require(error?.localizedDescription)
             #expect(text.contains("choose Retry without ASC MHL in History"), "\(text)")
             // History has no such button for a project card.

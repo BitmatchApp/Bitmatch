@@ -253,15 +253,15 @@ public enum CardCoverage {
     // named .DS_Store must still match its original SHA-256.
     private static func isFinderFile(_ entry: FileEntry, card: PinnedDestinationDirectory,
                                      check: @Sendable () throws -> Void) throws -> Bool {
-        guard entry.url.lastPathComponent == ".DS_Store" else { return false }
+        guard FinderMetadataSelection.isFinderName(entry.url.lastPathComponent) else { return false }
         do {
             let file = try card.openExistingRegularFile(at: entry.relativePath)
             let info = try file.snapshot()
             guard VerifiedFileIdentity(info) == entry.identity else { return false }
             let handle = try file.readingHandle()
             defer { try? handle.close() }
-            let finder = try FinderMetadataSelection.isFinderViewFile(
-                fd: handle.fileDescriptor, size: entry.size, checkCancellation: check)
+            let finder = try FinderMetadataSelection.isFinderFile(
+                named: entry.url.lastPathComponent, fd: handle.fileDescriptor, size: entry.size, checkCancellation: check)
             return finder && file.nameStillMatchesPinnedFile(info)
         } catch is CancellationError { throw CancellationError() }
         catch { return false }

@@ -426,7 +426,9 @@ class SharedAppCoordinator: ObservableObject {
     /// The Finder-file choice of the queued transfer being edited, kept
     /// until the edit ends so saving it never swaps in the current Settings
     /// value. Nil when not editing.
-    private var editingSkipFinderViewFiles: Bool?
+    private var editingSkipFinderViewFiles: Bool? {
+        didSet { appleDoubleSelection.skipsFinderFiles = composerSkipFinderViewFiles }
+    }
     private var isLoadingSetupTransfer = false
     /// Preserve the edited record's choice while saving that record.
     private var composerSkipFinderViewFiles: Bool {
@@ -1654,6 +1656,11 @@ class SharedAppCoordinator: ObservableObject {
             .store(in: &cancellables)
         generalSettings.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        generalSettings.$skipFinderViewFiles.sink { [weak self] skips in
+            guard let self else { return }
+            self.appleDoubleSelection.skipsFinderFiles = self.editingSkipFinderViewFiles ?? skips
+        }
+        .store(in: &cancellables)
         self.photographerJobViewModel.$pendingProjectRetry.sink { [weak self] retry in
             if retry == nil { self?.restoreChoicesAfterProjectRetry() }
         }.store(in: &cancellables)

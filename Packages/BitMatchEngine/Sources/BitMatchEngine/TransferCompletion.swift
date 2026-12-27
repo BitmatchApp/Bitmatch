@@ -112,13 +112,13 @@ public enum TransferCompletion: Sendable {
         let skipped = rows.filter(\.isSkippedFinderMetadata)
         guard let provenPaths, !provenPaths.isEmpty else { return skipped.isEmpty }
         guard !destinations.isEmpty, let sourceFiles else { return false }
-        // Only `.DS_Store` entries can be proven, so only they are resolved.
+        // Only `.DS_Store` and `._.DS_Store` entries can be proven, so only they are resolved.
         var folders = CanonicalFolders()
         let sourcePath = savedRowSource.map { PathContainment.comparablePath($0.path) } ?? canonicalPath(source)
         // Allow equivalent spellings of the card root. Below it, keep Swift's
         // canonical duplicate check AND require the recorded bytes to agree.
         var manifest = Set<String>()
-        for file in sourceFiles where file.lastPathComponent == ".DS_Store" {
+        for file in sourceFiles where FinderMetadataSelection.isFinderName(file.lastPathComponent) {
             let path = savedRowSource == nil ? folders.canonicalPath(file) : PathContainment.comparablePath(file.path)
             guard let relative = PathContainment.relativePath(path, under: sourcePath) else { continue }
             let entry = manifest.insert(relative)
@@ -127,7 +127,7 @@ public enum TransferCompletion: Sendable {
         var proven = Set<String>()
         for relative in provenPaths {
             guard let name = PathContainment.validatedRelativeComponents(relative)?.last,
-                  name.utf8.elementsEqual(".DS_Store".utf8),
+                  FinderMetadataSelection.isFinderName(name),
                   let index = manifest.firstIndex(of: relative), manifest[index].utf8.elementsEqual(relative.utf8),
                   proven.insert(relative).inserted else { return false }
         }
@@ -176,7 +176,7 @@ public enum TransferCompletion: Sendable {
         let sourcePath = canonicalPath(operation.sourceURL)
         let paths = Set(proven.map { Data($0.utf8) })
         return Set(operation.results.lazy
-            .filter { $0.sourceURL.lastPathComponent == ".DS_Store" && !$0.excludedAppleDouble }
+            .filter { FinderMetadataSelection.isFinderName($0.sourceURL.lastPathComponent) && !$0.excludedAppleDouble }
             .filter {
                 guard let relative = PathContainment.relativePath(canonicalPath($0.sourceURL), under: sourcePath) else { return false }
                 return paths.contains(Data(relative.utf8))
@@ -700,7 +700,7 @@ public enum TransferCompletion: Sendable {
         // remains false and therefore can never grant a safe verdict.
         let gateFailures = rows.filter {
             !$0.isSuccessStatus && !$0.isOmittedBySelection
-                && $0.fileName == ".DS_Store" && $0.failureReason == ResultFailureReason.sourceUnstable.rawValue
+                && FinderMetadataSelection.isFinderName($0.fileName) && $0.failureReason == ResultFailureReason.sourceUnstable.rawValue
         }
         let proofRows = rows + gateFailures.map {
             ResultRow(path: $0.path, status: ResultOutcome.skippedFinderMetadata.statusText,

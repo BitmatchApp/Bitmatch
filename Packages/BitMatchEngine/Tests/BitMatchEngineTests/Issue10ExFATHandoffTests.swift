@@ -348,7 +348,11 @@ final class Issue10ExFATHandoffTests: XCTestCase {
         let manifest = try ASCMHLGenerator.generateInitialHistory(destinationURL: mount, files: files,
                                                                  startTime: Date(), toolVersion: "test")
         let before = try sourceContents(manifest.deletingLastPathComponent())
-        XCTAssertThrowsError(try ASCMHLGenerator.generateInitialHistory(destinationURL: mount, files: files,
+        XCTAssertEqual(try ASCMHLGenerator.generateInitialHistory(destinationURL: mount, files: files, startTime: Date(),
+                                                                  toolVersion: "test").lastPathComponent, manifest.lastPathComponent)
+        try FileManager.default.copyItem(at: mount.appendingPathComponent("clip.bin"), to: mount.appendingPathComponent("new.bin"))
+        let more = files + [.init(relativePath: "new.bin", size: files[0].size, expectedSHA256: files[0].expectedSHA256)]
+        XCTAssertThrowsError(try ASCMHLGenerator.generateInitialHistory(destinationURL: mount, files: more,
                                                                        startTime: Date(), toolVersion: "test"))
         XCTAssertEqual(try sourceContents(manifest.deletingLastPathComponent()), before)
     }

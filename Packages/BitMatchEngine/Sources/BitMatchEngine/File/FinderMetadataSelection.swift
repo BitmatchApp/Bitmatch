@@ -22,7 +22,42 @@ public enum FinderMetadataSelection {
         }
     }
 
-    /// The Finder view files in `manifest`, sorted by relative path.
+    static let fileName = ".DS_Store"
+    /// Where exFAT and FAT keep the attributes of a `.DS_Store`. macOS makes
+    /// and removes it together with that file.
+    static let companionName = "._.DS_Store"
+
+    /// Only a file with one of these names can be skipped, and only once its
+    /// contents are proven too. Compared as bytes.
+    static func isFinderName(_ name: String) -> Bool {
+        name.utf8.elementsEqual(fileName.utf8) || name.utf8.elementsEqual(companionName.utf8)
+    }
+
+    /// The `.DS_Store` that a path named `._.DS_Store` belongs to.
+    static func path(besideCompanion path: String) -> String? {
+        guard (path as NSString).lastPathComponent.utf8.elementsEqual(companionName.utf8) else { return nil }
+        return String(path.dropLast(companionName.count)) + fileName
+    }
+
+    /// Proves an open file by what its name promises: a view file, or a
+    /// companion that holds attributes only and no resource fork.
+    static func isFinderFile(named name: String, fd: Int32, size: Int64,
+                             checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }) throws -> Bool {
+        guard name.utf8.elementsEqual(companionName.utf8) else {
+            return try name.utf8.elementsEqual(fileName.utf8) && isFinderViewFile(fd: fd, size: size, checkCancellation: checkCancellation)
+        }
+        guard size <= maximumSize else { return false }
+        do {
+            return try AppleDoubleSelection.isMetadataOnlyCompanion(
+                fd: fd, size: size, allowsResourceFork: false, checkCancellation: checkCancellation)
+        } catch is FileOperationError {
+            throw MetadataChanged()
+        }
+    }
+
+    /// The Finder view files in `manifest`, each with its companion if it has
+    /// one, sorted by relative path. A companion follows its file: beside a
+    /// `.DS_Store` that is not skipped it is not skipped either.
     ///
     /// With `onUnclassified`, an entry whose classification fails (gone,
     /// or unreadable since the scan) is reported there and treated
@@ -35,9 +70,8 @@ public enum FinderMetadataSelection {
         checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() },
         onUnclassified: ((FileEntry, Error) -> Void)? = nil
     ) throws -> [FileEntry] {
-        try manifest.filter { entry in
+        func isProven(_ entry: FileEntry) throws -> Bool {
             try checkCancellation()
-            guard entry.url.lastPathComponent == ".DS_Store" else { return false }
             do {
                 func classify() throws -> Bool {
                     let fd = open(entry.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
@@ -46,7 +80,8 @@ public enum FinderMetadataSelection {
                     var status = stat()
                     guard fstat(fd, &status) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
                     guard (status.st_mode & S_IFMT) == S_IFREG else { return false }
-                    return try isFinderViewFile(fd: fd, size: Int64(status.st_size), checkCancellation: checkCancellation)
+                    return try isFinderFile(named: entry.url.lastPathComponent, fd: fd, size: Int64(status.st_size),
+                                            checkCancellation: checkCancellation)
                 }
                 do { return try classify() }
                 catch is MetadataChanged { return try classify() }
@@ -60,7 +95,15 @@ public enum FinderMetadataSelection {
                 onUnclassified(entry, error)
                 return false
             }
-        }.sorted { $0.relativePath < $1.relativePath }
+        }
+        let files = try manifest.filter { try $0.url.lastPathComponent == fileName && isProven($0) }
+        guard !files.isEmpty else { return [] }
+        let paths = Set(files.map { Data($0.relativePath.utf8) })
+        let companions = try manifest.filter { entry in
+            guard let file = path(besideCompanion: entry.relativePath), paths.contains(Data(file.utf8)) else { return false }
+            return try isProven(entry)
+        }
+        return (files + companions).sorted { $0.relativePath < $1.relativePath }
     }
 
     /// Bounded parser over an open descriptor; the caller owns the descriptor.

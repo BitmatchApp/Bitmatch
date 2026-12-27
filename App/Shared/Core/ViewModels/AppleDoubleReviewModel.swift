@@ -13,7 +13,11 @@ final class AppleDoubleReviewModel: ObservableObject {
             if oldValue != enabled { refresh(source: source) }
         }
     }
-    @Published private(set) var paths: [String]?
+    @Published private var review: AppleDoubleSelection.Review?
+    /// While `.DS_Store` files are skipped, so are their own companions. Those
+    /// are not left out by this switch and cost the card nothing.
+    @Published var skipsFinderFiles = true
+    var paths: [String]? { review?.paths(skippingFinderFiles: skipsFinderFiles) }
     @Published private(set) var error: String?
     /// While true, Setup shows a record's choice, which is not saved.
     var suspendsSaving = false
@@ -53,7 +57,7 @@ final class AppleDoubleReviewModel: ObservableObject {
         generation += 1
         let token = generation
         self.source = source
-        paths = nil
+        review = nil
         error = nil
         guard enabled, let source else { return }
         let workerKey = workerKey
@@ -64,10 +68,10 @@ final class AppleDoubleReviewModel: ObservableObject {
                 ) { check in
                     let access = source.startAccessingSecurityScopedResource()
                     defer { if access { source.stopAccessingSecurityScopedResource() } }
-                    return try AppleDoubleSelection.review(source: source, checkCancellation: check)
+                    return try AppleDoubleSelection.reviewCard(source, checkCancellation: check)
                 }
                 guard !Task.isCancelled, let self, self.generation == token else { return }
-                paths = found
+                review = found
             } catch is CancellationError {
                 // A superseded preview must not publish either paths or an error.
             } catch {
