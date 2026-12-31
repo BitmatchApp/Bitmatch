@@ -8,6 +8,8 @@ Recent completed work is recorded in the [0.2.10](validation/RELEASE_0_2_10.md) 
 
 ## Remote follow-ups, December 31
 
+- [ ] Opening Control Center or the app switcher on the iPhone or iPad closes the folder browser and loses the place. Keep the link while the app is only inactive, after a check on a device.
+- [ ] Three or more shared folders on one server that does not answer can make a healthy shared folder unavailable until the next drive change.
 - [ ] Show which backup was added first when Cascading or Partial file recovery is on. Remote lists backups by name, and both features use the first one added.
 - [ ] A folder renamed and replaced by another one at the same path, between opening it in Remote and tapping **Use This Folder**, is accepted under its name. Comparing file IDs is not a safe fix until it is measured on exFAT and FAT, where an ID may change.
 

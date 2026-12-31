@@ -2376,7 +2376,8 @@ public final class TransferJournal: Sendable {
             try Task.checkCancellation()
             let path = entry.ticket.path
             guard let parts = PathContainment.validatedRelativeComponents(path) else { throw LocalTransferJournalError.invalidState }
-            let file = try card.openRegularFile(at: parts)
+            // Never the writer's opener: it would create a missing folder on the card.
+            let file = try card.openExistingRegularFile(at: path)
             let reader = try PartialCheckpoint.Reader(ticket: entry.ticket, root: root,
                 sourceURL: card.destinationURL(for: path), source: VerifiedFileIdentity(file.snapshot()),
                 path: path, components: parts)

@@ -340,8 +340,8 @@ final class MacRemoteStation: ObservableObject {
 
     private func observeStation() {
         volumes.$detectedCameraCards.sink { [weak self] cards in self?.register(cards) }.store(in: &subscriptions)
-        volumes.$detectedBackupDrives.combineLatest(coordinator.$destinationURLs)
-            .sink { [weak self] drives, selected in self?.register(drives, selected: selected) }.store(in: &subscriptions)
+        volumes.$detectedBackupDrives.combineLatest(coordinator.$destinationURLs, sharedFolders.$folders)
+            .sink { [weak self] drives, selected, shared in self?.register(drives, selected: selected, shared: shared) }.store(in: &subscriptions)
         volumes.volumeMonitor.$connectedVolumes
             .combineLatest(volumes.$needsDriveAccess, sharedFolders.$folders)
             .sink { [weak self] drives, needsAccess, shared in
@@ -435,13 +435,14 @@ final class MacRemoteStation: ObservableObject {
         }
     }
 
-    private func register(_ drives: [VolumeMonitorService.DetectedVolume], selected: [URL]) {
+    private func register(_ drives: [VolumeMonitorService.DetectedVolume], selected: [URL], shared: [MacRemoteFolders.Shared]) {
         let current = selected + drives.map(\.url)
         let currentPaths = Set(current.map { $0.standardizedFileURL.path })
         // Keep an unselected folder under the same ID, so the paired device
         // can select it again.
         let unselected = backupIDs.keys.filter {
             !currentPaths.contains($0.standardizedFileURL.path) && Self.staysOffered($0, drives: drives.map(\.url))
+                && !sharedFolders.stoppedSharing($0, shared: shared)
         }
         let candidates = (current + unselected).map { url in
             (name: drives.first { $0.url == url }?.name ?? url.lastPathComponent, url: url)

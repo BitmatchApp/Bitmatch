@@ -42,6 +42,7 @@ final class MacRemoteFolders: ObservableObject {
     /// Access to folders no longer shared. A copy from or to one can be
     /// chosen or running, so it is kept until BitMatch quits.
     private var retired: [MacSecurityScopeLease] = []
+    private var stopped: [URL] = []
 
     init(defaults: UserDefaults, worker: DriveAccessWorker, patience: Duration = .seconds(5)) {
         self.patience = patience
@@ -81,10 +82,8 @@ final class MacRemoteFolders: ObservableObject {
                 let isThere = try? await answer(for: item.id) {
                     FileManager.default.isReadableFile(atPath: url.path)
                 }
-                if isThere == false, saved.contains(where: { $0.id == item.id }) {
-                    keep(Opened(saved: item, lease: nil, url: nil))
-                }
-                continue
+                // Gone from there: the bookmark follows a renamed folder.
+                if isThere != false { continue }
             }
             let opened = try? await answer(for: item.id) {
                 Self.open(item)
@@ -112,8 +111,9 @@ final class MacRemoteFolders: ObservableObject {
     }
 
     private nonisolated static func open(_ item: Saved) -> Opened {
+        // Never bring back a server or disk image that was ejected.
         var isStale = false
-        guard let url = try? URL(resolvingBookmarkData: item.bookmark, options: [.withSecurityScope],
+        guard let url = try? URL(resolvingBookmarkData: item.bookmark, options: [.withSecurityScope, .withoutUI, .withoutMounting],
                                  relativeTo: nil, bookmarkDataIsStale: &isStale) else {
             return Opened(saved: item, lease: nil, url: nil)
         }
@@ -151,8 +151,17 @@ final class MacRemoteFolders: ObservableObject {
     func remove(id: UUID) {
         saved.removeAll { $0.id == id }
         if let lease = leases.removeValue(forKey: id) { retired.append(lease) }
+        if let url = folders.first(where: { $0.id == id })?.url { stopped.append(url) }
         folders.removeAll { $0.id == id }
         save()
+    }
+
+    /// Whether a folder was reachable only through one that is no longer shared.
+    func stoppedSharing(_ folder: URL, shared: [Shared]) -> Bool {
+        func isInside(_ root: URL) -> Bool {
+            folder.standardizedFileURL.pathComponents.starts(with: root.standardizedFileURL.pathComponents)
+        }
+        return stopped.contains(where: isInside) && !shared.compactMap(\.url).contains(where: isInside)
     }
 
     private func keep(_ opened: Opened) {

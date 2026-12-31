@@ -255,6 +255,17 @@ struct FanOutTests {
             #expect(throws: (any Error).self) {
                 try store.requeue(id: parent.id, recoverInNewFolders: true, expectedRevision: revision &+ 1)
             }
+            // Plant: open either file with the writer's opener, which makes folders.
+            if scenario == "cardFolderGone" || scenario == "backupFolderGone" {
+                let folder = scenario == "cardFolderGone" ? f.source.appendingPathComponent("DCIM") : old.deletingLastPathComponent()
+                try FileManager.default.removeItem(at: folder)
+                #expect(throws: (any Error).self) {
+                    try store.requeue(id: parent.id, recoverInNewFolders: true, expectedRevision: revision)
+                }
+                #expect(!FileManager.default.fileExists(atPath: folder.path))
+                #expect(store.records.count == 1)
+                return
+            }
             if scenario == "changed" {
                 try f.write(Data([1]), to: "DCIM/A.mov")
                 #expect(throws: (any Error).self) {

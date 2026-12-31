@@ -94,6 +94,46 @@ struct MacRemoteFoldersTests {
         }
     }
 
+    /// Plant: only mark it unavailable, and open it on the load after.
+    @Test func aRenamedFolderIsFollowed() async throws {
+        try await withFolder { url, defaults in
+            let inside = url.appendingPathComponent("Inside", isDirectory: true)
+            let folders = MacRemoteFolders(defaults: defaults, worker: DriveAccessWorker())
+            #expect(await folders.add(inside) == nil)
+            let renamed = url.appendingPathComponent("Renamed", isDirectory: true)
+            try FileManager.default.moveItem(at: inside, to: renamed)
+            await folders.load()
+            #expect(folders.folders.map(\.url?.path) == [renamed.path])
+        }
+    }
+
+    /// Plant: keep an unselected backup when its folder is no longer shared.
+    @Test func aBackupLeavesTheListWithItsSharedFolder() async throws {
+        let fixture = try CoordinatorFolders()
+        defer { fixture.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: fixture.journalURL), defaults: fixture.defaults)
+        let station = MacRemoteStation(coordinator: coordinator,
+            volumes: MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false),
+            loadPairs: { [] }, savePairs: { _ in }, sleepPreventer: CountingPreventer())
+        station.enable(alias: "Cart")
+        defer { station.disable() }
+        #expect(await station.sharedFolders.add(fixture.primary) == nil)
+        let root = try #require(station.sharedFolders.folders.first?.url)
+        let chosen = root.appendingPathComponent("Backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        coordinator.destinationURLs = [chosen]
+        coordinator.destinationURLs = []
+        #expect(station.state.backups.values.map(\.name) == ["Backups"])
+        coordinator.destinationURLs = [chosen]
+        station.sharedFolders.remove(id: station.sharedFolders.folders[0].id)
+        // A chosen one stays until it is deselected.
+        #expect(station.state.backups.values.map(\.name) == ["Backups"])
+        coordinator.destinationURLs = []
+        #expect(station.state.backups.isEmpty)
+    }
+
     /// Plant: use the mounted name only for the drives whose name repeats.
     @Test func aCardNamedLikeAnothersMountStaysDistinct() {
         let drives = [("Untitled", "Untitled"), ("Untitled", "Untitled 1"), ("Untitled 1", "Untitled 2")].map {

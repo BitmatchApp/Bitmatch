@@ -137,8 +137,8 @@ struct PartialCheckpoint: Codable, Sendable {
                                  source: VerifiedFileIdentity) throws -> (String, PinnedDestinationFile, stat, FileHandle) {
             guard try ticket.directory.matches(root.reservationIdentity()) else { throw Refusal.stale }
             let heldPath = try ticket.heldPath()
-            guard let held = PathContainment.validatedRelativeComponents(heldPath) else { throw Refusal.stale }
-            let file = try root.openRegularFile(at: held)
+            guard PathContainment.validatedRelativeComponents(heldPath) != nil else { throw Refusal.stale }
+            let file = try root.openExistingRegularFile(at: heldPath)
             let initial = try file.snapshot()
             let current = VerifiedFileIdentity(initial)
             // A crash may leave more than the synced prefix. Ignore every
