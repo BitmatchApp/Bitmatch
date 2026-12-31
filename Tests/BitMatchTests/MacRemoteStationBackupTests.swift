@@ -30,6 +30,22 @@ final class MacRemoteStationBackupTests: XCTestCase {
         XCTAssertEqual(station.state.backups.count, 2)
     }
 
+    /// Plant: ask without looking at what is needed, or after Remote was turned off again.
+    func testTurningRemoteOnAsksForDrivesOnlyWhileAccessIsMissing() async throws {
+        let folders = try CoordinatorFolders()
+        defer { folders.cleanup() }
+        let coordinator = SharedAppCoordinator(platformManager: RecordingPlatformManager(fileOperations:
+            TransferPipeline(fileSystem: MacOSFileSystemService.shared, checksum: ChecksumEngine.shared)),
+            transferJournal: LocalTransferJournal(fileURL: folders.journalURL), defaults: folders.defaults)
+        for sandboxed in [false, true] {
+            let volumes = MacVolumeAccessModel(shared: coordinator, enableVolumeMonitoring: false, isSandboxed: sandboxed)
+            var looked = 0
+            // Never let the panel open in a test: Remote is off again by then.
+            await volumes.requestVolumeAccessIfStillNeeded(when: { looked += 1; return false }, explain: { _ in XCTFail("asked") })
+            XCTAssertEqual(looked, sandboxed ? 1 : 0)
+        }
+    }
+
     func testAFolderOnAnExternalDriveIsOfferedOnlyWhileTheDriveIsDetected() {
         let folder = URL(fileURLWithPath: "/Volumes/BitMatch Fixture/Day 3")
         let drive = URL(fileURLWithPath: "/Volumes/BitMatch Fixture")

@@ -485,6 +485,17 @@ struct TransferProgressPresentationTests {
         #expect(verifying.destinations.allSatisfy { !$0.symbol.contains("checkmark") })
     }
 
+    /// The time left is measured from copying, so it goes once every file is
+    /// copied. The iPad called the last checks "<1 min left to copy".
+    /// Plant: in `TransferProgressPresentation.make`, set `copyingIsDone` to false.
+    @Test func copyTimeLeftEndsWhenOnlyCheckingIsLeft() {
+        func timeLeft(files: Int) -> String? {
+            make(state: .inProgress, progress: progress(stage: .verifying, overall: 0.75, files: files)).timeRemaining
+        }
+        #expect(timeLeft(files: 8) == nil)
+        #expect(timeLeft(files: 7) == "3 min")
+    }
+
     /// Paused: Resume is the next step, and speed and time left are hidden.
     /// Plant: in `TransferProgressPresentation.make`, pass `speed: speed`
     /// instead of `speed: isPaused ? nil : speed`.

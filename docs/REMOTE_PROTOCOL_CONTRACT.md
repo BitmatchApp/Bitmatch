@@ -81,11 +81,25 @@ On December 11, a small ad-hoc-signed Mac app on macOS 27.0.1 tried to open the 
 
 The current cart workflow uses a saved pairing with Apple peer-to-peer Wi-Fi or an available LAN. The controller shows the station name once it receives live state and shows reconnection status when contact lapses. On physical hardware, exercise nearby Wi-Fi with neither device joined to a network, then test wired Ethernet. For a plain-cable test use a data-capable cable, disable wireless on both ends, and require a BitMatch command and reply. Test any system-configured USB network separately and record the configuration. A charging indicator or Finder device listing alone cannot establish which route carried a command. [Apple networking guidance](https://developer.apple.com/documentation/technotes/tn3151-choosing-the-right-networking-api) · [Apple tethered internet sharing](https://support.apple.com/en-ae/guide/deployment/dep38ff24bed/web)
 
+### Safe to erase
+
+A snapshot carries at most one safety claim. With a source chosen on the Mac, only that card may have it. A finished copy clears the source; then the claim is for the connected card whose copy ended last, under the same rules: same mount, whole card, newest attempt, not in use, and a live check. A device matches it to a card by media identity. An older device shows a claim only for the selected card.
+
 ## Commands
 
 Each mutation carries an authenticated client identity, a stable request ID, opaque host-side resource IDs, and the relevant operation or queue revision. The host persists or otherwise durably reconciles idempotency results before reporting an irreversible success. On retries, return the original result or a clear unknown/reconciliation state; never execute a duplicate Start, cancel, or retry merely because a response was lost. Reject stale or unauthorized requests, and revalidate permissions, identity, readiness, overlap, no-overwrite rules, and media at execution time. Confirmation-sensitive actions require explicit operator confirmation. Disconnected clients cannot submit commands.
 
 `Start copy on Mac` and `Add to queue` carry the selection revision. Changing verification mode, report settings, ASC MHL or the Finder file policy invalidates an earlier request. Starting a new copy can also run the waiting cards. The Mac tracks waiting record revisions locally, including edits that leave the card name and backup count unchanged. Changes to those plans, their run order, or the verified-card action invalidate both Start buttons. An earlier request receives a stale-revision refusal before the coordinator runs it. The controller never resends it automatically.
+
+### Looking through the Mac's folders
+
+The Mac advertises browsing in the snapshot (`canBrowseFolders`). Never send `browseFolders`, `chooseFolder` or `switchToCopyAndVerify` without it: an older Mac cannot read them and closes the connection.
+
+A device receives names and opaque IDs, never paths. An ID belongs to one session and ends with it, with the drive, or when a folder stops being shared. Before a folder is used the Mac checks that the same volume is mounted and walks to it again without following a symbolic link or crossing a volume. Choosing then goes through the same checks as a choice on the Mac and carries the selection revision. Adding a backup leaves the others alone.
+
+`folderListRevision` moves when the offered drives, shared folders or drive access change, never for free space alone. A device showing that list reads it again. It moves only the state revision, so a waiting tap stays valid. An older Mac sends none.
+
+Folder pages are read-only and stay out of the command journal. They run on their own worker with a deadline shorter than the reply timeout. Only `switchToCopyAndVerify` changes the Mac's task, and never while it is busy.
 
 ## Validation gates
 

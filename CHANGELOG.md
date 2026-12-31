@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- iPhone and iPad: Remote can look through the Mac's folders. **Choose source…** and **Add backup…** open the Mac's connected drives and shared folders, so you no longer have to go to the Mac to pick a card or a backup folder. Needs this version on both devices.
+- Mac: **Settings → Connections** has **Shared folders**, for folders on the Mac itself that paired devices may choose from, and **Keep this Mac awake while Remote is on**, which is off unless you turn it on.
+- iPhone and iPad: If the Mac was left on Check or Master Report, Remote shows **Switch to Copy & Verify**. Until now every action was refused.
+- iPhone and iPad: When a copy ends, Remote shows **Safe to erase** and the eject button right away. You had to choose the card again first. Needs this version on both devices.
+- Mac: Turning Remote on asks for drive access if BitMatch doesn't have it yet. **Settings → Connections** says so while it is missing, because paired devices can't see any drives until then.
+- Remote: Every backup folder is listed with its drive's name.
+- If a chosen card or backup drive is not connected, BitMatch names the drive. It said that the folder "couldn't be opened because there is no such file."
+- Remote: When a project copy cannot start, the iPhone or iPad says why. It waited until someone clicked OK on the Mac.
+
 ## [0.3.4] - 2026-12-26
 
 - Mac 0.3.4 (40) and iPhone/iPad TestFlight 0.3.1 (40).

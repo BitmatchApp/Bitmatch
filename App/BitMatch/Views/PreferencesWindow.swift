@@ -110,7 +110,7 @@ struct PreferencesWindow: View {
         case .reports:
             ReportsPage(coordinator: coordinator)
         case .connections:
-            ConnectionsPage { sheet = $0 }
+            ConnectionsPage(volumeAccess: volumeAccess) { sheet = $0 }
         }
     }
 

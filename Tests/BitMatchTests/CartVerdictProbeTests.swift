@@ -40,8 +40,9 @@ struct CartVerdictProbeTests {
         #expect(TransferLibraryPresentation.safetyState(for: record, in: journal.records) != .safeToErase)
     }
 
-    @Test(arguments: Scenario.allCases)
-    func liveClaimMustMatchCurrentEvidence(_ scenario: Scenario) async throws {
+    /// Plant: in `RemoteSnapshotBuilder`, require a chosen source for every claim.
+    @Test(arguments: Scenario.allCases, [true, false])
+    func liveClaimMustMatchCurrentEvidence(_ scenario: Scenario, choosingTheCardAgain: Bool) async throws {
         let f = try CoordinatorFolders()
         defer { f.cleanup() }
         let journal = LocalTransferJournal(fileURL: f.journalURL)
@@ -68,8 +69,10 @@ struct CartVerdictProbeTests {
             app.transferReadiness.isReady && !app.isAnalysingSource
         })
         await app.startOperation()
-        // A one-time copy clears the source picker. Select the same still-mounted card again.
-        app.sourceURL = root
+        // A one-time copy clears the source picker. The card's verdict must
+        // not wait for someone to select the same still-mounted card again.
+        try #require(app.sourceURL == nil)
+        if choosingTheCardAgain { app.sourceURL = root }
         let verified = try #require(journal.records.first)
         try #require(verified.state == .completed)
         try #require(await waitUntil(timeout: .seconds(10)) { claim()?.isSafeToErase == true })
@@ -127,11 +130,15 @@ struct CartVerdictProbeTests {
             let modified = try #require(changed.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
             try Data("diff".utf8).write(to: changed)
             try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: changed.path)
-            app.sourceURL = nil
-            app.sourceURL = root
-            try #require(await waitUntil(timeout: .seconds(25)) {
-                app.sourceFolderInfo?.fileCount == 1 && !app.isAnalysingSource
-            })
+            if choosingTheCardAgain {
+                app.sourceURL = nil
+                app.sourceURL = root
+                try #require(await waitUntil(timeout: .seconds(25)) {
+                    app.sourceFolderInfo?.fileCount == 1 && !app.isAnalysingSource
+                })
+            } else {
+                try #require(await waitUntil(timeout: .seconds(8)) { journal.liveChecks[verified.id] == nil })
+            }
             let sourceBytes = try Data(contentsOf: sourceFile)
             let backupBytes = try Data(contentsOf: backupFile)
             try #require(sourceBytes.count == backupBytes.count && sourceBytes != backupBytes)
@@ -147,11 +154,15 @@ struct CartVerdictProbeTests {
             try Data("not backed up".utf8).write(to: secondFile)
             try #require(!FileManager.default.fileExists(atPath:
                 URL(fileURLWithPath: original).deletingLastPathComponent().appendingPathComponent("B.ARW").path))
-            app.sourceURL = nil
-            app.sourceURL = root
-            try #require(await waitUntil(timeout: .seconds(25)) {
-                app.sourceFolderInfo?.fileCount == 2 && !app.isAnalysingSource
-            })
+            if choosingTheCardAgain {
+                app.sourceURL = nil
+                app.sourceURL = root
+                try #require(await waitUntil(timeout: .seconds(25)) {
+                    app.sourceFolderInfo?.fileCount == 2 && !app.isAnalysingSource
+                })
+            } else {
+                try #require(await waitUntil(timeout: .seconds(8)) { journal.liveChecks[verified.id] == nil })
+            }
             try #require(await waitUntil { journal.pendingChecks.isEmpty })
             #expect(claim()?.isSafeToErase != true, "A new clip has no backup")
         }

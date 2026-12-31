@@ -16,7 +16,7 @@ import AppKit
 
 /// A scope is started on the drive worker and transferred to the view model
 /// only after the request is still current. Dropping a stale result releases it.
-private final class MacSecurityScopeLease: @unchecked Sendable {
+final class MacSecurityScopeLease: @unchecked Sendable {
     let url: URL
     let didStart: Bool
     let isVolumesDirectory: Bool
@@ -169,6 +169,9 @@ final class MacVolumeAccessModel: ObservableObject {
     private let workerNamespace = UUID().uuidString
     private var restoreTask: Task<Void, Never>?
     private var bookmarkLoadTask: Task<Void, Never>?
+    #if os(macOS)
+    private weak var accessPanel: NSOpenPanel?
+    #endif
     private var grantTask: Task<Void, Never>?
     private var latestConnectedVolumes: [ConnectedDrivesPresentation.Volume] = []
     private var hasReceivedConnectedVolumesUpdate = false
@@ -622,6 +625,16 @@ final class MacVolumeAccessModel: ObservableObject {
         dismissedDestinationPaths.insert(url.path)
     }
 
+    /// Access allowed earlier is still being restored just after launch.
+    /// Never ask for it again in that moment.
+    func requestVolumeAccessIfStillNeeded(
+        when wanted: @escaping @MainActor () -> Bool, explain: @escaping @MainActor (String) -> Void
+    ) async {
+        await bookmarkLoadTask?.value
+        guard needsDriveAccess, wanted() else { return }
+        requestVolumeAccess(explain: explain)
+    }
+
     /// `explain` gets the reason when Allow was clicked but access was not
     /// granted. Cancelling the panel is the person's own choice: no message.
     @MainActor
@@ -633,7 +646,10 @@ final class MacVolumeAccessModel: ObservableObject {
         accessRequestGeneration &+= 1
         let generation = accessRequestGeneration
         grantTask?.cancel()
+        // Only one at a time, however many buttons ask.
+        accessPanel?.cancel(nil)
         let openPanel = NSOpenPanel()
+        accessPanel = openPanel
         openPanel.allowsMultipleSelection = false
         openPanel.canChooseDirectories = true
         openPanel.canChooseFiles = false
@@ -647,11 +663,11 @@ final class MacVolumeAccessModel: ObservableObject {
         
         openPanel.begin { [weak self] response in
             guard response == .OK, let selectedURL = openPanel.urls.first else {
-                guard let self, self.accessRequestGeneration == generation else { return }
+                // Also when a newer request closed this panel: someone may be waiting.
                 completion?(false)
                 return
             }
-            guard let self, self.accessRequestGeneration == generation else { return }
+            guard let self, self.accessRequestGeneration == generation else { completion?(false); return }
             let worker = self.driveAccessWorker
             let jobKey = "\(self.workerNamespace).volume-grant"
             let mountKey = DriveAccessWorker.mountKey(for: selectedURL)
@@ -669,7 +685,7 @@ final class MacVolumeAccessModel: ObservableObject {
                             lease: lease.didStart ? lease : nil,
                             isVolumesDirectory: lease.isVolumesDirectory)
                     }
-                    guard let self, !Task.isCancelled, self.accessRequestGeneration == generation else { return }
+                    guard let self, !Task.isCancelled, self.accessRequestGeneration == generation else { completion?(false); return }
                     self.saveVolumesBookmark(result.bookmarkData, using: worker)
                     self.hasVolumeAccess = true
                     if let lease = result.lease {
@@ -683,7 +699,7 @@ final class MacVolumeAccessModel: ObservableObject {
                     if !granted { explain?(DriveAccessPolicy.grantFailedMessage) }
                     completion?(granted)
                 } catch {
-                    guard let self, self.accessRequestGeneration == generation else { return }
+                    guard let self, self.accessRequestGeneration == generation else { completion?(false); return }
                     SharedLogger.error("Could not create volumes directory access bookmark", category: .transfer)
                     if let message = DriveAccessPolicy.grantFailureMessage(error) { explain?(message) }
                     completion?(false)

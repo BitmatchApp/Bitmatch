@@ -94,6 +94,7 @@ struct PluggedInCardSwitchTests {
             let needs = bits & 1 != 0, chooses = bits & 2 != 0, queues = bits & 4 != 0
             #expect(CardsPage.asksForAccess(needsDriveAccess: needs, choosesCard: chooses, queuesCards: queues)
                 == (needs && (chooses || queues)))
+            #expect(ConnectionsPage.asksForAccess(needsDriveAccess: needs, isOn: chooses) == (needs && chooses))
         }
     }
 }

@@ -278,6 +278,9 @@ struct TransferProgressPresentation: Equatable, Sendable {
             canCancel: phase != .stopping && (isRunning || state.canCancel)
         )
         let waiting = waitingForProgress && isRunning && !isASCMHL && (phase == .copying || phase == .verifying)
+        // The estimate is for copying. Checking the last files has none.
+        let copyingIsDone = phase == .verifying
+            && (progress.map { $0.totalFiles > 0 && $0.filesProcessed >= $0.totalFiles } ?? false)
         let tone: ProgressTone = isPaused ? .paused : (issueCount > 0 || waiting ? .attention : .active)
         let rows = Self.rows(destinations: destinations, destinationNames: destinationNames,
                              progress: progress, ioProgress: ioProgress,
@@ -300,7 +303,7 @@ struct TransferProgressPresentation: Equatable, Sendable {
             countText: Self.countText(progress: progress),
             // Speed and time left mean nothing while paused.
             speed: isPaused || waiting ? nil : Self.speedText(phase: phase, measured: speed),
-            timeRemaining: waiting ? nil : Self.timeLeft(phase: phase, measured: timeRemaining),
+            timeRemaining: waiting || copyingIsDone ? nil : Self.timeLeft(phase: phase, measured: timeRemaining),
             elapsed: elapsed,
             // ASC MHL uses this field for a stage message, not a media path.
             // The phase explanation above already describes that work.

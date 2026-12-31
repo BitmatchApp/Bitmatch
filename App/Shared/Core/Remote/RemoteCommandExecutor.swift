@@ -26,9 +26,10 @@ final class RemoteCommandExecutor {
     private let admission: RemoteAdmissionStore
     private let safeToErase: @MainActor (UUID, MediaIncarnation) -> Bool
     private let refreshRevisions: @MainActor () -> Void
+    private let folders: RemoteFolderBrowser?
     private var starting = false
 
-    init(surface: any RemoteSurface, host: RemoteHostState, admission: RemoteAdmissionStore,
+    init(surface: any RemoteSurface, host: RemoteHostState, admission: RemoteAdmissionStore, folders: RemoteFolderBrowser? = nil,
          safeToErase: @escaping @MainActor (UUID, MediaIncarnation) -> Bool,
          refreshRevisions: @escaping @MainActor () -> Void = {}) {
         self.surface = surface
@@ -36,6 +37,7 @@ final class RemoteCommandExecutor {
         self.admission = admission
         self.safeToErase = safeToErase
         self.refreshRevisions = refreshRevisions
+        self.folders = folders
     }
 
     /// The host's revisions as of the surface now.
@@ -45,11 +47,13 @@ final class RemoteCommandExecutor {
     }
 
     func execute(_ command: RemoteCommand) async -> RemoteCommandOutcome {
-        // A report or history page has no side effect. Keep report bytes out
+        // A report, history or folder page has no side effect. Keep report bytes out
         // of the durable command journal, which otherwise rewrites every entry.
         switch command.body {
         case .pageHistory(let cursor): return history(after: cursor, request: command.request)
         case .requestExport(let id, let format): return await export(id, format: format, request: command.request)
+        case .browseFolders(let id, let cursor):
+            return await browse(id, cursor: cursor, session: command.session, request: command.request)
         default: break
         }
         let admitted: RemoteAdmissionStore.Admission
@@ -70,7 +74,7 @@ final class RemoteCommandExecutor {
         case .contentMismatch: return .rejected(.contentMismatch)
         case .admitted: break
         }
-        let outcome = await run(command.body, request: command.request)
+        let outcome = await run(command.body, session: command.session, request: command.request)
         do {
             try admission.complete(client: command.client, request: command.request, outcome: outcome)
         } catch is FlushAfterPublishFailure {
@@ -85,7 +89,12 @@ final class RemoteCommandExecutor {
 
     // MARK: - Bodies
 
-    private func run(_ body: RemoteCommandBody, request: RequestID) async -> RemoteCommandOutcome {
+    private func run(_ body: RemoteCommandBody, session: SessionID, request: RequestID) async -> RemoteCommandOutcome {
+        // The only command that changes the mode, and only when asked to.
+        if case .switchToCopyAndVerify = body {
+            if surface.currentMode != .copyAndVerify { surface.switchMode(to: .copyAndVerify) }
+            return surface.currentMode == .copyAndVerify ? done(request) : refused(Self.modeLockedWording)
+        }
         guard surface.currentMode == .copyAndVerify else { return refused("Choose Copy & Verify on the Mac.") }
         if body.usesSetupValues, surface.editingSetupTransferID != nil { return refused(Self.editingWording) }
         // One executor serves every paired controller. Admission has already
@@ -128,7 +137,7 @@ final class RemoteCommandExecutor {
         case .start(let revision):
             guard revision == revisions.selection else { return stale() }
             if let coordinator = surface.projectStation, coordinator.usesProjectWorkflow {
-                guard await coordinator.startRemoteProject() else { return refused(coordinator.queueMessage ?? "Review the project setup on the Mac.") }
+                guard await coordinator.startRemoteProject() else { return refused(coordinator.remoteStartProblem ?? "Review the project setup on the Mac.") }
                 return done(request)
             }
             // The Mac's own Start is off here. Going on would add the card
@@ -271,7 +280,42 @@ final class RemoteCommandExecutor {
             return done(request)
         case .answerAppleDoubleReview:
             return refused(SettingsText.Remote.companionFilesAreAutomatic)
-        case .requestExport, .pageHistory:
+        case .chooseFolder(let folderID, let use, let revision):
+            guard revision == revisions.selection else { return stale() }
+            guard let folders else { return .rejected(.unsupported(wording: "This action is unavailable.")) }
+            let url: URL
+            let started = ContinuousClock.now
+            let check: RemoteChoiceCheck
+            do {
+                url = try await folders.resolve(folderID, session: session)
+                check = RemoteChoiceCheck(onDisk: try folders.diskCheck(folderID, session: session)) { [surface, host] in
+                    guard folders.stillOffers(folderID, session: session) else {
+                        throw RemoteFolderBrowser.Refusal(wording: RemoteFolderBrowser.goneWording)
+                    }
+                    guard surface.currentMode == .copyAndVerify, surface.editingSetupTransferID == nil,
+                          revision == host.revisions.selection else { throw CancellationError() }
+                    // The device has stopped waiting, so do not surprise it.
+                    guard started.duration(to: .now) < Self.choiceDeadline else {
+                        throw RemoteFolderBrowser.Refusal(wording: RemoteFolderBrowser.slowWording)
+                    }
+                }
+            } catch { return refused(error.localizedDescription) }
+            // The Mac or another device can act while the folder is checked.
+            guard surface.currentMode == .copyAndVerify else { return refused("Choose Copy & Verify on the Mac.") }
+            if surface.editingSetupTransferID != nil { return refused(Self.editingWording) }
+            switch use {
+            case .source:
+                guard revision == revisions.selection else { return stale() }
+                return await selectSource(url, request: request, check: check)
+            case .backup:
+                if surface.destinationURLs.contains(where: { $0.standardizedFileURL.path == url.standardizedFileURL.path }) {
+                    return done(request)
+                }
+                guard revision == revisions.selection else { return stale() }
+                return await addBackup(url, request: request, check: check)
+            }
+
+        case .requestExport, .pageHistory, .browseFolders, .switchToCopyAndVerify:
             return .rejected(.unsupported(wording: "This action is unavailable."))
         }
     }
@@ -293,6 +337,14 @@ final class RemoteCommandExecutor {
         }
         do { return payload(try JSONEncoder().encode(rows), request: request) }
         catch { return refused(error.localizedDescription) }
+    }
+
+    private func browse(_ id: String?, cursor: String?, session: SessionID, request: RequestID) async -> RemoteCommandOutcome {
+        guard let folders else { return .rejected(.unsupported(wording: "This action is unavailable.")) }
+        do {
+            return payload(try JSONEncoder().encode(await folders.page(folderID: id, cursor: cursor, session: session)),
+                           request: request)
+        } catch { return refused((error as? RemoteFolderBrowser.Refusal)?.wording ?? error.localizedDescription) }
     }
 
     private func export(_ id: UUID, format: String, request: RequestID) async -> RemoteCommandOutcome {
@@ -319,6 +371,7 @@ final class RemoteCommandExecutor {
 
     static let selectionChangedWording = "the selection changed on the Mac"
     static let selectionLockedWording = "selection is locked"
+    static let modeLockedWording = "The Mac is busy. Try again when it finishes."
 
     /// Through the intent the Mac's own Setup screen uses: the staged-card
     /// check, `DestinationSelectionPolicy.evaluateSource` on the drive
@@ -326,11 +379,14 @@ final class RemoteCommandExecutor {
     /// selection captured in this turn. Its refusal is the outcome; a
     /// selection that changed meanwhile, or a lock it skipped silently, is
     /// refused too.
-    private func selectSource(_ url: URL, request: RequestID) async -> RemoteCommandOutcome {
+    /// Below the 10 seconds a device waits for its reply.
+    private static let choiceDeadline: Duration = .seconds(9)
+
+    private func selectSource(_ url: URL, request: RequestID, check: RemoteChoiceCheck? = nil) async -> RemoteCommandOutcome {
         let refusals: [String]
         do {
             refusals = try await surface.chooseSourcePrepared(
-                url, worker: surface.selectionWorker, jobKey: Self.jobKey(request, "source"))
+                url, worker: surface.selectionWorker, jobKey: Self.jobKey(request, "source"), check: check)
         } catch is CancellationError {
             return refused(Self.selectionChangedWording)
         } catch {
@@ -375,6 +431,22 @@ final class RemoteCommandExecutor {
         if final == Set(target) { return done(request) }
         if final == Set(original) { return refused(refusal ?? Self.selectionLockedWording) }
         return .unknown(reason: "backups partly changed: \(refusal ?? Self.selectionLockedWording)")
+    }
+
+    /// Adds one backup and leaves the others alone.
+    private func addBackup(_ url: URL, request: RequestID, check: RemoteChoiceCheck) async -> RemoteCommandOutcome {
+        do {
+            if let refusal = try await surface.addBackupsPrepared(
+                [url], worker: surface.selectionWorker, jobKey: Self.jobKey(request, "backup"), check: check).first {
+                return refused(refusal)
+            }
+        } catch is CancellationError {
+            return refused(Self.selectionChangedWording)
+        } catch {
+            return refused(error.localizedDescription)
+        }
+        guard surface.destinationURLs.contains(url) else { return refused(Self.selectionLockedWording) }
+        return done(request)
     }
 
     private static func jobKey(_ request: RequestID, _ kind: String) -> String {

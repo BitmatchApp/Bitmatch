@@ -36,11 +36,10 @@ enum TransferSelectionPreparation {
 
         let preparedSource: LocalTransferResource?
         if let source {
-            if sourceIdentity?.url == source {
-                try sourceIdentity?.validateIdentity(at: source)
-                preparedSource = sourceIdentity
-            } else {
-                preparedSource = try LocalTransferResource(url: source)
+            preparedSource = try namingMissingDrive(source) {
+                guard let sourceIdentity, sourceIdentity.url == source else { return try LocalTransferResource(url: source) }
+                try sourceIdentity.validateIdentity(at: source)
+                return sourceIdentity
             }
         } else {
             preparedSource = nil
@@ -52,12 +51,12 @@ enum TransferSelectionPreparation {
         var capacities: [URL: SetupLocationsPresentation.Capacity] = [:]
         for destination in destinations {
             try Task.checkCancellation()
-            let identity: LocalTransferResource
-            if let existing = destinationIdentities[destination], existing.url == destination {
+            let identity = try namingMissingDrive(destination) {
+                guard let existing = destinationIdentities[destination], existing.url == destination else {
+                    return try LocalTransferResource(url: destination)
+                }
                 try existing.validateIdentity(at: destination)
-                identity = existing
-            } else {
-                identity = try LocalTransferResource(url: destination)
+                return existing
             }
             preparedDestinations[destination] = identity
             orderedIdentities.append(identity)
@@ -71,6 +70,31 @@ enum TransferSelectionPreparation {
             orderedDestinationIdentities: orderedIdentities,
             destinationNames: names, destinationCapacities: capacities
         )
+    }
+
+    struct DriveNotConnected: LocalizedError, Equatable {
+        let name: String
+        var errorDescription: String? { "\(name) is not connected. Reconnect it, or choose another folder." }
+    }
+
+    /// The system's message names the folder, which says nothing about the
+    /// drive to look for. Any other failure keeps its own message.
+    static func namingMissingDrive<Value>(
+        _ url: URL, isMounted: (String) -> Bool = isMountPoint, _ body: () throws -> Value
+    ) throws -> Value {
+        do { return try body() } catch {
+            guard !(error is CancellationError), let drive = DestinationVolumeLabel.mountedVolumeName(for: url),
+                  !isMounted("/Volumes/" + drive) else { throw error }
+            throw DriveNotConnected(name: drive)
+        }
+    }
+
+    /// False only when nothing is mounted there. A drive that cannot be read counts as mounted.
+    static func isMountPoint(_ path: String) -> Bool {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return errno != ENOENT }
+        let mountedOn = withUnsafeBytes(of: &info.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return mountedOn == path
     }
 
     struct CardAlreadyInQueue: LocalizedError {

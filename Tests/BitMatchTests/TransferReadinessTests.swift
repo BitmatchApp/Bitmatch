@@ -69,6 +69,19 @@ struct TransferReadinessTests {
         #expect(result.blockers == ["Insufficient space on backup"])
     }
 
+    /// Two folders with one name read "Insufficient space on Backup" twice.
+    /// Plant: in `TransferReadiness.assess`, always use `folderNames`.
+    @Test func backupsWithTheSameFolderNameAreToldApart() {
+        let same = ["ONE", "TWO"].map { URL(fileURLWithPath: "/Volumes/BMNAME\($0)/Backup", isDirectory: true) }
+        let full = assess(sourceBytes: gigabyte, destinations: same, available: { _ in self.gigabyte })
+        #expect(full.blockers.filter { $0.hasPrefix("Insufficient space") }
+            == ["Insufficient space on BMNAMEONE", "Insufficient space on BMNAMETWO"], "\(full.blockers)")
+
+        let locked = assess(destinations: same, available: { _ in 100 * self.gigabyte }, writable: { _ in false })
+        #expect(locked.blockers.filter { $0.contains("is read-only") }.map { String($0.prefix(9)) }
+            == ["BMNAMEONE", "BMNAMETWO"], "\(locked.blockers)")
+    }
+
     /// Plant: in `TransferReadiness.assess`, delete the
     /// `else if isAnalysingSource` branch.
     @Test func analysingBlocks() {

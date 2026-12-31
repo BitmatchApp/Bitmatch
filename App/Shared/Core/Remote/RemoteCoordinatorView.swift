@@ -20,7 +20,7 @@ extension RemoteCommandBody {
     /// the unfinished edit; another card or project would end it.
     var usesSetupValues: Bool {
         switch self {
-        case .project, .selectSource, .setDestinations, .setVerificationMode, .start, .enqueue: true
+        case .project, .selectSource, .setDestinations, .setVerificationMode, .start, .enqueue, .chooseFolder: true
         case .setSettings(let patch):
             patch.generateASCMHL != nil || patch.reportSettingsJSON != nil
                 || patch.appleDoubleEnabled != nil || patch.cameraLabel != nil
@@ -107,7 +107,8 @@ final class RemoteCoordinatorView: ObservableObject {
     func cartDisplay(at now: Date) -> RemoteCartDisplay? {
         guard connection == .live, let snapshot, let lastActivity,
               (0...leaseLength).contains(now.timeIntervalSince(lastActivity)) else { return nil }
-        return RemoteCartDisplay(snapshot: snapshot, sample: currentProgress(at: now))
+        return RemoteCartDisplay(snapshot: snapshot, sample: currentProgress(at: now),
+                                 isSafeToErase: snapshot.outcome.map { isSafeToErase($0, at: now) } ?? false)
     }
 
     /// An active heartbeat confirms the connection, not the last speed or ETA.
@@ -156,9 +157,26 @@ final class RemoteCoordinatorView: ObservableObject {
         lease.currentClaim(at: now)
     }
 
-    /// Nil for every card except the selected one the claim is about.
+    /// The one card a claim may be about: the selected card or, once a
+    /// finished copy cleared the selection, the card the claim names.
+    private static func claimCard(in snapshot: RemoteSnapshot) -> RemoteCardSummary? {
+        if let id = snapshot.selectedCardID { return snapshot.cards.first { $0.id == id } }
+        // A chosen folder that is on none of the cards.
+        guard snapshot.controls?.selectedSourceName == nil, let claim = snapshot.safetyClaim else { return nil }
+        let matching = snapshot.cards.filter { $0.media == claim.media }
+        return matching.count == 1 ? matching.first : nil
+    }
+
+    /// What the Mac says now about the last finished transfer. Its saved
+    /// message only says how the card was at the time.
+    func isSafeToErase(_ outcome: RemoteOutcome, at now: Date) -> Bool {
+        guard let claim = currentSafetyClaim(at: now) else { return false }
+        return claim.isSafeToErase && claim.recordID == outcome.recordID
+    }
+
+    /// Nil for every card except the one the claim is about.
     func cardVerdict(for card: RemoteCardSummary, at now: Date) -> RemoteCardVerdict? {
-        guard card.id == snapshot?.selectedCardID, let claim = currentSafetyClaim(at: now),
+        guard let snapshot, card.id == Self.claimCard(in: snapshot)?.id, let claim = currentSafetyClaim(at: now),
               claim.media == card.media else { return nil }
         return RemoteCardVerdict(recordID: claim.recordID, text: card.name + ": " + claim.wording,
                                  ejectTitle: claim.isSafeToErase ? "Eject " + card.name : nil)
@@ -275,8 +293,7 @@ final class RemoteCoordinatorView: ObservableObject {
             latestProgress = nil
         }
         staleSince = nil
-        let media = installed.selectedCardID.flatMap { id in installed.cards.first { $0.id == id }?.media }
-        lease.noteMedia(media)
+        lease.noteMedia(Self.claimCard(in: installed)?.media)
         lease.noteState(revision: installed.revisions.state, claim: installed.safetyClaim, at: now, fromSnapshot: fromSnapshot)
         noteActivity(at: now)
     }
@@ -317,6 +334,35 @@ final class RemoteCoordinatorView: ObservableObject {
             .setDestinations(backupIDs: $0.selectedBackupIDs.filter { $0 != backupID },
                              selectionRevision: $0.revisions.selection)
         }
+    }
+
+    // MARK: Folders on the Mac
+
+    /// False for an older Mac, which drops the connection on a command it
+    /// cannot read. The commands below are never sent to one.
+    var canBrowseFolders: Bool { snapshot?.controls?.canBrowseFolders == true }
+
+    /// Nil lists the drives and shared folders. Folder IDs belong to the
+    /// session, so a page is never read across a reconnect.
+    func browseFolders(_ folderID: String?, cursor: String? = nil, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        guard canBrowseFolders else { return noFolders() }
+        return await send(from: displayed, matching: .session) { _ in .browseFolders(folderID: folderID, cursor: cursor) }
+    }
+
+    func chooseFolder(_ folderID: String, use: RemoteFolderUse, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        guard canBrowseFolders else { return noFolders() }
+        return await send(from: displayed) {
+            .chooseFolder(folderID: folderID, use: use, selectionRevision: $0.revisions.selection)
+        }
+    }
+
+    func switchToCopyAndVerify(from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
+        guard canBrowseFolders else { return noFolders() }
+        return await send(from: displayed, matching: .session) { _ in .switchToCopyAndVerify }
+    }
+
+    private func noFolders() -> RemoteCommandOutcome {
+        .rejected(.unsupported(wording: "Update BitMatch on the Mac to do this from here."))
     }
 
     func saveVerificationMode(_ mode: VerificationMode, from displayed: RemoteSnapshot? = nil) async -> RemoteCommandOutcome {
@@ -408,7 +454,7 @@ final class RemoteCoordinatorView: ObservableObject {
         guard let claim = currentSafetyClaim(at: Date()), claim.isSafeToErase else {
             return .rejected(.notSafeToErase(wording: "Wait for the Mac to confirm the card is safe to eject."))
         }
-        guard snapshot.selectedCardID == cardID, claim.recordID == recordID, claim.media == media else {
+        guard Self.claimCard(in: snapshot)?.id == cardID, claim.recordID == recordID, claim.media == media else {
             return .rejected(.mediaChanged)
         }
         return await send(from: displayed) { _ in .eject(cardID: cardID, media: media, recordID: recordID) }

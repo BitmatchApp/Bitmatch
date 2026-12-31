@@ -39,10 +39,11 @@ final class RemoteHostCore {
     private let hostName: String
     private let heartbeatInterval: TimeInterval
     private let safeToErase: @MainActor (UUID, MediaIncarnation) -> Bool
+    private let folders: RemoteFolderBrowser?
     /// Flushes a change still waiting for its deferred update before every
     /// revision check and before `.done` reads the revisions.
     private lazy var executor = RemoteCommandExecutor(
-        surface: surface, host: host, admission: admission, safeToErase: safeToErase,
+        surface: surface, host: host, admission: admission, folders: folders, safeToErase: safeToErase,
         refreshRevisions: { [weak self] in self?.flushPendingChanges() })
     private let scheduler: any RemoteScheduler
     private let now: @Sendable () -> Date
@@ -75,7 +76,7 @@ final class RemoteHostCore {
 
     /// `safeToErase` is the Mac's eject check for a remote eject.
     init(surface: any RemoteSurface, host: RemoteHostState, admission: RemoteAdmissionStore,
-         hostName: String, heartbeatInterval: TimeInterval = 2,
+         hostName: String, folders: RemoteFolderBrowser? = nil, heartbeatInterval: TimeInterval = 2,
          safeToErase: @escaping @MainActor (UUID, MediaIncarnation) -> Bool,
          scheduler: any RemoteScheduler = RemoteTaskScheduler(),
          now: @escaping @Sendable () -> Date = Date.init) {
@@ -87,8 +88,10 @@ final class RemoteHostCore {
         self.scheduler = scheduler
         self.now = now
         self.safeToErase = safeToErase
+        self.folders = folders
         // Each update names its own session, so the session here is only a placeholder.
-        published = RemoteSnapshotBuilder(surface: surface, host: host, hostName: hostName, session: SessionID())
+        published = RemoteSnapshotBuilder(surface: surface, host: host, hostName: hostName, session: SessionID(),
+                                          canBrowseFolders: folders != nil)
             .snapshot(now: now())
         publishedSelectionGeneration = surface.projectStation?.remoteSelectionGeneration
         publishedGeneration = host.registrationGeneration
@@ -123,9 +126,8 @@ final class RemoteHostCore {
         detach(session: session)
         // A reconnect needs fresh evidence even when registration and the
         // selected path look identical to the previous connection.
-        if let source = surface.sourceURL {
-            surface.transferJournal.refreshLiveChecks(for: source, using: surface.selectionWorker)
-        }
+        // With none selected, any finished card may be the one shown.
+        surface.transferJournal.refreshLiveChecks(for: surface.sourceURL, using: surface.selectionWorker)
         // A change made earlier in this turn moves the revisions first, so
         // the snapshot never pairs new values with the old revisions. Its
         // update goes only to the links already attached.
@@ -168,6 +170,7 @@ final class RemoteHostCore {
     /// when a send fails or the client's side of the link ends.
     func detach(session: SessionID, revoked: Bool = false) {
         guard let attachment = attachments.removeValue(forKey: session) else { return }
+        folders?.forget(session: session)
         attachment.outbox.finish()
         attachment.sending?.cancel()
         attachment.receiving?.cancel()
@@ -326,7 +329,8 @@ final class RemoteHostCore {
     }
 
     private func builder(for session: SessionID) -> RemoteSnapshotBuilder {
-        RemoteSnapshotBuilder(surface: surface, host: host, hostName: hostName, session: session)
+        RemoteSnapshotBuilder(surface: surface, host: host, hostName: hostName, session: session,
+                              canBrowseFolders: folders != nil)
     }
 
     func publishProgress(_ sample: RemoteProgressSample) {

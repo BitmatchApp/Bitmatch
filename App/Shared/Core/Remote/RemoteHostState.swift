@@ -29,6 +29,16 @@ final class RemoteHostState: ObservableObject {
     /// the folder behind an ID, which no snapshot field shows.
     private(set) var registrationGeneration = 0
 
+    /// Moves when the drives and shared folders offered for browsing change,
+    /// so a device showing that list reads it again. It says nothing about
+    /// the selection, so a waiting tap stays valid.
+    private(set) var folderListRevision = 0
+
+    func folderListChanged() {
+        objectWillChange.send()
+        folderListRevision += 1
+    }
+
     init(id: HostID = HostID(),
          revisions: ResourceRevisions = ResourceRevisions(selection: 0, queue: 0, operation: 0, settings: 0, state: 0)) {
         self.id = id

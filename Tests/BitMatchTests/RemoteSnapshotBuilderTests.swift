@@ -289,6 +289,76 @@ import BitMatchEngine
         #expect(builder.snapshot(now: now).safetyClaim == nil)
     }
 
+    /// Plant: send the first registered card's claim instead of the one that ended last.
+    @Test func withNoSourceChosenTheCardThatFinishedLastSpeaksAndAnyChoiceSilencesIt() throws {
+        let (directory, journal) = try journal { folder in
+            let other = folder.deletingLastPathComponent().appendingPathComponent("B002", isDirectory: true)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+            return [try savedRecord(from: folder, volumeID: media.volumeIdentity, endedAt: now),
+                    try savedRecord(from: other, volumeID: "vol-b002", endedAt: now.addingTimeInterval(60))]
+        }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = directory.appendingPathComponent("A001", isDirectory: true)
+        let otherFolder = directory.appendingPathComponent("B002", isDirectory: true)
+        let (surface, host, builder) = arranged(journal: journal, cardURL: folder)
+        surface.queueSessionRecordIDs = Set(journal.records.map(\.id))
+        let second = MediaIncarnation(volumeIdentity: "vol-b002", mountGeneration: 2)
+        host.registerCard(RemoteCardSummary(id: "card-2", name: "B002", capacityBytes: nil, detectedCamera: nil,
+                                            hasAccess: true, media: second), url: otherFolder, registeredAt: mountedAt)
+        #expect(builder.snapshot(now: now).safetyClaim?.media == media)
+
+        surface.sourceURL = nil
+        let idle = builder.snapshot(now: now)
+        #expect(idle.selectedCardID == nil)
+        #expect(idle.safetyClaim?.media == second)
+
+        // A folder on no card, or inside this one, is a different choice.
+        for chosen in [directory.appendingPathComponent("Elsewhere"), otherFolder.appendingPathComponent("DCIM")] {
+            surface.sourceURL = chosen
+            #expect(builder.snapshot(now: now).safetyClaim == nil)
+        }
+        surface.sourceURL = nil
+
+        // Taken out: the other finished card is next. Put back: no claim.
+        host.removeCard(id: "card-2")
+        #expect(builder.snapshot(now: now).safetyClaim?.media == media)
+        host.registerCard(card(media: MediaIncarnation(volumeIdentity: media.volumeIdentity, mountGeneration: 3)),
+                          url: folder, registeredAt: now.addingTimeInterval(600))
+        #expect(builder.snapshot(now: now).safetyClaim == nil)
+    }
+
+    /// Plant: bump the selection revision, or the registration generation, for a changed folder list.
+    @Test func aChangedFolderListReachesTheDeviceWithoutMakingATapStale() throws {
+        let (surface, host, _) = arranged()
+        let builder = RemoteSnapshotBuilder(surface: surface, host: host, hostName: "Studio Mac", session: session,
+                                            canBrowseFolders: true)
+        let first = builder.snapshot(now: now)
+        #expect(first.controls?.folderListRevision == 0)
+        let registrations = host.registrationGeneration
+        host.folderListChanged()
+        let update = try #require(builder.patch(from: first, now: now))
+        #expect(update.snapshotPatch.controls?.folderListRevision == 1)
+        #expect(update.snapshotPatch.revisions.selection == first.revisions.selection)
+        #expect(update.snapshotPatch.revisions.queue == first.revisions.queue)
+        #expect(host.registrationGeneration == registrations)
+    }
+
+    @Test func aBackupFolderIsNamedWithItsDriveButADriveIsNot() {
+        let (surface, host, builder) = arranged()
+        for (id, name, path) in [("1", "Backups", "/Volumes/SHUTTLE/Private/Backups"), ("2", "SHUTTLE", "/Volumes/SHUTTLE"),
+                                 ("3", "Movies", "/Users/Example/Movies"), ("4", "Untitled", "/Volumes/Untitled"),
+                                 ("5", "Untitled", "/Volumes/Untitled 1"), ("6", "SHUTTLE", "/Volumes/SHUTTLE/SHUTTLE"),
+                                 ("7", "SHUTTLE", "/Users/Example/SHUTTLE")] {
+            host.registerBackup(RemoteBackupSummary(id: "backup-" + id, name: name, freeBytes: nil, policyVerdict: "ok"),
+                                url: URL(fileURLWithPath: path, isDirectory: true))
+        }
+        surface.destinationURLs = [URL(fileURLWithPath: "/Users/Example/SHUTTLE", isDirectory: true)]
+        let names = Dictionary(uniqueKeysWithValues: builder.snapshot(now: now).backups.map { ($0.id, $0.name) })
+        #expect(names == ["backup-1": "Backups · SHUTTLE", "backup-2": "SHUTTLE", "backup-3": "Movies",
+                          "backup-4": "Untitled · Untitled", "backup-5": "Untitled · Untitled 1", "backup-6": "SHUTTLE · SHUTTLE",
+                          "backup-7": "SHUTTLE · Backup 1"])
+    }
+
     @Test func aRecordFromBeforeTheCurrentMountProducesNoClaim() throws {
         let (directory, journal) = try journal { folder in
             [try savedRecord(from: folder, volumeID: media.volumeIdentity, endedAt: now)]
@@ -462,7 +532,10 @@ import BitMatchEngine
         surface.queueSessionRecordIDs = Set(journal.records.map(\.id))
         let first = builder.snapshot(now: now)
         #expect(first.safetyClaim != nil)
+        // A finished copy clears the source, which leaves the claim alone.
         surface.sourceURL = nil
+        #expect(builder.snapshot(now: now).safetyClaim?.recordID == first.safetyClaim?.recordID)
+        surface.sourceURL = raidURL
 
         let update = try #require(builder.patch(from: first, now: now.addingTimeInterval(5)))
 

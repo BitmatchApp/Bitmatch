@@ -28,6 +28,8 @@ final class FakeRemoteSurface: RemoteSurface, ObservableObject {
     private(set) var calls: [Call] = []
 
     var currentMode: AppMode = .copyAndVerify
+    var isModeSwitchLocked = false
+    func switchMode(to mode: AppMode) { if !isModeSwitchLocked { currentMode = mode } }
     var verificationMode: VerificationMode = .standard
     var sourceURL: URL?
     var destinationURLs: [URL] = []
@@ -75,18 +77,28 @@ final class FakeRemoteSurface: RemoteSurface, ObservableObject {
     /// refusals; nothing is applied when it is non-empty.
     var selectionRefusals: [String] = []
 
+    /// Runs after the choice reached the surface, before it is applied.
+    var beforeChoiceIsApplied: (() -> Void)?
+    private func run(_ check: RemoteChoiceCheck?) throws {
+        beforeChoiceIsApplied?()
+        try check?.onDisk()
+        try check?.beforeApplying()
+    }
+
     /// Like the coordinator's prepared intents: a locked selection is left
     /// alone without a refusal.
-    func chooseSourcePrepared(_ url: URL, worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
+    func chooseSourcePrepared(_ url: URL, worker: DriveAccessWorker, jobKey: String, check: RemoteChoiceCheck?) async throws -> [String] {
         calls.append(.chooseSourcePrepared(url))
         guard selectionRefusals.isEmpty else { return selectionRefusals }
+        try run(check)
         if !selectionLocked { sourceURL = url }
         return []
     }
 
-    func addBackupsPrepared(_ urls: [URL], worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
+    func addBackupsPrepared(_ urls: [URL], worker: DriveAccessWorker, jobKey: String, check: RemoteChoiceCheck?) async throws -> [String] {
         calls.append(.addBackupsPrepared(urls))
         guard selectionRefusals.isEmpty else { return selectionRefusals }
+        try run(check)
         if !selectionLocked { destinationURLs += urls }
         return []
     }

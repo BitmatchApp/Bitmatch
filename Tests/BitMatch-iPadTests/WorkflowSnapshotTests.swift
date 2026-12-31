@@ -855,6 +855,84 @@ final class WorkflowSnapshotTests: XCTestCase {
                           expectedText: ["Check recorded files"], appearance: .light)
     }
 
+    /// The Mac's drives and folders on both widths, with the replies a Mac
+    /// sends. The button to use a folder must stay on screen.
+    func testCaptureRemoteFolderBrowser() async throws {
+        try requireCaptureConfiguration()
+        let card = RemoteFolderEntry(id: "card", name: "A014_CAMERA_A", kind: .drive, freeBytes: 12_000_000_000,
+                                     totalBytes: 512_000_000_000, isCard: true)
+        let ssd = RemoteFolderEntry(id: "ssd", name: "Shuttle SSD", kind: .drive, freeBytes: 1_400_000_000_000,
+                                    totalBytes: 4_000_000_000_000)
+        let shared = RemoteFolderEntry(id: "shared", name: "Offloads", kind: .shared)
+        let project = RemoteFolderEntry(id: "project", name: "Harbor Lights Season Two Episode Four", kind: .folder)
+        let days = (1...30).map { RemoteFolderEntry(id: "day\($0)", name: "Day \($0)", kind: .folder) }
+        func page(_ entries: [RemoteFolderEntry], files: Int? = nil, whole: Bool = false, denied: Bool = false) -> RemoteFolderPage {
+            RemoteFolderPage(entries: entries, nextCursor: nil, fileCount: files, isWholeDrive: whole, needsDriveAccess: denied)
+        }
+        let pages: [String?: RemoteFolderPage] = [
+            nil: page([card, ssd, shared]), "card": page([], files: 2, whole: true),
+            "ssd": page([project], whole: true), "project": page(days, files: 1)]
+        for (device, size) in [("iphone", CGSize(width: 390, height: 844)), ("ipad", CGSize(width: 820, height: 1_180))] {
+            let (remote, mac) = browsingRemote(pages)
+            defer { withExtendedLifetime(mac) {} }
+            try await capture(NavigationStack {
+                RemoteTransferControls(remote: remote, networkPath: MobileRemotePath(interfaces: "wifi"), message: "", forget: {})
+                    .navigationTitle("BitMatch Remote").navigationBarTitleDisplayMode(.inline)
+            }, size: size, name: "\(device)-remote-choose", expectedText: ["Choose source", "Add backup"], appearance: .light)
+            try await capture(RemoteFolderBrowserView(remote: remote, use: .source), size: size,
+                name: "\(device)-remote-drives",
+                expectedText: ["Choose Source", "Connected Drives", "Shared Folders", "Shuttle SSD", "Offloads", "Cancel"])
+            try await capture(RemoteFolderBrowserView(remote: remote, use: .source, path: [card]), size: size,
+                name: "\(device)-remote-card", expectedText: ["No folders inside", "Use Whole Drive"], appearance: .light)
+            try await capture(RemoteFolderBrowserView(remote: remote, use: .backup, path: [ssd, project]), size: size,
+                name: "\(device)-remote-folder", expectedText: ["Day 1", "Use This Folder"])
+            let (locked, lockedMac) = browsingRemote([nil: page([], denied: true)])
+            defer { withExtendedLifetime(lockedMac) {} }
+            try await capture(RemoteFolderBrowserView(remote: locked, use: .backup), size: size,
+                name: "\(device)-remote-no-access", expectedText: ["Add Backup", "Allow drive access"], appearance: .light)
+            // The copy just ended, which cleared the source on the Mac.
+            let (finished, finishedMac) = browsingRemote([:], finishedCard: true)
+            defer { withExtendedLifetime(finishedMac) {} }
+            try await capture(NavigationStack {
+                RemoteTransferControls(remote: finished, networkPath: MobileRemotePath(interfaces: "wifi"), message: "", forget: {})
+                    .navigationTitle("BitMatch Remote").navigationBarTitleDisplayMode(.inline)
+            }, size: size, name: "\(device)-remote-finished",
+                expectedText: ["Last finished transfer", "Safe to erase", "Eject A014"],
+                // Under the finished transfer and beside its card.
+                textOccurrences: ["Safe to erase": 2], appearance: .light)
+        }
+    }
+
+    private func browsingRemote(_ pages: [String?: RemoteFolderPage], finishedCard: Bool = false) -> (RemoteCoordinatorView, FolderReplies) {
+        let revisions = ResourceRevisions(selection: 1, queue: 1, operation: 1, settings: 1, state: 1)
+        var snapshot = RemoteSnapshot(
+            host: HostID(), hostName: "Cart Mac", session: SessionID(), takenAt: .now, revisions: revisions,
+            mode: AppMode.copyAndVerify.rawValue, verificationMode: .standard,
+            cards: [], backups: [], selectedCardID: nil, selectedBackupIDs: [],
+            readinessWording: "Choose a source and a backup folder.", readinessStatus: "blocked", queue: [], outcome: nil, safetyClaim: nil, appleDoubleReview: nil,
+            settings: RemoteSettings(generateASCMHL: true, copyWorkers: 0, verifyWorkers: 0,
+                                     verifyWhileCopying: true, queueNewCardsAutomatically: false,
+                                     autoEjectWhenSafe: false, reportSettingsJSON: Data("{}".utf8)))
+        snapshot.controls = RemoteTransferControlsState(paused: false, runningQueue: false, pausedCard: nil,
+                                                        message: nil, selectedSourceName: nil)
+        snapshot.controls?.canBrowseFolders = true
+        if finishedCard {
+            let media = MediaIncarnation(volumeIdentity: "A014", mountGeneration: 1), record = UUID()
+            snapshot.cards = [RemoteCardSummary(id: "card", name: "A014_CAMERA_A", capacityBytes: 512_000_000_000,
+                                                detectedCamera: nil, hasAccess: true, media: media)]
+            snapshot.backups = [RemoteBackupSummary(id: "backup", name: "Backups · SHUTTLE", freeBytes: nil, policyVerdict: "ok")]
+            snapshot.selectedBackupIDs = ["backup"]
+            snapshot.outcome = RemoteOutcome(recordID: record, title: "A014_CAMERA_A", message: "Verified at transfer", isSuccess: true)
+            snapshot.safetyClaim = RemoteSafetyClaim(recordID: record, media: media, isSafeToErase: true,
+                                                     wording: "Safe to erase", revision: 1)
+        }
+        let remote = RemoteCoordinatorView()
+        let mac = FolderReplies(remote: remote, pages: pages, revisions: revisions)
+        remote.useSender(mac)
+        remote.receive(.snapshot(snapshot), at: .now)
+        return (remote, mac)
+    }
+
     func testCaptureReadableTransferProgress() async throws {
         try requireCaptureConfiguration()
         let update = OperationProgress(overallProgress: 0.42, currentFile: "DCIM/A001_C025_1212B5.mov",
@@ -1663,6 +1741,24 @@ final class WorkflowSnapshotTests: XCTestCase {
         let path = environment["BITMATCH_WORKFLOW_SNAPSHOT_OUTPUT_DIR"]
             ?? environment["TEST_RUNNER_BITMATCH_WORKFLOW_SNAPSHOT_OUTPUT_DIR"]
         return path.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+}
+
+/// Answers folder requests the way a Mac does, with fixed pages.
+@MainActor
+private final class FolderReplies: RemoteCommandSender {
+    private weak var remote: RemoteCoordinatorView?
+    private let pages: [String?: RemoteFolderPage]
+    private let revisions: ResourceRevisions
+    init(remote: RemoteCoordinatorView, pages: [String?: RemoteFolderPage], revisions: ResourceRevisions) {
+        self.remote = remote
+        self.pages = pages
+        self.revisions = revisions
+    }
+    func send(_ body: RemoteCommandBody, request: RequestID) async throws {
+        guard case .browseFolders(let folder, _) = body, let page = pages[folder] else { return }
+        let result = RemoteCommandResult(request: request, revisions: revisions, payload: try JSONEncoder().encode(page))
+        remote?.receive(.outcome(request: request, .done(result)), at: .now)
     }
 }
 

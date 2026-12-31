@@ -31,6 +31,30 @@ struct TransferSelectionPreparationTests {
         #expect(prepared.destinationNames.count == 2)
     }
 
+    /// Plant: name the folder, or say "not connected" for a drive that is mounted.
+    @Test func aBackupOnAMissingDriveNamesTheDrive() throws {
+        let name = "BitMatch Fixture \(UUID().uuidString)"
+        let missing = URL(fileURLWithPath: "/Volumes/\(name)/Day 1/Backups", isDirectory: true)
+        let expected = TransferSelectionPreparation.DriveNotConnected(name: name)
+        #expect(expected.localizedDescription == "\(name) is not connected. Reconnect it, or choose another folder.")
+        #expect(throws: expected) {
+            try TransferSelectionPreparation.prepare(source: nil, destinations: [missing],
+                                                     sourceIdentity: nil, destinationIdentities: [:])
+        }
+        struct Unreadable: Error, Equatable {}
+        #expect(throws: Unreadable()) {
+            try TransferSelectionPreparation.namingMissingDrive(missing, isMounted: { _ in true }) { throw Unreadable() }
+        }
+        #expect(throws: CancellationError.self) {
+            try TransferSelectionPreparation.namingMissingDrive(missing) { throw CancellationError() }
+        }
+        #expect(throws: Unreadable()) {
+            try TransferSelectionPreparation.namingMissingDrive(URL(fileURLWithPath: "/Users/Example/Gone")) { throw Unreadable() }
+        }
+        #expect(TransferSelectionPreparation.isMountPoint("/"))
+        #expect(!TransferSelectionPreparation.isMountPoint("/usr"))
+    }
+
     @Test func repeatedBackupsInAQueueTemplateAreRejectedBeforeReuse() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

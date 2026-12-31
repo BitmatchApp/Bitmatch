@@ -90,18 +90,23 @@ public struct TransferReadiness: Equatable, Sendable {
             blockers.append("Destination folders must be unique")
         }
 
-        for destination in destinations {
+        // Two backup folders can share a name, so then each names its drive.
+        let folderNames = destinations.map(\.lastPathComponent)
+        let names = Set(folderNames).count == folderNames.count
+            ? folderNames : TransferCompletion.distinctDestinationLabels(for: destinations)
+
+        for (destination, name) in zip(destinations, names) {
             if SafetyValidator.isProtectedSystemPath(destination) {
-                blockers.append("\(destination.lastPathComponent): System folders cannot be used as destinations")
+                blockers.append("\(name): System folders cannot be used as destinations")
             } else if let refusal = BackupTargetPolicy.refusal(for: destination, origin: .userChoice, source: source) {
                 blockers.append(refusal)
             } else if let issue = SafetyValidator.destinationSafetyIssue(source: source, destination: destination) {
-                blockers.append("\(destination.lastPathComponent): \(issue)")
+                blockers.append("\(name): \(issue)")
             }
             // Checked alongside any finding above: the copy refuses an
             // unwritable backup too (`SafetyValidator.validateDestination`).
             if !isWritable(destination) {
-                blockers.append("\(destination.lastPathComponent) is read-only. Choose a folder BitMatch can write to.")
+                blockers.append("\(name) is read-only. Choose a folder BitMatch can write to.")
             }
         }
 
@@ -121,13 +126,13 @@ public struct TransferReadiness: Equatable, Sendable {
 
         if let sourceBytes {
             if let required = try? SafetyValidator.checkedRequiredSpace(sourceBytes: sourceBytes, headroomBytes: requiredHeadroomBytes) {
-                for destination in destinations {
+                for (destination, name) in zip(destinations, names) {
                     guard let available = availableBytes(destination) else { continue }
                     // The copy needs more than source + headroom free.
                     if available <= required {
-                        blockers.append("Insufficient space on \(destination.lastPathComponent)")
+                        blockers.append("Insufficient space on \(name)")
                     } else if available > 0, Double(sourceBytes) / Double(available) > 0.7 {
-                        warnings.append("Limited space on \(destination.lastPathComponent)")
+                        warnings.append("Limited space on \(name)")
                     }
                 }
                 for group in isRetry ? [] : SafetyValidator.sharedSpaceGroups(destinations, key: sharedSpace) {
@@ -137,8 +142,8 @@ public struct TransferReadiness: Equatable, Sendable {
                           available.allSatisfy({ $0.map { $0 > required } ?? true }),
                           let together = try? SafetyValidator.requiredSharedSpace(sourceBytes: sourceBytes, backups: group.count),
                           free <= together else { continue }
-                    let names = TransferCompletion.distinctDestinationLabels(for: group.map { destinations[$0] })
-                    blockers.append("Not enough space for \(BackupIndependencePolicy.joined(names)) together. They are on the same drive.")
+                    let labels = TransferCompletion.distinctDestinationLabels(for: group.map { destinations[$0] })
+                    blockers.append("Not enough space for \(BackupIndependencePolicy.joined(labels)) together. They are on the same drive.")
                 }
             } else {
                 blockers.append("Source size exceeds the supported range")

@@ -154,6 +154,29 @@ struct SetupChoiceQueueTests {
         #expect(held.coordinator.sourceURL == held.folders.secondary)
     }
 
+    /// Plant: skip either half of `check` in a prepared choice.
+    @Test func aRemoteChoiceThatNoLongerHoldsChangesNothing() async throws {
+        let fixture = try await SharedProjectFixture.make(prepareCard: false)
+        defer { fixture.folders.cleanup() }
+        let app = fixture.coordinator
+        let (source, backups) = (app.sourceURL, app.destinationURLs)
+        let other = fixture.folders.root.appendingPathComponent("Other", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        struct Gone: Error {}
+        let checks = [RemoteChoiceCheck(onDisk: { throw Gone() }, beforeApplying: {}),
+                      RemoteChoiceCheck(onDisk: {}, beforeApplying: { throw Gone() })]
+        for check in checks {
+            await #expect(throws: Gone.self) {
+                try await app.chooseSourcePrepared(other, worker: app.selectionWorker, jobKey: "test.source", check: check)
+            }
+            await #expect(throws: Gone.self) {
+                try await app.addBackupsPrepared([other], worker: app.selectionWorker, jobKey: "test.backup", check: check)
+            }
+        }
+        #expect(app.sourceURL == source)
+        #expect(app.destinationURLs == backups)
+    }
+
     /// Plant: restore the word "staged".
     @Test func aCardAlreadyWaitingIsNamedInPlainWords() async throws {
         let fixture = try await SharedProjectFixture.make(prepareCard: false)

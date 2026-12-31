@@ -128,7 +128,8 @@ struct SetupLocationSelection {
         return []
     }
 
-    func chooseSourcePrepared(_ url: URL, worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
+    func chooseSourcePrepared(_ url: URL, worker: DriveAccessWorker, jobKey: String,
+                              check: RemoteChoiceCheck? = nil) async throws -> [String] {
         guard !coordinator.isOperationInProgress || !coordinator.usesProjectWorkflow else { return [] }
         let expectedSource = coordinator.sourceURL
         let expectedDestinations = coordinator.destinationURLs
@@ -146,11 +147,14 @@ struct SetupLocationSelection {
             if stagedSources.contains(where: { BackupTargetPolicy.canonicalPath($0) == selectedPath }) {
                 return "This card is already in the queue."
             }
-            return DestinationSelectionPolicy.evaluateSource(url, backups: expectedDestinations).reason
-                ?? inUse.sourceRefusal(url)
+            if let reason = DestinationSelectionPolicy.evaluateSource(url, backups: expectedDestinations).reason
+                ?? inUse.sourceRefusal(url) { return reason }
+            try check?.onDisk()
+            return nil
         }
         try Task.checkCancellation()
         if let reason { return [reason] }
+        try check?.beforeApplying()
         guard coordinator.applyPreparedSource(
             expectedSource: expectedSource,
             expectedDestinations: expectedDestinations,
@@ -159,7 +163,8 @@ struct SetupLocationSelection {
         return []
     }
 
-    func addBackupsPrepared(_ urls: [URL], worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
+    func addBackupsPrepared(_ urls: [URL], worker: DriveAccessWorker, jobKey: String,
+                            check: RemoteChoiceCheck? = nil) async throws -> [String] {
         guard !coordinator.isOperationInProgress || !coordinator.usesProjectWorkflow else { return [] }
         guard !urls.isEmpty else { return [] }
         let source = coordinator.sourceURL
@@ -183,10 +188,12 @@ struct SetupLocationSelection {
                     accepted.append(url)
                 }
             }
+            if !accepted.isEmpty { try check?.onDisk() }
             return PreparedBackupSelection(candidate: candidate, accepted: accepted, refusals: refusals)
         }
         try Task.checkCancellation()
         if !result.accepted.isEmpty {
+            try check?.beforeApplying()
             guard coordinator.applyPreparedDestinations(
                 result.candidate, expectedCurrent: current, expectedSource: source
             ) else { throw CancellationError() }

@@ -12,8 +12,11 @@ struct RemoteSnapshotBuilder {
     private let host: RemoteHostState
     private let hostName: String
     private let session: SessionID
+    private let canBrowseFolders: Bool
 
-    init(surface: any RemoteSurface, host: RemoteHostState, hostName: String, session: SessionID) {
+    init(surface: any RemoteSurface, host: RemoteHostState, hostName: String, session: SessionID,
+         canBrowseFolders: Bool = false) {
+        self.canBrowseFolders = canBrowseFolders
         self.surface = surface
         self.host = host
         self.hostName = hostName
@@ -64,6 +67,7 @@ struct RemoteSnapshotBuilder {
         if current.controls != previous.controls {
             patch.controls = current.controls
             if current.controls?.project != previous.controls?.project { selection = true }
+            if current.controls?.folderListRevision != previous.controls?.folderListRevision { other = true }
             if current.controls?.cameraLabel != previous.controls?.cameraLabel ||
                 current.controls?.appleDoubleEnabled != previous.controls?.appleDoubleEnabled ||
                 current.controls?.appleDoubleSummary != previous.controls?.appleDoubleSummary ||
@@ -166,7 +170,7 @@ struct RemoteSnapshotBuilder {
             readinessWording: surface.projectStation?.outputFolderPreview.map { assessment.statusMessage + " · New backup folder " + $0 } ?? assessment.statusMessage,
             readinessStatus: String(describing: readiness.status),
             queue: queueRows(), outcome: outcome(),
-            safetyClaim: safetyClaim(cardID: selectedCardID, revision: revisions.state),
+            safetyClaim: safetyClaim(selectedCardID: selectedCardID, revision: revisions.state),
             appleDoubleReview: nil, // The current Mac workflow inventories exclusions automatically.
             settings: settings(),
             operationID: surface.stateService.currentOperationId,
@@ -176,6 +180,8 @@ struct RemoteSnapshotBuilder {
             runningQueue: surface.queueIsRunning, pausedCard: surface.queuePausedRecordID,
             message: surface.queueMessage ?? surface.projectStation?.activeOutputFolderMessage,
             selectedSourceName: selectedSourceName(cardID: selectedCardID))
+        snapshot.controls?.canBrowseFolders = canBrowseFolders ? true : nil
+        snapshot.controls?.folderListRevision = canBrowseFolders ? host.folderListRevision : nil
         if let coordinator = surface.projectStation {
             snapshot.controls?.project = coordinator.remoteProjectState
             snapshot.controls?.appleDoubleEnabled = coordinator.appleDoubleSelection.enabled
@@ -203,19 +209,23 @@ struct RemoteSnapshotBuilder {
         return DestinationVolumeLabel.mountedVolumeName(for: url)
     }
 
-    /// Show a drive label only when needed to distinguish registered
-    /// backups. Never read a volume here or send private parent directories.
+    /// A folder goes with its drive's name: "Backups" alone could be on any
+    /// of them. Never read a volume here or send private parent directories.
     private func backupLabels(_ backups: [RemoteBackupSummary], selected: [String]) -> [RemoteBackupSummary] {
-        let groups = Dictionary(grouping: backups, by: \.name)
-        return backups.map { backup in
-            guard let group = groups[backup.name], group.count > 1 else { return backup }
-            let label: String
-            if let drive = volume(backup), !group.contains(where: { $0.id != backup.id && volume($0) == drive }) {
-                label = backup.name + " · " + drive
-            } else if let index = selected.firstIndex(of: backup.id) {
-                label = backup.name + " · Backup \(index + 1)"
-            } else {
-                return backup
+        func isDrive(_ backup: RemoteBackupSummary) -> Bool {
+            host.url(forBackup: backup.id)?.standardizedFileURL.path == volume(backup).map { "/Volumes/" + $0 }
+        }
+        func withDrive(_ backup: RemoteBackupSummary) -> String {
+            volume(backup).map { backup.name + " · " + $0 } ?? backup.name
+        }
+        let drives = backups.filter(isDrive).map(\.name)
+        let labels = backups.map { backup in
+            isDrive(backup) && drives.filter { $0 == backup.name }.count == 1 ? backup.name : withDrive(backup)
+        }
+        return zip(backups, labels).map { backup, label in
+            var label = label
+            if labels.filter({ $0 == label }).count > 1, !isDrive(backup), let index = selected.firstIndex(of: backup.id) {
+                label += " · Backup \(index + 1)"
             }
             return RemoteBackupSummary(id: backup.id, name: label, freeBytes: backup.freeBytes,
                                        policyVerdict: backup.policyVerdict)
@@ -323,6 +333,17 @@ struct RemoteSnapshotBuilder {
                              isSuccess: verified && !changed)
     }
 
+    /// A finished copy clears the selection. With no source chosen, the card
+    /// whose copy ended last speaks for itself, under the same rules. A
+    /// chosen source is the only one that may, as the device ejects it there.
+    private func safetyClaim(selectedCardID: String?, revision: Int) -> RemoteSafetyClaim? {
+        if surface.sourceURL != nil { return safetyClaim(cardID: selectedCardID, revision: revision) }
+        let ended = Dictionary(surface.transferJournal.records.map { ($0.id, $0.endedAt ?? .distantPast) },
+                               uniquingKeysWith: { first, _ in first })
+        return host.cards.keys.sorted().compactMap { safetyClaim(cardID: $0, revision: revision) }
+            .max { ended[$0.recordID]! < ended[$1.recordID]! }
+    }
+
     /// Look up the newest attempt on this mount across the whole journal,
     /// then require that attempt to be visible and still backed by live checks.
     /// Match the volume identity (never just its path: another
@@ -343,7 +364,7 @@ struct RemoteSnapshotBuilder {
               surface.queueSessionRecordIDs.contains(record.id),
               !surface.transferJournal.busySourceIDs.contains(record.id),
               let cardRoot = host.url(forCard: cardID),
-              Self.same(record.source.url, cardRoot), surface.sourceURL.map({ Self.same($0, cardRoot) }) == true else { return nil }
+              Self.same(record.source.url, cardRoot), surface.sourceURL.map({ Self.same($0, cardRoot) }) ?? true else { return nil }
         let verdict = TransferLibraryPresentation.safetyState(for: record, in: records)
         if verdict == .safeToErase && !surface.hasLiveCardCheck(record.id) {
             return RemoteSafetyClaim(recordID: record.id, media: media, isSafeToErase: false,

@@ -125,6 +125,7 @@ struct RemoteTransferControls: View {
         let state: RemoteProjectState
     }
     @State private var projectSheet: ProjectSheet?
+    @State private var browsing: RemoteFolderUse?
     @State private var labelSnapshot: RemoteSnapshot?
     @State private var editingLabel = false
     @State private var label = ""
@@ -181,11 +182,19 @@ struct RemoteTransferControls: View {
                 if snapshot.operationID == nil, let outcome = snapshot.outcome {
                     finishedTransfer(outcome)
                 }
+                if remote.canBrowseFolders, let mode = remote.currentMode, mode != .copyAndVerify {
+                    Section {
+                        Text("The Mac is showing \(mode.shortTitle).")
+                        Button("Switch to Copy & Verify") { run { await remote.switchToCopyAndVerify(from: snapshot) } }
+                    }
+                }
                 Section(snapshot.operationID == nil ? "Source on the Mac" : "Next source on the Mac") {
                     if let selected = snapshot.controls?.selectedSourceName,
                        selected != snapshot.cards.first(where: { $0.id == snapshot.selectedCardID })?.name {
                         LabeledContent("Selected folder", value: selected)
-                    } else if snapshot.cards.isEmpty { Text("No camera card detected. Choose a source on the Mac.") }
+                    } else if snapshot.cards.isEmpty {
+                        Text(remote.canBrowseFolders ? "No camera card detected." : "No camera card detected. Choose a source on the Mac.")
+                    }
                     ForEach(snapshot.cards, id: \.id) { card in
                         Button { run { await remote.chooseSourcePrepared(cardID: card.id, from: snapshot) } } label: {
                             choice(card.name, selected: card.id == snapshot.selectedCardID, bytes: card.capacityBytes)
@@ -199,9 +208,16 @@ struct RemoteTransferControls: View {
                             }
                         }
                     }
+                    if remote.canBrowseFolders {
+                        Button("Choose source…", systemImage: "folder") { browsing = .source }
+                            .disabled(remote.currentMode != .copyAndVerify || (snapshot.operationID != nil && snapshot.controls?.project?.enabled == true))
+                            .accessibilityIdentifier("remoteChooseSource")
+                    }
                 }
                 Section("Backups on the Mac") {
-                    if snapshot.backups.isEmpty { Text("Choose a backup folder on the Mac to make it available here.") }
+                    if snapshot.backups.isEmpty, !remote.canBrowseFolders {
+                        Text("Choose a backup folder on the Mac to make it available here.")
+                    }
                     ForEach(snapshot.backups, id: \.id) { backup in
                         let selected = snapshot.selectedBackupIDs.contains(backup.id)
                         Button {
@@ -210,6 +226,11 @@ struct RemoteTransferControls: View {
                                 return await remote.addDestination(backupID: backup.id, from: snapshot)
                             }
                         } label: { choice(backup.name, selected: selected, bytes: backup.freeBytes, suffix: " free") }
+                    }
+                    if remote.canBrowseFolders {
+                        Button("Add backup…", systemImage: "folder.badge.plus") { browsing = .backup }
+                            .disabled(remote.currentMode != .copyAndVerify)
+                            .accessibilityIdentifier("remoteAddBackup")
                     }
                 }.disabled(snapshot.operationID != nil && snapshot.controls?.project?.enabled == true)
                 if let project = snapshot.controls?.project {
@@ -408,6 +429,7 @@ struct RemoteTransferControls: View {
             }
             Button("Cancel", role: .cancel) {}
         }
+        .sheet(item: $browsing) { use in RemoteFolderBrowserView(remote: remote, use: use) }
         .sheet(item: $projectSheet) { draft in
             RemoteProjectForm(remote: remote, snapshot: draft.snapshot, state: draft.state)
         }
@@ -452,6 +474,11 @@ struct RemoteTransferControls: View {
         Section("Last finished transfer") {
             VStack(alignment: .leading, spacing: 5) {
                 Text(outcome.title).font(.headline)
+                if remote.isSafeToErase(outcome, at: Date()) {
+                    Label { Text("Safe to erase") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                        .font(.headline)
+                        .accessibilityIdentifier("remoteLastTransferSafe")
+                }
                 Text(outcome.message)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)

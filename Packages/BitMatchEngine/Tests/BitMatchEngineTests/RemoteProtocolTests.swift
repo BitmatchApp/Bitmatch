@@ -37,6 +37,25 @@ import Testing
         return try JSONDecoder().decode(RemoteEnvelope.self, from: data).message
     }
 
+    @Test func folderCommandsRoundTrip() throws {
+        let bodies: [RemoteCommandBody] = [
+            .browseFolders(folderID: nil, cursor: nil), .browseFolders(folderID: "f1", cursor: "200"),
+            .chooseFolder(folderID: "f1", use: .backup, selectionRevision: 4), .switchToCopyAndVerify,
+        ]
+        for body in bodies {
+            let message = RemoteMessage.command(RemoteCommand(client: ClientID(), request: RequestID(),
+                                                              session: SessionID(), body: body))
+            #expect(try roundTrip(message) == message)
+        }
+    }
+
+    /// A Mac from before folder browsing sends no such field.
+    @Test func theBrowsingCapabilityIsOptional() throws {
+        let old = Data(#"{"paused":false,"runningQueue":false}"#.utf8)
+        #expect(try JSONDecoder().decode(RemoteTransferControlsState.self, from: old).canBrowseFolders == nil)
+        #expect(RemoteProtocolVersion.current == 1)
+    }
+
     @Test func everyMessageRoundTripsThroughJSON() throws {
         let host = HostID(), session = SessionID(), client = ClientID(), request = RequestID()
         let snap = snapshot(host: host, session: session)

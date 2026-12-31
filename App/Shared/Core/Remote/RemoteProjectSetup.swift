@@ -60,14 +60,23 @@ extension SharedAppCoordinator {
         let generation = remoteSelectionGeneration
         return await withCheckedContinuation { reply in
             Task { @MainActor in
+                remoteStartBegins()
+                defer { startsForRemote = false }
                 guard cardID != nil, cardID == photographerJobViewModel.activeCard?.id,
-                      generation == remoteSelectionGeneration else { reply.resume(returning: false); return }
+                      generation == remoteSelectionGeneration else {
+                    remoteStartFailed()
+                    return reply.resume(returning: false)
+                }
                 var admitted = false
                 _ = await startProjectOperation { _ in
                     admitted = true
+                    self.startsForRemote = false
                     reply.resume(returning: true)
                 }
-                if !admitted { reply.resume(returning: false) }
+                if !admitted {
+                    remoteStartFailed()
+                    reply.resume(returning: false)
+                }
             }
         }
     }

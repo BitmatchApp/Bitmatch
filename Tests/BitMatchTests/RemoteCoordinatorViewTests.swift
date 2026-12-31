@@ -58,6 +58,38 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
         RemoteQueueRow(recordID: id, title: "A00x", stateLabel: "x", summary: "", stateRaw: state.rawValue)
     }
 
+    private func browsingView(advertised: Bool) -> (RemoteCoordinatorView, FakeRemoteCommandSender) {
+        let view = RemoteCoordinatorView(), sender = FakeRemoteCommandSender()
+        sender.replyThrough = view
+        view.useSender(sender)
+        var installed = snapshot()
+        installed.controls = RemoteTransferControlsState(paused: false, runningQueue: false,
+            pausedCard: nil, message: nil, selectedSourceName: nil)
+        installed.controls?.canBrowseFolders = advertised ? true : nil
+        view.receive(.snapshot(installed), at: Date())
+        return (view, sender)
+    }
+
+    /// An older Mac drops the connection on a command it cannot read.
+    /// Plant: drop the capability check from any of the three intents.
+    @Test func anOlderMacIsNeverSentABrowsingCommand() async {
+        let (view, sender) = browsingView(advertised: false)
+        #expect(!view.canBrowseFolders)
+        _ = await view.browseFolders(nil)
+        _ = await view.chooseFolder("f1", use: .source)
+        _ = await view.switchToCopyAndVerify()
+        #expect(sender.bodies.isEmpty)
+    }
+
+    @Test func aFolderChoiceCarriesTheSelectionAndAnOldOneIsNotSent() async {
+        let (view, sender) = browsingView(advertised: true)
+        _ = await view.chooseFolder("f1", use: .backup, from: view.snapshot)
+        #expect(sender.bodies == [.chooseFolder(folderID: "f1", use: .backup, selectionRevision: 7)])
+        let current = view.snapshot!.revisions
+        #expect(await view.chooseFolder("f1", use: .source, from: snapshot(selection: 6)) == .rejected(.staleRevision(current: current)))
+        #expect(sender.bodies.count == 1)
+    }
+
     @Test func pauseHidesThePreviousRateAndDriveActivityBeforeTheNextSample() {
         var current = snapshot()
         let id = UUID()
@@ -165,6 +197,53 @@ final class FakeRemoteCommandSender: RemoteCommandSender {
 
         view.noteDisconnected()
         #expect(view.cardVerdict(for: card, at: now) == nil)
+    }
+
+    /// Plant: in `claimCard`, return the first card, or ignore a chosen folder.
+    @Test func aFinishedCardKeepsItsVerdictAndEjectWithNoSourceChosen() async {
+        let sender = FakeRemoteCommandSender()
+        sender.outcome = .rejected(.mediaChanged)
+        let view = RemoteCoordinatorView(sender: sender)
+        sender.replyThrough = view
+        let safe = claim(revision: 20)
+        let other = RemoteCardSummary(id: "card-0", name: "B002", capacityBytes: nil, detectedCamera: nil,
+                                      hasAccess: true, media: MediaIncarnation(volumeIdentity: "vol-b002", mountGeneration: 1))
+        let at = Date()
+        var idle = snapshot(claim: safe)
+        idle.selectedCardID = nil
+        idle.cards.insert(other, at: 0)
+        idle.outcome = RemoteOutcome(recordID: safe.recordID, title: "A001", message: "Verified at transfer", isSuccess: true)
+        view.receive(.snapshot(idle), at: at)
+        #expect(view.cardVerdict(for: idle.cards[1], at: at)?.ejectTitle == "Eject A001")
+        #expect(view.cardVerdict(for: other, at: at) == nil)
+        #expect(view.cartDisplay(at: at)?.title == "Safe to erase")
+        _ = await view.ejectQueueSource(safe.recordID, cardID: "card-0")
+        #expect(sender.bodies.isEmpty)
+        _ = await view.ejectQueueSource(safe.recordID, cardID: "card-1")
+        #expect(sender.bodies == [.eject(cardID: "card-1", media: media, recordID: safe.recordID)])
+
+        // The same screen without the Mac's live word.
+        let earlier = RemoteOutcome(recordID: UUID(), title: "Z009", message: "Verified at transfer", isSuccess: true)
+        #expect(!view.isSafeToErase(earlier, at: at))
+        #expect(view.cartDisplay(at: at.addingTimeInterval(11)) == nil)
+        view.receive(.snapshot(snapshot(state: 21)), at: at)
+        #expect(!view.isSafeToErase(idle.outcome!, at: at))
+
+        // A chosen folder on no card, then the same card put back in.
+        var folder = idle
+        folder.revisions.state = 22
+        folder.safetyClaim = claim(revision: 22)
+        folder.controls = RemoteTransferControlsState(paused: false, runningQueue: false, pausedCard: nil,
+                                                      message: nil, selectedSourceName: "Elsewhere")
+        view.receive(.snapshot(folder), at: at)
+        #expect(view.cardVerdict(for: idle.cards[1], at: at) == nil)
+        var returned = idle
+        returned.revisions.state = 23
+        returned.safetyClaim = claim(revision: 23)
+        returned.cards = [RemoteCardSummary(id: "card-1", name: "A001", capacityBytes: nil, detectedCamera: nil, hasAccess: true,
+                                            media: MediaIncarnation(volumeIdentity: "vol-a001", mountGeneration: 2))]
+        view.receive(.snapshot(returned), at: at)
+        #expect(view.cardVerdict(for: returned.cards[0], at: at) == nil)
     }
 
     @Test func aRevisionGapHidesTheClaimUntilAFreshSnapshot() {

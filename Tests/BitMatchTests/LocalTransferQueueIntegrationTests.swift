@@ -2793,6 +2793,33 @@ final class LocalTransferQueueIntegrationTests: XCTestCase {
         XCTAssertFalse(gate.didTimeOut)
     }
 
+    /// Plant: in `prepareAndStartOperation`, show the error whoever started.
+    func testAProjectThatCannotStartAnswersTheRemoteWithoutTheMacAlert() async throws {
+        let fixture = try await SharedProjectFixture.make()
+        defer { fixture.folders.cleanup() }
+        let alerts = Locked(0)
+        fixture.platform.alert.withLock {
+            $0 = {
+                alerts.set(alerts.value + 1)
+                try? await Task.sleep(for: .seconds(30)) // nobody is at the Mac
+            }
+        }
+        // Another folder in its place: the prepared card is not this one.
+        let source = fixture.folders.source
+        try FileManager.default.moveItem(at: source, to: source.appendingPathExtension("old"))
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: source.appendingPathComponent("B.ARW"))
+        var accepted: Bool?
+        let start = Task { accepted = await fixture.coordinator.startRemoteProject() }
+        let answered = await waitUntil { accepted != nil }
+        XCTAssertTrue(answered)
+        XCTAssertEqual(accepted, false)
+        XCTAssertEqual(alerts.value, 0)
+        XCTAssertNotNil(fixture.coordinator.remoteStartProblem)
+        XCTAssertFalse(fixture.coordinator.startsForRemote)
+        start.cancel()
+    }
+
     func testQuitWhilePreparingARemoteProjectLeavesTheCardReadyForAnExplicitStart() async throws {
         let fixture = try await SharedProjectFixture.make()
         defer { fixture.folders.cleanup() }

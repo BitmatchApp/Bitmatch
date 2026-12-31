@@ -51,6 +51,11 @@ public enum RemoteCommandBody: Codable, Hashable, Sendable {
     case answerAppleDoubleReview(reviewID: UUID, paths: [String])
     case requestExport(recordID: UUID, format: String)
     case pageHistory(cursor: String?)
+    // Send these only to a Mac that advertises `canBrowseFolders`. An older
+    // one cannot read them and drops the connection.
+    case browseFolders(folderID: String?, cursor: String?)
+    case chooseFolder(folderID: String, use: RemoteFolderUse, selectionRevision: Int)
+    case switchToCopyAndVerify
 }
 
 public struct RemoteCommand: Codable, Hashable, Sendable {

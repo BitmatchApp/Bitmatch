@@ -14,7 +14,8 @@ struct RemoteCartDisplay {
     let backups: [String]
     let waiting: Int
 
-    init(snapshot: RemoteSnapshot, sample: RemoteProgressSample?) {
+    /// `isSafeToErase` is the Mac's live word on the last finished transfer.
+    init(snapshot: RemoteSnapshot, sample: RemoteProgressSample?, isSafeToErase: Bool = false) {
         host = snapshot.hostName
         waiting = snapshot.queue.filter { $0.stateRaw == LocalTransferState.queued.rawValue }.count
         paused = snapshot.operationID != nil && snapshot.controls?.paused == true
@@ -53,7 +54,7 @@ struct RemoteCartDisplay {
                 detail = nil
             } else if let outcome = snapshot.outcome {
                 source = outcome.title
-                title = "Last transfer"
+                title = isSafeToErase ? "Safe to erase" : "Last transfer"
                 detail = outcome.message
             } else {
                 source = selected ?? "No card selected"

@@ -10,6 +10,18 @@ final class MacRemoteStation: ObservableObject {
     @Published private(set) var invitation: RemoteNetworkKey?
     @Published private(set) var connected: Set<ClientID> = []
     @Published private(set) var status = ""
+    /// The Mac's own folders that paired devices may look through.
+    let sharedFolders: MacRemoteFolders
+    let browser: RemoteFolderBrowser
+    /// Off unless chosen: an idle Mac that sleeps cannot be reached.
+    @Published var keepsAwake: Bool {
+        didSet {
+            coordinator.defaults.set(keepsAwake, forKey: "BitMatchRemoteKeepsAwake")
+            updateKeepAwake()
+        }
+    }
+    private let sleepPreventer: any TransferSleepPreventing
+    private var awake: TransferKeepAwake?
     private let coordinator: SharedAppCoordinator
     private let volumes: MacVolumeAccessModel
     private let loadPairs: () throws -> [RemotePair]
@@ -57,6 +69,7 @@ final class MacRemoteStation: ObservableObject {
          loadPairs: @escaping () throws -> [RemotePair] = RemotePairStore.load,
          savePairs: @escaping ([RemotePair]) throws -> Void = RemotePairStore.save,
          retryScheduler: any RemoteScheduler = RemoteTaskScheduler(),
+         sleepPreventer: any TransferSleepPreventing = ProcessInfoSleepPreventer(),
          makeListener: @escaping (NWParameters) throws -> NWListener = { try NWListener(using: $0) },
          startListener: @escaping (NWListener) -> Void = { $0.start(queue: .main) },
          makeLink: @escaping (NWConnection) -> any RemoteLink = NetworkRemoteLink.init) {
@@ -68,6 +81,21 @@ final class MacRemoteStation: ObservableObject {
         self.savePairs = savePairs
         self.coordinator = coordinator
         self.volumes = volumes
+        self.sleepPreventer = sleepPreventer
+        keepsAwake = coordinator.defaults.bool(forKey: "BitMatchRemoteKeepsAwake")
+        sharedFolders = MacRemoteFolders(defaults: coordinator.defaults,
+            worker: DriveAccessWorker(maxConcurrent: 3, maxQueued: 12, useBlockingThreads: true))
+        browser = RemoteFolderBrowser(identity: VolumeMonitorService.selectionIdentity)
+    }
+
+    private func updateKeepAwake() {
+        guard enabled, keepsAwake else {
+            awake?.release()
+            awake = nil
+            return
+        }
+        guard awake == nil else { return }
+        awake = TransferKeepAwake(preventer: sleepPreventer, reason: "Remote control is on")
     }
 
     func enable(alias: String) {
@@ -86,7 +114,7 @@ final class MacRemoteStation: ObservableObject {
             let state = RemoteHostState(id: HostID(identifier))
             self.state = state
             let builder = RemoteSnapshotBuilder(surface: coordinator, host: state, hostName: name, session: SessionID())
-            core = RemoteHostCore(surface: coordinator, host: state, admission: store, hostName: name) { record, media in
+            core = RemoteHostCore(surface: coordinator, host: state, admission: store, hostName: name, folders: browser) { record, media in
                 let claim = builder.snapshot(now: Date()).safetyClaim
                 return claim?.recordID == record && claim?.media == media && claim?.isSafeToErase == true
             }
@@ -94,6 +122,8 @@ final class MacRemoteStation: ObservableObject {
             enabled = true
             status = ""
             observeStation()
+            updateKeepAwake()
+            Task { await sharedFolders.load() }
             for pair in pairs { listen(key: pair.key, paired: pair) }
             coordinator.defaults.set(true, forKey: "BitMatchRemoteEnabled")
             coordinator.defaults.set(name, forKey: "BitMatchStationAlias")
@@ -103,6 +133,7 @@ final class MacRemoteStation: ObservableObject {
     func disable() {
         coordinator.defaults.set(false, forKey: "BitMatchRemoteEnabled")
         enabled = false
+        updateKeepAwake()
         endInvitation()
         subscriptions.removeAll()
         retries.values.forEach { $0.action.cancel() }
@@ -311,6 +342,16 @@ final class MacRemoteStation: ObservableObject {
         volumes.$detectedCameraCards.sink { [weak self] cards in self?.register(cards) }.store(in: &subscriptions)
         volumes.$detectedBackupDrives.combineLatest(coordinator.$destinationURLs)
             .sink { [weak self] drives, selected in self?.register(drives, selected: selected) }.store(in: &subscriptions)
+        volumes.volumeMonitor.$connectedVolumes
+            .combineLatest(volumes.$needsDriveAccess, sharedFolders.$folders)
+            .sink { [weak self] drives, needsAccess, shared in
+                guard let self else { return }
+                if browser.setRoots(Self.roots(drives: needsAccess ? [] : drives, shared: shared),
+                                    needsDriveAccess: needsAccess) { state.folderListChanged() }
+            }.store(in: &subscriptions)
+        // A shared folder can be on a drive that was just connected.
+        volumes.volumeMonitor.$connectedVolumes.map { $0.map(\.url) }.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in Task { await self?.sharedFolders.load() } }.store(in: &subscriptions)
         // A blocked call sends no progress ticks. Refresh on the quiet
         // deadline, pause/resume and reconnect even if no new bytes arrive.
         coordinator.liveProgress.$progress
@@ -328,6 +369,32 @@ final class MacRemoteStation: ObservableObject {
                 sample.display = Self.remoteProgressDisplay(display)
                 self.core?.publishProgress(sample)
             }.store(in: &subscriptions)
+    }
+
+    static func roots(drives: [ConnectedDrivesPresentation.Volume], shared: [MacRemoteFolders.Shared]) -> [RemoteFolderRoot] {
+        let shares: [(name: String, url: URL)] = shared.compactMap { folder in folder.url.map { (folder.name, $0) } }
+        // The Mac mounts a second "Untitled" as "Untitled 1", which can be
+        // another card's own name. Mounted names never repeat, so with any
+        // repeat every drive goes by its mounted name.
+        let repeats = Set(drives.map(\.name)).count < drives.count
+        return drives.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }.map { drive in
+            RemoteFolderRoot(kind: .drive, name: repeats ? drive.url.lastPathComponent : drive.name, url: drive.url,
+                                    freeBytes: drive.freeBytes, totalBytes: drive.totalBytes,
+                                    isCard: drive.cameraName != nil, volumeID: drive.volumeID)
+        } + shares.map { share in
+            RemoteFolderRoot(kind: .shared, name: distinctName(of: share, among: shares), url: share.url)
+        }
+    }
+
+    /// Adds as many enclosing folders as it takes to tell two apart.
+    private static func distinctName(of share: (name: String, url: URL), among all: [(name: String, url: URL)]) -> String {
+        let same = all.filter { $0.name == share.name && $0.url != share.url }.map { Array($0.url.pathComponents.dropLast()) }
+        guard !same.isEmpty else { return share.name }
+        let parents = Array(share.url.pathComponents.dropLast())
+        let depth = (1...max(1, parents.count)).first { depth in
+            same.allSatisfy { $0.suffix(depth) != parents.suffix(depth) }
+        } ?? parents.count
+        return "\(share.name) (in \(parents.suffix(depth).filter { $0 != "/" }.joined(separator: " › ")))"
     }
 
     static func remoteProgressDisplay(_ display: TransferProgressPresentation) -> RemoteProgressDisplay {

@@ -1514,6 +1514,26 @@ class SharedAppCoordinator: ObservableObject {
         transferKeepAwake = TransferKeepAwake(preventer: sleepPreventer, reason: "Copying and verifying cards")
     }
 
+    /// A paired device's project start has not been answered yet.
+    var startsForRemote = false
+    /// Why the last start from a paired device did not begin.
+    private(set) var remoteStartProblem: String?
+    private var queueMessageBeforeRemoteStart: String?
+
+    func remoteStartBegins() {
+        startsForRemote = true
+        remoteStartProblem = nil
+        queueMessageBeforeRemoteStart = queueMessage
+        queueMessage = nil
+    }
+
+    /// A message the Mac was already showing is not about this start, so it
+    /// is not the reason and it stays on screen.
+    func remoteStartFailed() {
+        remoteStartProblem = remoteStartProblem ?? queueMessage
+        queueMessage = queueMessageBeforeRemoteStart ?? queueMessage
+    }
+
     private var pausedCopyID: UUID?
     // Receipt publication and handoff may continue after History has committed.
     private var settledStartID: UUID?
@@ -3537,6 +3557,13 @@ class SharedAppCoordinator: ObservableObject {
                                        onJournalStart: onJournalStart)
     }
 
+    /// Whoever tapped Start hears why it did not run. For a paired device
+    /// that is its reply, which must not wait for a click on the Mac.
+    private func presentStartProblem(title: String, message: String) async {
+        guard !startsForRemote else { queueMessage = message; return }
+        await platformManager.presentAlert(title: title, message: message)
+    }
+
     private func prepareAndStartOperation(
         _ preparation: StartPreparation,
         preResolvedIndependence: BackupIndependenceAssessment?,
@@ -3564,7 +3591,7 @@ class SharedAppCoordinator: ObservableObject {
             endStartPreparation(preparation)
             operationState = .failed
             updateProjectLifecycle(for: .failed, projectIdentity: projectIdentity)
-            await platformManager.presentAlert(
+            await presentStartProblem(
                 title: "Invalid Selection",
                 message: "Please select a source folder and at least one destination folder."
             )
@@ -3614,7 +3641,7 @@ class SharedAppCoordinator: ObservableObject {
             operationState = .failed
             queueMessage = error.localizedDescription
             updateProjectLifecycle(for: .failed, projectIdentity: projectIdentity)
-            await platformManager.presentError(error)
+            if !startsForRemote { await platformManager.presentError(error) }
             return
         }
         destinationIndependence = independence
@@ -3665,7 +3692,7 @@ class SharedAppCoordinator: ObservableObject {
         guard !initialContext.sourceIsKnownEmpty else {
             operationState = .failed
             updateProjectLifecycle(for: .failed, context: initialContext)
-            await platformManager.presentAlert(
+            await presentStartProblem(
                 title: "Empty Source",
                 message: "Choose a source that contains files."
             )
@@ -4479,6 +4506,8 @@ class SharedAppCoordinator: ObservableObject {
     // A presenter can be unavailable or wait for user input. Neither
     // condition should keep the run, its scopes or the queue open.
     private func presentTransferFailure(_ error: Error) {
+        // The paired device that asked gets the reason instead.
+        guard !startsForRemote else { return }
         Task { @MainActor [platformManager] in
             await platformManager.presentError(error)
         }
@@ -4934,6 +4963,7 @@ class SharedAppCoordinator: ObservableObject {
             sourceURL: sourceURL,
             verificationMode: verificationMode
         ) else {
+            if startsForRemote { remoteStartProblem = photographerJobViewModel.lastError }
             return false
         }
 
@@ -5824,11 +5854,11 @@ extension SharedAppCoordinator: RemoteSurface {
         )
     }
 
-    func chooseSourcePrepared(_ url: URL, worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
-        try await remoteLocationSelection.chooseSourcePrepared(url, worker: worker, jobKey: jobKey)
+    func chooseSourcePrepared(_ url: URL, worker: DriveAccessWorker, jobKey: String, check: RemoteChoiceCheck?) async throws -> [String] {
+        try await remoteLocationSelection.chooseSourcePrepared(url, worker: worker, jobKey: jobKey, check: check)
     }
 
-    func addBackupsPrepared(_ urls: [URL], worker: DriveAccessWorker, jobKey: String) async throws -> [String] {
-        try await remoteLocationSelection.addBackupsPrepared(urls, worker: worker, jobKey: jobKey)
+    func addBackupsPrepared(_ urls: [URL], worker: DriveAccessWorker, jobKey: String, check: RemoteChoiceCheck?) async throws -> [String] {
+        try await remoteLocationSelection.addBackupsPrepared(urls, worker: worker, jobKey: jobKey, check: check)
     }
 }

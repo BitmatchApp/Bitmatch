@@ -1,4 +1,5 @@
 import Foundation
+import os
 @testable import BitMatch
 import BitMatchEngine
 
@@ -156,8 +157,10 @@ final class RecordingPlatformManager: PlatformManager {
     nonisolated var cameraDetection: CameraDetectionService { real.cameraDetection }
     nonisolated var supportsDragAndDrop: Bool { real.supportsDragAndDrop }
 
-    func presentAlert(title: String, message: String) async {}
-    func presentError(_ error: Error) async {}
+    /// Stands in for the modal alert, which waits for a click.
+    nonisolated let alert = OSAllocatedUnfairLock<@MainActor @Sendable () async -> Void>(initialState: {})
+    func presentAlert(title: String, message: String) async { await alert.withLock { $0 }() }
+    func presentError(_ error: Error) async { await alert.withLock { $0 }() }
     func openURL(_ url: URL) async -> Bool { false }
 }
 
@@ -169,12 +172,15 @@ final class SharedProjectFixture {
     let store: InMemoryPhotographerJobStore
     let operations: RecordingFileOperations
     let coordinator: SharedAppCoordinator
+    let platform: RecordingPlatformManager
 
     var jobs: PhotographerJobViewModel { coordinator.photographerJobViewModel }
     var cardState: PhotographerLocalState? { jobs.activeCard?.localState }
 
     private init(folders: CoordinatorFolders, store: InMemoryPhotographerJobStore,
-                 operations: RecordingFileOperations, coordinator: SharedAppCoordinator) {
+                 operations: RecordingFileOperations, coordinator: SharedAppCoordinator,
+                 platform: RecordingPlatformManager) {
+        self.platform = platform
         self.folders = folders
         self.store = store
         self.operations = operations
@@ -201,17 +207,19 @@ final class SharedProjectFixture {
         if corruptJournal { try Data("corrupt history".utf8).write(to: folders.journalURL) }
         let operations = RecordingFileOperations(blocked: blocked, reportsStage: reportsStage)
         let store = InMemoryPhotographerJobStore()
+        let platform = RecordingPlatformManager(fileOperations: operations)
         let fixture = SharedProjectFixture(
             folders: folders,
             store: store,
             operations: operations,
             coordinator: SharedAppCoordinator(
-                platformManager: RecordingPlatformManager(fileOperations: operations),
+                platformManager: platform,
                 transferJournal: LocalTransferJournal(fileURL: folders.journalURL),
                 projectStore: store,
                 defaults: folders.defaults,
                 physicalDiskIdentityProvider: physicalDiskIdentityProvider
-            )
+            ),
+            platform: platform
         )
         fixture.coordinator.destinationURLs = [folders.primary, folders.secondary]
         fixture.coordinator.sourceURL = folders.source

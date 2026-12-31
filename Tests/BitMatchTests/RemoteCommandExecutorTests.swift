@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import BitMatchEngine
 @testable import BitMatch
@@ -21,6 +22,7 @@ struct RemoteCommandExecutorTests {
 
     private func makeHarness(
         revisions: ResourceRevisions = ResourceRevisions(selection: 3, queue: 2, operation: 1, settings: 1, state: 7),
+        folders: RemoteFolderBrowser? = nil,
         safeToErase: @escaping @MainActor (UUID, MediaIncarnation) -> Bool = { _, _ in true }
     ) throws -> Harness {
         let directory = FileManager.default.temporaryDirectory
@@ -29,7 +31,7 @@ struct RemoteCommandExecutorTests {
         let surface = FakeRemoteSurface(journal: LocalTransferJournal(fileURL: directory.appendingPathComponent("history.json")))
         let host = RemoteHostState(revisions: revisions)
         let admission = try RemoteAdmissionStore(fileURL: directory.appendingPathComponent("admissions.json"))
-        let executor = RemoteCommandExecutor(surface: surface, host: host, admission: admission, safeToErase: safeToErase)
+        let executor = RemoteCommandExecutor(surface: surface, host: host, admission: admission, folders: folders, safeToErase: safeToErase)
         return Harness(directory: directory, surface: surface, host: host, admission: admission, executor: executor)
     }
 
@@ -52,6 +54,170 @@ struct RemoteCommandExecutorTests {
             url: url, registeredAt: Date()
         )
         return url
+    }
+
+    // MARK: Folder browsing
+
+    /// Opens a temporary "drive" holding `Shoot` in the session of `browse`.
+    private func openFolder(_ h: Harness, _ folders: RemoteFolderBrowser, session: SessionID) async throws -> (id: String, url: URL) {
+        let drive = try makeFolder("Drive", in: h).resolvingSymlinksInPath()
+        let shoot = drive.appendingPathComponent("Shoot", isDirectory: true)
+        try FileManager.default.createDirectory(at: shoot, withIntermediateDirectories: true)
+        folders.setRoots([RemoteFolderRoot(kind: .drive, name: "Drive", url: drive)], needsDriveAccess: false)
+        let root = try await folders.page(folderID: nil, cursor: nil, session: session).entries[0].id
+        return (try await folders.page(folderID: root, cursor: nil, session: session).entries[0].id, shoot)
+    }
+
+    private func command(_ body: RemoteCommandBody, session: SessionID) -> RemoteCommand {
+        RemoteCommand(client: ClientID(), request: RequestID(), session: session, body: body)
+    }
+
+    @Test func browsingIsNotWrittenToTheCommandJournal() async throws {
+        let folders = RemoteFolderBrowser(identity: { _ in "VOL" })
+        let h = try makeHarness(folders: folders)
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.surface.currentMode = .compareFolders // browsing needs no mode
+        folders.setRoots([RemoteFolderRoot(kind: .shared, name: "Movies", url: h.directory)], needsDriveAccess: false)
+        let browse = command(.browseFolders(folderID: nil, cursor: nil))
+        guard case .done(let result) = await h.executor.execute(browse) else { Issue.record("not listed"); return }
+        let page = try JSONDecoder().decode(RemoteFolderPage.self, from: try #require(result.payload))
+        #expect(page.entries.map(\.name) == ["Movies"])
+        #expect(!String(decoding: try #require(result.payload), as: UTF8.self).contains(h.directory.lastPathComponent))
+        #expect(h.admission.existing(client: browse.client, request: browse.request, contentHash: browse.contentHash) == nil)
+    }
+
+    @Test func choosingASourceFolderUsesTheMacsChecks() async throws {
+        let folders = RemoteFolderBrowser(identity: { _ in "VOL" })
+        let h = try makeHarness(folders: folders)
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let session = SessionID()
+        let folder = try await openFolder(h, folders, session: session)
+        let old = await h.executor.execute(command(.chooseFolder(folderID: folder.id, use: .source, selectionRevision: 2), session: session))
+        #expect(old == .rejected(.staleRevision(current: h.host.revisions)))
+        let other = await h.executor.execute(command(.chooseFolder(folderID: folder.id, use: .source, selectionRevision: 3), session: SessionID()))
+        #expect(other == .rejected(.hostRefused(wording: RemoteFolderBrowser.goneWording)))
+        #expect(h.surface.calls.isEmpty)
+        let choose = command(.chooseFolder(folderID: folder.id, use: .source, selectionRevision: 3), session: session)
+        #expect(await h.executor.execute(choose) == done(choose, h.host))
+        #expect(h.surface.sourceURL?.path == folder.url.path)
+        h.surface.selectionRefusals = ["This card is already in the queue."]
+        let refused = await h.executor.execute(command(.chooseFolder(folderID: folder.id, use: .source, selectionRevision: 3), session: session))
+        #expect(refused == .rejected(.hostRefused(wording: "This card is already in the queue.")))
+    }
+
+    /// Plant: drop the second revision check in `.chooseFolder`.
+    @Test func aSelectionChangedWhileTheFolderWasCheckedIsStale() async throws {
+        let gate = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0)
+        let armed = OSAllocatedUnfairLock(initialState: false)
+        let folders = RemoteFolderBrowser(identity: { _ in
+            if armed.withLock({ let was = $0; $0 = false; return was }) { entered.signal(); gate.wait() }
+            return "VOL"
+        })
+        let h = try makeHarness(folders: folders)
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let session = SessionID()
+        let folder = try await openFolder(h, folders, session: session)
+        armed.withLock { $0 = true }
+        let choose = command(.chooseFolder(folderID: folder.id, use: .source, selectionRevision: 3), session: session)
+        let running = Task { await h.executor.execute(choose) }
+        await withCheckedContinuation { reply in
+            DispatchQueue.global().async { entered.wait(); reply.resume() }
+        }
+        h.host.revisions.selection = 4
+        gate.signal()
+        #expect(await running.value == .rejected(.staleRevision(current: h.host.revisions)))
+        #expect(h.surface.calls.isEmpty)
+    }
+
+    /// The Mac's own checks take time too. Anything that ends the choice in
+    /// that time leaves the selection alone.
+    /// Plant: drop `onDisk`, or any guard in `beforeApplying`.
+    @Test func aChangeJustBeforeTheChoiceIsAppliedLeavesTheSelectionAlone() async throws {
+        let mounted = OSAllocatedUnfairLock(initialState: "VOL-A")
+        let folders = RemoteFolderBrowser(identity: { _ in mounted.withLock { $0 } })
+        let h = try makeHarness(folders: folders)
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let session = SessionID()
+        let folder = try await openFolder(h, folders, session: session)
+        let changes: [(@MainActor () -> Void, String)] = [
+            ({ h.host.revisions.selection = 4 }, RemoteCommandExecutor.selectionChangedWording),
+            ({ h.surface.currentMode = .compareFolders }, RemoteCommandExecutor.selectionChangedWording),
+            ({ h.surface.editingSetupTransferID = UUID() }, RemoteCommandExecutor.selectionChangedWording),
+            ({ mounted.withLock { $0 = "VOL-B" } }, RemoteFolderBrowser.replacedWording),
+            ({ folders.forget(session: session) }, RemoteFolderBrowser.goneWording)
+        ]
+        for (change, wording) in changes {
+            for use in [RemoteFolderUse.source, .backup] {
+                h.host.revisions.selection = 3
+                h.surface.currentMode = .copyAndVerify
+                h.surface.editingSetupTransferID = nil
+                mounted.withLock { $0 = "VOL-A" }
+                h.surface.beforeChoiceIsApplied = change
+                let choose = command(.chooseFolder(folderID: folder.id, use: use, selectionRevision: 3), session: session)
+                #expect(await h.executor.execute(choose) == .rejected(.hostRefused(wording: wording)))
+            }
+        }
+        #expect(h.surface.sourceURL == nil)
+        #expect(h.surface.destinationURLs.isEmpty)
+    }
+
+    @Test func addingABackupFolderKeepsTheOthersAndASecondTapAddsNothing() async throws {
+        let folders = RemoteFolderBrowser(identity: { _ in "VOL" })
+        let h = try makeHarness(folders: folders)
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        let session = SessionID()
+        let folder = try await openFolder(h, folders, session: session)
+        // Neither has an ID the device knows.
+        let others = ["/Volumes/RAID", "/Volumes/Shuttle"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        h.surface.destinationURLs = others
+        for _ in 0..<2 {
+            let add = command(.chooseFolder(folderID: folder.id, use: .backup, selectionRevision: 3), session: session)
+            #expect(await h.executor.execute(add) == done(add, h.host))
+        }
+        #expect(h.surface.destinationURLs.map(\.path) == others.map(\.path) + [folder.url.path])
+        #expect(h.surface.calls.count == 1)
+    }
+
+    @Test func onlyTheSwitchCommandChangesTheModeAndNotWhileBusy() async throws {
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        h.surface.currentMode = .compareFolders
+        _ = await h.executor.execute(command(.enqueue(selectionRevision: 3)))
+        #expect(h.surface.currentMode == .compareFolders)
+        h.surface.isModeSwitchLocked = true
+        #expect(await h.executor.execute(command(.switchToCopyAndVerify)) == .rejected(.hostRefused(wording: RemoteCommandExecutor.modeLockedWording)))
+        h.surface.isModeSwitchLocked = false
+        let change = command(.switchToCopyAndVerify)
+        #expect(await h.executor.execute(change) == done(change, h.host))
+        #expect(h.surface.currentMode == .copyAndVerify)
+    }
+
+    /// Plant: drop `folders?.forget` from `detach`.
+    @Test func theMacAdvertisesBrowsingAndEndsIDsWithTheConnection() async throws {
+        let folders = RemoteFolderBrowser(identity: { _ in "VOL" })
+        let h = try makeHarness()
+        defer { try? FileManager.default.removeItem(at: h.directory) }
+        func advertised(_ browser: Bool) -> Bool? {
+            RemoteSnapshotBuilder(surface: h.surface, host: h.host, hostName: "Mac", session: SessionID(), canBrowseFolders: browser)
+                .snapshot(now: Date()).controls?.canBrowseFolders
+        }
+        #expect(advertised(true) == true)
+        #expect(advertised(false) == nil)
+        let core = RemoteHostCore(surface: h.surface, host: h.host, admission: h.admission, hostName: "Mac",
+                                  folders: folders, safeToErase: { _, _ in true })
+        let session = SessionID(), link = QuietLink()
+        core.attach(link, session: session, authenticatedClient: ClientID())
+        let folder = try await openFolder(h, folders, session: session)
+        core.detach(session: session)
+        await #expect(throws: RemoteFolderBrowser.Refusal.self) { try await folders.resolve(folder.id, session: session) }
+    }
+
+    private final class QuietLink: RemoteLink {
+        let incoming: AsyncStream<RemoteEnvelope>
+        private let end: AsyncStream<RemoteEnvelope>.Continuation
+        init() { (incoming, end) = AsyncStream.makeStream() }
+        func send(_ envelope: RemoteEnvelope) async throws {}
+        func close() { end.finish() }
     }
 
     @Test func selectSourceGoesThroughThePreparedIntent() async throws {

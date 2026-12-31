@@ -190,6 +190,10 @@ public struct RemoteTransferControlsState: Codable, Hashable, Sendable {
     public var selectedSourceName: String?
     /// The transfer was cancelled and has not ended yet. Absent from an older Mac.
     public var stopping: Bool?
+    /// This Mac answers folder browsing and the mode switch. Absent from an older Mac.
+    public var canBrowseFolders: Bool?
+    /// Moves when the Mac's drives or shared folders do. Absent from an older Mac.
+    public var folderListRevision: Int?
     public init(paused: Bool, runningQueue: Bool, pausedCard: UUID?, message: String?, selectedSourceName: String?) {
         self.paused = paused
         self.runningQueue = runningQueue
