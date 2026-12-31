@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-31
+
+- Mac 0.3.5 (41) and iPhone/iPad TestFlight 0.3.1 (41).
 - iPhone and iPad: Remote can look through the Mac's folders. **Choose source…** and **Add backup…** open the Mac's connected drives and shared folders, so you no longer have to go to the Mac to pick a card or a backup folder. Needs this version on both devices.
 - Mac: **Settings → Connections** has **Shared folders**, for folders on the Mac itself that paired devices may choose from, and **Keep this Mac awake while Remote is on**, which is off unless you turn it on.
 - iPhone and iPad: If the Mac was left on Check or Master Report, Remote shows **Switch to Copy & Verify**. Until now every action was refused.
