@@ -195,7 +195,7 @@ struct FanOutTests {
     }
 
     /// Plant: save no new name when the half copy is moved aside.
-    @Test(arguments: ["recover", "changed", "replaced", "normal", "differentRoll", "corruptReplay", "movedFolder"])
+    @Test(arguments: ["recover", "changed", "replaced", "normal", "differentRoll", "corruptReplay", "movedFolder", "cardFolderGone", "backupFolderGone"])
     func journalRecoveryUsesOnlyReviewedFreshFolders(scenario: String) async throws {
         try await FileOperationsTestLock.shared.run {
             let f = try FanOutFixture(name: "fresh-recovery")
