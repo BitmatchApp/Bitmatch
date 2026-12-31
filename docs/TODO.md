@@ -6,6 +6,11 @@ Reviewed October 22, 2026. This is a list of bounded roadmap candidates, not a p
 
 Recent completed work is recorded in the [0.2.10](validation/RELEASE_0_2_10.md) and [0.2.11](validation/RELEASE_0_2_11.md) release records, the [October 19–20 matrix](OVERNIGHT_VALIDATION_20261019.md), and focused validation links below. Engine, Mac, simulator, signed-app, synthetic and physical results are distinct evidence. GitHub Actions CI remains intentionally disabled. Native Dock behavior was not observed; physical iOS, real-device VoiceOver and power-loss behavior remain unproven. Field reports #10 and #23 are closed on the GitHub tracker, but neither reporter's failure was reproduced, so the underlying technical uncertainty remains open here and no fix is attributed to them without evidence.
 
+## Remote follow-ups, December 31
+
+- [ ] Show which backup was added first when Cascading or Partial file recovery is on. Remote lists backups by name, and both features use the first one added.
+- [ ] A folder renamed and replaced by another one at the same path, between opening it in Remote and tapping **Use This Folder**, is accepted under its name. Comparing file IDs is not a safe fix until it is measured on exFAT and FAT, where an ID may change.
+
 ## Next five bounded slices
 
 Landed 2026-11-22, from the November 9 batch, in five reviewed slices. On each slice the engine and Mac test suites ran and the iPhone/iPad target was built. After the whole-of-work review the iOS test suite ran on an iPhone simulator (95 tests; two TransferDetailsReportTests report-text failures reproduce at 0.2.13 and are pre-existing, nothing new failed). Nothing ran on a device, and physical-drive, held-drive-on-real-hardware and field-report behaviour remain unproven:
