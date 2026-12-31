@@ -858,6 +858,8 @@ public enum TransferCompletion: Sendable {
                     failedMessage += "; a backup could not be opened or written. Keep the source"
                 case .fileTooLargeForBackup:
                     failedMessage += "; too large for a backup's format (FAT32 holds files up to 4 GB). Keep the source"
+                case .earlierCopyUnusable:
+                    failedMessage += "; the saved part of an earlier copy could not be used. Keep the source"
                 }
             }
             fileResultsMessage = failedMessage

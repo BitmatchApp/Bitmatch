@@ -442,6 +442,7 @@ extension ResultFailureReason {
         case .destinationReadbackFailed: return "A file on \(name) could not be read during verification"
         case .destinationUnavailable: return "\(name) could not be opened or written"
         case .fileTooLargeForBackup: return "\(name)’s format can’t hold files this large"
+        case .earlierCopyUnusable: return "The saved part of an earlier copy could not be used"
         }
     }
 }
@@ -655,6 +656,8 @@ struct TransferRecoverySummary: Identifiable {
             return "BitMatch couldn’t write to this backup. Check the drive and its connection before retrying."
         case .fileTooLargeForBackup:
             return "This backup’s format can’t hold a file this large. FAT32 holds files up to 4 GB. Start a new transfer to a drive with another format, such as exFAT."
+        case .earlierCopyUnusable:
+            return "BitMatch couldn’t use what an earlier attempt had saved. This backup is not at fault. Start a new transfer to copy everything from the card."
         case .destinationChangedAfterCheck, .destinationSizeChangedAfterCheck, .destinationMissingAfterCheck:
             return "Files changed or disappeared after verification. Stop other writes to this folder and check the backup again."
         default:

@@ -82,6 +82,9 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
     /// The backup's format cannot hold a file this large, such as a clip of
     /// 4 GB or more on FAT32. Neither the drive nor the card is at fault.
     case fileTooLargeForBackup
+    /// A recovery could not use the half copy that an earlier attempt left on
+    /// its backup. Neither the card nor the new backup is at fault.
+    case earlierCopyUnusable
     /// NSError userInfo key the writer sets on the errors it classifies.
     public static let userInfoKey = "BitMatchFailureReason"
 
@@ -103,6 +106,7 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
         case .destinationReadbackFailed: "the backup file could not be read during verification"
         case .destinationUnavailable: "the backup could not be opened or written"
         case .fileTooLargeForBackup: "the file is too large for the backup's format; FAT32 holds files up to 4 GB"
+        case .earlierCopyUnusable: "the saved part of an earlier copy could not be used"
         }
     }
 
@@ -183,6 +187,11 @@ public enum ResultFailureReason: String, Sendable, CaseIterable {
     /// Whether an error was tagged as a fault of the card where it was read.
     static func isCardFault(_ error: any Error) -> Bool {
         ((error as NSError).userInfo[userInfoKey] as? String).flatMap(Self.init(rawValue:))?.isSourceFault == true
+    }
+
+    /// The card gave different answers, not just a failed read.
+    static func saysCardChanged(_ error: any Error) -> Bool {
+        (error as NSError).userInfo[userInfoKey] as? String == Self.sourceUnstable.rawValue
     }
 
     /// Reasons that say something went wrong reading the card itself.

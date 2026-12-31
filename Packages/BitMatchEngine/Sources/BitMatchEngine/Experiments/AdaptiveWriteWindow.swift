@@ -3,7 +3,7 @@ import Foundation
 
 /// One choice per run. Neither a preset nor a durable recovery instruction.
 public enum OffloadBuffering: Sendable, Equatable {
-    case ordinary, adaptive, readAhead
+    case ordinary, adaptive, readAhead, independent, cascade
 
     func eligible(mode: VerificationMode, destinations: Int) -> Self {
         mode == .standard && destinations >= 2 ? self : .ordinary

@@ -2,7 +2,7 @@
 
 The 0.3.2 development build implements explicit backup rechecking and a separate recovery attempt. Only Mac debug builds expose the write action pending physical validation. A completed recovery gives no new card safety verdict. See [the validation notes](validation/0.3.2-development.md).
 
-The sibling-recovery idea is also present in [FilmCan](https://github.com/qtld88/FilmCan), which is GPL-licensed. This contract is written for BitMatch's own engine and does not incorporate that project's code. [SD Offload's staging-maintenance changes](https://github.com/t0nyz0/SD-Offload/commit/9d5bae578636002df5084779a962203605df3936) motivate the explicit treatment of durable evidence and intentional deletion; BitMatch does not adopt its staging or cleanup implementation here.
+This contract is written for BitMatch's own engine. Durable evidence and intentional deletion are treated explicitly; no staging or cleanup of originals is adopted here.
 
 ## Purpose and scope
 

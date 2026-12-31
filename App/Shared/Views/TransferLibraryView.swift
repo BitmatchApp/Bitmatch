@@ -407,9 +407,12 @@ struct TransferLibraryView: View {
                 .disabled(retryTask != nil)
         }
         if actions.reconnect {
-            Button(actions.folderConflict == nil ? "Reconnect…" : "Review original folders…") {
-                reauthorizeRecord = record
-            }
+            let label = actions.folderConflict == nil ? "Reconnect…" : "Review original folders…"
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            Button(record.offersFreshRecovery ? "Review recovery…" : label) { reauthorizeRecord = record }
+            #else
+            Button(label) { reauthorizeRecord = record }
+            #endif
         }
         if actions.export {
             if record.verificationMode != .quick && (record.state == .completed || record.state == .issues) {
@@ -786,6 +789,7 @@ struct ReauthorizeLocationsView: View {
     let recordID: UUID
     let onRetryAdmitted: () -> Void
     @State private var reviewingOriginals = false
+    @State private var confirmingRecovery = false
     @Environment(\.dismiss) private var dismiss
     @State private var stale: [Int]?
     @State private var checkedRevision: UInt64?
@@ -810,6 +814,16 @@ struct ReauthorizeLocationsView: View {
 
     private var canRetry: Bool {
         !isBusy && !showingPicker && accessError == nil && reconnectAction == .retry
+    }
+
+    /// Beside a plain retry once the half copy was moved aside. While it may
+    /// still have the clip's name, only behind the conflict review.
+    private var offersRecovery: Bool {
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        return record?.offersFreshRecovery == true && (reconnectAction == .reviewConflict || reconnectAction == .retry)
+        #else
+        return false
+        #endif
     }
 
     private var locationLayout: AnyLayout {
@@ -856,18 +870,16 @@ struct ReauthorizeLocationsView: View {
                         } else {
                             ProgressView("Checking folder access…")
                         }
+                        if offersRecovery && reconnectAction == .reviewConflict {
+                            recoveryButton(for: record)
+                                .buttonStyle(.borderedProminent)
+                                #if os(iOS)
+                                .tint(CardSafetyTint.blue.lightComponents.color)
+                                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                                #endif
+                        }
                         if canRetry {
-                            Button { retry() } label: {
-                                // A Form lays out a Label's icon in a separate gutter.
-                                // Keep the title centered inside the button itself.
-                                Text("Retry transfer")
-                                    #if os(iOS)
-                                    .fontWeight(.semibold)
-                                    .multilineTextAlignment(.center)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, minHeight: 34)
-                                    #endif
-                            }
+                            Button { retry() } label: { mainActionLabel("Retry transfer") }
                             .buttonStyle(.borderedProminent)
                             #if os(iOS)
                             .tint(CardSafetyTint.blue.lightComponents.color)
@@ -884,10 +896,17 @@ struct ReauthorizeLocationsView: View {
                                     Text("Retry checks the same folders and won’t replace conflicting files. To use an empty folder, start a new transfer.")
                                 }
                         }
+                        // Retry copies only what is missing, so it comes first.
+                        if offersRecovery && reconnectAction == .retry {
+                            recoveryButton(for: record)
+                                #if os(iOS)
+                                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                                #endif
+                        }
                         Button { refresh() } label: {
                             Text("Check again")
                                 #if os(iOS)
-                                .frame(maxWidth: .infinity, alignment: canRetry ? .center : .leading)
+                                .frame(maxWidth: .infinity, alignment: canRetry || offersRecovery ? .center : .leading)
                                 #endif
                         }
                         .disabled(isBusy)
@@ -991,6 +1010,24 @@ struct ReauthorizeLocationsView: View {
         #endif
     }
 
+    // A Form lays out a Label's icon in a separate gutter.
+    // Keep the title centered inside the button itself.
+    private func mainActionLabel(_ title: String) -> some View {
+        Text(title)
+            #if os(iOS)
+            .fontWeight(.semibold)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            #endif
+    }
+
+    private func recoveryMessage(for record: LocalTransferRecord) -> String {
+        let steps = "Keep the original connected. BitMatch will check the saved portion, copy the entire selection into new folders and verify it. Each drive needs space for another full copy. The old folders stay untouched."
+        guard let notice = TransferLibraryPresentation.recoveryKeepsCardNotice(for: record, in: journal.records) else { return steps }
+        return steps + " " + notice
+    }
+
     private func pathText(_ url: URL) -> some View {
         Text(url.path)
             .font(.caption)
@@ -999,13 +1036,26 @@ struct ReauthorizeLocationsView: View {
             .textSelection(.enabled)
     }
 
-    private func retry(conflictReviewed: Bool = false) {
+    private func recoveryButton(for record: LocalTransferRecord) -> some View {
+        Button { confirmingRecovery = true } label: { mainActionLabel("Recover in new folders…") }
+            .disabled(isBusy || showingPicker || accessError != nil)
+            .confirmationDialog("Make another full backup on every drive?",
+                                isPresented: $confirmingRecovery, titleVisibility: .visible) {
+                Button("Recover in new folders") { retry(conflictReviewed: true, recoverInNewFolders: true) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(recoveryMessage(for: record))
+            }
+    }
+
+    private func retry(conflictReviewed: Bool = false, recoverInNewFolders: Bool = false) {
         guard !isBusy, !showingPicker, accessError == nil, let reviewedRevision = checkedRevision,
-              reconnectAction == (conflictReviewed ? .reviewConflict : .retry) else { return }
+              recoverInNewFolders ? offersRecovery : reconnectAction == (conflictReviewed ? .reviewConflict : .retry) else { return }
         retrying = true
         accessTask = Task { @MainActor in
             defer { retrying = false; accessTask = nil }
-            let admitted = await coordinator.retryTransferPrepared(recordID, reviewedRevision: reviewedRevision)
+            let admitted = await coordinator.retryTransferPrepared(recordID, reviewedRevision: reviewedRevision,
+                                                                    recoverInNewFolders: recoverInNewFolders)
             guard !Task.isCancelled else { return }
             guard admitted != nil else {
                 stale = nil

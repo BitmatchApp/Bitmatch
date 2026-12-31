@@ -66,11 +66,13 @@ import Testing
     }
 
     private func run(_ card: URL, _ backups: [URL], _ encoder: Encoder, mode: VerificationMode = .standard, pipelined: Bool = true,
-                     volumeRoot: URL? = nil, hooks: DestinationWriter.FanOutHooks = .init()) async throws -> FileOperation {
+                     volumeRoot: URL? = nil, buffering: OffloadBuffering = .ordinary,
+                     hooks: DestinationWriter.FanOutHooks = .init()) async throws -> FileOperation {
         var hooks = hooks
         hooks.readStream = { try encoder.read($0, $1, $2) }
         var settings = CameraLabelSettings()
         settings.copiesHDE = .init(volumeRoot: volumeRoot ?? card)
+        settings.offloadBuffering = buffering
         return try await TransferPipeline(fileSystem: LocalFileAccess(), checksum: ChecksumEngine.shared,
                                           pipelinedVerification: pipelined, fanOutHooks: hooks).performFileOperation(
             sourceURL: card, destinationURLs: backups, verificationMode: mode,
@@ -102,6 +104,42 @@ import Testing
             #expect(operation.sourceMediaConcern?.contains("Keep the original card") == true)
         }
     }
+
+    /// The faster ways of feeding several backups plan from a file's size,
+    /// which a stream does not have. The rest of the card still uses them.
+    /// Plant: hand the streams to `relayFiles`, or skip their check.
+    @Test(arguments: [OffloadBuffering.independent, .cascade])
+    func aStreamIsReadOnceUnderEachWayOfFeedingBackups(buffering: OffloadBuffering) async throws {
+        try await volume { card, backups in
+            let encoder = Encoder()
+            let operation = try await run(card, backups, encoder, buffering: buffering)
+            #expect(operation.results.count == 6)
+            #expect(operation.results.allSatisfy { $0.success && $0.verificationResult?.isValid == true },
+                    "\(operation.results.compactMap { $0.error?.localizedDescription })")
+            #expect(encoder.opens.withLock { $0 } == ["A001C001.mxf": 1])
+            let expected = try #require(encoder.encoded.withLock { $0["A001C001.mxf"] })
+            for row in clips(operation) { #expect(try Data(contentsOf: row.destinationURL) == expected) }
+        }
+    }
+
+    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+    /// Plant: let the trial buffers hold back a stream's only block.
+    @Test(arguments: ["window", "ahead"])
+    func trialBuffersLeaveAShortStreamAlone(_ kind: String) async throws {
+        try await volume { card, backups in
+            let encoder = Encoder(length: 900_001)
+            var hooks = DestinationWriter.FanOutHooks()
+            if kind == "window" { hooks.experimentalWindow = { _ in } } else { hooks.readAheadLab = true }
+            let operation = try await run(card, backups, encoder, hooks: hooks)
+            let expected = try #require(encoder.encoded.withLock { $0["A001C001.mxf"] })
+            #expect(clips(operation).count == 2)
+            for row in clips(operation) {
+                #expect(row.success)
+                #expect(try Data(contentsOf: row.destinationURL) == expected)
+            }
+        }
+    }
+    #endif
 
     @Test func theRecordOnEachBackupGivesTheRealSizes() async throws {
         try await volume { card, backups in

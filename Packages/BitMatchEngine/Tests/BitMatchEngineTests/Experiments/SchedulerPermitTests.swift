@@ -28,7 +28,7 @@ extension SchedulerTests {
             }
             state.withLock { $0.timedOut = true }
         })
-        h.cascadeLab = true
+        h.useVerifiedRelay = true
         h.slotLab = { stage, delta in
             state.withLock { v in
                 v.all += delta

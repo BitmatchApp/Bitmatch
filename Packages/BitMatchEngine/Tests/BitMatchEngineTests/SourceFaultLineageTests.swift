@@ -259,7 +259,7 @@ struct SourceFaultLineageTests {
     /// The card stayed in, but a backup failed. The reason clears the card,
     /// so the clip it stopped has to be there for the retry.
     /// Plant: look only at attempts during which the card came out.
-    @Test(arguments: [ResultFailureReason.destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup])
+    @Test(arguments: [ResultFailureReason.destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup, .earlierCopyUnusable])
     func aClipThatABackupCouldNotTakeHasToBeThere(reason: ResultFailureReason) throws {
         for returns in [true, false] {
             var run = try pulledCard()
@@ -698,6 +698,10 @@ struct SourceFaultLineageTests {
         let retry = try record(retryOf: first.id, rows: [successRow()])
         defer { try? FileManager.default.removeItem(at: retry.source.url.deletingLastPathComponent()) }
         #expect(SourceFaultLineage.assess(for: retry, in: [retry, first]) == .noFaultObserved)
+        // No good copy is left of what a recovery found changed.
+        var recovery = first
+        recovery.results = [row("CLIPS/clip.MOV", .sourceUnstable, detail: SourceFaultLineage.cardChangedInRecoveryDetail)]
+        #expect(SourceFaultLineage.assess(for: retry, in: [retry, recovery]).preventsSafeToEraseClaim)
         // A retry that found the change, beside another retry.
         let sibling = try record(retryOf: first.id, rows: [changed], state: .issues)
         defer { try? FileManager.default.removeItem(at: sibling.source.url.deletingLastPathComponent()) }

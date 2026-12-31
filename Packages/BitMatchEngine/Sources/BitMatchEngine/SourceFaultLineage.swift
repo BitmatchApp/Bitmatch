@@ -196,7 +196,8 @@ public enum SourceFaultLineage {
     private static func leftFilesBehind(_ record: LocalTransferRecord, countingFullBackup: Bool = true) -> Bool {
         func clearsCard(_ reason: String?) -> Bool {
             switch reason.flatMap(ResultFailureReason.init(rawValue:)) {
-            case .sourceNotConnected, .sourceUnstable, .destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup: true
+            case .sourceNotConnected, .sourceUnstable, .destinationUnavailable, .destinationReadbackFailed, .fileTooLargeForBackup,
+                 .earlierCopyUnusable: true
             case .outOfSpace: countingFullBackup
             default: false
             }
@@ -523,6 +524,9 @@ public enum SourceFaultLineage {
     /// Saved on every row that only failed because the last look at the card
     /// found it changed. Saved records are compared with it, so it must stay.
     static let cardChangedDetail = "The card changed during the copy. Run it again."
+    /// No backup has a good copy of this file from before the change, and the
+    /// saved part of the earlier one did not match either. Not only a change.
+    static let cardChangedInRecoveryDetail = "The card changed while an earlier copy was being recovered. Keep the card."
 
     /// Through 0.3.3 such a change replaced the result of every file on every
     /// backup. Newer rows always have a detail. One file alone may just as

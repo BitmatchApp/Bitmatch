@@ -61,6 +61,11 @@ struct ContentView: View {
     @State private var checkedLaunch = false
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
     @State private var showingExperiments = false
+    @State private var returningAtLaunch = false
+    @Environment(\.scenePhase) private var scenePhase
+    private var readyToInvite: Bool {
+        restoresRemote && checkedLaunch && scenePhase == .active && !showingExperiments && canInvite
+    }
     private var canInvite: Bool {
         !showingRemote && !showingTransfers && !queueState.showingQueue && coordinator.canOfferExperiments
     }
@@ -122,6 +127,14 @@ struct ContentView: View {
             MobileRemoteView(session: remoteSession)
         }
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        .task(id: readyToInvite) {
+            guard readyToInvite else { return }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !Task.isCancelled, readyToInvite else { return }
+            if ExperimentPreferences.shared.offerAtLaunch(
+                returning: returningAtLaunch, idle: true
+            ) { showingExperiments = true }
+        }
         .sheet(isPresented: $showingExperiments, onDismiss: {
             // A swipe is a dismissal. An interruption by a job takes priority
             // and leaves the invitation available on a future idle launch.
@@ -180,6 +193,9 @@ struct ContentView: View {
             DemoQueueSeeder.seedIfRequested(coordinator: coordinator)
 #endif
             guard restoresRemote, !checkedLaunch else { return }
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            returningAtLaunch = !coordinator.transferJournal.records.isEmpty
+            #endif
             checkedLaunch = true
             let launch = RemoteLaunchPolicy(
                 wasUsingRemote: lastUsedRemote,
@@ -190,12 +206,6 @@ struct ContentView: View {
                 hasPair: { try !RemotePairStore.load().isEmpty }
             )
             if launch.shouldOpen() { openRemote() }
-            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-            showingExperiments = ExperimentPreferences.shared.offerAtLaunch(
-                returning: !coordinator.transferJournal.records.isEmpty,
-                idle: !launch.wasUsingRemote && !launch.hasLocalWork && canInvite
-            )
-            #endif
         }
     }
 

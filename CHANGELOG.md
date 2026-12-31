@@ -12,6 +12,9 @@ All notable changes to this project will be documented in this file.
 - Remote: Every backup folder is listed with its drive's name.
 - If a chosen card or backup drive is not connected, BitMatch names the drive. It said that the folder "couldn't be opened because there is no such file."
 - Remote: When a project copy cannot start, the iPhone or iPad says why. It waited until someone clicked OK on the Mac.
+- When two backup folders share a name, a message about space or access says which drive it means.
+- The copy time left goes away once every file is copied and only checking is left.
+- **Settings → General → Experiments** has three more choices. All are off unless you turn them on. **Independent writers** lets a faster drive keep going while a slower one catches up. **Cascading transfers** copies from a verified first backup to the others. **Partial file recovery** can carry on with a clip that was half copied to an exFAT or FAT first backup, in new folders. Try them on footage that is already backed up. They have been tested on a real SD card and on disk images whose drives and power were cut, and not yet with every kind of drive.
 
 ## [0.3.4] - 2026-12-26
 

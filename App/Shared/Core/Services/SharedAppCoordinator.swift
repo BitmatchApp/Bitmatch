@@ -26,6 +26,9 @@ extension ExperimentPreferences {
               record.verificationMode == .standard, record.destinations.count >= 2 else { return .ordinary }
         if enabled.contains(.adaptiveWrites) { return .adaptive }
         if enabled.contains(.readAhead) { return .readAhead }
+        guard record.projectID == nil, record.projectCardID == nil else { return .ordinary }
+        if enabled.contains(.independent) { return .independent }
+        if enabled.contains(.cascade) { return .cascade }
         return .ordinary
     }
 }
@@ -1199,8 +1202,7 @@ class SharedAppCoordinator: ObservableObject {
         }
         guard !drives.isEmpty else { return nil }
         var cards = stagedSetupTransfers.map {
-            // A retry goes on with the files that are already on its backup.
-            WaitingCardsSpace.Card(bytes: $0.retryOf == nil ? $0.estimatedSourceBytes : nil, drives: $0.destinations.map { drive($0) })
+            WaitingCardsSpace.Card(bytes: WaitingCardsSpace.bytesNeeded(by: $0), drives: $0.destinations.map { drive($0) })
         }
         if sourceURL != nil {
             cards.append(.init(bytes: sourceFolderInfo?.totalSize, drives: destinationURLs.compactMap {
@@ -3174,7 +3176,8 @@ class SharedAppCoordinator: ObservableObject {
 
     /// Only the original-folder review can approve retrying a known conflict.
     /// A queued UI task may start after that record has changed.
-    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool? = nil, reviewedRevision: UInt64?) async -> UUID? {
+    func retryTransferPrepared(_ id: UUID, generateASCMHL: Bool? = nil, reviewedRevision: UInt64?,
+                               recoverInNewFolders: Bool = false) async -> UUID? {
         retryRefusal = nil
         if inspectingBackup { refuseRetry(Self.backupCheckBlocksQueue); return nil }
         guard pendingRetryIDs.insert(id).inserted else { return nil }
@@ -3217,8 +3220,8 @@ class SharedAppCoordinator: ObservableObject {
                 refuseRetry(refusal)
                 return nil
             }
-            let retryID = try await transferJournal.requeue(id: id, generateASCMHL: generateASCMHL,
-                using: driveAccessWorker, jobKey: driveJobNamespace + ".retry.\(id)")
+            let retryID = try await transferJournal.requeue(id: id, recoverInNewFolders: recoverInNewFolders, generateASCMHL: generateASCMHL,
+                reviewedRevision: reviewedRevision, using: driveAccessWorker, jobKey: driveJobNamespace + ".retry.\(id)")
             standaloneAttentionRecordIDsSinceLaunch.remove(id)
             runRetry(retryID, of: id)
             return retryID
@@ -3762,6 +3765,7 @@ class SharedAppCoordinator: ObservableObject {
         let projectRetry = initialContext.projectCardID == nil ? nil : photographerJobViewModel.pendingProjectRetry
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
         let buffering: OffloadBuffering
+        let savePrefixes: Bool
         #endif
         var admittingID = initialContext.journalRecordID
         do {
@@ -3794,6 +3798,7 @@ class SharedAppCoordinator: ObservableObject {
             admittingID = recordID
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             buffering = ExperimentPreferences.shared.buffering(for: transferJournal.storedRecord(id: recordID))
+            savePrefixes = buffering == .ordinary && ExperimentPreferences.shared.enabled.contains(.partialRecovery)
             #endif
             // Admission already superseded the parent. If reservation fails,
             // the catch below fails this child. Review it to try again.
@@ -3994,7 +3999,8 @@ class SharedAppCoordinator: ObservableObject {
             .map { SourceFaultLineage.assess(for: $0, in: transferJournal.records).preventsSafeToEraseClaim } ?? false
         activeRunLineagePreventsSafeClaim = lineagePreventsSafeClaim
         #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
-        var runSettings = transferJournal.reviewingSource(context.cameraLabelSettings, id: recordID, operationID: startID)
+        var runSettings = transferJournal.reviewingSource(context.cameraLabelSettings, id: recordID, operationID: startID,
+                                                           savePrefixes: savePrefixes)
         runSettings.offloadBuffering = buffering
         #else
         let runSettings = context.cameraLabelSettings

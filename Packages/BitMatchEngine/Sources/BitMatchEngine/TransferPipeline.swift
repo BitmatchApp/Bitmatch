@@ -88,7 +88,10 @@ public actor RunLedger {
         relativePath: String,
         destination: Int
     ) {
+        // A second failure for the same file only refines the reason.
+        let counted = alreadyFailed(relativePath: relativePath, destination: destination)
         store(row, relativePath: relativePath, destination: destination)
+        guard !counted else { return }
         filesCopied += 1
         completeOne(on: destination)
         if perDestinationFailed.indices.contains(destination) { perDestinationFailed[destination] += 1 }
@@ -1006,6 +1009,14 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             throw FileOperationError.unsafeOperation("Source folder is empty. Choose a source that contains files.")
         }
         let sourceFingerprint = SourceFingerprint.make(completeSourceManifest, unsupported: unsupportedEntries)
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        if let expected = operation.settings.recoveryFingerprint {
+            guard expected == sourceFingerprint, operation.settings.readPrefix != nil,
+                  operation.settings.offloadBuffering == .ordinary, operation.verificationMode == .standard else {
+                throw FileOperationError.unsafeOperation("The card or recovery settings changed. Keep the original and start a new transfer.")
+            }
+        }
+        #endif
         let manifestURLByRelativePath = Dictionary(
             sourceManifest.map { ($0.relativePath, $0.url) },
             uniquingKeysWith: { first, _ in first }
@@ -1427,10 +1438,33 @@ public final class TransferPipeline: FileOperationsService, Sendable {
             #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
             // Select the policy and its worker limit together. A backup that
             // failed to open leaves the surviving writers on ordinary copying.
-            let buffering: OffloadBuffering = fanOutDestinations.count == destinationCount
+            let requested = operation.settings.offloadBuffering
+            let relayAvailable = requested != .cascade
+                || (shouldPipelineVerify && pinnedByIndex[0]?.supportsLocalRelay == true)
+            let buffering: OffloadBuffering = relayAvailable && fanOutDestinations.count == destinationCount
                 ? operation.settings.offloadBuffering.eligible(mode: operation.verificationMode, destinations: destinationCount)
                 : .ordinary
+            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+            let independent = fanOutHooks?.useIndependentWriters == true
+            if let hooks = fanOutHooks, hooks.readCheckpoint != nil || hooks.saveCheckpoint != nil {
+                guard hooks.checkpointStride > 0, !hooks.useVerifiedRelay, !hooks.readAheadLab,
+                      hooks.experimentalWindow == nil, hooks.buffering == .ordinary, buffering == .ordinary,
+                      operation.verificationMode == .standard, hooks.readCheckpoint == nil || !independent else {
+                    throw FileOperationError.unsafeOperation("Invalid partial recovery setup.")
+                }
+            }
+            if independent {
+                guard buffering == .ordinary, fanOutHooks?.buffering == .ordinary,
+                      fanOutHooks?.experimentalWindow == nil, fanOutHooks?.readAheadLab == false,
+                      operation.verificationMode == .standard, destinationCount >= 2,
+                      fanOutDestinations.count == destinationCount else {
+                    throw FileOperationError.unsafeOperation("Invalid independent queue setup.")
+                }
+            }
+            let copyWorkers = (independent ? OffloadBuffering.adaptive : buffering).copyWorkers(concurrencyPlan.copyWorkers)
+            #else
             let copyWorkers = buffering.copyWorkers(concurrencyPlan.copyWorkers)
+            #endif
             #else
             let copyWorkers = concurrencyPlan.copyWorkers
             #endif
@@ -1471,11 +1505,49 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                 if configured == nil { configured = DestinationWriter.FanOutHooks() }
                 configured?.buffering = buffering
             }
-            #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-            if configured?.cascadeLab == true {
-                guard shouldPipelineVerify, operation.verificationMode == .standard, destinationCount == 3,
-                      let primary = pinnedByIndex[0], pinnedByIndex.count == 3 else {
-                    throw FileOperationError.unsafeOperation("Invalid experimental relay setup.")
+            if buffering == .independent || buffering == .cascade {
+                configured?.useIndependentWriters = true
+                configured?.useVerifiedRelay = buffering == .cascade
+            }
+            if let save = operation.settings.savePrefix, operation.verificationMode == .standard,
+               buffering == .ordinary, pinnedByIndex[0]?.supportsPrefixCapture == true {
+                if configured == nil { configured = DestinationWriter.FanOutHooks() }
+                // Only a hint for a later recovery, which checks it against
+                // the card and the old backup before using a byte. Failing to
+                // save or clear one says nothing about this copy.
+                configured?.saveCheckpoint = { _, ticket in try? save(ticket.path, ticket, sourceFingerprint) }
+                configured?.retireCheckpoint = { path in try? save(path, nil, sourceFingerprint) }
+            }
+            if let read = operation.settings.readPrefix {
+                guard buffering == .ordinary, operation.verificationMode == .standard,
+                      fanOutDestinations.count == destinationCount else {
+                    throw FileOperationError.unsafeOperation("Reconnect every backup to recover in new folders.")
+                }
+                if configured == nil { configured = DestinationWriter.FanOutHooks() }
+                configured?.readCheckpoint = read
+            }
+            let usesRelay = configured?.useVerifiedRelay == true
+            if usesRelay {
+                guard shouldPipelineVerify, operation.verificationMode == .standard, destinationCount >= 2 else {
+                    throw FileOperationError.unsafeOperation("Cascading requires Standard verification and at least two backups.")
+                }
+                configured?.isEmptyFile = { manifestSizeByRelativePath[$0] == 0 }
+            }
+            // A backup that did not open has already failed on its own. Without
+            // the first one the rest copy straight from the card.
+            if usesRelay, let primary = pinnedByIndex[0] {
+                configured?.primaryRejected = { path in
+                    guard let verified = await ledger.result(relativePath: path, destination: 0),
+                          verified.success else { return }
+                    var failure = FileOperationResult(sourceURL: verified.sourceURL,
+                        destinationURL: verified.destinationURL, success: false,
+                        error: completionGateError(
+                            "\(verified.destinationURL.lastPathComponent) passed its check, but the first backup could not give the same data back for the others. Keep the source media.",
+                            reason: .destinationReadbackFailed),
+                        fileSize: verified.fileSize, verificationResult: nil, processingTime: 0)
+                    failure.recordedChecksumBeforeFailure = verified.verifiedChecksum
+                    await ledger.record(failure, relativePath: path, destination: 0)
+                    await onFileResult?(failure)
                 }
                 configured?.primaryReadback = { path in
                     try Task.checkCancellation()
@@ -1483,7 +1555,12 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     // copy without read evidence must never keep its success bit.
                     guard let copied = await ledger.result(relativePath: path, destination: 0),
                           copied.success else { return nil }
-                    guard !copied.wasReused, self.fanOutHooks?.omitRelayEvidence?(path) != true,
+                    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
+                    let missingProof = self.fanOutHooks?.omitRelayEvidence?(path) == true
+                    #else
+                    let missingProof = false
+                    #endif
+                    guard !copied.wasReused, !missingProof,
                           let original = await sourceReadEvidence.evidence(for: path),
                           let sha = original.digests.sha256?.lowercased(), sha.utf8.count == 64,
                           let source = manifestURLByRelativePath[path], let size = manifestSizeByRelativePath[path],
@@ -1505,10 +1582,10 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                           let proof = verified.verificationResult, proof.isValid, proof.fileSize == size,
                           proof.sourceChecksum.lowercased() == sha, proof.destinationChecksum.lowercased() == sha,
                           let identity = proof.destinationReadIdentity, identity.size == size else { return nil }
-                    return .init(path: path, identity: identity, sha: sha)
+                    return .init(path: path, identity: identity, sha: sha,
+                                 cardModificationSeconds: Int(original.identity.modificationSeconds))
                 }
             }
-            #endif
             #else
             let configured = fanOutHooks
             #endif
@@ -1563,8 +1640,10 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     await onFileResult?(copyResult)
 
                     var enqueue = shouldPipelineVerify
-                    #if DEBUG && BITMATCH_EXPERIMENTAL_DIT
-                    if self.fanOutHooks?.cascadeLab == true && destIndex == 0 { enqueue = false }
+                    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                    if usesRelay, destIndex == 0,
+                       !srcURL.lastPathComponent.hasPrefix("._"), !streams.contains(relativePath),
+                       manifestSizeByRelativePath[relativePath] != 0 { enqueue = false }
                     #endif
                     if enqueue {
                         submitVerify(VerifyJob(
@@ -1861,6 +1940,9 @@ public final class TransferPipeline: FileOperationsService, Sendable {
         if let reason = sourceChangeReason(initial: comparedInitial, current: comparedCurrent)
             ?? (unsupportedChanged ? "The source's links, pipes, devices or resource forks changed during the transfer" : nil) {
             let error = completionGateError(reason, reason: .sourceUnstable)
+            var recoveryInfo = error.userInfo
+            recoveryInfo["BitMatchFailureDetail"] = SourceFaultLineage.cardChangedInRecoveryDetail
+            let recoveryError = NSError(domain: error.domain, code: error.code, userInfo: recoveryInfo)
             for (destIndex, destinationURL) in operation.destinationURLs.enumerated() {
                 let root = pinnedDestinations[destIndex]?.logicalRootURL
                     ?? SafetyValidator.resolvedDestinationRoot(
@@ -1872,12 +1954,16 @@ public final class TransferPipeline: FileOperationsService, Sendable {
                     // A file that failed for its own reason keeps it. It may
                     // say that the card could not be read.
                     let earlier = await ledger.result(relativePath: entry.relativePath, destination: destIndex)
-                    if earlier?.success == false { continue }
+                    // One that only blames an earlier copy knows nothing about
+                    // the card, and must not hide that it changed.
+                    let inRecovery = earlier?.success == false
+                        && earlier?.failureReason == ResultFailureReason.earlierCopyUnusable.rawValue
+                    if earlier?.success == false, !inRecovery { continue }
                     var failure = FileOperationResult(
                         sourceURL: entry.url,
                         destinationURL: root.appendingPathComponent(entry.relativePath),
                         success: false,
-                        error: error,
+                        error: inRecovery ? recoveryError : error,
                         fileSize: entry.size,
                         verificationResult: nil,
                         processingTime: 0

@@ -11,7 +11,14 @@ cache="${BITMATCH_TRIAL_BUILD:-$package/.build/offload-lab}"
 args=(--package-path "$package" --scratch-path "$cache" --build-system native --jobs 1
       --disable-automatic-resolution -Xswiftc -j1 -Xswiftc -gnone -Xswiftc -DBITMATCH_EXPERIMENTAL_DIT)
 filter='SchedulerTests|FanOutTests|ReconnectPublicationTests|DirectFinalPublicationTests|InterruptedCopyTrialTests|TransferSimulationTests|PreparedJournalResourceTests|CardCoverageTests|ReconnectIdentityTests|ASCMHLGeneratorTests|MixedVolumeCopyTests|TransferPipelineTests|SourceFaultLineageTests'
-BITMATCH_RECONNECT_IMAGES=1 xcrun swift test "${args[@]}" --no-parallel --filter "$filter" 2>&1 | tee "$EVIDENCE/debug.log"
+# SwiftPM can print diagnostics in the middle of a buffered Swift Testing
+# result. Keep the streams separate until both writers have finished so the
+# evidence check sees complete test names even when SwiftPM emits warnings.
+test_status=0
+BITMATCH_RECONNECT_IMAGES=1 xcrun swift test "${args[@]}" --no-parallel --filter "$filter" \
+    >"$EVIDENCE/debug.stdout" 2>"$EVIDENCE/debug.stderr" || test_status=$?
+{ cat "$EVIDENCE/debug.stdout"; printf '\n'; cat "$EVIDENCE/debug.stderr"; } | tee "$EVIDENCE/debug.log"
+if (( test_status != 0 )); then exit "$test_status"; fi
 python3 - "$EVIDENCE/debug.log" <<'PY'
 from pathlib import Path
 import re
@@ -23,8 +30,24 @@ for test in ('testThreeFilesystemsAndOneLostBackup',
              'testRestartAndBothRecoveryPlansMatchOriginalAcrossUnalignedBoundary'):
     if not re.search(rf"Test Case .*{test}\]' passed", log):
         raise SystemExit('Missing passing XCTest ' + test)
-for test in ('missingPrimaryProofStopsEveryLaneForOnlyThatFile',
-             'corruptOrReplacedDonorNeverPublishesDownstream',
+for test in ('applicationRoutingVerifiesBothBackups',
+             'cascadeWaitsForPrimaryProof',
+             'journalRecoveryUsesOnlyReviewedFreshFolders',
+             'cascadeFallsBackWhenPipeliningIsDisabled',
+             'relayRequiresKnownLocalPublication',
+             'missingPrimaryProofSendsOnlyThatFileBackToTheCard',
+             'relayKeepsCompanionsOnCardAndVerifiesEveryCopy',
+             'verifiedPrimaryFeedsEveryOtherBackup',
+             'fastLaneAdvancesToBoundWhileOneWriterIsStalled',
+             'cancellationDrainsInflightWriterAndRetainsDriveFailure',
+             'everyQueuedWriterFailsWithoutPublication',
+             'independentQueuesRejectCompetingPolicies',
+             'fullWriterIsRetiredAndSiblingsFinish',
+             'resumeAfterTwoInterruptionsPreservesBothPrefixes',
+             'invalidRecoveryConfigurationNeverWrites',
+             'interruptedPrefixRequiresLiveProof',
+             'invalidDonorCannotFillDirectFinalFiles',
+             'corruptOrReplacedDonorIsReplacedByTheCard',
              'cardMakesProgressWhenEveryDonorStalls',
              'cancelWithEveryCopyPermitOccupied',
              'cancellationInPrefetch',
@@ -38,7 +61,7 @@ for test in ('missingPrimaryProofStopsEveryLaneForOnlyThatFile',
              'windowTracksMeasuredSkewButNeverExceedsItsMemoryLimit'):
     if not re.search(rf'Test {test}\(.*\).*passed', log):
         raise SystemExit('Missing passing Swift test ' + test)
-for run in ('ordinary', 'window', 'drop'):
+for run in ('ordinary', 'window', 'drop', 'cascade', 'cascadeExFAT', 'cascadeFAT32', 'queuedDrop', 'resume'):
     if f'MIXED_VOLUME {run} source payload ' not in log:
         raise SystemExit('Missing filesystem scenario ' + run)
 PY
@@ -46,11 +69,11 @@ PY
 # Positive control. Prove the local nm and pattern can see each definition
 # in the corresponding flagged build before trusting a negative result.
 scan() {
-    xcrun nm -U "$1"/BitMatchEngine.build/*.o | awk '/ [A-Za-z] _/ && /DestinationWriter|AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab/ {print $NF}'
+    xcrun nm -U "$1"/BitMatchEngine.build/*.o | awk '/ [A-Za-z] _/ && /DestinationWriter|AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|useVerifiedRelay|IndependentWriters|PartialCheckpoint/ {print $NF}'
 }
 debug_bin=$(xcrun swift build "${args[@]}" --show-bin-path)
 scan "$debug_bin" > "$EVIDENCE/debug-symbols.txt"
-for name in DestinationWriter AdaptiveWriteWindow OffloadBuffering InterruptedCopyTrial inspectHandoff experimentalWindow RelayTicket readAheadLab cascadeLab; do
+for name in DestinationWriter AdaptiveWriteWindow OffloadBuffering InterruptedCopyTrial inspectHandoff experimentalWindow RelayTicket readAheadLab useVerifiedRelay IndependentWriters PartialCheckpoint; do
     grep -q "$name" "$EVIDENCE/debug-symbols.txt" || { echo "Missing Debug control $name" >&2; exit 1; }
 done
 
@@ -60,7 +83,7 @@ xcrun swift build "${args[@]}" -c release -Xswiftc -Onone --target BitMatchEngin
 bin=$(xcrun swift build "${args[@]}" -c release -Xswiftc -Onone --show-bin-path)
 scan "$bin" > "$EVIDENCE/symbols.txt"
 grep -q DestinationWriter "$EVIDENCE/symbols.txt" || { echo 'No writer symbols found' >&2; exit 1; }
-if grep -E 'AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|cascadeLab' "$EVIDENCE/symbols.txt"; then
+if grep -E 'AdaptiveWriteWindow|OffloadBuffering|InterruptedCopyTrial|inspectHandoff|experimentalWindow|RelayTicket|readAheadLab|useVerifiedRelay|IndependentWriters|PartialCheckpoint' "$EVIDENCE/symbols.txt"; then
     echo 'Experimental code visible without DEBUG' >&2
     exit 1
 fi

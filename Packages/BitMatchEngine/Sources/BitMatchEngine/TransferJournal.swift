@@ -240,6 +240,25 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     public let verificationMode: VerificationMode
     public let cameraSettings: CameraLabelSettings
     public fileprivate(set) var outputReservation: OffloadFolderReservation?
+    // Opaque and optional so an unreadable hint can never break the journal.
+    // Only local attempts write this data. Never part of a report or preset.
+    fileprivate var prefixHints: Data?
+    fileprivate var recoveryOperation: UUID?
+    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    public var offersFreshRecovery: Bool {
+        canRetry && state != .queued && verificationMode == .standard && projectID == nil && projectCardID == nil
+            && outputReservation != nil && prefixHints != nil && operationID != nil
+    }
+    /// A half copy that was moved aside no longer blocks Retry. Points that
+    /// cannot be read say nothing about where it is.
+    public var partialMayHoldClipName: Bool {
+        guard offersFreshRecovery else { return false }
+        let hints = TransferJournal.hints(self)
+        return hints.isEmpty || hints.contains { $0.ticket.heldAs == nil }
+    }
+    #endif
+    /// Every other retry goes on in the folders of the attempt before it.
+    public var recoversInNewFolders: Bool { recoveryOperation != nil }
     public var runCameraSettings: CameraLabelSettings {
         var settings = cameraSettings
         settings.outputReservation = outputReservation
@@ -385,7 +404,7 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings, outputReservation
+        case id, createdAt, source, destinations, verificationMode, cameraSettings, reportSettings, outputReservation, prefixHints, recoveryOperation
         case generateASCMHL, projectID, projectCardID, state, startedAt, endedAt, revision
         case copyDurationSeconds, verifyDurationSeconds, performanceTelemetry, copyUSBLinkRate, backupWrites, summary, results, sourceFingerprint
         case independentDestinationCount, retryOf, projectRetryRevision, sourceMediaConcern, plannedFileCounts, quickOnlyUnverified, failureReason, estimatedSourceBytes
@@ -401,6 +420,8 @@ public struct LocalTransferRecord: Identifiable, Codable, Sendable {
         verificationMode = try c.decode(VerificationMode.self, forKey: .verificationMode)
         cameraSettings = try c.decode(CameraLabelSettings.self, forKey: .cameraSettings)
         outputReservation = try c.decodeIfPresent(OffloadFolderReservation.self, forKey: .outputReservation)
+        prefixHints = try? c.decode(Data.self, forKey: .prefixHints)
+        recoveryOperation = try c.decodeIfPresent(UUID.self, forKey: .recoveryOperation)
         reportSettings = try c.decode(ReportPrefs.self, forKey: .reportSettings)
         generateASCMHL = try c.decodeIfPresent(Bool.self, forKey: .generateASCMHL) ?? true
         projectID = try c.decodeIfPresent(UUID.self, forKey: .projectID)
@@ -559,6 +580,26 @@ public final class TransferJournal: Sendable {
         let digest = SHA256.hash(data: try encoder.encode(record)).map { String(format: "%02x", $0) }.joined()
         return SettlementMarker(id: record.id, state: record.state, digest: digest, phase: phase)
     }
+    /// Recovery points of the one running attempt, beside the journal.
+    private struct RecoveryPoints: Codable {
+        let record: UUID
+        let operation: UUID
+        let hints: Data
+    }
+
+    /// Only ever a plain file. Anything else at that name is not ours.
+    private static func removeRecoveryPoints(_ url: URL) throws {
+        try url.withUnsafeFileSystemRepresentation { path in
+            var info = stat()
+            guard let path, lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
+            guard unlink(path) == 0 || errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+    }
+
+    private static func recoveryPointsURL(for journal: URL) -> URL {
+        journal.deletingLastPathComponent().appendingPathComponent(".\(journal.lastPathComponent).recovery-points")
+    }
+
     private struct State {
         var records: [LocalTransferRecord] = []
         var persistenceError: String?
@@ -568,6 +609,8 @@ public final class TransferJournal: Sendable {
     }
 
     private let state: Mutex<State>
+    /// Serializes the recovery point file, never held with drive work.
+    private let recoveryPoints = Mutex(())
     private let fileURL: URL
     private let lockDescriptor: Int32
     private let afterJournalRename: (@Sendable () throws -> Void)?
@@ -648,7 +691,15 @@ public final class TransferJournal: Sendable {
                     return marker.phase != .flushed || marker.state != expected.state || marker.digest != expected.digest
                 })
                 var recoveredInterruption = false
+                let points = Self.recoveryPointsURL(for: fileURL)
+                let saved = try? JSONDecoder().decode(RecoveryPoints.self, from: Data(contentsOf: points))
                 for index in recovered.indices {
+                    // Points saved during a run that never ended. They belong
+                    // to exactly that attempt, and move into History here.
+                    if recovered[index].state == .running {
+                        let own = saved?.record == recovered[index].id && saved?.operation == recovered[index].operationID
+                        recovered[index].prefixHints = own ? saved?.hints : nil
+                    }
                     // Project cards have no ordinary queue runner. A crash in
                     // the gap before markRunning needs a fresh project review.
                     let abandonedProject = recovered[index].state == .queued
@@ -696,6 +747,7 @@ public final class TransferJournal: Sendable {
                     try beforeRecoveryPersist?()
                     try Self.persist(recovered, to: fileURL)
                 }
+                try? Self.removeRecoveryPoints(points)
                 for id in markerIDs {
                     let marker = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + id.uuidString)
                     let witness = fileURL.deletingLastPathComponent().appendingPathComponent(markerPrefix + "witness-" + id.uuidString)
@@ -2012,7 +2064,7 @@ public final class TransferJournal: Sendable {
 
     /// A retry is a new attempt, preserving the previous attempt and its evidence.
     @discardableResult
-    public func requeue(id: UUID, generateASCMHL: Bool? = nil,
+    public func requeue(id: UUID, generateASCMHL: Bool? = nil, recoverInNewFolders: Bool = false,
                         expectedResources: [LocalTransferResource]? = nil,
                         expectedRevision: UInt64? = nil) throws -> UUID {
         guard let original = records.first(where: { $0.id == id }), original.canRetry,
@@ -2034,13 +2086,29 @@ public final class TransferJournal: Sendable {
                                         reportSettings: original.reportSettings,
                                         generateASCMHL: generateASCMHL ?? original.generateASCMHL,
                                         projectID: original.projectID, projectCardID: original.projectCardID, retryOf: original.id)
-        retry.outputReservation = original.outputReservation
+        if recoverInNewFolders {
+            #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+            guard original.offersFreshRecovery, expectedRevision != nil else { throw LocalTransferJournalError.invalidState }
+            try Self.validateRecovery(original, source: access.sourceURL, destinations: access.destinationURLs)
+            retry.recoveryOperation = original.operationID
+            #else
+            throw LocalTransferJournalError.invalidState
+            #endif
+        } else {
+            retry.outputReservation = original.outputReservation
+        }
         retry.estimatedSourceBytes = original.estimatedSourceBytes
         try commit { records in
             guard let current = records.first(where: { $0.id == id }),
                   current.state == original.state, current.canRetry,
                   current.revision == original.revision,
                   Self.matchesResourceSnapshot([current.source] + current.destinations, resources) else {
+                throw LocalTransferJournalError.invalidState
+            }
+            // Commit under the journal lock. UI checks alone cannot serialize
+            // two windows that admitted the same recovery concurrently.
+            guard !records.contains(where: { $0.retryOf == id && $0.state.showsInQueue
+                && (recoverInNewFolders || $0.recoveryOperation != nil) }) else {
                 throw LocalTransferJournalError.invalidState
             }
             return [retry] + records
@@ -2270,10 +2338,119 @@ public final class TransferJournal: Sendable {
     }
 
     #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+    fileprivate struct PrefixHint: Codable, Sendable {
+        let record: UUID
+        let operation: UUID
+        let fingerprint: String
+        let ticket: PartialCheckpoint
+    }
+
+    fileprivate static func hints(_ record: LocalTransferRecord) -> [PrefixHint] {
+        guard let bytes = record.prefixHints, bytes.count <= 512 * 1024,
+              let entries = try? JSONDecoder().decode([PrefixHint].self, from: bytes),
+              entries.count <= 16 else { return [] }
+        guard let first = entries.first, first.fingerprint.utf8.count == 64,
+              entries.allSatisfy({ $0.record == record.id && $0.operation == record.operationID
+                  && $0.fingerprint == first.fingerprint }) else { return [] }
+        return entries
+    }
+
+    private static func priorRoot(_ record: LocalTransferRecord, destinations: [URL]) throws -> PinnedDestinationDirectory {
+        guard let reservation = record.outputReservation, let first = destinations.first,
+              destinations.count == record.destinations.count else { throw LocalTransferJournalError.invalidState }
+        for (resource, url) in zip(record.destinations, destinations) { try resource.validateIdentity(at: url) }
+        let root = try PinnedDestinationDirectory.open(destination: first, rootComponents: reservation.components, createMissing: false)
+        try reservation.verify(root, at: 0)
+        return root
+    }
+
+    /// Run on the drive worker both at review and just before fresh reservation.
+    /// Check names, identities and the incomplete marker before allocating any new folders.
+    private static func validateRecovery(_ record: LocalTransferRecord, source: URL, destinations: [URL]) throws {
+        try record.source.validateIdentity(at: source)
+        let root = try PartialCheckpoint.blamingEarlierCopy { try priorRoot(record, destinations: destinations) }
+        let card = try PinnedDestinationDirectory.open(destination: source, rootComponents: [], createMissing: false)
+        let entries = hints(record)
+        guard !entries.isEmpty else { throw LocalTransferJournalError.invalidState }
+        for entry in entries {
+            try Task.checkCancellation()
+            let path = entry.ticket.path
+            guard let parts = PathContainment.validatedRelativeComponents(path) else { throw LocalTransferJournalError.invalidState }
+            let file = try card.openRegularFile(at: parts)
+            let reader = try PartialCheckpoint.Reader(ticket: entry.ticket, root: root,
+                sourceURL: card.destinationURL(for: path), source: VerifiedFileIdentity(file.snapshot()),
+                path: path, components: parts)
+            try reader.handle.close()
+        }
+    }
+
+    /// Only the first backup provides prefixes. Retain at most one per active file,
+    /// with a fixed ceiling even if a drive repeatedly fails during a long job.
+    /// They change every 256 MiB, so they go to a small file of their own. The
+    /// record in memory carries them into History only once the run settles.
+    private func savePrefix(id: UUID, operation: UUID, path: String, ticket: PartialCheckpoint?, fingerprint: String) throws {
+        try recoveryPoints.withLock { _ in
+            let hints: Data? = try state.withLock { state in
+                guard !state.loadFailed, let index = state.records.firstIndex(where: { $0.id == id }),
+                      state.records[index].state == .running, state.records[index].operationID == operation else {
+                    throw LocalTransferJournalError.invalidState
+                }
+                var entries = Self.hints(state.records[index]).filter { !$0.ticket.path.utf8.elementsEqual(path.utf8) }
+                if let ticket {
+                    entries.append(PrefixHint(record: id, operation: operation, fingerprint: fingerprint, ticket: ticket))
+                }
+                let hints = entries.isEmpty ? nil : try JSONEncoder().encode(Array(entries.suffix(16)))
+                state.records[index].prefixHints = hints
+                return hints
+            }
+            let points = Self.recoveryPointsURL(for: fileURL)
+            if let hints {
+                do {
+                    try DurableJSONFile.write(
+                        try JSONEncoder().encode(RecoveryPoints(record: id, operation: operation, hints: hints)),
+                        to: points, what: "the recovery point", folder: "the history folder")
+                } catch {
+                    // An older set may name a file that has since finished.
+                    try? Self.removeRecoveryPoints(points)
+                    throw error
+                }
+            } else { try Self.removeRecoveryPoints(points) }
+        }
+    }
+
     /// Bind to the exact live operation. The callback runs once after source
     /// enumeration, before starting any copy workers. A failed write stops it.
-    public func reviewingSource(_ settings: CameraLabelSettings, id: UUID, operationID: UUID) -> CameraLabelSettings {
+    public func reviewingSource(_ settings: CameraLabelSettings, id: UUID, operationID: UUID,
+                                savePrefixes: Bool = false) -> CameraLabelSettings {
         var bound = settings
+        let snapshot = records
+        if let run = snapshot.first(where: { $0.id == id }), run.operationID == operationID,
+           run.state == .running, run.verificationMode == .standard, run.projectID == nil,
+           run.projectCardID == nil, run.outputReservation != nil {
+            if (savePrefixes && run.retryOf == nil) || run.recoveryOperation != nil {
+                bound.savePrefix = { [weak self] path, ticket, fingerprint in
+                    guard let self else { throw LocalTransferJournalError.invalidState }
+                    try self.savePrefix(id: id, operation: operationID, path: path, ticket: ticket, fingerprint: fingerprint)
+                }
+            }
+            if let prior = run.recoveryOperation {
+                guard let parent = snapshot.first(where: { $0.id == run.retryOf }), parent.operationID == prior,
+                      let destinations = run.runDestinationURLs, let source = run.runSourceURL,
+                      let fingerprint = Self.hints(parent).first?.fingerprint else {
+                    bound.reviewSource = { _ in throw LocalTransferJournalError.invalidState }
+                    return bound
+                }
+                let entries = Self.hints(parent)
+                bound.recoveryFingerprint = fingerprint
+                bound.readPrefix = { path in
+                    guard let hint = entries.first(where: { $0.ticket.path.utf8.elementsEqual(path.utf8) }) else { return nil }
+                    try parent.source.validateIdentity(at: source)
+                    return (hint.ticket, try PartialCheckpoint.blamingEarlierCopy {
+                        try Self.priorRoot(parent, destinations: destinations)
+                    })
+                }
+            }
+        }
         bound.reviewSource = { [weak self] source in
             guard let self else { throw LocalTransferJournalError.invalidState }
             // An HDE clip announces no bytes, so the review would call it empty.
@@ -2318,6 +2495,20 @@ public final class TransferJournal: Sendable {
                             sourceURL: URL? = nil, destinationURLs: [URL]? = nil,
                             sessionRecordIDs: Set<UUID> = [], operationID: UUID? = nil,
                             reserveOutputFolders: Bool = false, projectRetryID: UUID? = nil) throws {
+        var checkedHints: Data?
+        #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+        // Opens and reads both drives, so it must not hold up History. The
+        // commit below requires the very points that were checked here.
+        let snapshot = records
+        if let record = snapshot.first(where: { $0.id == id }), record.recoveryOperation != nil {
+            guard let parent = snapshot.first(where: { $0.id == record.retryOf }) else {
+                throw LocalTransferJournalError.invalidState
+            }
+            try Self.validateRecovery(parent, source: sourceURL ?? record.source.url,
+                                      destinations: destinationURLs ?? record.destinations.map(\.url))
+            checkedHints = parent.prefixHints
+        }
+        #endif
         var queueOutputs: [UUID: QueueOutputs] = [:]
         while true {
             // A drive that does not answer can hold this up for minutes, so
@@ -2338,7 +2529,7 @@ public final class TransferJournal: Sendable {
                                        sourceURL: sourceURL, destinationURLs: destinationURLs,
                                        sessionRecordIDs: sessionRecordIDs, operationID: operationID,
                                        reserveOutputFolders: reserveOutputFolders, projectRetryID: projectRetryID,
-                                       queueOutputs: queueOutputs)
+                                       queueOutputs: queueOutputs, checkedHints: checkedHints)
             } catch is QueueOutputsOutdated {
                 continue
             }
@@ -2347,7 +2538,7 @@ public final class TransferJournal: Sendable {
 
     private func markRunning(id: UUID, independentDestinationCount: Int?, sourceURL: URL?, destinationURLs: [URL]?,
                              sessionRecordIDs: Set<UUID>, operationID: UUID?, reserveOutputFolders: Bool,
-                             projectRetryID: UUID?, queueOutputs: [UUID: QueueOutputs]) throws {
+                             projectRetryID: UUID?, queueOutputs: [UUID: QueueOutputs], checkedHints: Data?) throws {
         try commit { records in
             guard !records.contains(where: { $0.state == .running }) else { throw LocalTransferJournalError.invalidState }
             // Before anything is created: the queue may have changed meanwhile.
@@ -2387,6 +2578,19 @@ public final class TransferJournal: Sendable {
                     guard reservation?.directories == record.outputReservation?.directories else { throw Self.staleProjectRetry }
                     record.outputReservation = reservation
                 }
+                if let prior = record.recoveryOperation {
+                    #if BITMATCH_OFFLOAD_PREVIEW || (DEBUG && BITMATCH_EXPERIMENTAL_DIT)
+                    guard reserveOutputFolders, record.state == .queued, record.outputReservation == nil,
+                          record.projectID == nil, record.projectCardID == nil, record.verificationMode == .standard,
+                          let parent = records.first(where: { $0.id == record.retryOf }),
+                          parent.operationID == prior, parent.offersFreshRecovery,
+                          checkedHints != nil, parent.prefixHints == checkedHints else {
+                        throw LocalTransferJournalError.invalidState
+                    }
+                    #else
+                    throw LocalTransferJournalError.invalidState
+                    #endif
+                }
                 do {
                     if reserveOutputFolders {
                         if let reservation = record.outputReservation {
@@ -2415,6 +2619,7 @@ public final class TransferJournal: Sendable {
                 } catch { throw explained(error) }
                 record.state = .running
                 record.operationID = operationID
+                record.prefixHints = nil
                 record.reportPublicationID = nil
                 record.reportFileFacts = nil
                 record.intendedReportFileFacts = nil
@@ -3081,7 +3286,11 @@ public final class TransferJournal: Sendable {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try DurableJSONFile.write(try encoder.encode(updated), to: fileURL,
+        // A running attempt's recovery points live only in their own file. A
+        // copy here could outlive the point being cleared.
+        var saved = updated
+        for index in saved.indices where saved[index].state == .running { saved[index].prefixHints = nil }
+        try DurableJSONFile.write(try encoder.encode(saved), to: fileURL,
                                   what: "the journal", folder: "the history folder", afterRename: afterRename)
     }
 }

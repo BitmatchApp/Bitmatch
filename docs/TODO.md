@@ -77,7 +77,7 @@ Recovery and design:
 - [x] **Same-named cards across sessions.** New transfers reserve a shared available folder name across backups. History records each folder’s identity for retries. Fixed project recipes stop on an occupied name. Physical iPad testing with external drives remains on the cart checklist. [Validation](validation/ios-remote-2026-12-11.md)
 - [ ] **Unreadable journal.** One bad record blocks every new transfer. Keep a last-known-good copy, decode per record, and offer an explicit set-aside.
 - [ ] **Mid-file stall.** Add a deadline for a silent source or destination, and let Cancel take effect while a read or write is blocked.
-- [x] Check reads ASC MHL XXH3, XXH128, SHA-1 and C4 file hashes alongside XXH64, MD5 and SHA-256. Test real FilmCan and DIT Pro output before making app-specific claims.
+- [x] Check reads ASC MHL XXH3, XXH128, SHA-1 and C4 file hashes alongside XXH64, MD5 and SHA-256. Test real output from other tools before making app-specific claims.
 - [ ] Sweep leftover temporary files recorded by an interrupted attempt.
 - [ ] iPhone/iPad: resume after the drive is replugged; detect two folders on one drive.
 - [x] Open source and read-back files without waiting for a named pipe writer. [Validation](validation/ios-remote-2026-12-11.md)

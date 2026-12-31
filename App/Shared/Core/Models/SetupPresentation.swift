@@ -31,6 +31,12 @@ enum WaitingCardsSpace {
         let availableBytes: Int64
     }
 
+    /// A retry goes on with the files that are already on its backup, unless
+    /// it recovers in new folders. That is another full copy.
+    static func bytesNeeded(by record: LocalTransferRecord) -> Int64? {
+        record.retryOf == nil || record.recoversInNewFolders ? record.estimatedSourceBytes : nil
+    }
+
     static func note(cards: [Card], drives: [Drive]) -> String? {
         var checked: Set<String> = []
         let tooSmall = drives.filter { drive in
