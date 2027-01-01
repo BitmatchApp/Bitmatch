@@ -152,3 +152,42 @@ This also covers the remount on exFAT that was open on 2026-12-30.
 
 Still not tried: real drives, a drive or card pulled by hand, a real CODEX volume,
 or a signed build.
+
+## 2026-12-31: 0.3.5 release checks
+
+### Pulling the plug, 2,749 times
+
+`Scripts/test-pull-the-plug.py` copies a made-up card to two backups on disk
+images and cuts the copy off at a random moment: the process is killed, one or both
+backups vanish, or both lose everything the Mac had not yet sent to them. It may cut
+the recovery too. Once BitMatch says safe, the disks are cut or ejected, brought back
+and compared with the card byte by byte.
+
+On ecf4abc9, over two Macs (seeds 101–112 and 501–512, ten minutes each):
+
+- 2,749 rounds with 4,248 cuts: 1,403 power, 1,445 with one backup pulled, 713
+  with both pulled and the rest kills. APFS, HFS+, exFAT and FAT32 backups.
+- No round had a wrong "safe", a changed card, a changed finished file or a card
+  that could not be backed up again.
+- Ordinary 445, partial recovery 1,435, independent writers 470, cascading 399.
+  Recovery carried on with 856 half-copied clips.
+
+An engine changed so it never flushes was caught in 3 of 12 rounds, so the test can
+see a false "safe".
+
+Known and left: after a kill or power cut on exFAT or FAT, a plain Retry can stop
+because a different file has the clip's name. It overwrites nothing. A new copy works.
+
+### Suites
+
+Passed on ecf4abc9: the Mac suite (482 XCTest, 55 skipped; 2,005 Swift Testing), the
+engine suite (563 XCTest, 99 skipped; 915 Swift Testing), the iPhone and iPad suite
+(49 XCTest, 43 skipped; 162 Swift Testing), the experiment gate (87 XCTest, 207
+Swift Testing) and unsigned Release builds.
+
+Recovery could make a deleted, empty folder again on the card or the old backup. The
+two cases for it (ad22ae24) pass with the fix and fail without it. That commit only
+changes tests.
+
+Still not tried: real drives pulled by hand, a faulty cable or hub, a drive that
+reports data as saved when it is not, a real CODEX volume, or recovery in a signed build.
